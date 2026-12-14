@@ -287,7 +287,7 @@ Commands (the top-level write transactions):
               (lb.runProgram (Lanes.Http.HandlerM.run (Rookery.Web.home r))).snd =
             Except.ok
               (Rookery.Web.page
-                  (Rookery.Web.HomePage (Rookery.Web.viewer me) posts
+                  (Rookery.Web.HomePage (Rookery.Web.viewer r.csrf me) posts
                     (some
                       (lb.mint Empty Empty r.request.target
                         (Lanes.Db.Version.ofCount (lb.commits Empty Empty)) []))
@@ -790,8 +790,8 @@ Commands (the top-level write transactions):
 - `Rookery.Web.suppliedToken`: The form token a request supplies, as the browser's scheme reads it: its header, else its field.
   ```lean
   fun s req ↦
-    (req.header? (Rookery.Web.browserAuth s).csrfHeader.toLower).orElse fun x ↦
-      req.field? (Rookery.Web.browserAuth s).csrfField
+    (req.header? (Rookery.Web.browserAuth s).csrf.header.toLower).orElse fun x ↦
+      req.field? (Rookery.Web.browserAuth s).csrf.field
   ```
 - `Rookery.SessionsKeyed`: Every session is stored under its own id.
   ```lean

@@ -264,7 +264,8 @@ def makeKeys (dir : System.FilePath) : IO Unit := do
 directory of its own that `stop` removes, and issues ID tokens. -/
 def Fake.start (oidc : Bool := true) (clientId : String := "app")
     (clientSecret : String := "s3cret") (issuer : String := "https://id.example") : Async Fake := do
-  let keys ← if oidc && (← hasOpenssl) then do
+  let ssl ← if oidc then hasOpenssl else pure false
+  let keys ← if ssl then do
       let tmp := match (← IO.getEnv "TMPDIR").filter (!·.isEmpty),
           (← IO.getEnv "TEMP").filter (!·.isEmpty), (← IO.getEnv "TMP").filter (!·.isEmpty) with
         | some d, _, _ | none, some d, _ | none, none, some d => d

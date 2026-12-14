@@ -179,16 +179,17 @@ def withFlash (r : Ctx Settings) (text : String) (to : Http.Response) : Http.Res
 abbrev BrowserIn (α β : Type) (access : Access BrowserUser) := In BrowserUser Settings α β access
 
 /-- Who is looking, by the session that let them in. -/
-def viewer (me : AuthenticatedAs BrowserUser) : Viewer :=
-  { csrf := me.csrfToken, name := me.user.name, kind := me.user.kind }
+def viewer (names : Http.CsrfNames) (me : AuthenticatedAs BrowserUser) : Viewer :=
+  { csrf := .token me.csrfToken names, name := me.user.name, kind := me.user.kind }
 
 /-- The form token of a page open to anyone: its session's when one is let in; else, when the
 request carries a session cookie whose session ended or could not be read, the token bound to that
 cookie, which the router checks the next form against (`AuthScheme.extract`), so that a log-in
 from it passes; else none, and the forms are checked by their origin. -/
-def openCsrf {α β : Type} (r : BrowserIn α β .optional) : Option String :=
-  (r.me.map (·.csrfToken)).orElse fun _ =>
+def openCsrf {α β : Type} (r : BrowserIn α β .optional) : Form.Csrf :=
+  let token := (r.me.map (·.csrfToken)).orElse fun _ =>
     ((browserAuth r.env).extract r.request).map (·.csrfToken)
+  (token.map (.token · r.csrf)).getD .originOnly
 
 /-- Where the page after a full page of `posts` starts: the time and number of its last post. -/
 def olderCursor (config : Config) (posts : List Post) : Option TimelineCursor :=
@@ -205,8 +206,8 @@ def home (r : BrowserIn Unit (Option TimelineCursor) .optional) :
       (watchTimelineQuery r.env.config r.now_s me.user.name me.user.session r.params) fun
       | some posts, live =>
         let older := (olderCursor r.env.config posts).map (Routes.home.linkWithParams () <| some ·)
-        return page (HomePage (viewer me) posts (some live) r.flash older)
-      | none, _ => return (page (LoginPage none r.flash)).clearCookie (clearSession r.env)
+        return page (HomePage (viewer r.csrf me) posts (some live) r.flash older)
+      | none, _ => return (page (LoginPage .originOnly r.flash)).clearCookie (clearSession r.env)
 
 /-- Which form of the log-in page a request submitted. -/
 inductive EntryForm where
@@ -271,14 +272,15 @@ def logIn (r : BrowserIn Unit Unit .optional) :
     logInAgainst r name password (← HandlerM.total (storedHashQuery name))
 
 /-- An abort of a member's command, on a page. -/
-def errorPage {Cmd' : Type → Type} {C A : Type} (me : AuthenticatedAs BrowserUser) (why : Refusal) :
+def errorPage {Cmd' : Type → Type} {C A : Type} (names : Http.CsrfNames)
+    (me : AuthenticatedAs BrowserUser) (why : Refusal) :
     HandlerM.Of RookeryDb RookeryError Cmd' C A Http.Response :=
-  return page (ErrorPage (some (viewer me)) why.text) why.browserStatus
+  return page (ErrorPage (some (viewer names me)) why.text) why.browserStatus
 
 /-- Log out of this session: its row is closed, so its cookie lets no one in on any route. -/
 def logOut (r : BrowserIn Unit Unit .required) :
     HandlerM RookeryDb RookeryError Cmd Http.Response := do
-  (← HandlerM.cmd ⟨r.me.user.name, .logOut r.now_s r.me.user.session⟩) |> orAbort (errorPage r.me) fun
+  (← HandlerM.cmd ⟨r.me.user.name, .logOut r.now_s r.me.user.session⟩) |> orAbort (errorPage r.csrf r.me) fun
     | .open () =>
       return withFlash r "Logged out."
         ((Response.redirectFor r.request Routes.login ()).clearCookie (clearSession r.env))
@@ -287,9 +289,9 @@ def logOut (r : BrowserIn Unit Unit .required) :
 /-- Make a new API token, shown once as the next page's notice. -/
 def newToken (r : BrowserIn Unit Unit .required) :
     HandlerM RookeryDb RookeryError Cmd Http.Response := do
-  (← HandlerM.cmd ⟨r.me.user.name, .newToken r.now_s r.me.user.session⟩) |> orAbort (errorPage r.me) fun
-    | .open .notBot => errorPage r.me ⟨422, none, "Only a bot's account takes an API token."⟩
-    | .open .noSuchAccount => errorPage r.me ⟨404, none, "No such account."⟩
+  (← HandlerM.cmd ⟨r.me.user.name, .newToken r.now_s r.me.user.session⟩) |> orAbort (errorPage r.csrf r.me) fun
+    | .open .notBot => errorPage r.csrf r.me ⟨422, none, "Only a bot's account takes an API token."⟩
+    | .open .noSuchAccount => errorPage r.csrf r.me ⟨404, none, "No such account."⟩
     | .open (.made generation) =>
       match apiToken r.env { generation, name := r.me.user.name } r.arrived_s with
       | some token =>
@@ -299,7 +301,7 @@ def newToken (r : BrowserIn Unit Unit .required) :
         match Flash.set r.env.keys r.env.flash r.arrived_s notice
             (Response.redirectFor r.request Routes.home ()) with
         | some to => return to
-        | none => return page (NoticePage (some (viewer r.me)) notice)
+        | none => return page (NoticePage (some (viewer r.csrf r.me)) notice)
       | none => HandlerM.fail .failed
     | .noSession => return sessionGone r.request r.env
 
@@ -315,7 +317,7 @@ def refusedHome (r : BrowserIn Unit Unit .required) (refused : Form.Data) (statu
     (notice : Option String := none) : HandlerM RookeryDb RookeryError Cmd Http.Response := do
   let posts ← HandlerM.total (timelineQuery r.env.config r.me.user.name)
   let older := (olderCursor r.env.config posts).map (Routes.home.linkWithParams () <| some ·)
-  return page (HomePage (viewer r.me) posts none notice older refused) status
+  return page (HomePage (viewer r.csrf r.me) posts none notice older refused) status
 
 /-- A refused action, answered on the page its form is on (`Action.next`): a follow or an
 unfollow on the profile, with why as its notice, and a post or a delete at home. A follow of a
@@ -330,7 +332,7 @@ def refusedAction (r : BrowserIn Unit Unit .required) (op : Action) (why : Refus
     | ((true, posts), row) =>
       let change : FollowChange := if row.isSome then .unfollow else .follow
       let older := (olderCursor r.env.config posts).map (Routes.profile.linkWithParams whom <| some ·)
-      return page (ProfilePage whom posts (some (viewer r.me)) change older (some why.text))
+      return page (ProfilePage whom posts (some (viewer r.csrf r.me)) change older (some why.text))
         why.browserStatus
     | ((false, _), _) => refusedHome r data why.browserStatus notice
   | .post _ | .delete _ => refusedHome r data why.browserStatus notice
@@ -341,7 +343,7 @@ def act (form : Form.Parser Action) (r : BrowserIn Unit Unit .required) :
   match Form.run form r.request with
   | .error data => refusedHome r data 422
   | .ok op =>
-    (← HandlerM.cmd ⟨r.me.user.name, .web r.now_s r.me.user.session op⟩) |> orAbort (errorPage r.me) fun
+    (← HandlerM.cmd ⟨r.me.user.name, .web r.now_s r.me.user.session op⟩) |> orAbort (errorPage r.csrf r.me) fun
       | .open reply =>
         match ActReply.said reply with
         | .done _ text => return withFlash r text (Response.redirectPathFor r.request (Action.next op))
@@ -352,7 +354,7 @@ def act (form : Form.Parser Action) (r : BrowserIn Unit Unit .required) :
 unfollows them. -/
 def profile (r : BrowserIn Name (Option TimelineCursor) .optional) :
     ReadHandlerM RookeryDb RookeryError Http.Response := do
-  let who := r.me.map viewer
+  let who := r.me.map (viewer r.csrf)
   match ← HandlerM.total (DbM.both (profileQuery r.env.config r.captures r.params)
       (followsQuery (r.me.map (·.user.name)) r.captures)) with
   | ((false, _), _) => return page (NoAccountPage r.captures who) 404

@@ -131,7 +131,9 @@ def queriedThenStreamed : IO (List (String × Bool)) := do
   stopOnThrow server (release := release.resolve ()) do
     let fetching ← IO.asTask (Client.fetch server.port { method := .get, path := ["queried"] })
     let counted ← (Lanes.Testing.waitFor 30000 do
-      return (← server.offloading) == 1 && (← server.inFlight) ≥ 1).block
+      let offloading ← server.offloading
+      let inFlight ← server.inFlight
+      return offloading == 1 && inFlight ≥ 1).block
     -- The one place off the core is held: a second stream's step is refused at once, and the
     -- stream is cut short then, not left asked for nothing for ever.
     let refused ← (Async.within 10000

@@ -81,8 +81,8 @@ theorem router_enforces_csrf (config : Config) (s : Settings) (signIn : OAuth.Si
     (req : Request) (hmut : req.method.isMutating = true)
     (hbad : req.sameOrigin s.origin = false ∨
       ∃ who, s.session? (req.arrived_ms / 1000) req = some who ∧
-        ∀ tok, ((req.header? (shelfAuth s).csrfHeader.toLower).orElse
-            fun _ => req.field? (shelfAuth s).csrfField) = some tok →
+        ∀ tok, ((req.header? (shelfAuth s).csrf.header.toLower).orElse
+            fun _ => req.field? (shelfAuth s).csrf.field) = some tok →
           Auth.checkForm s.keys who.key tok = false) :
     ((router config s signIn).decide req).isDone = true := by
   refine Router.forall_mutating_routes _ req hmut (Router.forall_mem_of fun sub hsub ep hep hm => ?_)
@@ -143,14 +143,15 @@ theorem router_requires_session (config : Config) (s : Settings) (signIn : OAuth
 /-- **The page shows every file the store holds**: run in `Loopback` on any database, the page's
 handler for a member ends in a response, not a store fault, and that response is the shelf's
 page for the member with the files `listed` reads for the member from the database. -/
-theorem home_shows (config : Config) (s : Settings) (db : ShelfDb) (me : AuthenticatedAs Member)
+theorem home_shows (config : Config) (s : Settings) (names : Http.CsrfNames) (db : ShelfDb)
+    (me : AuthenticatedAs Member)
     (at_s : Nat) :
     let lb := Loopback.ofSchema
       (Http.Router.of [] : Http.Router ShelfDb ShelfError Db.NoCmd ShelfCall ShelfReply)
       (fun c => nomatch c) db
     ∃ files, (listed me.user).runQuery lb.moment db = .ok files ∧
-      (lb.runProgram (HandlerM.run (home config s (some me) at_s))).2 =
-        .ok (page (ShelfPage config s me files at_s)) := by
+      (lb.runProgram (HandlerM.run (home config s names (some me) at_s))).2 =
+        .ok (page (ShelfPage config s names me files at_s)) := by
   intro lb
   cases hq : (listed me.user).runQuery lb.moment db with
   | error e => exact nomatch e

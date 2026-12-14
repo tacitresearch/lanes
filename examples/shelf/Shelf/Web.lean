@@ -163,7 +163,7 @@ def SignedOut (s : Settings) : Html :=
 and its size, or, the member's own pending, that it is not uploaded yet; a Delete button on the
 member's own; a button that begins an upload; and one
 that signs out. Each form carries the session's CSRF token. -/
-def ShelfPage (config : Config) (s : Settings) (me : AuthenticatedAs Member) (files : List Upload)
+def ShelfPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : AuthenticatedAs Member) (files : List Upload)
     (at_s : Nat) : Html :=
   Layout [
     <ul class="files">
@@ -179,16 +179,16 @@ def ShelfPage (config : Config) (s : Settings) (me : AuthenticatedAs Member) (fi
                 <span class="size">"not uploaded yet"</span>
               </>}
           {if u.owner == me.user then
-            <Form route={Routes.delete} path={u.id} csrf={.token me.csrfToken}>
+            <Form route={Routes.delete} path={u.id} csrf={.token me.csrfToken names}>
               <button type="submit">"Delete"</button>
             </Form>
           else Html.empty}
         </li>}
     </ul>,
-    <Form route={Routes.begin} csrf={.token me.csrfToken}>
+    <Form route={Routes.begin} csrf={.token me.csrfToken names}>
       <button type="submit">"Upload a file"</button>
     </Form>,
-    <Form route={Routes.signOut} csrf={.token me.csrfToken}>
+    <Form route={Routes.signOut} csrf={.token me.csrfToken names}>
       <button type="submit">"Sign out"</button>
     </Form>]
 
@@ -201,7 +201,7 @@ def uploadedId : Html.Id := .lit "uploaded"
 
 /-- The page that uploads `file`: the form that posts it straight to the store, and the form
 that then asks the shelf to list it. -/
-def UploadPage (config : Config) (s : Settings) (me : AuthenticatedAs Member) (file : FileId)
+def UploadPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : AuthenticatedAs Member) (file : FileId)
     (at_s : Nat) : Html :=
   let form := uploadForm config s file at_s
   Layout [
@@ -212,7 +212,7 @@ def UploadPage (config : Config) (s : Settings) (me : AuthenticatedAs Member) (f
       <button type="submit">"Upload"</button>
       <span id={statusId} role="status"></span>
     </form>,
-    <Form route={Routes.uploaded} path={file} csrf={.token me.csrfToken} id={uploadedId}/>]
+    <Form route={Routes.uploaded} path={file} csrf={.token me.csrfToken names} id={uploadedId}/>]
 
 /-- A page that says what happened, under `title`. -/
 def Message (title text : String) : Html := Layout [<h2>{title}</h2>, <p>{text}</p>]
@@ -250,9 +250,9 @@ def Said.of {α : Type} (say : α → Said) : Except ShelfError α → Said
 stays so until a file is deleted), a file the store does not hold (`409`), one that is not the
 member's (`403`), an id drawn twice (`503`: the next try draws another), and otherwise the shelf
 again (`303`). A store fault is `faultPage`'s. -/
-def Said.response (config : Config) (s : Settings) (me : AuthenticatedAs Member)
+def Said.response (config : Config) (s : Settings) (names : Http.CsrfNames) (me : AuthenticatedAs Member)
     (request : Http.Request) (at_s : Nat) : Said → Http.Response
-  | .begun (.form file) => page (UploadPage config s me file at_s)
+  | .begun (.form file) => page (UploadPage config s names me file at_s)
   | .begun .full => page (Message "Full" "The shelf holds as many files as it may.") 409
   | .seen .listed | .deleted .deleted => Http.Response.redirectFor request Routes.home ()
   | .seen .notSeen =>
@@ -270,11 +270,11 @@ def faultPage (req : Http.Request) (status : Nat) (msg : String) : Http.Response
 
 /-- The shelf's page for `me` at `at_s`: signed in, every file the store holds and the member's
 own pending (`listed`); signed out, the sign-in's links. -/
-def home (config : Config) (s : Settings) (me : Option (AuthenticatedAs Member)) (at_s : Nat) :
+def home (config : Config) (s : Settings) (names : Http.CsrfNames) (me : Option (AuthenticatedAs Member)) (at_s : Nat) :
     Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Http.Response :=
   match me with
   | some who =>
-    return page (ShelfPage config s who (← Http.HandlerM.total (listed who.user)) at_s)
+    return page (ShelfPage config s names who (← Http.HandlerM.total (listed who.user)) at_s)
   | none => return page (SignedOut s)
 
 /-- The shelf's own routes: its page, its uploads, signing out and its assets. -/
@@ -284,19 +284,19 @@ def shelfSub (config : Config) (s : Settings) :
     auth := shelfAuth s
     formatError := faultPage
     endpoints := [
-      .read "home" Routes.home .optional fun r => home config s r.me r.arrived_s,
+      .read "home" Routes.home .optional fun r => home config s r.csrf r.me r.arrived_s,
       .write "begin" Routes.begin .required fun r => do
         let said := Said.of .begun (← Http.HandlerM.cmd (.begin r.me.user))
-        return said.response config s r.me r.request r.arrived_s,
+        return said.response config s r.csrf r.me r.request r.arrived_s,
       -- The store's answer decides; with none, whether it holds the file is not known (`504`).
       .write "uploaded" Routes.uploaded .required fun r => do
         let .answer (.head head) ← Http.HandlerM.call (.head r.captures) config.head_ms
           | Http.HandlerM.fail .unknown
         let said := Said.of .seen (← Http.HandlerM.cmd (.seen r.me.user r.captures head))
-        return said.response config s r.me r.request r.arrived_s,
+        return said.response config s r.csrf r.me r.request r.arrived_s,
       .write "delete" Routes.delete .required fun r => do
         let said := Said.of .deleted (← Http.HandlerM.cmd (.delete r.me.user r.captures))
-        return said.response config s r.me r.request r.arrived_s,
+        return said.response config s r.csrf r.me r.request r.arrived_s,
       .write "signOut" Routes.signOut .required fun r =>
         return (Http.Response.redirectFor r.request Routes.home ()).clearCookie (cookie s ""),
       .static "assets" [stylesheet, uploadScript]

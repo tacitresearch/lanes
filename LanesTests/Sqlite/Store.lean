@@ -669,10 +669,12 @@ def dayTwoColumnAddition : IO (List (String × Bool)) := do
     let res ← client.query (MemoryStore.DayTwo.ItemDb.itemsRef.get 1) "get"
     gotRef.set (some res)
     return 0
+  let inserted ← insertedRef.get
+  let got ← gotRef.get
   return [
     ("sqlite migrations: Day-2 Migration.ofOps addColumn via App.withStore keeps 0001_initial hash unchanged and reads defaulted row (#990)",
-      exit1 == 0 && (← insertedRef.get) && exit2 == 0
-        && (← gotRef.get) == some (.ok (some { id := 1, name := "alpha", note := "default" }))) ]
+      exit1 == 0 && inserted && exit2 == 0
+        && got == some (.ok (some { id := 1, name := "alpha", note := "default" }))) ]
 
 def live : IO (List (String × Bool)) :=
   return (← tables) ++ (← ids) ++ (← locked) ++ (← bounds) ++ (← served) ++ (← retriedOnLoops)

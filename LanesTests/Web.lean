@@ -494,7 +494,9 @@ def hangUpTest : Async (List (String × Bool)) := do
   let mut last := left
   let mut since := start
   let mut still := false
-  while !still && (← IO.monoMsNow) - start < 5000 do
+  repeat
+    if still then break
+    if start + 5000 ≤ (← IO.monoMsNow) then break
     Async.sleep (.ofNat poll_ms)
     let n ← pulls
     let now ← IO.monoMsNow

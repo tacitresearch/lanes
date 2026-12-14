@@ -255,9 +255,10 @@ def refreshes : Async (List (String × Bool)) := do
   let held ← p.state.get
   p.stop
   server.close
+  let untokened ← m.untokened.get
   return [
     ("imds provider: credentials are fetched at once, with a session token",
-      first && firstKey == some "ASIA0" && (← m.untokened.get) == 0),
+      first && firstKey == some "ASIA0" && untokened == 0),
     ("imds provider: they are fetched again before they expire, and are never missing meanwhile",
       changed && !missing && (held.held.any fun h => h.creds.accessKeyId != "ASIA0")) ]
 
@@ -400,9 +401,10 @@ def containerEndpoint : Async (List (String × Bool)) := do
       pure ok
     | _ => pure false
   server.close
+  let key ← keyOf p
   return [
     ("imds container: the endpoint's credentials, with its authorization token",
-      got && (← keyOf p) == some "ASIA7"),
+      got && key == some "ASIA7"),
     ("imds container: a wrong token gets none", triedBad && refused.isNone),
     ("imds container: token file takes precedence over env token and Found.close stops cleanly", fileWon),
     ("imds container: static keys skip reading AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", staticOk) ]

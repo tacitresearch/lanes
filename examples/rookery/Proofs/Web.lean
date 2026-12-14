@@ -54,8 +54,8 @@ theorem router_routesDisjoint (s : Web.Settings) :
 /-- The form token a request supplies, as the browser's scheme reads it: its header, else its
 field. -/
 def suppliedToken (s : Web.Settings) (req : Http.Request) : Option String :=
-  (req.header? (Web.browserAuth s).csrfHeader.toLower).orElse fun _ =>
-    req.field? (Web.browserAuth s).csrfField
+  (req.header? (Web.browserAuth s).csrf.header.toLower).orElse fun _ =>
+    req.field? (Web.browserAuth s).csrf.field
 
 /-- A session cookie's credential is a cookie's, bound to its session's key. -/
 private theorem browserAuth_cookie (s : Web.Settings) {req : Http.Request}
@@ -566,7 +566,7 @@ theorem home_shows (db : RookeryDb) (r : BrowserIn Unit (Option TimelineCursor) 
     ∀ posts, (watchTimelineQuery r.env.config r.now_s me.user.name me.user.session r.params).runQuery
         lb.moment db = .ok (some posts) →
       (lb.runProgram (HandlerM.run (home r))).2.map (·.body) =
-        .ok (page (HomePage (viewer me) posts (some (lb.mint r.request.target (.ofCount lb.commits) []))
+        .ok (page (HomePage (viewer r.csrf me) posts (some (lb.mint r.request.target (.ofCount lb.commits) []))
           r.flash ((olderCursor r.env.config posts).map (Routes.home.linkWithParams () <| some ·)))).body := by
   intro lb posts hq
   simp only [home, hme, lb, HandlerM.run_liveTotal, Loopback.runProgram_watch,

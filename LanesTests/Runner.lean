@@ -75,8 +75,9 @@ def queueBound : IO (List (String × Bool)) := do
   gate.resolve ()
   let ends := [← IO.wait held, ← IO.wait b, ← IO.wait c]
   runner.stop
+  let firstRan ← first.get
   return [("runner: past queue_max a call is refused at once, while one within it waits",
-      started && (← first.get) == some true),
+      started && firstRan == some true),
     ("runner: the held call and the one within queue_max end told",
       (ends.filter (· matches .ok true)).length == 2)]
 

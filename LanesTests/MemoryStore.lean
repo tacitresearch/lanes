@@ -348,12 +348,14 @@ private def storelessUnit : IO (List (String × Bool)) := do
     argsRef.set client.args
     qClientRef.set (some (← client.query (pure 42)))
     return 0
+  let choice ← choiceRef.get
+  let args ← argsRef.get
+  let qClient ← qClientRef.get
   return [
     ("storeless: Store.withUnit evaluates pure queries, preserves aborts, and refuses write txns",
       qOk && qAbort && txRefused),
     ("storeless: App.withStore with Writes.unit and zero tables selects Choice.none automatically",
-      exitCode == 0 && (← choiceRef.get) == some .none && (← argsRef.get) == ["8080"]
-        && (← qClientRef.get) == some (.ok 42)) ]
+      exitCode == 0 && choice == some .none && args == ["8080"] && qClient == some (.ok 42)) ]
 
 /-- A binary's modes through `App.run`, on the storeless configuration: a worker-only replica on
 port 0 with no origin serves the ops endpoints and nothing else, and `cli` after `--memory` runs
@@ -388,11 +390,12 @@ private def modes : IO (List (String × Bool)) := do
   let cliArgsTrailing ← cliArgs.get
   let noCli ← App.run { cfg with cli := none } ["cli", "status"]
   let served ← App.run { cfg with waitForStop := some fun srv => Lanes.block srv.stop } ["0"]
+  let seenNow ← seen.get
   return [
     ("app modes: a worker-only replica on port 0 starts with no origin, serves /readyz, and no route or live updates",
-      workerExit == 0 && (← seen.get).map (fun (a, b, c, _) => (a, b, c)) == some (200, 404, 404)),
+      workerExit == 0 && seenNow.map (fun (a, b, c, _) => (a, b, c)) == some (200, 404, 404)),
     ("app modes: a worker-only replica applies the app's options: its own metrics family is served",
-      (← seen.get).map (·.2.2.2) == some true),
+      seenNow.map (·.2.2.2) == some true),
     ("app modes: cli after --memory runs the command with the arguments after it",
       cliExit == 7 && cliArgsMemory == some ["status", "1"]),
     ("app modes: a --memory after cli is the command's argument, not a store flag",

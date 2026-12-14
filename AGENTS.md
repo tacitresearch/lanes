@@ -76,8 +76,7 @@ scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proo
 
 - **Lean traps:** Keep pure core functions total (`termination_by`) with one top-level `match` and
   `Except`/sum-type errors failing closed. Scoped HTML syntax requires `<tag>` with **no space**
-  after `<` (`a < b` is comparison). In `do` blocks, `(← action)` inside `a || b` / `a && b`
-  executes **eagerly** before short-circuiting — bind first whenever the right side has effects.
+  after `<` (`a < b` is comparison).
 - **Prove mechanically, search first:** Run bounded counterexample search and model checking on
   small instances before proving — refuting a false invariant takes milliseconds, while debugging a
   stuck proof wastes turns. Split invariants with >3 clauses into named `def`s, discharge

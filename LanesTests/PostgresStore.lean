@@ -224,9 +224,10 @@ def unsent : Async (List (String × Bool)) := do
   let r2 ← PostgresLive.run db "all" (DbM.abort "no" : TxnM PgStoreDb String Int64)
   let empty := (← db.connections) == 0
   db.close
+  let counted ← counts.read
   return [("postgres store: a transaction with no operation is answered without a connection, and counted",
     [r1, r2] == [.ok 5, .aborted "no"] && empty
-      && (← counts.read).get "all" == { calls := 2, attempts := 2, committed := 1, aborted := 1 })]
+      && counted.get "all" == { calls := 2, attempts := 2, committed := 1, aborted := 1 })]
 
 /-- A `get` of a table the database does not have, then `addTxn`, on one database. -/
 def refusedFirst (db : Database) : Async (Outcome String Bool × Outcome String Int64) := do

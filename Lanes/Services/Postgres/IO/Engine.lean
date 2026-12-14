@@ -80,7 +80,9 @@ def spawnLookups (look : BaseIO (Option ByteArray)) (every_ms : Nat)
     let interval := max 100 every_ms
     repeat
       let mut waited := 0
-      while waited < interval && !(← done.get) do
+      repeat
+        if waited ≥ interval then break
+        if ← done.get then break
         IO.sleep 20
         waited := waited + 20
       if ← done.get then break

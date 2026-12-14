@@ -31,7 +31,8 @@ def bounded (name : String) (work : IO (List (String × Bool))) (limit_ms : Opti
   let task ← IO.asTask (prio := .dedicated) work
   let start ← IO.monoMsNow
   for _ in [0:limit_ms] do
-    if (← IO.hasFinished task) || start + limit_ms ≤ (← IO.monoMsNow) then break
+    if ← IO.hasFinished task then break
+    if start + limit_ms ≤ (← IO.monoMsNow) then break
     IO.sleep 5
   if ← IO.hasFinished task then
     match task.get with

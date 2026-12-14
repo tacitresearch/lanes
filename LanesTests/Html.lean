@@ -234,7 +234,7 @@ def tests : List (String × Bool) :=
           (fun p => (p.formFor? (Http.Route.delete (.seg "checkout") : Http.Route Unit) () "m").isSome
             && (p.formFor? checkoutRoute () "m").isNone)),
     ("testing: a page Lanes renders is read back as it was written",
-      let page : Html := <div id={cartId}><Form route={checkoutRoute} csrf={.token "t"} htmx {Hx.target (.id cartId)}><button>"Go"</button></Form></div>
+      let page : Html := <div id={cartId}><Form route={checkoutRoute} csrf={.token "t" {}} htmx {Hx.target (.id cartId)}><button>"Go"</button></Form></div>
       Testing.page page.render fun p =>
         (p.formFor? checkoutRoute ()).any (fun f => f.has (Hx.target (.id cartId)) && f.text == "Go")
           && p.missingTargets.isEmpty
@@ -595,9 +595,9 @@ def tests : List (String × Bool) :=
     ("form: Form never renders the CSRF hidden input on GET routes (plain or htmx)",
       let getR : Http.Route Unit := .get (.seg "search")
       let postR : Http.Route Unit := .post (.seg "search")
-      let getPlain := Form getR (csrf := .token "secret-tok")
-      let getHtmx := Form getR (csrf := .token "secret-tok") (htmx := true)
-      let postPlain := Form postR (csrf := .token "secret-tok")
+      let getPlain := Form getR (csrf := .token "secret-tok" {})
+      let getHtmx := Form getR (csrf := .token "secret-tok" {}) (htmx := true)
+      let postPlain := Form postR (csrf := .token "secret-tok" {})
       getPlain.render == "<form method=\"get\" action=\"/search\"></form>"
         && getHtmx.render == "<form method=\"get\" action=\"/search\" hx-get=\"/search\"></form>"
         && !getPlain.render.contains "secret-tok"

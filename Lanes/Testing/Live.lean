@@ -93,7 +93,8 @@ def Sub.watch (sub : Sub) (port : UInt16) (act : Async Unit) (timeout_ms : Nat :
     IO (List Sse.Event) := do
   let acted ← IO.mkRef false
   sub.events port (·.any (·.event == some "changed")) timeout_ms fun e => do
-    if e.event == some "watching" && !(← acted.get) then
+    let already ← acted.get
+    if e.event == some "watching" && !already then
       acted.set true
       act
 

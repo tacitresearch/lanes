@@ -74,9 +74,8 @@ def checkoutOf (appPath : System.FilePath) : Option System.FilePath := do
 (`<checkout>/.lake/build/bin/lanes`), and what to warn of, or `none` if git cannot say. -/
 def ofCheckout : IO (Option (Source × List String)) := do
   let some dir := checkoutOf (← IO.appPath) | return none
-  unless (← (dir / "Lanes.lean").pathExists) && (← (dir / "LanesCli" / "New.lean").pathExists)
-      && (← (dir / ".git").pathExists) do
-    return none
+  for marker in ["Lanes.lean", "LanesCli/New.lean", ".git"] do
+    unless ← (dir / marker).pathExists do return none
   let some commit ← runGit dir ["rev-parse", "HEAD"] | return none
   let tag? ← runGit dir ["describe", "--tags", "--exact-match", "--match", "v*", "HEAD"]
   let released := (← runGit dir ["tag", "--list", "v*"]).isSome

@@ -331,7 +331,8 @@ def chance (g : Gen) (n : Nat) : IO Bool := do return (← g.below n) == 0
 
 def row (g : Gen) (t : Table) (narrow_in : Nat := 4) : IO Row :=
   t.columns.mapM fun c => do
-    if c.nullable && (← chance g 4) then return .null
+    let null ← chance g 4
+    if c.nullable && null then return .null
     value g c.ty (!(← chance g narrow_in))
 
 def scan (g : Gen) (t : Table) : IO Scan := do

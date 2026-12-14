@@ -213,10 +213,12 @@ def keptAddress : IO (List (String × Bool)) := do
   discard <| IO.wait task
   let atDone ← looked.get
   IO.sleep 200
+  let lastAddress ← address.get
+  let lookedAtEnd ← looked.get
   return [
     ("postgres on a loop by name: a name is looked up again, and a lookup that finds none keeps "
-      ++ "the address found before", again && (← address.get) == some first),
-    ("postgres on a loop by name: lookups end once the core is done", (← looked.get) == atDone)]
+      ++ "the address found before", again && lastAddress == some first),
+    ("postgres on a loop by name: lookups end once the core is done", lookedAtEnd == atDone)]
 
 def live : IO (List (String × Bool)) := do
   let some base ← LanesTests.PostgresLive.server
@@ -341,7 +343,8 @@ def pooled : IO (List (String × Bool)) := do
       let waiterFailed := match ← IO.wait waiter with
         | .ok (.failed .unavailable) => true
         | .ok _ | .error _ => false
-      pure (sent && waits && heldLost && waiterFailed && (← out.connections) == 0)
+      let connections ← out.connections
+      pure (sent && waits && heldLost && waiterFailed && connections == 0)
     finally
       -- On a throw before the close above; after it, a second close does nothing.
       out.close.block
@@ -356,7 +359,8 @@ def pooled : IO (List (String × Bool)) := do
     { port := 0, cores := 1, offload_max := 0 }
   let onCore ← get server.port "count"
   let onEngine ← (both.script pid).block
-  let ownEach := onEngine matches .ok _ && (← both.connections) == 1
+  let connections ← both.connections
+  let ownEach := onEngine matches .ok _ && connections == 1
   let onCoreAgain ← (get server.port "count").toBaseIO
   server.stop.block
   both.close.block

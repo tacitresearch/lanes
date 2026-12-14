@@ -70,7 +70,8 @@ def logIn (b : Browser) (name password : String) : Async Bool := do
 def signUp (b : Browser) (name password : String) (bot := false) : Async Bool := do
   let up ← b.send Web.Routes.signUp () ()
     ([("name", name), ("password", password)] ++ if bot then [("bot", "yes")] else [])
-  return shows up "Signed up" && (← logIn b name password)
+  let loggedIn ← logIn b name password
+  return shows up "Signed up" && loggedIn
 
 /-- The home page as `b` sees it. -/
 def home (b : Browser) : Async String := do
@@ -409,7 +410,8 @@ def run (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.bloc
   Async.sleep (.ofNat (900 - min 900 ((← IO.monoMsNow) - lockedAt)))
   let stillLocked ← guess.send Web.Routes.logIn () () [("name", "ann"), ("password", "ann password")]
   let lifted ← waitFor 2100 (logIn guess "ann" "ann password") (every_ms := 100)
-  let afterLock := lifted && (← IO.monoMsNow) - lockedAt ≤ 3000
+  let liftedAt ← IO.monoMsNow
+  let afterLock := lifted && liftedAt - lockedAt ≤ 3000
   stop locking
   return [
     ("live: rookery is served on per-core loops via Site.serve",

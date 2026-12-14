@@ -262,10 +262,11 @@ def live : Async (List (String × Bool)) := do
   let relayedUnbound ← opensWith { scram with port := relayPort, conn.channelBinding := .disable }
   let libpq ← hasPsql
   let agrees := "postgres tls live: libpq agrees: it binds directly, is refused through the relay, and is not when it does not bind"
-  let libpqAgrees ← if libpq then
-      pure [(agrees, (← psql port certs "sslmode=verify-full channel_binding=require")
-        && !(← psql relayPort certs "sslmode=verify-full channel_binding=require")
-        && (← psql relayPort certs "sslmode=verify-full channel_binding=disable"))]
+  let libpqAgrees ← if libpq then do
+      let direct ← psql port certs "sslmode=verify-full channel_binding=require"
+      let relayedBound ← psql relayPort certs "sslmode=verify-full channel_binding=require"
+      let relayedFree ← psql relayPort certs "sslmode=verify-full channel_binding=disable"
+      pure [(agrees, direct && !relayedBound && relayedFree)]
     else Lanes.Testing.skip agrees .psql
   child.kill
   discard child.wait

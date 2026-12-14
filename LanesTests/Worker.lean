@@ -502,9 +502,11 @@ def finishConflictRetried : IO (List (String × Bool)) := do
     IO.sleep 20
   let ended ← status
   (worker.stop).block
+  let finished ← finishes.get
+  let attempted ← attempts.get
   return [
     ("jobs worker: a finish that met a serialization conflict is sent again, and its job is done after one attempt",
-      ended == some .done && (← finishes.get) ≥ 2 && (← attempts.get) == 1) ]
+      ended == some .done && finished ≥ 2 && attempted == 1) ]
 
 lanes_data structure SagaOrder where
   id : String

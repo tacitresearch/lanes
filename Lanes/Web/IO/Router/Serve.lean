@@ -400,7 +400,9 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
             let ep ← sh.wsEpoch.get
             let now ← sh.place.now_ms
             let lastPoll ← sh.lastWsPollMs.get
-            if ep != (← sh.lastWsEpoch.get) || (now - lastPoll ≥ 1000 && !(← sh.ws.get).isEmpty) then
+            let lastEp ← sh.lastWsEpoch.get
+            let sockets ← sh.ws.get
+            if ep != lastEp || (now - lastPoll ≥ 1000 && !sockets.isEmpty) then
               sh.lastWsEpoch.set ep
               sh.lastWsPollMs.set now
               sh.pollWsWatches

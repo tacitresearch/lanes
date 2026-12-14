@@ -91,7 +91,8 @@ private def take (s : Session) (id : Nat) : BaseIO (Option Conn.Reply) :=
 
 /-- Read and tell until `done` holds or the connection has closed. -/
 partial def readUntil (s : Session) (done : BaseIO Bool) : Async Unit := do
-  if (← done) || (← s.closed) then return
+  if ← done then return
+  if ← s.closed then return
   s.tell (Conn.receivedEvent (← observing s.receive))
   s.readUntil done
 

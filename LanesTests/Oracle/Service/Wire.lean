@@ -74,7 +74,9 @@ def taken (w : Wire) (id : Nat) : IO (Option Reply) :=
 /-- Whether the reply to the request `id` has come, or the connection has closed; nothing is taken. -/
 def arrived (w : Wire) (id : Nat) : IO Bool := do
   while ← w.poll do pure ()
-  return (← w.closed) || ((← w.replies.get).lookup id).isSome
+  let closed ← w.closed
+  let replies ← w.replies.get
+  return closed || (replies.lookup id).isSome
 
 def backendPid (w : Wire) : IO (Option Nat) := return (← w.conn.get).backendKey.map (·.1)
 
@@ -131,7 +133,8 @@ def Wire.connect (host : String) (port : UInt16) (database : String := "lanes_te
   repeat
     let phase := (← w.conn.get).phase
     if phase = .ready then return w
-    if phase = .closed || start + 10000 < (← IO.monoMsNow) then break
+    if phase = .closed then break
+    if start + 10000 < (← IO.monoMsNow) then break
     unless ← w.poll do IO.sleep 1
   throw (IO.userError s!"no connection to PostgreSQL at {host}:{port}")
 

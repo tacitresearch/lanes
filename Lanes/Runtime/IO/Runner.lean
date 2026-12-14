@@ -116,7 +116,9 @@ now on, and what the hooks call of it. -/
   let pair ← Loop.pipe
   let pipeRead := pair.toUInt32
   let pipeWrite := (pair >>> 32).toUInt32
-  if pipeRead == Loop.failed || pipeWrite == Loop.failed || !(← Loop.add loopFd pipeRead) then
+  let added ← if pipeRead == Loop.failed || pipeWrite == Loop.failed then pure false
+    else Loop.add loopFd pipeRead
+  if !added then
     if pipeRead != Loop.failed then Loop.close pipeRead
     if pipeWrite != Loop.failed then Loop.close pipeWrite
     Loop.close loopFd
@@ -172,7 +174,8 @@ now on, and what the hooks call of it. -/
         break
       h.tick
       let due ← h.wakeAt
-      let parks := !h.keepsThread && due.isNone && (← flying.get) == 0
+      let inFlight ← flying.get
+      let parks := !h.keepsThread && due.isNone && inFlight == 0
       if parks && idle then
         if ← phase.modifyGet fun
             | .running items => if items.isEmpty then (true, .parked) else (false, .running items)

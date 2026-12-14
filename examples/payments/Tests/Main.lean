@@ -333,8 +333,8 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
   stripe.silence 1
   discard <| at1 (place "k3" 3 900)
   let lost ← Lanes.Testing.waitFor 8000 (every_ms := 20) do
-    return ((← stripe.keys).filter (· == (← stripe.keys).getLast?.getD "")).length ≥ 2
-      && (← stripe.keys).length ≥ 5
+    let seen ← stripe.keys
+    return (seen.filter (· == seen.getLast?.getD "")).length ≥ 2 && seen.length ≥ 5
   let charged3 ← once three 900
   let declined ← tell "pi_2" .requiresPaymentMethod
   let order2 ← at1 (statusRequest 2)
@@ -354,7 +354,8 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
   let after ← ask again2.running.port (statusRequest 1)
   again2.running.stop
   again2.db.close
-  let restarted := allDone && polled && unclaimed && (← stripe.keys).length == keys.length
+  let keysAfter ← stripe.keys
+  let restarted := allDone && polled && unclaimed && keysAfter.length == keys.length
   let .ok old ← startShop pg { served with key_ms := ⟨0, by decide⟩ } stripe.account
     | return [("payments on postgres: the shop starts a third time", false)]
   let late ← ask old.running.port (place "k4" 4 300)
@@ -364,6 +365,7 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
   old.running.stop
   old.db.close
   let intents ← stripe.intents
+  let keysAtEnd ← stripe.keys
   let noted := Web.Said.ok .noted
   return [
     ("payments on postgres: an order placed twice under its key is answered placed twice",
@@ -385,7 +387,7 @@ def flow (pg : Postgres.Client.Config) (stripe : Fake) :
     ("payments on postgres: after a restart nothing is charged again", restarted),
     ("payments on postgres: an order past its key's time is placed", says late (.ok .placed)),
     ("payments on postgres: a charge past its key's time is not sent",
-      gaveUp && (← stripe.keys).length == keys.length) ]
+      gaveUp && keysAtEnd.length == keys.length) ]
 
 /-- Pinned migration SQL against `Db.Migration.ofOps` on PostgreSQL, from the database without tables. -/
 def firstCompared (pg : Postgres.Client.Config) : IO (List String) := do

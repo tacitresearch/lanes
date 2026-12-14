@@ -45,7 +45,8 @@ def values : IO (List (String × Bool)) := do
   let made ← c.exec table
   let mut inserted := true
   for row in written do
-    inserted := inserted && (rowsOf (← c.exec "INSERT INTO t VALUES (?1, ?2, ?3, ?4)" row.toArray)).isSome
+    let done ← c.exec "INSERT INTO t VALUES (?1, ?2, ?3, ?4)" row.toArray
+    inserted := inserted && (rowsOf done).isSome
   let read ← c.exec "SELECT k, i, s, b FROM t ORDER BY k"
   return [("sqlite: the version linked is the one vendored", version () == "3.52.0"),
     ("sqlite: a STRICT table without rowid is made", (rowsOf made).isSome),
@@ -156,7 +157,8 @@ def vendored : IO (List (String × Bool)) := do
   let listed := Lanes.Cli.Generated.thirdParty (← IO.FS.readFile "TRUST.md")
   let mut agree := !listed.isEmpty
   for (path, sum) in listed do
-    agree := agree && Bytes.hex (Sha256.hash (← IO.FS.readBinFile path)) == sum
+    let bytes ← IO.FS.readBinFile path
+    agree := agree && Bytes.hex (Sha256.hash bytes) == sum
   return [(s!"vendored: the {listed.length} third-party files TRUST.md lists (SQLite, htmx) have the checksums it gives",
     agree && listed.any (·.1.endsWith "htmx.min.js"))]
 

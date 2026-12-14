@@ -634,7 +634,8 @@ def answer (core : Core) (who : Who) (reply : who.kind.Answer) : BaseIO Unit := 
 /-- Register a freshly accepted socket on this core with a new monotonic generation handle. -/
 private def admitSocket (core : Core) (socket : UInt32) : BaseIO Unit := do
   core.held.modify (· + 1)
-  if (← core.stopped.get) || !(← Loop.add core.loop socket) then
+  let added ← if ← core.stopped.get then pure false else Loop.add core.loop socket
+  if !added then
     core.leave socket
   else
     let use ← core.uses.modifyGet fun n => (n + 1, n + 1)
@@ -837,7 +838,9 @@ private def halt (core : Core) : BaseIO Unit := do
 /-- Check connection deadlines, O(k log n) `TimerQueue` gate/offload expirations, and backend tick. -/
 def tick (core : Core) : BaseIO Unit := do
   let now ← core.now_ms.get
-  if (← core.shared.phase.get) == .stopping && !(← core.stopped.get) then core.halt
+  let phase ← core.shared.phase.get
+  let stopped ← core.stopped.get
+  if phase == .stopping && !stopped then core.halt
   core.expireCalls
   for (socket, gen) in (← core.active.get).toList do
     match ← take core.slots socket with
@@ -908,13 +911,16 @@ def run (core : Core) : BaseIO Unit := do
       core.ready (event >>> 8).toUInt32 (event &&& 7)
       core.drain
     let now ← core.now_ms.get
-    if tickAt ≤ now || (← core.served.wakeAt).any (· ≤ now)
-        || (← core.deadlines.get).nextDue?.any (· ≤ now) then
+    let wakeAt ← core.served.wakeAt
+    let deadlines ← core.deadlines.get
+    if tickAt ≤ now || wakeAt.any (· ≤ now) || deadlines.nextDue?.any (· ≤ now) then
       core.tick
       core.drain
       tickAt := now + core.config.tick_ms
-    if (← core.stopped.get) && (← core.feedEnded.get) && (← core.held.get) == 0
-        then break
+    let stopped ← core.stopped.get
+    let feedEnded ← core.feedEnded.get
+    let held ← core.held.get
+    if stopped && feedEnded && held == 0 then break
 
 end Core
 
