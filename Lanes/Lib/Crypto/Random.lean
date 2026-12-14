@@ -45,7 +45,8 @@ end Lanes.Random
 
 /-- `Hmac.Key.bytes_min` secret bytes from the operating system's cryptographic random source, for
 a process that shares them with no other and may lose them when it ends: a pepper made at this
-start, under which nothing hashed before it checks. -/
+start, under which nothing hashed before it checks. Use it instead of drawing random bytes and
+checking their length by hand. -/
 def Lanes.Secret.Bytes.fresh : IO Lanes.Secret.Bytes := do
   let bytes ← Lanes.Random.randomBytesExact Lanes.Hmac.Key.bytes_min
   return ⟨bytes.val, Nat.le_of_eq bytes.property.symm⟩

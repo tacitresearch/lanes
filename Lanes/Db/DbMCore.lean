@@ -26,7 +26,9 @@ Use it for:
   `insert`, `upsert`, `patch`, `modify`, `deleteWhere` and the rest), filtered and ordered by
   typed `Column` clauses (`Column.eq`, `Column.lt`, `WhereClause.and`, `Column.desc`);
 - a query inside a transaction: `DbM.liftQuery`, which is also the `MonadLift` instance, so a
-  `QueryM Db E α` is read with `←` in a `TxnM Db E`; `DbM.mapError` changes an abort's type;
+  `QueryM Db E α` is read with `←` in a `TxnM Db E`; a read that cannot abort, a
+  `QueryM Db Empty α`, is read with `←` in a transaction or query of any error type
+  (`DbM.liftTotal`); `DbM.mapError` changes an abort's type;
 - several reads in one round trip: `DbM.both`, `DbM.both3`, `DbM.both4`;
 - the time and a new id: `DbM.nowMs` and `DbM.freshId` (which keeps its value when the
   transaction is retried);
@@ -817,7 +819,8 @@ instance {Db E : Type} [DbState Db] : MonadLift (QueryM Db E) (TxnM Db E) :=
   ⟨DbM.liftQuery⟩
 
 /-- A read that cannot abort (`QueryM Db Empty α`) as a step of a transaction of any error type:
-`let c ← readCount` in a `TxnM Db E`, by the `MonadLift` instance below. -/
+`let c ← readCount` in a `TxnM Db E`, by the `MonadLift` instance below. Use it instead of
+`liftQuery (q.mapError nofun)`. -/
 def liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α) : TxnM Db E α :=
   liftQuery (q.mapError nofun)
 

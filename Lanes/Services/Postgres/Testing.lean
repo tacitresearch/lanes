@@ -68,7 +68,8 @@ def withServer (name : String) (test : Client.Config → IO (List (String × Boo
 /-- `test` against the server `LANES_POSTGRES` names (`withServer`), cleared first for an
 application of `schema` and `migrations`: their tables and the id sequence dropped and the
 migrations forgotten (`Postgres.reset`), so a `Database.open` of the test runs every migration
-afresh. A reset that fails fails the test `name`. -/
+afresh. A reset that fails fails the test `name`. Use it instead of `withServer` with a reset of the
+tables, the id sequence and the migrations' records copied into each application's tests. -/
 def withReset (name : String) (schema : Db.Sql.Schema) (migrations : List Db.Migration)
     (test : Client.Config → IO (List (String × Bool))) : IO (List (String × Bool)) :=
   withServer name fun cfg => do

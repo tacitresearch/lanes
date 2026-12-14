@@ -12,8 +12,8 @@ public import Lanes.Web.Http.Wire
 Use it for a cookie a response sets and a request carries: a `Cookie` record, whose every
 attribute is named (`Response.setCookie`, `Response.clearCookie`), named with `Http.hostCookie`
 (`__Host-` over HTTPS, decided by `Origin.isSecure` of the public origin), and read with
-`Request.cookie?`. A value that must not be read or forged is sealed with `Auth.Box`
-(`Lanes.Web.Auth.Token`). Instead of: a `Set-Cookie` header written as text, a `Cookie` header
+`Request.cookie?`. A cookie whose value must not be read or forged is an `Http.SealedCookie`
+(`SealedCookie.make`, `SealedCookie.read`, `SealedCookie.clear`), sealed with an `Auth.Box`. Instead of: a `Set-Cookie` header written as text, a `Cookie` header
 split by hand, or `startsWith "https:"`.
 
 Cookies (RFC 6265) as data: reading the `Cookie` header of a request, and a `Set-Cookie` header

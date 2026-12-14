@@ -260,7 +260,8 @@ among it), each field of `fields` filled in over the form's fields of its name, 
 type a field in or forge the token. A `GET` form sends them as the query, in place of the
 action's own, and the query `q` with it is not sent; any other form posts them to the route's
 path and query `q`. `none` when the page has no such form, so a test of a form the page lost
-fails. -/
+fails. Use it instead of finding a form's path and its CSRF token in the page's text, or posting to
+a path written as strings. -/
 def Browser.submit {α β : Type} (b : Browser) (page : Option Response) (route : Route α β) (a : α)
     (q : β) (fields : List (String × String) := []) (headers : List (String × String) := []) :
     Async (Option Response) := do

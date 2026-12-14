@@ -308,7 +308,8 @@ structure In (U Env α β : Type) (access : Access U) extends Ctx Env where
 instance {U Env α β : Type} {access : Access U} : CoeOut (In U Env α β access) (Ctx Env) :=
   ⟨In.toCtx⟩
 
-/-- The form token a request supplies under `csrf`'s names: its header, else its form field. -/
+/-- The form token a request supplies under `csrf`'s names: its header, else its form field. Use it
+instead of reading the token from the header or the field by hand, in a check or a proof. -/
 def CsrfNames.supplied? (csrf : CsrfNames) (req : Request) : Option String :=
   (req.header? csrf.header.toLower).orElse fun _ => req.field? csrf.field
 

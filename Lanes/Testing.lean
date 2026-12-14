@@ -27,13 +27,15 @@ What an application's tests call, so that no test copies a helper:
 - requests from typed routes: `Route.request`, `Route.formRequest`, `Request.fromHtmx`
   (`Lanes.Testing.Route`);
 - a page read by its elements, not its spelling: `Testing.page` with `Page.byId`,
-  `Page.formFor?`, `Page.elements`, `Element.attr?`, `Element.text` (`Lanes.Testing.Html`);
+  `Page.formFor?`, `Page.elements`, `Element.attr?`, `Element.text`, `Element.formData`
+  (`Lanes.Testing.Html`);
 - a served instance: `Http.Client.fetch`, a scripted `Testing.Browser` that keeps cookies
-  (`Browser.send` for a typed route), `Testing.setCookie`, `Testing.parity` against `Loopback`,
+  (`Browser.send` for a typed route, `Browser.submit` for a page's form with its hidden fields),
+  `Testing.setCookie`, `Testing.parity` against `Loopback`,
   a live subscription (`Testing.Live.subscribe`), and `Testing.waitFor` in place of a sleep;
 - the migrations against the schema (`Testing.migrationsDeclare`), a fake identity provider
   (`Lanes.Testing.OAuth`), and the runner of `lake test` (`Testing.report`). PostgreSQL for a
-  test is `Lanes.Services.Postgres.Testing`.
+  test is `Lanes.Services.Postgres.Testing` (`Postgres.Testing.withReset`).
 
 The test kit: what an application's tests run against, imported as `Lanes.Testing` beside
 `Lanes`, and never by `import Lanes`, so no deployed binary links it.

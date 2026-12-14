@@ -18,7 +18,8 @@ Use it for anything the server hands a client and reads back: a session, a prefe
 sign-in's ticket. Read the server's key from the environment (`Environment.key`) into
 `Auth.Keys.of key` (`Keys.rotate` adds the next while the one before is still accepted), name a
 purpose with an `Auth.Box α` per kind of value, seal a value with `Box.box` and open it with
-`Box.unbox?`, which gives it back only before its expiry and only for its purpose and scope. A
+`Box.unbox?`, which gives it back only before its expiry and only for its purpose and scope; a
+value a cookie carries is an `Http.SealedCookie`, which seals and opens it with its box. A
 form's CSRF token is `Auth.formToken`, which the router checks. Instead of: an id or a JSON
 value in a cookie in plain text, fields joined with `.` and an HMAC computed by hand, or a
 lookup of a table to read what a sealed token can carry.

@@ -164,7 +164,8 @@ has is proved or tested once; a copy in an application is neither.
 - Views: `Lanes.Web.Html.Syntax`, `Lanes.Web.Html.Basic`; htmx answers (`Response.view`,
   `Response.redirectFor`): `Lanes.Web.Html.Htmx`. Forms and their CSRF field:
   `Lanes.Web.Html.Form` (`docs/FORMS.md`).
-- Cookies: `Lanes.Web.Http.Cookie`; flash messages: `Lanes.Web.Http.Flash`; signed and sealed
+- Cookies: `Lanes.Web.Http.Cookie`; a cookie carrying a sealed value (a session, a preference):
+  `Lanes.Web.Http.SealedCookie`; flash messages: `Lanes.Web.Http.Flash`; signed and sealed
   tokens (`Auth.Box`): `Lanes.Web.Auth.Token`; sessions and failed log-ins as rows:
   `Lanes.Web.Auth.Rows`; password hashes: `Lanes.Web.Auth.Password`; sign-in with OAuth or
   OpenID Connect: `Lanes.Web.Auth.OAuth`, `Lanes.Web.Auth.Callback`.
