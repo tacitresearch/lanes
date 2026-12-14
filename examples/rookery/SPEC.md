@@ -187,7 +187,7 @@ Commands (the top-level write transactions):
               (Rookery.Web.browserAuth s).extract req = some raw ∧
                 raw.source = Lanes.Auth.Source.cookie key ∧
                   ∀ (tok : String),
-                    Rookery.Web.suppliedToken s req = some tok →
+                    (Rookery.Web.browserAuth s).csrf.supplied? req = some tok →
                       Lanes.Auth.checkForm s.keys key tok = false) →
           Lanes.Db.Workflow.Of.isDone (Lanes.Http.Router.decide (Rookery.Web.router s) req) = true
   ```
@@ -792,12 +792,6 @@ Commands (the top-level write transactions):
     (Lanes.Db.DbM.Semantics.sqlSpec writes.alphabet
           (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
       fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
-  ```
-- `Rookery.Web.suppliedToken`: The form token a request supplies, as the browser's scheme reads it: its header, else its field.
-  ```lean
-  fun s req ↦
-    (req.header? (Rookery.Web.browserAuth s).csrf.header.toLower).orElse fun x ↦
-      req.field? (Rookery.Web.browserAuth s).csrf.field
   ```
 - `Rookery.Op.token?`: The token generation a command carries: an API change's, which its transaction checks is still the member's current token.
   ```lean

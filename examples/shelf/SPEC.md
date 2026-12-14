@@ -200,9 +200,7 @@ Commands (the top-level write transactions):
           ∃ who,
             s.session? (req.arrived_ms / 1000) req = some who ∧
               ∀ (tok : String),
-                ((req.header? ((Shelf.Web.shelfAuth s).csrf Shelf.Member).header.toLower).orElse
-                      fun x ↦ req.field? ((Shelf.Web.shelfAuth s).csrf Shelf.Member).field) =
-                    some tok →
+                ((Shelf.Web.shelfAuth s).csrf Shelf.Member).supplied? req = some tok →
                   Lanes.Auth.checkForm s.keys who.key tok = false) →
         Lanes.Db.Workflow.Of.isDone ((Shelf.Web.router config s signIn).decide req) = true
   ```
