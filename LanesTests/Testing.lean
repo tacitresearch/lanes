@@ -249,6 +249,38 @@ def runTests : List (String × Bool) :=
       wantsJson ["fast", "--json"] && !wantsJson ["fast"]
         && messages "trace: .> lean A.lean\nerror: A.lean:1:0: unknown\n" == "error: A.lean:1:0: unknown") ]
 
+/-- What the steps of `ordered` did, in order. -/
+initialize stepLog : IO.Ref (Array String) ← IO.mkRef #[]
+
+@[noinline] unsafe def loggedImpl (what : String) (b : Bool) : Bool :=
+  unsafeBaseIO do stepLog.modify (·.push what); return b
+
+/-- `b`, written to `stepLog` as `what` when it is computed: a pure term whose computing is seen. -/
+@[implemented_by loggedImpl] def logged (_what : String) (b : Bool) : Bool := b
+
+/-- A model check as an example declares one: an action whose search is a closed pure term, each
+state it checks written to `stepLog`. -/
+def loggedCheck : IO Result := do
+  let report := Check.search counting [.always "logged" fun n => logged "check" (n < 4)]
+  return .check "logged" report
+
+/-- A step that stands for the build: it writes `build` to `stepLog` when it runs. -/
+def loggedBuild : IO (List Result) := do
+  stepLog.modify (·.push "build")
+  return []
+
+/-- `Testing.run` of a build step and a model check declared as an example declares it: nothing
+of the check is computed before the build step runs, not as the program starts, and not as the
+steps are listed. -/
+def orderTests : IO (List (String × Bool)) := do
+  let before ← stepLog.get
+  let code ← Testing.run [] [.results loggedBuild, .checks [loggedCheck]] (print := fun _ => pure ())
+  let log ← stepLog.get
+  return [
+    ("kit runner: `Testing.run` computes a check's closed search after the build step before it",
+      before.isEmpty && code == 0 && log[0]? == some "build" && log.size > 1
+        && (log.toList.drop 1).all (· == "check")) ]
+
 /-- `report` as a test program calls it, and `build` of a module that does not exist. -/
 def runnerTests : IO (List (String × Bool)) := do
   let printed ← IO.mkRef ""
@@ -264,7 +296,7 @@ def runnerTests : IO (List (String × Bool)) := do
   skips.set before
   let text ← printed.get
   let missing ← build "missing" ["LanesTests.NoSuchModule"]
-  return [
+  return (← orderTests) ++ [
     ("kit runner: a test program prints the results as asked and exits as `exitCode` says",
       code == 0 && json.startsWith "{\"passed\":1," && bounded == 2
         && text == "BOUNDED (check) cut\n0 passed, 1 bounded, 0 skipped, 0 failed"),

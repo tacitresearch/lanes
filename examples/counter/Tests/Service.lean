@@ -11,7 +11,7 @@ namespace Counter.ServiceTests
 open Lanes Lanes.Db Lanes.Check Counter
 
 /-- A limit low enough that the checks reach it. -/
-def config : Config := { limit := 2 }
+def config : Config := { limit := ⟨2, by decide⟩ }
 
 /-- The origin the tests' server is configured with and their requests come from. -/
 def testOrigin : String := "http://127.0.0.1"

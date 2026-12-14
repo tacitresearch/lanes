@@ -53,7 +53,7 @@ Commands (the top-level write transactions):
 - `{{Name}}.increment_adds_one`: **An increment below the limit adds one.** It commits, answers the count of `mainKey` plus one, stores that answer under `mainKey`, and leaves every other row as it was.
   ```lean
   ∀ (limit : {{Name}}.Limit) {m : Lanes.Moment} {db : {{Name}}.{{Name}}Db},
-    (Option.map (fun x ↦ x.value) (db.counts.get {{Name}}.mainKey)).getD 0 < limit →
+    (Option.map (fun x ↦ x.value) (db.counts.get {{Name}}.mainKey)).getD 0 < limit.val →
       Lanes.Db.DbM.wpTotal ({{Name}}.increment limit)
         (fun r db' ↦
           r =
@@ -66,7 +66,7 @@ Commands (the top-level write transactions):
 - `{{Name}}.increment_refused_at_limit`: **An increment at the limit is refused**: it aborts with `atLimit`, the count it read and the limit, and so commits nothing.
   ```lean
   ∀ (limit : {{Name}}.Limit) {m : Lanes.Moment} {db : {{Name}}.{{Name}}Db},
-    limit ≤ (Option.map (fun x ↦ x.value) (db.counts.get {{Name}}.mainKey)).getD 0 →
+    limit.val ≤ (Option.map (fun x ↦ x.value) (db.counts.get {{Name}}.mainKey)).getD 0 →
       Lanes.Db.DbM.wpResult ({{Name}}.increment limit) (fun x x_1 ↦ False)
         (fun x ↦
           x =
@@ -122,7 +122,7 @@ Commands (the top-level write transactions):
   ```
 - `{{Name}}.Within`: Every count in `{{Name}}Db` is from zero to the limit.
   ```lean
-  fun limit db ↦ Lanes.Db.TableMap.Every (fun c ↦ 0 ≤ c.value ∧ c.value ≤ limit) db.counts
+  fun limit db ↦ Lanes.Db.TableMap.Every (fun c ↦ 0 ≤ c.value ∧ c.value ≤ limit.val) db.counts
   ```
 
 Sections 4 and 5 print with the notation of Lean and Lanes only.

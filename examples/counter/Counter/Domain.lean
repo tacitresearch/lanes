@@ -55,7 +55,7 @@ def writes (config : Config) : App.Writes CounterDb CounterError Cmd where
 
 /-- Every count in `CounterDb` is from zero to the limit. -/
 def Within (limit : Limit) (db : CounterDb) : Prop :=
-  db.counts.Every fun c => 0 ≤ c.value ∧ c.value ≤ limit
+  db.counts.Every fun (c : Count) => 0 ≤ c.value ∧ c.value ≤ limit
   deriving Decidable
 
 /-- `Within` as the model check and the counterexample search check it. -/
