@@ -84,6 +84,14 @@ import tempfile
 import time
 
 MUTANTS = [
+    ("router: a scheme resolved by a query asks it of another credential source than the request's",
+     "Lanes/Web/Http/Router/Policy.lean",
+     "          | some raw => .query (q raw.user raw.source) (afterDbCheck raw)",
+     "          | some raw => .query (q raw.user .header) (afterDbCheck raw)"),
+    ("router: a scheme resolved by a query runs the route with another credential source than the one it asked",
+     "Lanes/Web/Http/Router/Policy.lean",
+     "          source := raw.source\n          csrfToken := raw.csrfToken }))",
+     "          source := .header\n          csrfToken := raw.csrfToken }))"),
     ("http stream: a stream to a client that sent Connection: close is not read for its end",
      "Lanes/Web/Http/Conn.lean",
      "  !c.reading && match c.slots with\n    | .stream _ :: _ => true",

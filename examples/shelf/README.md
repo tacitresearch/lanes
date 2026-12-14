@@ -113,7 +113,8 @@ none.
   - `Shelf.commands_isolated`: no command changes an upload of a member it is not made as
     (`ShelfCmd.MadeAs`); the sign-in's claim changes none.
   - `Shelf.Web.commands_as_caller`: every command the shelf's own routes issue for a request signed
-    in as a member is made as that member, never one the request names.
+    in as a member, past every answer a store may give a read (`RouteM.Answers`), is made as that
+    member, never one the request names.
 - **An id is one member's, and the shelf holds at most `maxFiles` uploads** (`ShelfInv`: `OneOwner`
   and `Bounded`). Two uploads of one id are one member's, so a member's upload never names
   another's file in the bucket. `Shelf.cmd_preserves` and `Shelf.prunePending_preserves`: every

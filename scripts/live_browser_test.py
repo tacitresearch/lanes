@@ -10,8 +10,10 @@ Verifies end-to-end in a real browser against a live Lanes HTTP server:
 4. Restarting the server on the same port triggers real browser `EventSource` reconnect + resync
    and updates `#lines` without reloading the page.
 5. The page's form, by htmx: a refused line is swapped in with its error beside the field, and a
-   line said goes to the page.
+   line said is answered with an empty form while the live region shows it.
 6. On SQLite, a page open while the server restarts takes the restarted server's first answer.
+7. On the library's fixture (`lanesLiveFixture`), an element on a fragment route takes the
+   fragment whole without a reload.
 
 Usage:
     python3 scripts/live_browser_test.py [path/to/chat-binary]
@@ -34,6 +36,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_BIN = os.path.join(ROOT, "examples", "chat", ".lake", "build", "bin", "chat")
+FIXTURE_BIN = os.path.join(ROOT, ".lake", "build", "bin", "lanesLiveFixture")
 LIVE_KEY = "lanes-browser-test-live-key-0123456789"
 
 
@@ -266,19 +269,6 @@ def main():
                         "t => Array.from(document.querySelectorAll('#lines li')).map(e => e.textContent).includes(t)",
                         arg=text, timeout=10000)
 
-                # A hand-written element with an id on a fragment route takes the fragment whole, and
-                # does not reload the page.
-                page.evaluate("""() => {
-                  const d = document.createElement('div');
-                  d.id = 'frag';
-                  d.setAttribute('data-lanes-live', '/lines');
-                  document.body.appendChild(d);
-                  window.lanesLive.bind(document.body);
-                }""")
-                page.wait_for_function("() => document.querySelectorAll('#frag li').length === 2", timeout=10000)
-                assert page.evaluate("() => window.__lanesMarker") == "no-reload", "a fragment reloaded the page"
-                page.evaluate("() => { window.lanesLive.unwatch('/lines'); document.getElementById('frag').remove(); }")
-
                 # The region moved in the page (removed and added back) stays watched.
                 page.evaluate("""() => {
                   const ul = document.getElementById('lines');
@@ -336,7 +326,8 @@ def main():
                     "page reloaded during reconnect"
 
                 # 6. The page's form, by htmx: a line refused is answered `422` and swapped in with
-                # its error beside the field, without a reload; a line said goes to the page.
+                # its error beside the field, without a reload; a line said is answered with an empty form,
+                # and the live region shows it, without a reload.
                 page.fill("#line", "")
                 with page.expect_response(lambda r: r.url.endswith("/say") and r.status == 422):
                     page.click("#say button")
@@ -346,7 +337,7 @@ def main():
                 assert page.evaluate("() => window.__lanesMarker") == "no-reload", \
                     "a refused line reloaded the page"
                 page.fill("#line", "said-from-the-form")
-                with page.expect_navigation(timeout=10000):
+                with page.expect_response(lambda r: r.url.endswith("/say") and r.status == 200):
                     page.click("#say button")
                 page.wait_for_function(
                     "() => Array.from(document.querySelectorAll('#lines li')).map(e => e.textContent)"
@@ -354,6 +345,9 @@ def main():
                     timeout=10000,
                 )
                 assert page.query_selector("#say .error") is None, "the form kept its error after a line was said"
+                assert page.input_value("#line") == "", "the form kept the line said"
+                assert page.evaluate("() => window.__lanesMarker") == "no-reload", \
+                    "a line said reloaded the page"
 
                 # Filter benign network-drop and intentional 404 and 422 console errors.
                 real_console_errors = [
@@ -369,8 +363,46 @@ def main():
         stop_chat(proc)
 
     sqlite_restart(binary)
+    fragment(FIXTURE_BIN)
 
     print("PASS live.js real Chromium browser test (SSR, rewatch=0, SSE update, keyed prepend/select/textarea morph, 404 guard, fragment, moved/swapped/canceled regions, reconnect resync, htmx form, SQLite restart under an open page)")
+
+
+def fragment(binary):
+    """7. On the library's fixture (`LanesTests/LiveFixtureMain.lean`), a hand-written element with
+    an id on a fragment route takes the fragment whole, and does not reload the page."""
+    if not os.path.isfile(binary):
+        sys.exit(f"fixture binary not found at {binary}; run `lake build lanesLiveFixture` first")
+    proc, port = start_chat(binary, port=0)
+    try:
+        with sync_playwright() as p:
+            browser = launch_browser(p)
+            try:
+                page = browser.new_page()
+                page.route("**/favicon.ico", lambda route: route.fulfill(status=204))
+                page_errors = []
+                page.on("pageerror", lambda err: page_errors.append(str(err)))
+                with page.expect_response(
+                    lambda r: "/_lanes/live?" in r.url and r.status == 200, timeout=10000
+                ):
+                    page.goto(f"http://127.0.0.1:{port}/", wait_until="domcontentloaded")
+                page.evaluate("() => { window.__lanesMarker = 'no-reload'; }")
+                page.evaluate("""() => {
+                  const d = document.createElement('div');
+                  d.id = 'frag';
+                  d.setAttribute('data-lanes-live', '/items');
+                  document.body.appendChild(d);
+                  window.lanesLive.bind(document.body);
+                }""")
+                page.wait_for_function("() => document.querySelectorAll('#frag li').length === 2", timeout=10000)
+                assert page.evaluate("() => Array.from(document.querySelectorAll('#frag li')).map(e => e.textContent)") \
+                    == ["one", "two"], "the fragment was not taken whole"
+                assert page.evaluate("() => window.__lanesMarker") == "no-reload", "a fragment reloaded the page"
+                assert not page_errors, f"uncaught page errors: {page_errors!r}"
+            finally:
+                browser.close()
+    finally:
+        stop_chat(proc)
 
 
 def sqlite_restart(binary):

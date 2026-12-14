@@ -35,49 +35,68 @@ Commands (the top-level write transactions):
   - Auth scheme in `Site.Web.subRouter`: none (no request is logged in)
 
 ## 4. Gated theorems (statements, without proofs)
-- `Site.Web.router_routesDisjoint`: No two routes of the site answer one request or share a name, and its sub-router's name is its own: what a server checks before it starts, proved, so a route or a sub-router copied under a name already there does not build.
+- `Site.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and the sub-router's name is its own**: what a server checks before it starts, proved, so a route or a sub-router copied under a name already there does not build.
   ```lean
-  ∀ (keys : Lanes.Auth.Keys) (origin : String),
-    Lanes.Http.Router.routesDisjoint (Site.Web.router keys origin) = true
+  ∀ (s : Site.Web.Settings), Lanes.Http.Router.routesDisjoint (Site.Web.router s) = true
   ```
 - `Site.Web.exportRouter_routesDisjoint`: The static host's router passes the same check, so `--export` does not fail for two of its routes answering one path.
   ```lean
   Lanes.Http.Router.routesDisjoint Site.Web.exportRouter = true
   ```
-- `Site.Web.router_enforces_csrf`: Every state-changing request failing `sameOrigin origin` is answered immediately without invoking any handler.
+- `Site.Web.router_enforces_csrf`: **Every state-changing request needs the same origin**: whatever its path, a request of a mutating method that fails `sameOrigin s.origin` is answered without running a handler.
   ```lean
-  ∀ (keys : Lanes.Auth.Keys) (origin : String) (req : Lanes.Http.Request),
+  ∀ (s : Site.Web.Settings) (req : Lanes.Http.Request),
     req.method.isMutating = true →
-      req.sameOrigin origin = false →
-        Lanes.Db.Workflow.Of.isDone (Lanes.Http.Router.decide (Site.Web.router keys origin) req) =
-          true
+      req.sameOrigin s.origin = false →
+        Lanes.Db.Workflow.Of.isDone (Lanes.Http.Router.decide (Site.Web.router s) req) = true
   ```
 - `Site.Web.home_renders`: Running `GET /` in `Loopback.ofUnit` with a preference cookie the site sealed answers `200` and renders `HomePage` for those preferences.
   ```lean
-  ∀ (keys : Lanes.Auth.Keys) (origin : String) (req : Lanes.Http.Request)
-    (prefs : Site.Web.SessionPrefs),
+  ∀ (s : Site.Web.Settings) (req : Lanes.Http.Request) (prefs : Site.Web.SessionPrefs),
     req.method = Lanes.Http.Method.get →
       req.path = [] →
         req.query = [] →
           req.arrived_ms = 0 →
             ∀ {token : String},
-              Site.Web.prefsBox.box keys
-                    ((Lanes.Http.Loopback.ofUnit (Site.Web.router keys origin)).now_ms Empty Empty /
-                        1000 +
+              Site.Web.prefsBox.box s.keys
+                    ((Lanes.Http.Loopback.ofUnit (Site.Web.router s)).now_ms Empty Empty / 1000 +
                       Site.Web.prefsTtl_s)
                     prefs =
                   some token →
-                (have lb := Lanes.Http.Loopback.ofUnit (Site.Web.router keys origin);
+                (have lb := Lanes.Http.Loopback.ofUnit (Site.Web.router s);
                   (Lanes.Http.Router.prepareRequest
                           { method := req.method, path := req.path, query := req.query,
                             headers := req.headers, body := req.body,
                             arrived_ms := lb.now_ms Empty Empty, peerAddr := req.peerAddr,
                             parsedMultipart := req.parsedMultipart }).cookie?
-                      Site.Web.prefsCookieName =
+                      (Site.Web.prefsCookieName s.secure) =
                     some token) →
-                  have lb := Lanes.Http.Loopback.ofUnit (Site.Web.router keys origin);
+                  have lb := Lanes.Http.Loopback.ofUnit (Site.Web.router s);
                   (lb.send req).snd.status = 200 ∧
-                    (lb.send req).snd.body = (Site.Web.HomePage prefs).document.toUTF8
+                    (lb.send req).snd.body =
+                      (Site.Web.HomePage prefs Site.Web.Host.server).document.toUTF8
+  ```
+- `Site.Web.router_405_on_wrong_method`: **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a request whose path some route serves, but by none of the request's method, is answered `405` at once, without running a handler.
+  ```lean
+  ∀ (s : Site.Web.Settings) (req : Lanes.Http.Request),
+    Lanes.Http.Router.allowedMethods (Site.Web.router s) req.path ≠ [] →
+      ¬req.method ∈ Lanes.Http.Router.allowedMethods (Site.Web.router s) req.path →
+        ∃ resp,
+          Lanes.Http.Router.decide (Site.Web.router s) req =
+              Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
+            resp.status = 405
+  ```
+- `Site.Web.theme_toggles`: **`POST /theme` switches the theme the cookie carries**: with a cookie the site sealed for `prefs`, not yet expired, the handler answers the cookie of the other theme on the redirect back to the page its form names.
+  ```lean
+  ∀ (s : Site.Web.Settings) {now_s exp : Nat} {req : Lanes.Http.Request}
+    {prefs : Site.Web.SessionPrefs} {token : String},
+    Site.Web.prefsBox.box s.keys exp prefs = some token →
+      now_s < exp →
+        req.cookie? (Site.Web.prefsCookieName s.secure) = some token →
+          Site.Web.theme s now_s req =
+            Site.Web.writePrefsCookie s now_s { theme := prefs.theme.toggle }
+              (Site.Web.Here.redirect req
+                ((Lanes.Form.run Site.Web.backForm req).toOption.getD Site.Web.Here.home))
   ```
 
 ## 5. The propositions those statements name

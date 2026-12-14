@@ -83,7 +83,7 @@ theorem router_webhook_signed (config : Config) (req : Request) :
   simp only [List.mem_singleton] at hsub
   subst hsub
   obtain ⟨e, he, rfl⟩ := (SubRouter.mem_mount _ ep).mp hep
-  refine SubRouter.mountEndpoint_commandsHold_ctx _ e _ hrun fun _ fn auth' _ _ hm => ?_
+  refine SubRouter.mountEndpoint_commandsHold_ctx _ e _ hrun fun _ fn auth' _ _ _ hm => ?_
   simp only [subRouter, List.mem_cons, List.not_mem_nil, or_false] at he
   rcases he with rfl | rfl | rfl
   · refine Endpoint.write_commandsHold _ _ _ _ _ _ _ hm _ _ _ fun _ _ _ _ => ?_

@@ -87,7 +87,7 @@ Every package in `examples/` is standalone (`lake build --wfail && lake test`, o
 | :--- | :--- | :--- |
 | **Store-less, session-cookie, or static site** | Zero database (`App.Writes.unit`), typed routes, `Lanes.Html`, AEAD session cookies, static assets, `--export` HTML parity | `examples/site` |
 | **Minimal full-stack starter** | `lanes new` template: `live table`, `QueryM`/`TxnM`, `Find.Db` search, `Check.Service` model check, kernel invariant proof | `examples/counter` |
-| **Multi-replica live SSR app** | Read-your-writes `TxnM`, keyset pagination, stateless `/_lanes/live` SSE + HTMX, multi-replica catch-up model check | `examples/chat` |
+| **Multi-replica live SSR app** | Read-your-writes `TxnM`, a bounded table, stateless `/_lanes/live` SSE + HTMX, multi-replica catch-up model check | `examples/chat` |
 | **Transactional outbox, `--worker-only`, & CLI** | Lease-fenced workers, idempotency keys, sealed `App.withStore` CLI, proved at-most-once Stripe charging | `examples/payments` |
 | **Full-stack social app + JSON API** | Mounted browser & bearer-API `Http.SubRouter`s, Argon2id, CSRF, migrations, per-account write isolation & read confidentiality | `examples/rookery` |
 | **OAuth/OIDC + S3 presigned uploads** | `OAuth.subRouter`, direct-to-S3 presigned POST/GET, in-route `HandlerM.call` S3 `HEAD`, `AuthScheme`, per-owner delete proof | `examples/shelf` |
@@ -119,12 +119,12 @@ def api (origin : String) : Http.SubRouter AppDb AppError Cmd Account where
 ```lean
 def increment (config : Config) : TxnM CounterDb CounterError Count := do
   let c ← liftQuery (readCount.mapError nofun)
-  if c.value < config.limit then
+  if c.value.toInt < (config.limit.val : Int) then
     let next : Count := { name := mainKey, value := c.value + 1 }
     CounterDb.countsRef.upsert_ next
     return next
   else
-    DbM.abort (.outOfBounds c.value config.limit)
+    DbM.abort (.atLimit c.value config.limit)
 ```
 
 Write `≤` instead of `<` and `Find.Db` prints a shrunk counterexample in milliseconds — before any
@@ -137,14 +137,15 @@ after:   * counts { name: "main", value: 3 }
 broken:  every count is within the limit
 ```
 
-Fix it and prove that each command keeps the invariant with `db_wp` (`cmd_preserves`, about 20
+Fix it and prove that each command keeps the invariant with `db_wp` (`cmd_preserves`, about 15
 lines in `examples/counter/Proofs/Domain.lean`). Lanes then lifts that lemma to every sequence of
 committed transactions and database crashes of its SQL model; that concurrent transactions behave
 as such a sequence is the database's `SERIALIZABLE`, which is assumed:
 
 ```lean
-theorem within_sql_always (config : Config) : (writes config).Always (Within config) :=
-  App.Writes.always CounterDb.stores_empty first_keeps (.of_commands rfl rfl (cmd_preserves config))
+theorem within_always (config : Config) : (writes config).Always (Within config) :=
+  App.Writes.always CounterDb.stores_empty (first_keeps config)
+    (.of_commands rfl rfl (cmd_preserves config))
 ```
 
 An invariant says what never happens, and a command that wrote nothing would keep this one. What

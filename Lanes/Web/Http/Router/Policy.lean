@@ -834,14 +834,55 @@ namespace RouteM
 
 universe w
 
-/-- Every write command `.txn c` reachable in `p` (across all query, watch, transaction, outside
-call, and offload outcomes) satisfies `Allowed c`. -/
+/-- An answer a store may give the read `q`: what `q` reads at some moment from some state, or a
+fault. `CommandsHold` follows a route past a read only on these: an answer no state gives is not
+one a store answering by `q`'s semantics gives. No `DbState.Stores` is assumed, so it is never
+vacuous (`commandsHold_past_read_refuses` in `LanesTests/Router.lean`). -/
+def Answers {S E β : Type} [DbState S] (q : QueryM S E β) : Db.Outcome E β → Prop
+  | .ok a => ∃ m db, q.runQuery m db = .ok a
+  | .aborted e => ∃ m db, q.runQuery m db = .error e
+  | .failed _ | .unknown _ => True
+
+@[simp] theorem answers_ok {S E β : Type} [DbState S] (q : QueryM S E β) (a : β) :
+    Answers q (.ok a) ↔ ∃ m db, q.runQuery m db = .ok a := Iff.rfl
+
+@[simp] theorem answers_aborted {S E β : Type} [DbState S] (q : QueryM S E β) (e : E) :
+    Answers q (.aborted e) ↔ ∃ m db, q.runQuery m db = .error e := Iff.rfl
+
+/-- An answer a store may give the watch of `q`: `Answers` of its value, at any version. -/
+def WatchAnswers {S E β : Type} [DbState S] (q : QueryM S E β) :
+    Db.Outcome E (β × Version × List Span) → Prop
+  | .ok (a, _, _) => Answers q (.ok a)
+  | .aborted e => Answers q (.aborted e)
+  | .failed _ | .unknown _ => True
+
+@[simp] theorem answers_failed {S E β : Type} [DbState S] (q : QueryM S E β) (why : Db.Failure) :
+    Answers q (.failed why) := trivial
+
+@[simp] theorem answers_unknown {S E β : Type} [DbState S] (q : QueryM S E β) (why : String) :
+    Answers q (.unknown why) := trivial
+
+@[simp] theorem watchAnswers_ok {S E β : Type} [DbState S] (q : QueryM S E β) (a : β) (v : Version)
+    (spans : List Span) : WatchAnswers q (.ok (a, v, spans)) ↔ Answers q (.ok a) := Iff.rfl
+
+@[simp] theorem watchAnswers_aborted {S E β : Type} [DbState S] (q : QueryM S E β) (e : E) :
+    WatchAnswers q (.aborted e) ↔ Answers q (.aborted e) := Iff.rfl
+
+@[simp] theorem watchAnswers_failed {S E β : Type} [DbState S] (q : QueryM S E β) (why : Db.Failure) :
+    WatchAnswers q (.failed why) := trivial
+
+@[simp] theorem watchAnswers_unknown {S E β : Type} [DbState S] (q : QueryM S E β) (why : String) :
+    WatchAnswers q (.unknown why) := trivial
+
+/-- Every write command `.txn c` reachable in `p` satisfies `Allowed c`: past every answer a store
+may give a read or watch (`Answers`, `WatchAnswers`), and every transaction, outside call and
+offload outcome. -/
 def CommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (Allowed : ∀ {β : Type}, Cmd β → Prop) {α : Type w} :
     RouteM.Of S E Cmd C A α → Prop
   | .done _ => True
-  | .query _ k => ∀ o, CommandsHold Allowed (k o)
-  | .watch _ k => ∀ o, CommandsHold Allowed (k o)
+  | .query q k => ∀ o, Answers q o → CommandsHold Allowed (k o)
+  | .watch q k => ∀ o, WatchAnswers q o → CommandsHold Allowed (k o)
   | .txn c k => Allowed c ∧ ∀ o, CommandsHold Allowed (k o)
   | .call _ _ k => ∀ r, CommandsHold Allowed (k r)
   | .offload _ k => ∀ b, CommandsHold Allowed (k b)
@@ -850,8 +891,8 @@ theorem CommandsHold.map.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} {
     {Allowed : ∀ {β : Type}, Cmd β → Prop} {α : Type w} {α' : Type w'} (f : α → α') :
     ∀ {p : RouteM.Of S E Cmd C A α}, CommandsHold Allowed p → CommandsHold Allowed (p.map f)
   | .done _, _ => trivial
-  | .query _ _, h => fun o => CommandsHold.map f (h o)
-  | .watch _ _, h => fun o => CommandsHold.map f (h o)
+  | .query _ _, h => fun o ho => CommandsHold.map f (h o ho)
+  | .watch _ _, h => fun o ho => CommandsHold.map f (h o ho)
   | .txn _ _, h => ⟨h.1, fun o => CommandsHold.map f (h.2 o)⟩
   | .call _ _ _, h => fun r => CommandsHold.map f (h r)
   | .offload _ _, h => fun b => CommandsHold.map f (h b)
@@ -870,14 +911,15 @@ def ResultCommandsHold.atResult {S E : Type} [DbState S] {Cmd : Type → Type v}
   | .response _ | .stream _ _ _ | .streamPull _ _ _ => True
   | .ws prog => ∀ s msg, CommandsHold Allowed (prog.onMessage s msg)
 
-/-- Every write command `.txn c` reachable anywhere in `p` — both during route execution and inside
-any returned `WsProgram.onMessage` — satisfies `Allowed c`. -/
+/-- Every write command `.txn c` reachable anywhere in `p` — both during route execution, past every
+answer a store may give a read (`Answers`), and inside any returned `WsProgram.onMessage` —
+satisfies `Allowed c`. -/
 def ResultCommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (Allowed : ∀ {β : Type}, Cmd β → Prop) :
     RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) → Prop
   | .done r => ResultCommandsHold.atResult Allowed r
-  | .query _ k => ∀ o, ResultCommandsHold Allowed (k o)
-  | .watch _ k => ∀ o, ResultCommandsHold Allowed (k o)
+  | .query q k => ∀ o, Answers q o → ResultCommandsHold Allowed (k o)
+  | .watch q k => ∀ o, WatchAnswers q o → ResultCommandsHold Allowed (k o)
   | .txn c k => Allowed c ∧ ∀ o, ResultCommandsHold Allowed (k o)
   | .call _ _ k => ∀ r, ResultCommandsHold Allowed (k r)
   | .offload _ k => ∀ b, ResultCommandsHold Allowed (k b)
@@ -887,8 +929,8 @@ theorem ResultCommandsHold.toCommandsHold {S E : Type} [DbState S] {Cmd : Type �
     ∀ {p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)},
       ResultCommandsHold Allowed p → CommandsHold Allowed p
   | .done _, _ => trivial
-  | .query _ _, h => fun o => ResultCommandsHold.toCommandsHold (h o)
-  | .watch _ _, h => fun o => ResultCommandsHold.toCommandsHold (h o)
+  | .query _ _, h => fun o ho => ResultCommandsHold.toCommandsHold (h o ho)
+  | .watch _ _, h => fun o ho => ResultCommandsHold.toCommandsHold (h o ho)
   | .txn _ _, h => ⟨h.1, fun o => ResultCommandsHold.toCommandsHold (h.2 o)⟩
   | .call _ _ _, h => fun r => ResultCommandsHold.toCommandsHold (h r)
   | .offload _ _, h => fun b => ResultCommandsHold.toCommandsHold (h b)
@@ -901,8 +943,8 @@ theorem ResultCommandsHold.mapResponse {S E : Type} [DbState S] {Cmd : Type → 
     cases r with
     | ws _ => exact h
     | _ => simp [RouteM.mapResponse, Db.Workflow.Of.map, RouteResult.mapResponse, ResultCommandsHold, atResult]
-  | .query _ _, h => fun o => ResultCommandsHold.mapResponse f (h o)
-  | .watch _ _, h => fun o => ResultCommandsHold.mapResponse f (h o)
+  | .query _ _, h => fun o ho => ResultCommandsHold.mapResponse f (h o ho)
+  | .watch _ _, h => fun o ho => ResultCommandsHold.mapResponse f (h o ho)
   | .txn _ _, h => ⟨h.1, fun o => ResultCommandsHold.mapResponse f (h.2 o)⟩
   | .call _ _ _, h => fun r => ResultCommandsHold.mapResponse f (h r)
   | .offload _ _, h => fun b => ResultCommandsHold.mapResponse f (h b)
@@ -914,8 +956,8 @@ theorem CommandsHold.bind.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} 
     CommandsHold Allowed (p.bind k) := by
   induction p with
   | done a => exact hk a
-  | query _ _ ih => exact fun o => ih o (hp o)
-  | watch _ _ ih => exact fun o => ih o (hp o)
+  | query _ _ ih => exact fun o ho => ih o (hp o ho)
+  | watch _ _ ih => exact fun o ho => ih o (hp o ho)
   | txn _ _ ih => exact ⟨hp.1, fun o => ih o (hp.2 o)⟩
   | call _ _ _ ih => exact fun r => ih r (hp r)
   | offload _ _ ih => exact fun b => ih b (hp b)
@@ -927,8 +969,8 @@ theorem CommandsHold.bindFrom.{w'} {S E : Type} [DbState S] {Cmd : Type → Type
     CommandsHold Allowed (HandlerM.bindFrom e p k) := by
   induction p generalizing e with
   | done a => exact hk e a
-  | query _ _ ih => exact fun o => ih o (hp o)
-  | watch _ _ ih => exact fun o => ih o (hp o)
+  | query _ _ ih => exact fun o ho => ih o (hp o ho)
+  | watch _ _ ih => exact fun o ho => ih o (hp o ho)
   | txn _ _ ih => exact ⟨hp.1, fun o => ih o (hp.2 o)⟩
   | call _ _ _ ih => exact fun r => ih r (hp r)
   | offload _ _ ih => exact fun b => ih b (hp b)
@@ -940,8 +982,8 @@ theorem ResultCommandsHold.bind {S E : Type} [DbState S] {Cmd : Type → Type v}
     ResultCommandsHold Allowed (p.bind k) := by
   induction p with
   | done a => exact hk a
-  | query _ _ ih => exact fun o => ih o (hp o)
-  | watch _ _ ih => exact fun o => ih o (hp o)
+  | query _ _ ih => exact fun o ho => ih o (hp o ho)
+  | watch _ _ ih => exact fun o ho => ih o (hp o ho)
   | txn _ _ ih => exact ⟨hp.1, fun o => ih o (hp.2 o)⟩
   | call _ _ _ ih => exact fun r => ih r (hp r)
   | offload _ _ ih => exact fun b => ih b (hp b)
@@ -953,8 +995,8 @@ theorem CommandsHold.ofRead {S E : Type} [DbState S] {Cmd : Type → Type v} {C 
     (f : ∀ {β : Type}, Db.NoCmd β → Cmd β := fun c => nomatch c) :
     ∀ p : ReadRouteM.Of S E C A α, CommandsHold Allowed (p.mapCmd f)
   | .done _ => trivial
-  | .query _ k => fun o => CommandsHold.ofRead Allowed f (k o)
-  | .watch _ k => fun o => CommandsHold.ofRead Allowed f (k o)
+  | .query _ k => fun o _ => CommandsHold.ofRead Allowed f (k o)
+  | .watch _ k => fun o _ => CommandsHold.ofRead Allowed f (k o)
   | .txn c _ => nomatch c
   | .call _ _ k => fun r => CommandsHold.ofRead Allowed f (k r)
   | .offload _ k => fun b => CommandsHold.ofRead Allowed f (k b)
@@ -1007,11 +1049,11 @@ theorem commandsHold_monadLift {α : Type w} {p : RouteM.Of S E Cmd C A α}
   RouteM.CommandsHold.map _ h
 
 theorem commandsHold_query {β : Type} (q : QueryM S E β) :
-    RouteM.CommandsHold Allowed (run (query q : HandlerM.Of S E Cmd C A _)) := fun _ => trivial
+    RouteM.CommandsHold Allowed (run (query q : HandlerM.Of S E Cmd C A _)) := fun _ _ => trivial
 
 theorem commandsHold_total {β : Type} (q : QueryM S Empty β) :
     RouteM.CommandsHold Allowed (run (total q : HandlerM.Of S E Cmd C A _)) :=
-  fun o => by cases o <;> trivial
+  fun o _ => by cases o <;> trivial
 
 /-- A handler's command holds when it is allowed: the one place a write enters a handler. -/
 theorem commandsHold_cmd {R : Type} {c : Cmd R} (h : Allowed c) :
@@ -1032,7 +1074,7 @@ theorem commandsHold_live {β : Type} (request : Request) (q : QueryM S E β)
     {Allowed : ∀ {R : Type}, Db.NoCmd R → Prop}
     {k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A Response}
     (hk : ∀ r, RouteM.CommandsHold Allowed (run (k r))) :
-    RouteM.CommandsHold Allowed (run (live request q k)) := fun o => by
+    RouteM.CommandsHold Allowed (run (live request q k)) := fun o _ => by
   cases o with
   | ok a => exact fun tok => RouteM.CommandsHold.map _ (hk _)
   | aborted e => exact hk _
@@ -1056,10 +1098,51 @@ theorem commandsHold_answer {R : Type r} [RouteEnd S E Cmd C A R]
 
 end HandlerM
 
+/-- What `run` is called on by `guard` against a scheme resolved by the database query `q`: a user
+`q` answers, asked of the credential the request carries (`RouteM.Answers`), with that
+credential's source and form token. -/
+def AuthScheme.Resolves {S E : Type} [DbState S] {U Cred : Type}
+    (q : Cred → Auth.Source → QueryM S E (Option U)) (extracted : Option (AuthenticatedAs Cred))
+    (a : AuthenticatedAs U) : Prop :=
+  ∃ raw, extracted = some raw ∧ a.source = raw.source ∧ a.csrfToken = raw.csrfToken ∧
+    RouteM.Answers (q raw.user raw.source) (.ok (some a.user))
+
+/-- **Whom a query-resolved scheme admits is whom its credential names**, when the query answers,
+on every state, only a user the credential names (`Names`): the one obligation an application
+proves of its resolve query, for a theorem that commands run as the caller. A query that looks the
+credential up by key checks the row it reads is the credential's. -/
+theorem AuthScheme.Resolves.names {S E : Type} [DbState S] {U Cred : Type}
+    {q : Cred → Auth.Source → QueryM S E (Option U)} {extracted : Option (AuthenticatedAs Cred)}
+    {a : AuthenticatedAs U} (h : AuthScheme.Resolves q extracted a) {Names : Cred → U → Prop}
+    (hq : ∀ c src m (db : S) u, (q c src).runQuery m db = .ok (some u) → Names c u) :
+    ∃ raw, extracted = some raw ∧ Names raw.user a.user := by
+  obtain ⟨raw, hex, -, -, m, db, hrun⟩ := h
+  exact ⟨raw, hex, hq _ _ m db _ hrun⟩
+
+/-- **Whom `AuthScheme.admittedBy` names, by answers a store may give, the scheme `Resolves`**: the
+two say one thing, one by a store's answers and one by what `guard` runs a route as. -/
+theorem AuthScheme.resolves_of_admittedBy {S E : Type} [DbState S] {U Cred : Type}
+    {scheme : AuthScheme S U E Cred} {q : Cred → Auth.Source → QueryM S E (Option U)}
+    (hdb : scheme.resolve = .db q) {answer : ∀ {β : Type}, QueryM S E β → Db.Outcome E β}
+    (hans : ∀ {β : Type} (q' : QueryM S E β), RouteM.Answers q' (answer q')) {req : Request}
+    {a : AuthenticatedAs U} (h : scheme.admittedBy answer req = some a) :
+    AuthScheme.Resolves q (scheme.extract req) a := by
+  rw [AuthScheme.admittedBy_db hdb] at h
+  obtain ⟨raw, hex, hres⟩ := Option.bind_eq_some_iff.mp h
+  have hq := hans (q raw.user raw.source)
+  unfold AuthenticatedAs.resolved at hres
+  split at hres
+  · rename_i u hu
+    cases hres
+    exact ⟨raw, hex, rfl, rfl, hu ▸ hq⟩
+  · cases hres
+
 /-- `guard` preserves `RouteM.CommandsHold`: when `scheme.resolve.isDb = false`, `run` is only
 called on `scheme.resolvePure extracted` passing `authz` (or `none` when `authMode = .any`); when
-`scheme.resolve.isDb = true`, `run` is called on `some a'` with `authz a'.user = true` (or `none`
-when `authMode = .any`). -/
+`scheme.resolve = .db q`, `run` is called on `some a'` with `authz a'.user = true` and `a'.user`
+what `q` answers for the extracted credential (`AuthScheme.Resolves`), or on
+`none`. A theorem that commands run as the caller then needs of `q` only that it answers the user
+the credential names. -/
 theorem guard_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type}
     (scheme : AuthScheme S U E Cred) (authMode : AuthMode) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
@@ -1070,6 +1153,7 @@ theorem guard_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U C
       (scheme.resolve.isDb = false → auth' = scheme.resolvePure extracted) →
       (authMode = .required → ∃ a, auth' = some a ∧ authz a.user = true) →
       (∀ a, auth' = some a → authz a.user = true) →
+      (∀ q a, scheme.resolve = .db q → auth' = some a → AuthScheme.Resolves q extracted a) →
       RouteM.CommandsHold Allowed (run auth')) :
     RouteM.CommandsHold Allowed (guard scheme authMode policy authz formatErr ctx extracted run) := by
   have hcheck : RouteM.CommandsHold Allowed
@@ -1093,14 +1177,14 @@ theorem guard_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U C
             dsimp only [guard.finalize]
             exact RouteM.CommandsHold.mapResponse _
               (hrun none (fun _ => by unfold AuthScheme.resolvePure; rw [hres]; dsimp only; exact ha.symm)
-                (fun hr => absurd hr hnotReq) (fun _ h => by cases h))
+                (fun hr => absurd hr hnotReq) (fun _ h => by cases h) (fun _ _ h => by simp [hres] at h))
           | some a =>
             dsimp only
             by_cases hz : authz a.user = true
             · simp only [hz, ↓reduceIte, guard.finalize]
               exact RouteM.CommandsHold.mapResponse _
                 (hrun (some a) (fun _ => by unfold AuthScheme.resolvePure; rw [hres]; dsimp only; exact ha.symm)
-                  (fun _ => ⟨a, rfl, hz⟩) (fun _ h => by cases h; exact hz))
+                  (fun _ => ⟨a, rfl, hz⟩) (fun _ h => by cases h; exact hz) (fun _ _ h => by simp [hres] at h))
             · have hzf : authz a.user = false := Bool.eq_false_iff.mpr hz
               simp only [hzf]; trivial
         | db q =>
@@ -1109,7 +1193,7 @@ theorem guard_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U C
               (guard.finalize scheme policy ctx (run none)) := fun hnotReq =>
             RouteM.CommandsHold.mapResponse _
               (hrun none (fun h => by simp [AuthResolver.isDb, hres] at h)
-                (fun hr => absurd hr hnotReq) (fun _ h => by cases h))
+                (fun hr => absurd hr hnotReq) (fun _ h => by cases h) (fun _ _ _ h => by cases h))
           by_cases hanon : authMode = .anon
           · simp only [hanon, beq_self_eq_true, ↓reduceIte]
             exact hnone (by rw [hanon]; nofun)
@@ -1125,7 +1209,7 @@ theorem guard_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U C
             exact hnone hnotReq
           | some raw =>
             dsimp only [RouteM.CommandsHold]
-            intro o
+            intro o ho
             have hrest : ∀ o', o' = Db.Outcome.ok none ∨ (∃ e, o' = Db.Outcome.aborted e) →
                 RouteM.CommandsHold Allowed
                   (guard.afterDbCheck scheme authMode policy authz formatErr ctx run raw o') := by
@@ -1142,7 +1226,11 @@ theorem guard_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U C
                   exact RouteM.CommandsHold.mapResponse _
                     (hrun (some { user := u, source := raw.source, csrfToken := raw.csrfToken })
                       (fun h => by simp [AuthResolver.isDb, hres] at h)
-                      (fun _ => ⟨_, rfl, hz⟩) (fun _ h => by cases h; exact hz))
+                      (fun _ => ⟨_, rfl, hz⟩) (fun _ h => by cases h; exact hz)
+                      (fun q' _ hq' h => by
+                        rw [hres, AuthResolver.db.injEq] at hq'
+                        subst hq'; cases h
+                        exact ⟨raw, hex, rfl, rfl, ho⟩))
                 · have hzf : authz u = false := Bool.eq_false_iff.mpr hz
                   simp only [hzf]; trivial
             | aborted e => exact hrest _ (.inr ⟨e, rfl⟩)

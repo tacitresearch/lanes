@@ -113,8 +113,8 @@ theorem Endpoint.ws_resultCommandsHold {S E : Type} [DbState S] {Cmd : Type → 
               cases c with
               | reject resp => trivial
               | accept init initialSend protocol => exact fun s msg => hmsg r s msg
-          | query _ _ ih => exact fun o => ih o _
-          | watch _ _ ih => exact fun o => ih o _
+          | query _ _ ih => exact fun o _ => ih o _
+          | watch _ _ ih => exact fun o _ => ih o _
           | txn c _ => nomatch c
           | call _ _ _ ih => exact fun r => ih r _
           | offload _ _ ih => exact fun x => ih x _

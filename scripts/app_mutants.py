@@ -54,33 +54,58 @@ import mutants
 from mutants import INFRASTRUCTURE, LEAN_ERROR, mutated, sh
 
 MUTANTS = [
-    # examples/chat: the command `say`, and the migration that adds `channel`.
+    # examples/chat: the command `say`, the room's edge, and the migration that adds `channel`.
     ("chat say: the line stored has another text", "examples/chat/Chat/Domain.lean",
-     "  let row : ChatLine := { id := nextId, body := line.val }",
-     "  let row : ChatLine := { id := nextId, body := \"\" }"),
-    ("chat say: the line is stored in another channel", "examples/chat/Chat/Domain.lean",
-     "  let row : ChatLine := { id := nextId, body := line.val }",
-     "  let row : ChatLine := { id := nextId, body := line.val, channel := \"random\" }"),
+     "  let row : ChatLine := { id, body := line.val }",
+     "  let row : ChatLine := { id, body := \"\" }"),
     ("chat say: nothing is stored", "examples/chat/Chat/Domain.lean",
-     "  if ← ChatDb.linesRef.insert row then\n    return row",
-     "  if !(← ChatDb.linesRef.contains row.id) then\n    return row"),
+     "  ChatDb.linesRef.upsert_ row\n", ""),
     ("chat say: the answer is not the line stored", "examples/chat/Chat/Domain.lean",
-     "  if ← ChatDb.linesRef.insert row then\n    return row",
-     "  if ← ChatDb.linesRef.insert row then\n    return { row with id := nextId + 1 }"),
-    ("chat say: a line whose id is taken is written over", "examples/chat/Chat/Domain.lean",
-     "  if ← ChatDb.linesRef.insert row then\n    return row\n  else\n    DbM.abort (.idTaken nextId)",
-     "  ChatDb.linesRef.upsert_ row\n  return row"),
-    ("chat say: the next line takes the id of the last", "examples/chat/Chat/Domain.lean",
-     "  | last :: _ => last.id + 1", "  | last :: _ => last.id"),
-    ("chat say: an empty line is said", "examples/chat/Chat/Schema.lean",
-     "        if text.isEmpty then .error .empty",
-     "        if false then .error .empty"),
+     "  ChatDb.linesRef.upsert_ row\n  return row",
+     "  ChatDb.linesRef.upsert_ row\n  return { row with body := line.val ++ \"!\" }"),
+    ("chat say: the id is picked after the oldest line, not the latest", "examples/chat/Chat/Domain.lean",
+     "ChatDb.linesRef.scanWhere .true_ lines.col.id.desc 1",
+     "ChatDb.linesRef.scanWhere .true_ lines.col.id.asc 1"),
+    ("chat say: a full room keeps one line more", "examples/chat/Chat/Domain.lean",
+     "  if config.kept.val ≤ (← ChatDb.linesRef.countWhere .true_) then",
+     "  if config.kept.val < (← ChatDb.linesRef.countWhere .true_) then"),
+    ("chat say: a room with no id left wraps around to the first id", "examples/chat/Chat/Domain.lean",
+     "    else none", "    else some ⟨1, by decide⟩"),
+    ("chat say: a full room does not delete its oldest line", "examples/chat/Chat/Domain.lean",
+     "      ChatDb.linesRef.delete_ oldest.id", "      ChatDb.linesRef.delete_ id"),
+    ("chat say: the delete takes the newest line, not the oldest", "examples/chat/Chat/Domain.lean",
+     "    if let oldest :: _ ← ChatDb.linesRef.scanWhere .true_ lines.col.id.asc 1 then",
+     "    if let oldest :: _ ← ChatDb.linesRef.scanWhere .true_ lines.col.id.desc 1 then"),
+    ("chat line: an empty line is a line", "examples/chat/Chat/Schema.lean",
+     'def ValidText (s : String) : Prop :=\n  s ≠ "" ∧ s.utf8ByteSize ≤ line_max ∧ s.contains \'\\n\' = false ∧ s.contains \'\\x00\' = false\n  deriving Decidable\n\n/-- A line\'s text, valid by its type: what the form\'s field parses to and the command says. -/\nabbrev Line := { s : String // ValidText s }\n\n/-- Why a text is not a line. -/\ninductive LineError where\n  | empty\n  | tooLong\n  | twoLines\n  | nul\n  deriving DecidableEq, Repr\n\n/-- The text as a line, or the first reason it is not one. -/\ndef Line.parse (text : String) : Except LineError Line :=\n  if hempty : text = "" then .error .empty\n  else if hlen : text.utf8ByteSize ≤ line_max then\n    if hnl : text.contains \'\\n\' = false then\n      if hnul : text.contains \'\\x00\' = false then .ok ⟨text, hempty, hlen, hnl, hnul⟩\n      else .error .nul\n    else .error .twoLines\n  else .error .tooLong',
+     "def ValidText (s : String) : Prop :=\n  s.utf8ByteSize ≤ line_max ∧ s.contains '\\n' = false ∧ s.contains '\\x00' = false\n  deriving Decidable\n\n/-- A line's text, valid by its type: what the form's field parses to and the command says. -/\nabbrev Line := { s : String // ValidText s }\n\n/-- Why a text is not a line. -/\ninductive LineError where\n  | empty\n  | tooLong\n  | twoLines\n  | nul\n  deriving DecidableEq, Repr\n\n/-- The text as a line, or the first reason it is not one. -/\ndef Line.parse (text : String) : Except LineError Line :=\n  if hlen : text.utf8ByteSize ≤ line_max then\n    if hnl : text.contains '\\n' = false then\n      if hnul : text.contains '\\x00' = false then .ok ⟨text, hlen, hnl, hnul⟩\n      else .error .nul\n    else .error .twoLines\n  else .error .tooLong"),
+    ("chat web: two routes answer one request", "examples/chat/Chat/Web.lean",
+     "    .static \"assets\" [stylesheet, Hx.script]",
+     "    .static \"assets\" [stylesheet, Hx.script],\n    .read \"again\" Routes.home .anon fun r => home r.request"),
+    ("chat web: a post from another origin is not refused", "examples/chat/Chat/Web.lean",
+     "  auth := { origin := some origin }",
+     "  auth := { origin := some origin, customCheckCsrf := some fun _ _ => true }"),
+    ("chat web: a wrong method is answered 404", "examples/chat/Chat/Web.lean",
+     "  Http.Router.of [(subRouter origin).mount]",
+     "  { Http.Router.of [(subRouter origin).mount] with\n"
+     "    onMethodNotAllowed := fun _ _ => Http.Response.text \"\" 404 }"),
+    ("chat web: the page shows no lines", "examples/chat/Chat/Web.lean",
+     "{LinesView ns}</Live> SayForm", "{LinesView []}</Live> SayForm"),
+    ("chat web: a line said to htmx reloads the page", "examples/chat/Chat/Web.lean",
+     "    return if request.isHtmx then Response.view request id SayForm",
+     "    return if false then Response.view request id SayForm"),
+    ("chat web: a room with no id left is answered as a server fault", "examples/chat/Chat/Web.lean",
+     "  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 422",
+     "  | .error e => refuse request (SayForm (.ofRequest request) (some e)) 500"),
+    ("chat web: a refused line is answered as said", "examples/chat/Chat/Web.lean",
+     "  | .error data => refuse request (SayForm data) 422",
+     "  | .error data => refuse request (SayForm data) 200"),
     ("chat migration 0002: lines already stored get another channel",
      "examples/chat/Chat/Migrations.lean",
      "{ name := \"channel\", ty := .text } (.text \"general\")",
      "{ name := \"channel\", ty := .text } (.text \"\")"),
 
-    # examples/counter: the command `increment`.
+    # examples/counter: the command `increment`, and the router and page of `Counter/Web.lean`.
     ("counter increment: the count is stored under another name",
      "examples/counter/Counter/Domain.lean",
      "    let next : Count := { name := mainKey, value := c.value + 1 }",
@@ -94,20 +119,37 @@ MUTANTS = [
      "    CounterDb.countsRef.upsert_ next\n    return next",
      "    CounterDb.countsRef.upsert_ next\n    return c"),
     ("counter increment: a count at the limit goes up", "examples/counter/Counter/Domain.lean",
-     "  if c.value < config.limit then", "  if c.value ≤ config.limit then"),
+     "  if c.value.toInt < (config.limit.val : Int) then",
+     "  if c.value.toInt ≤ (config.limit.val : Int) then"),
     ("counter increment: at the limit it commits instead of aborting",
      "examples/counter/Counter/Domain.lean",
-     "    DbM.abort (.outOfBounds c.value config.limit)", "    return c"),
+     "    DbM.abort (.atLimit c.value config.limit)", "    return c"),
     ("counter increment: a count not stored is read as one",
      "examples/counter/Counter/Domain.lean",
-     "  | none => return { name := mainKey, value := 0 }",
-     "  | none => return { name := mainKey, value := 1 }"),
+     "(← CounterDb.countsRef.get mainKey).getD { name := mainKey, value := 0 }",
+     "(← CounterDb.countsRef.get mainKey).getD { name := mainKey, value := 1 }"),
     ("counter increment: the page answered at the limit has no element the form's htmx targets",
      "examples/counter/Counter/Web.lean",
-     "(fun v => Page <div id={countId}>{v}</div>)", "(fun v => Page v)"),
+     "  regionPage (view : Html) : Html := Page <div id={countId}>{view}</div>",
+     "  regionPage (view : Html) : Html := Page view"),
     ("counter increment: the page answered at the limit to a browser without htmx is not a page",
      "examples/counter/Counter/Web.lean",
-     "(fun v => Page <div id={countId}>{v}</div>)", "(fun v => <div id={countId}>{v}</div>)"),
+     "  regionPage (view : Html) : Html := Page <div id={countId}>{view}</div>",
+     "  regionPage (view : Html) : Html := <div id={countId}>{view}</div>"),
+    ("counter router: a post from another origin is let through", "examples/counter/Counter/Web.lean",
+     "  auth := { origin := some origin }",
+     "  auth := { origin := some origin, customCheckCsrf := some fun _ _ => true }"),
+    ("counter router: a wrong method is answered 404", "examples/counter/Counter/Web.lean",
+     "  Http.Router.of [(subRouter origin).mount]",
+     "  { Http.Router.of [(subRouter origin).mount] with\n"
+     "    onMethodNotAllowed := fun _ _ => Http.Response.text \"\" 404 }"),
+    ("counter router: two routes answer one request", "examples/counter/Counter/Web.lean",
+     "    .static \"assets\" [stylesheet, Hx.script]",
+     "    .static \"assets\" [stylesheet, Hx.script],\n    .read \"again\" Routes.home .anon fun r => home r.request"),
+    ("counter page: the page shows another count than the one stored",
+     "examples/counter/Counter/Web.lean",
+     "    return .html (Page <Live of={live} id={countId}>{CounterView c.value}</Live>).document",
+     "    return .html (Page <Live of={live} id={countId}>{CounterView (c.value + 1)}</Live>).document"),
     # examples/shelf: the commands `begin`, `seen`, `delete` and `claimOAuthState`, the query
     # `listed`, the routes' members, the session, the CSRF check, the page and the routes.
     ("shelf begin: a full shelf takes another upload", "examples/shelf/Shelf/Domain.lean",
@@ -462,6 +504,10 @@ MUTANTS = [
      "examples/rookery/Rookery/Web/Router.lean",
      "    (← HandlerM.cmd ⟨r.me.user.name, .api r.now_s r.me.user.generation seq.val act⟩) |>",
      "    (← HandlerM.cmd ⟨⟨\"root\", rfl⟩, .api r.now_s r.me.user.generation seq.val act⟩) |>"),
+    ("rookery api: the scheme lets in the member the row read names, not the token's",
+     "examples/rookery/Rookery/Web/Auth.lean",
+     "  (·.map fun _ => { name := c.name, generation := c.generation }) <$>",
+     "  (·.map fun m => { name := m.name, generation := c.generation }) <$>"),
     ("rookery api: a token is let in without the member's row",
      "examples/rookery/Rookery/Web/Auth.lean",
      "  (·.map fun _ => { name := c.name, generation := c.generation }) <$>\n    bearerQuery c.name c.generation",
@@ -494,21 +540,40 @@ MUTANTS = [
 
     # examples/site has no store and no command; its one write is the theme's cookie.
     ("site theme: the theme is not switched", "examples/site/Site/Web.lean",
-     "      let next : SessionPrefs := { theme := cur.theme.toggle }",
-     "      let next : SessionPrefs := { theme := cur.theme }"),
+     "  let next : SessionPrefs := { theme := (readPrefs s now_s request).theme.toggle }",
+     "  let next : SessionPrefs := { theme := (readPrefs s now_s request).theme }"),
     ("site theme: the cookie is not written", "examples/site/Site/Web.lean",
-     "      return writePrefsCookie keys origin r.arrived_s next\n",
-     "      return (fun _ r => r) (writePrefsCookie keys origin r.arrived_s next)\n"),
+     "  writePrefsCookie s now_s next (back.redirect request)",
+     "  (fun _ r => r) (writePrefsCookie s now_s next) (back.redirect request)"),
     ("site theme: the preferences are never sealed", "examples/site/Site/Web.lean",
-     "  match prefsBox.box keys (now_s + prefsTtl_s) prefs with",
+     "  match prefsBox.box s.keys (now_s + prefsTtl_s) prefs with",
      "  match (none : Option String) with"),
     ("site home: the preference cookie is not read", "examples/site/Site/Web.lean",
-     "  ((req.cookie? prefsCookieName).bind (prefsBox.unbox? keys now_s)).getD {}",
-     "  ((req.cookie? prefsCookieName).bind (fun _ => none)).getD ({} : SessionPrefs)"),
+     "  ((req.cookie? (prefsCookieName s.secure)).bind (prefsBox.unbox? s.keys now_s)).getD {}",
+     "  ((req.cookie? (prefsCookieName s.secure)).bind (fun _ => none)).getD ({} : SessionPrefs)"),
+    ("site router: a post from another origin is let through", "examples/site/Site/Web.lean",
+     "  auth := { origin := some s.origin }",
+     "  auth := { origin := some s.origin, customCheckCsrf := some fun _ _ => true }"),
+    ("site router: a wrong method is answered 404", "examples/site/Site/Web.lean",
+     "  Http.Router.of [(subRouter s).mount]",
+     "  { Http.Router.of [(subRouter s).mount] with\n"
+     "    onMethodNotAllowed := fun _ _ => Http.Response.text \"\" 404 }"),
+    ("site router: two routes answer one request", "examples/site/Site/Web.lean",
+     "    .static \"assets\" [stylesheet]\n  ]",
+     "    .static \"assets\" [stylesheet],\n    .read \"again\" Routes.about .anon fun _ => return .text \"\"\n  ]"),
 ]
 
 # Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
 TESTED = {
+    "chat web: a line said to htmx reloads the page":
+        "which answer a said line gets is a view's markup and a header, which no theorem states: "
+        "the Loopback test asks the answer to htmx for the empty form and no `HX-Redirect`",
+    "chat web: a room with no id left is answered as a server fault":
+        "a response's status has no theorem but the router's own (`405`, CSRF): the Loopback test "
+        "says a line in a room whose latest id is `Int64.maxValue` and asks for `422` and why",
+    "chat web: a refused line is answered as said":
+        "a response's status has no theorem but the router's own (`405`, CSRF): the Loopback tests and "
+        "the model check of refusals ask for `422`, and `Line` keeps a refused text out of the store",
     "payments answers: an order placed under another key is answered placed":
         "`Web.Said` is the answers' table, data the Loopback tests read through the router; a "
         "theorem of it would restate the table",
@@ -549,11 +614,6 @@ TESTED = {
     "counter increment: the page answered at the limit to a browser without htmx is not a page":
         "as the mutant before: which page a refusal is answered on is markup, which the test "
         "reads as a whole page with one `html` element",
-    "site theme: the theme is not switched":
-        "the site has no store and no command: a theorem of `POST /theme` is a run of the "
-        "router in `Http.Loopback`, as long again as `home_renders`",
-    "site theme: the cookie is not written":
-        "as the mutant before: the cookie is set by a handler only a run of the router reaches",
     "site theme: the preferences are never sealed":
         "that `prefsBox.box` makes a token is the size of `SessionPrefs`' JSON text, which the "
         "kernel does not compute: the printer does not reduce, so a run, not a theorem, sees it",

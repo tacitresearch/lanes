@@ -211,24 +211,18 @@ Commands (the top-level write transactions):
                 answers)).toSpec.Invariant
         fun s ↦ Rookery.Valid settings.config s.db
   ```
-- `Rookery.Web.api_commands_as_caller`: **A bot commands as itself alone (`Rookery.Web.api_commands_as_caller`).** Each endpoint of the API, run as the bot `a` its scheme lets in, issues every command as `a`: a read issues none, and each change names the bot that made it, never one named in its body. Whom the scheme lets in is the member its token names (`api_admits_token_member`).
+- `Rookery.Web.api_commands_as_token`: **A bot commands as its token's member alone (`Rookery.Web.api_commands_as_token`).** Every command any endpoint of the API runs, as `Web.router` mounts it behind its scheme, past every answer a store may give a read, names the member the request's token names, never one named in its body. The scheme reads the member's row (`Web.botUserQuery`), and lets the bot in only while the token is that member's current one (`api_admits_token_member`).
   ```lean
-  ∀ (s : Rookery.Web.Settings) (a : Lanes.Http.AuthenticatedAs Rookery.Web.BotUser)
-    (e :
-      Lanes.Http.Endpoint Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd Rookery.Web.BotUser
-        Rookery.Web.Settings),
-    e ∈ (Rookery.Web.apiSubRouter s).endpoints Empty Empty →
-      ∀ (r : Lanes.Http.Request)
-        (fn :
-          (Lanes.Http.Request → Nat → String → Lanes.Http.Response) →
-            Lanes.Http.Ctx Rookery.Web.Settings →
-              Option (Lanes.Http.AuthenticatedAs Rookery.Web.BotUser) →
-                Lanes.Http.RouteM.Of Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd Empty Empty
-                  (Lanes.Http.RouteResult Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd))
-        (ctx : Lanes.Http.Ctx Rookery.Web.Settings),
-        e.match? Empty Empty r = some fn →
-          Lanes.Http.RouteM.CommandsHold (fun {β} c ↦ c.name = a.user.name)
-            (fn ((Rookery.Web.apiSubRouter s).formatError Empty Empty) ctx (some a))
+  ∀ (s : Rookery.Web.Settings) (cfg : Lanes.Http.TrustedProxyConfig) (req : Lanes.Http.Request)
+    {ep : Lanes.Http.MountedEndpoint Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd}
+    {eff :
+      Lanes.Http.RouteM.Of Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd Empty Empty
+        (Lanes.Http.RouteResult Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd)},
+    ep ∈ (Rookery.Web.apiSubRouter s).mount.endpoints Empty Empty →
+      ep.run Empty Empty cfg req = some eff →
+        Lanes.Http.RouteM.CommandsHold
+          (fun {β} c ↦ ∃ raw, (Rookery.Web.apiAuth s).extract req = some raw ∧ c.name = raw.user.name)
+          eff
   ```
 - `Rookery.Web.profile_confidential`: **Per-route read confidentiality on `GET /u/<name>` (`Rookery.Web.profile_confidential`).** Across any two `Loopback` states serving `Web.router s` at the same `now_ms`, `rngCounter`, `nextCall`, `runCall`, and `mint`, whose stores may fail or not answer a read by one rule (`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row but whether it is there (its hash, token and API counter included), `failures`, `apiKeys`, `windows`, every other account's posts, every other session, and every follow row but the viewer's of `whom` differ arbitrarily — if `lb₁.db` and `lb₂.db` agree on whether `whom` has an account (`members.contains`, the one thing of its row a profile reads), on `whom`'s posts and, for the member and session the request's cookie names (`AuthScheme.extract`), on that session's row and whether the member follows `whom`, `Loopback.send` produces the exact same `Http.Response`.
   ```lean
