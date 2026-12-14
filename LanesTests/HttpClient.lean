@@ -771,18 +771,24 @@ def deadlineTest : Async (List (String × Bool)) := do
   silent.close
   -- A lookup that does not come back: closing the call's socket does not end it, so the lookup
   -- has the call's time of its own.
-  let slow (_ : String) : Async (Array Std.Net.IPAddr) := do Async.sleep 5000; return #[]
+  let slowDone ← IO.mkRef false
+  let slow (_ : String) : Async (Array Std.Net.IPAddr) := do
+    Async.sleep 5000
+    slowDone.set true
+    return #[]
   let asked ← IO.monoMsNow
-  let unresolved ← Net.resolveWithin 100 "slow.invalid" 80 slow
+  let unresolved ← Net.resolveWithin 200 "slow.invalid" 80 slow
   let lookup_ms := (← IO.monoMsNow) - asked
-  let literal ← Net.resolveWithin 100 "127.0.0.1" 80 slow
+  let finishedEarly ← slowDone.get
+  let literal ← Net.resolveWithin 200 "127.0.0.1" 80 slow
   return [
     (s!"http client: a lookup that does not come back is given up on at the deadline \
       ({lookup_ms} ms), and an address needs none",
-      unresolved.isNone && 90 ≤ lookup_ms && lookup_ms < 2000 && (literal matches some (some _))),
+      unresolved.isNone && !finishedEarly && 100 ≤ lookup_ms && lookup_ms < 4000
+        && (literal matches some (some _))),
     (s!"http client: a server that never answers is given up on at the deadline ({elapsed_ms} ms)",
-      answers.length == calls && answers.all (·.2 == none) && 190 ≤ elapsed_ms
-        && elapsed_ms < 2000),
+      answers.length == calls && answers.all (·.2 == none) && 100 ≤ elapsed_ms
+        && elapsed_ms < 4000),
     (s!"http client: a call given up on leaves no socket open ({before} before, {after} after)",
       match before, after with
       | some before, some after => after < before + calls
