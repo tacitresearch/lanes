@@ -203,6 +203,22 @@ instance : ColumnValue (Option α) where
       obtain ⟨b, hb, rfl⟩ := h
       exact Scalar.toValue_ofValue hb
 
+/-- A type with one value that is no value and the others each a `β`, stored as `Option β` is:
+`NULL` for the one (`to a = none`), the `β` otherwise. `to` and `of` are inverse, so the column
+reads back what was stored; `Column.isNullBy` selects the one in SQL. -/
+@[instance_reducible] def ofOption {α β : Type} [Scalar β] (to : α → Option β) (of : Option β → α)
+    (of_to : ∀ a, of (to a) = a) (to_of : ∀ o, to (of o) = o) : ColumnValue α where
+  ty := Scalar.ty β
+  nullable := true
+  toValue a := ColumnValue.toValue (to a)
+  ofValue v := (ColumnValue.ofValue v).map of
+  ofValue_toValue a := by simp [ColumnValue.ofValue_toValue, of_to]
+  toValue_ofValue {v a} h := by
+    simp only [Option.map_eq_some_iff] at h
+    obtain ⟨o, ho, rfl⟩ := h
+    rw [to_of]
+    exact ColumnValue.toValue_ofValue ho
+
 @[simp, grind =] theorem toValue_scalar (a : α) : ColumnValue.toValue a = Scalar.toValue a := rfl
 @[simp, grind =] theorem toValue_none : ColumnValue.toValue (none : Option α) = .null := rfl
 @[simp, grind =] theorem toValue_some (a : α) : ColumnValue.toValue (some a) = Scalar.toValue a := rfl
