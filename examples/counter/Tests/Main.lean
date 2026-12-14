@@ -58,6 +58,8 @@ def getMissing : Http.Request := { method := .get, path := ["missing"] }
 /-! ## The router in `Loopback` -/
 
 open Http.Loopback (fetch peek) in
+/-- The router in `Loopback`, from the empty database: the page, an increment by htmx and by a
+form, the refusals (another origin, a wrong method, the limit), and a path no route serves. -/
 def loopback : List (String × Bool) :=
   let lb := Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run CounterDb.empty
   lb.session do
@@ -103,6 +105,7 @@ def loopback : List (String × Bool) :=
 
 /-! ## `Loopback` and the server answer alike -/
 
+/-- The requests `parity` sends to both. -/
 def parityRequests : List Http.Request := [
   getHome,
   postIncrementHtmx,
@@ -114,6 +117,7 @@ def parityRequests : List Http.Request := [
   getHome,
   getMissing ]
 
+/-- `Loopback` and a server on memory answer `parityRequests` alike (`Testing.parity`). -/
 def parity : IO (List (String × Bool)) := do
   -- Its live versions from zero, as `Http.Loopback` numbers them.
   let mem ← Db.Memory.Database.new (migrations := migrations) (liveBase := some 0)
@@ -126,6 +130,7 @@ def parity : IO (List (String × Bool)) := do
 
 /-! ## Live helpers -/
 
+/-- Subscribe to the live queries of `req` on the server at `port`. -/
 def postLiveSub (port : UInt16) (req : Http.Live.SubRequest) : IO Http.Response :=
   Http.Client.fetch port {
     method := .post
@@ -134,6 +139,7 @@ def postLiveSub (port : UInt16) (req : Http.Live.SubRequest) : IO Http.Response 
     body := req.toJson.compress.toUTF8
   }
 
+/-- The handle a subscription answered, `""` when it answered none. -/
 def parseSubHandle (r : Http.Response) : String :=
   match (String.fromUTF8? r.body).bind fun s =>
     match Json.parse s with
@@ -144,6 +150,8 @@ def parseSubHandle (r : Http.Response) : String :=
 
 /-! ## The server on memory -/
 
+/-- The server on memory: increments to the limit, a second tab told of a change, `/metrics`,
+a drifted table refused, and a fresh store from zero. -/
 def inMemory : IO (List (String × Bool)) := do
   let calls ← Db.Counts.new
   let mem ← Db.Memory.Database.new (counts := some calls) (migrations := migrations)
@@ -203,6 +211,7 @@ def inMemory : IO (List (String × Bool)) := do
 
 /-! ## The server on SQLite, and again on the same file -/
 
+/-- The server on SQLite, and again on the same file, which keeps the count. -/
 def onSqlite : IO (List (String × Bool)) := do
   let dir ← IO.FS.createTempDir
   let path := (dir / "counter_sqlite.db").toString
@@ -234,6 +243,8 @@ def onSqlite : IO (List (String × Bool)) := do
 
 /-! ## The server on PostgreSQL: two instances sharing a live query -/
 
+/-- The server on PostgreSQL: concurrent starts, two instances sharing a live query, the
+limit, `/metrics`, a drifted table refused, and the count kept across a restart. -/
 def onPostgres : IO (List (String × Bool)) :=
   Postgres.Testing.withServer "counter on PostgreSQL" fun pg => do
     let postgresMigrations := Db.Migration.postgresFiles migrations
@@ -324,6 +335,7 @@ def onPostgres : IO (List (String × Bool)) :=
 
 /-! ## `App.run` -/
 
+/-- `App.run` and `App.publicOrigin`: what they serve, and the arguments they refuse. -/
 def appRun : IO (List (String × Bool)) := do
   let baseEnv (db? : Option Secret := none) : App.EnvConfig :=
     { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000,
