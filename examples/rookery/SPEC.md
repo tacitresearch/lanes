@@ -89,6 +89,17 @@ Commands (the top-level write transactions):
         Except.ok (r, db', i') →
       Option.map (fun x ↦ x.hash) (db.members.get n) = checked.stored
   ```
+- `Rookery.logIn_locked`: **A visitor locked out is refused.** A log-in from a visitor whose failures row is locked at `at_s` that commits answers `.refused .locked` and writes nothing, whatever the password and the account: the lock is the visitor's, not the account's.
+  ```lean
+  ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (visitor : Rookery.Visitor)
+    (checked : Rookery.Checked) (m : Lanes.Moment) {db : Rookery.RookeryDb}
+    {r : Lanes.Auth.Rows.AttemptsRow},
+    db.failures.get visitor.key = some r →
+      Lanes.Auth.Rows.Failures.isLocked config.failures r at_s = true →
+        Lanes.Db.DbM.wp (Rookery.logInTxn config at_s n visitor checked)
+          (fun res db' ↦ res = Rookery.LogInResult.refused Rookery.LogInRefusal.locked ∧ db' = db) m
+          db
+  ```
 - `Rookery.logInAgainst_current`: **A stale check opens no session.** Whatever the log-in route commits once it has read the stored hash, as the endpoint runs it under any error formatter, it commits on a database where the member's hash is still the one read: the one the password was checked against.
   ```lean
   ∀ {R : Type} (draws : List ByteArray)

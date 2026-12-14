@@ -45,6 +45,23 @@ theorem logIn_against (at_s : Int64) (n : Name) (visitor : Visitor) (checked : C
     exact ⟨fun _ => hheq, fun _ => DbM.wp_mono (DbM.wp_true _ m db) fun _ _ _ => hheq⟩
   exact DbM.wp_sound _ _ _ _ hwp ids i r db' i' hrun
 
+/-- **A visitor locked out is refused.** A log-in from a visitor whose failures row is locked at
+`at_s` that commits answers `.refused .locked` and writes nothing, whatever the password and the
+account: the lock is the visitor's, not the account's. -/
+theorem logIn_locked (at_s : Int64) (n : Name) (visitor : Visitor) (checked : Checked) (m : Moment)
+    {db : RookeryDb} {r : Auth.Rows.AttemptsRow} (hrow : db.failures.get visitor.key = some r)
+    (hlocked : Auth.Rows.Failures.isLocked config.failures r at_s = true) :
+    (logInTxn config at_s n visitor checked).wp
+      (fun res db' => res = .refused .locked ∧ db' = db) m db := by
+  unfold logInTxn memberWithTxn
+  db_wp
+  intro _
+  have : Auth.Rows.Failures.isLocked config.failures
+      (((db.failures.get visitor.key).map fun r => { r with user := visitor.key }).getD
+        (Auth.Rows.AttemptsRow.of visitor.key {})) at_s = true := by
+    simpa [hrow, Auth.Rows.Failures.isLocked] using hlocked
+  exact fun h => absurd this h
+
 /-- A sign-up that commits leaves each member row as it was or with the hash it was given. -/
 theorem signUp_hash (n : Name) (hash : PasswordHash) (kind : Kind) (m : Moment) (ids : Nat → Int64)
     (i i' : Nat) {db db' : RookeryDb} {r : SignUpReply}
