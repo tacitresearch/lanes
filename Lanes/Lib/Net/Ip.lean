@@ -652,6 +652,27 @@ theorem isLoopback_v6 (n : Fin (2 ^ 128)) :
   simp only [Addr.isLoopback, Bool.or_eq_true, beq_iff_eq]
   omega
 
+/-- Whether an IPv4 address (as a number) is of a private or shared network (RFC 1918
+`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`; RFC 6598 `100.64.0.0/10`; RFC 3927 link-local
+`169.254.0.0/16`). -/
+def private4 (x : Nat) : Bool :=
+  x / 2 ^ 24 == 10 || x / 2 ^ 20 == 0xac1 || x / 2 ^ 16 == 0xc0a8 || x / 2 ^ 22 == 401
+    || x / 2 ^ 16 == 0xa9fe
+
+/-- Whether the address is of a network not routed on the internet, where a proxy in front of a
+server commonly sits: a private or shared IPv4 network (`private4`), also mapped into IPv6, an IPv6
+unique local address (`fc00::/7`) or link-local one (`fe80::/10`). -/
+def Addr.isPrivate : Addr → Bool
+  | .v4 n => private4 n.val
+  | .v6 n => n.val / 2 ^ 121 == 0x7e || n.val / 2 ^ 118 == 0x3fa
+      || (n.val / 2 ^ 32 == 0xffff && private4 (n.val % 2 ^ 32))
+
+/-- The prefixes of the host's own addresses (`Addr.isLoopback`): `127.0.0.0/8`, `::1`, and
+`127.0.0.0/8` mapped into IPv6. -/
+def Prefix.loopback : List Prefix :=
+  [⟨.v4 ⟨127 * 2 ^ 24, by decide⟩, 8, by decide⟩, ⟨.v6 ⟨1, by decide⟩, 128, by decide⟩,
+    ⟨.v6 ⟨0xffff7f * 2 ^ 24, by decide⟩, 104, by decide⟩]
+
 /-! ### Canonical conversions (`Std.Net.IPAddr` and big-endian `ByteArray`) -/
 
 def Addr.toBytes : Addr → ByteArray

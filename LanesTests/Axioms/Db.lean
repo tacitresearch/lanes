@@ -107,8 +107,14 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Live.step_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Live.step_bound
 
-/-- info: 'Lanes.Db.Live.init_bound' does not depend on any axioms -/
+/-- info: 'Lanes.Db.Live.init_bound' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Db.Live.init_bound
+
+/-- info: 'Lanes.Db.Live.opened_of_room' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.Live.opened_of_room
+
+/-- info: 'Lanes.Db.Live.watch_of_room' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.Live.watch_of_room
 
 /-- info: 'Lanes.Db.Live.tell_notifies' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Live.tell_notifies

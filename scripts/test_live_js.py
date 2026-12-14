@@ -362,6 +362,167 @@ async function runAll() {
     assert.deepStrictEqual(rem.ids, [0]);
   }
 
+  // 5b. share SSE event keeps the token and upserts the watch again after a backoff, without
+  // removing it or reopening the SSE stream.
+  {
+    const env = makeEnv(async url => mkRes('ok', {
+      headers: { 'lanes-version': '1:2:', 'lanes-live': 'tok_' + url.slice(1), 'lanes-rewatch': '1' }
+    }));
+    env.lanesLive.watch('/r0', () => {});
+    env.lanesLive.watch('/r1', () => {});
+    await env.flushMicrotasks();
+    await env.advance(1000);
+    assert.strictEqual(env.sources.length, 1);
+    const s0 = env.sources[0];
+    s0.emit('share', '0');
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.ok(!env.subPosts.some(p => p.op === 'upsert'), 'share must wait before sending the watch again');
+    await env.advance(1000);
+    const up = env.subPosts.find(p => p.op === 'upsert');
+    assert.ok(up, 'share must upsert the watch again after a backoff');
+    assert.deepStrictEqual(up.watches.map(w => w.id), [0]);
+    assert.ok(!env.subPosts.some(p => p.op === 'remove'), 'share must not remove the watch');
+    assert.strictEqual(env.sources.length, 1, 'share must keep the SSE stream');
+    assert.strictEqual(s0.closed, false);
+    // A second share backs the route off further, though the upsert was taken; a change told for
+    // it starts it over.
+    const upserts = () => env.subPosts.filter(p => p.op === 'upsert').length;
+    const before = upserts();
+    s0.emit('share', '0');
+    await env.flushMicrotasks();
+    await env.advance(600);
+    assert.strictEqual(upserts(), before, 'a second share must wait longer than the first');
+    await env.advance(500);
+    assert.strictEqual(upserts(), before + 1, 'a second share must upsert again after 1 s');
+    s0.emit('changed', '0');
+    await env.flushMicrotasks();
+    s0.emit('share', '0');
+    await env.flushMicrotasks();
+    await env.advance(600);
+    assert.ok(upserts() >= before + 2, 'a change told must start the backoff over');
+  }
+
+  // 5b'. A change queued before a share is told after it: it does not start the backoff over.
+  {
+    const env = makeEnv(async url => mkRes('ok', {
+      headers: { 'lanes-version': '1:2:', 'lanes-live': 'tok_' + url.slice(1), 'lanes-rewatch': '0' }
+    }));
+    env.lanesLive.watch('/r0', () => {});
+    await env.flushMicrotasks();
+    await env.advance(1000);
+    const s0 = env.sources[0];
+    const upserts = () => env.subPosts.filter(p => p.op === 'upsert').length;
+    s0.emit('share', '0');
+    await env.flushMicrotasks();
+    await env.advance(1000);
+    const n = upserts();
+    s0.emit('share', '0');
+    s0.emit('changed', '0');
+    await env.flushMicrotasks();
+    await env.advance(600);
+    assert.strictEqual(upserts(), n, 'a change queued before a share must not start its backoff over');
+    await env.advance(500);
+    assert.strictEqual(upserts(), n + 1, 'the second share must upsert again after 1 s');
+  }
+
+  // 5c. A stream cut and its handle let go on the server: an upsert on it is answered 404, and the
+  // client subscribes again with the tokens it holds, fetching nothing; a route that changed
+  // meanwhile is told `changed` on the new stream and fetched once.
+  {
+    let fetches = [];
+    const env = makeEnv(async url => {
+      fetches.push(url);
+      return mkRes('ok', { headers: { 'lanes-version': '1:2:', 'lanes-live': 'tok_' + url.slice(1), 'lanes-rewatch': '1' } });
+    });
+    env.lanesLive.watch('/r0', () => {});
+    env.lanesLive.watch('/r1', () => {});
+    await env.flushMicrotasks();
+    await env.advance(1000);
+    assert.strictEqual(env.sources.length, 1);
+    const s0 = env.sources[0];
+    s0.emit('watching', '2');
+    await env.flushMicrotasks();
+    const before = fetches.length;
+    // The server lets the stream's handle go (its socket closed); the client has yet to see it.
+    const created = env.subPosts.find(p => p.op === 'create');
+    assert.ok(created);
+    env.subs.clear();
+    s0.emit('share', '0');
+    await env.flushMicrotasks();
+    await env.advance(1000);
+    const up = env.subPosts.filter(p => p.op === 'upsert');
+    assert.strictEqual(up.length, 1, 'the share retry must upsert on the old handle');
+    const creates = env.subPosts.filter(p => p.op === 'create');
+    assert.strictEqual(creates.length, 2, 'a 404 on upsert must subscribe again');
+    assert.deepStrictEqual(creates[1].watches.map(w => [w.id, w.token]).sort(),
+      [[0, 'tok_r0'], [1, 'tok_r1']], 'the new subscription must carry the tokens held');
+    assert.strictEqual(env.sources.length, 2, 'a new stream must be opened');
+    const s1 = env.sources[1];
+    assert.ok(s0.closed, 'the old stream must be closed');
+    s1.emit('watching', '2');
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.strictEqual(fetches.length, before, 'subscribing again must fetch nothing when nothing changed');
+    s1.emit('changed', '1');
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.deepStrictEqual(fetches.slice(before), ['/r1'], 'a route changed meanwhile must be fetched exactly once');
+  }
+
+  // 5d. A stream that errors subscribes again with the tokens it holds, fetching nothing.
+  {
+    let fetches = 0;
+    const env = makeEnv(async url => {
+      fetches++;
+      return mkRes('ok', { headers: { 'lanes-version': '1:2:', 'lanes-live': 'tok_' + url.slice(1), 'lanes-rewatch': '1' } });
+    });
+    env.lanesLive.watch('/r0', () => {});
+    await env.flushMicrotasks();
+    await env.advance(1000);
+    const s0 = env.sources[0];
+    s0.emit('watching', '1');
+    await env.flushMicrotasks();
+    const before = fetches;
+    s0.triggerError(2);
+    await env.flushMicrotasks();
+    await env.advance(30000);
+    assert.strictEqual(env.sources.length, 2, 'an errored stream must be opened again');
+    env.sources[1].emit('watching', '1');
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.strictEqual(fetches, before, 'an errored stream must not fetch its routes again');
+  }
+
+  // 5e. A resync and a new stream start a route's share backoff over, as a change told for it does.
+  {
+    const env = makeEnv(async url => mkRes('ok', {
+      headers: { 'lanes-version': '1:2:', 'lanes-live': 'tok_' + url.slice(1), 'lanes-rewatch': '0' }
+    }));
+    env.lanesLive.watch('/r0', () => {});
+    await env.flushMicrotasks();
+    await env.advance(1000);
+    const s0 = env.sources[0];
+    const upserts = () => env.subPosts.filter(p => p.op === 'upsert').length;
+    for (let i = 0; i < 3; i++) { s0.emit('share', '0'); await env.flushMicrotasks(); await env.advance(5000); }
+    const n = upserts();
+    s0.emit('resync', 'all');
+    await env.flushMicrotasks();
+    await env.advance(0);
+    s0.emit('share', '0');
+    await env.flushMicrotasks();
+    await env.advance(600);
+    assert.ok(upserts() > n, 'a resync must start the share backoff over');
+    for (let i = 0; i < 3; i++) { s0.emit('share', '0'); await env.flushMicrotasks(); await env.advance(5000); }
+    const m = upserts();
+    s0.emit('watching', '1');
+    await env.flushMicrotasks();
+    s0.emit('share', '0');
+    await env.flushMicrotasks();
+    await env.advance(600);
+    assert.ok(upserts() > m, 'a new stream must start the share backoff over');
+  }
+
   // 6. Empty changed payload does NOT trigger route 0.
   {
     let calls = 0;

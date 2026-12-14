@@ -67,11 +67,12 @@ def wipesTasks {X A OE : Type} : Service.Label X A OE → Bool
   | .restart | .dbCrash => true
   | .start _ | .step .. | .crash .. | .late .. | .event _ | .tick _ => false
 
-/-- An event of its stream: told, it fetches again; refused, it stops watching; with no room for
-its stream, it opens one again. -/
+/-- An event of its stream: told, it fetches again; refused, it stops watching; over its client's
+share of watches, it sends its watch again later; with no room for its stream, it opens one again. -/
 def Client.told {R : Type} (k : Client R) (event : String) : Client R :=
   if event == "changed" || event == "resync" then { k with due := true }
   else if event == "refused" then { k with token := none }
+  else if event == "share" then { k with unsent := k.token.isSome }
   else if event == "full" then { k with conn := none, unsent := k.token.isSome }
   else k
 
@@ -86,7 +87,7 @@ structure Instance where
   deriving DecidableEq, Hashable, Repr
 
 def Instance.take (pending : List (Nat × Live.Pending)) (out : Live.Out) : List (Nat × Live.Pending) :=
-  let c := match out with | .changed c _ | .resync c | .refused c _ | .full c => c
+  let c := out.conn
   pending.map fun (c', p) => if c' == c then (c', p.add out) else (c', p)
 
 /-- One input to the machine; each output waits for its stream's pull. -/
@@ -118,6 +119,9 @@ structure Faults where
   rechecks : Nat := 0
   deriving DecidableEq, Hashable, Repr
 
+/-- Subscriber `c` on an address of its own. -/
+def subscriber (c : Nat) : Db.Live.Client := .peer (.v4 ⟨c % 2 ^ 32, Nat.mod_lt _ (by decide)⟩)
+
 /-- An application with live routes as the model serves it. -/
 structure Served (X S : Type) [DbState S] (E Q A R D OE : Type) where
   app : Setup X S E Q A R D OE
@@ -125,6 +129,8 @@ structure Served (X S : Type) [DbState S] (E Q A R D OE : Type) where
   subs : List (X × Nat)
   instances : Nat := 1
   machine : Db.Live.Config := {}
+  /-- Whom each subscriber's connections are counted against (`Db.Live.Config.connsShare`). -/
+  client : Nat → Db.Live.Client := subscriber
   opts : Live.Options := {}
   keys : Auth.Keys
   now_s : Nat := 0
@@ -325,7 +331,7 @@ def watch (s : State X S A R D) (c : Nat) (k : Client R) : State X S A R D :=
         State.setClient
           (State.setInstance s i fun k =>
             (({ k with nextConn := conn + 1, pending := k.pending ++ [(conn, ({} : Live.Pending))] }.feed lv.machine
-              (.opened conn)).feed lv.machine (.watch conn id w.spans w.version)))
+              (.opened conn (lv.client c))).feed lv.machine (.watch conn id w.spans w.version)))
           c ({ · with unsent := false, conn := some conn })
     | some _ | none => State.setClient s c ({ · with token := none, unsent := false, due := true })
 
