@@ -44,9 +44,8 @@ The database servers answer each request with one transaction on PostgreSQL at `
 - `go-db-read-pipe`, `go-db-write-pipe`: `-exec` with fewer round trips.
 - `go-db-read-begin`, `go-db-write-begin`: `go-db-*` with `BEGIN` sent with the first statement.
   These match Lanes' driver round trips and prepared statements (2 round trips a read and 3 a
-  write), except that `go/db/main.go` runs `BEGIN ISOLATION LEVEL SERIALIZABLE` (read-write) for
-  both reads and writes, whereas `lanes-db-read` uses read-only `QueryM` and runs
-  `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY`. `pg_stat_statements` does not count a `BEGIN`
+  write). Both run reads as `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY` and writes as
+  `BEGIN ISOLATION LEVEL SERIALIZABLE`. `pg_stat_statements` does not count a `BEGIN`
   that pgx runs as a prepared statement in a batch, so these rows show 2.00 and 3.00 statements
   and no attempts; the transaction is open and serializable all the same.
 
@@ -72,8 +71,8 @@ What the Lanes servers are given:
 - `CORES` is 0 by default, as many loops as the process has CPUs. `servers.sh` reads it from the
   environment.
 - The database application uses `QueryM` for `.read` (`LanesDb.lean`), so `lanes-db-read` and
-  `lanes-db-read-live` run `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY` (whereas `go/db/main.go`
-  uses read-write `SERIALIZABLE` transactions for both reads and writes). It has no `counts` and
+  `lanes-db-read-live` run `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY`, as `go/db/main.go`
+  does for its reads. It has no `counts` and
   no access log.
 - `lanes*` run whatever `Lanes.Http.serve` is on the commit
   measured.
