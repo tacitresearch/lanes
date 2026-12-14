@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Lanes.Web.Html.BasicSound
 import Lanes.Web.Html.Sanitize
+import Lanes.Web.Http.RouteSound
 
 /-! Tests of HTML templates, rendering and HTTP request decoding. -/
 
@@ -97,6 +98,66 @@ example : Html := <div hx-trigger="load[alert(1)]"/>
 #guard_msgs in
 example : Html := <button hx-post="/checkout"/>
 
+/-- The captures of `/users/:user/posts/:post`, by name. -/
+structure PostAt where
+  user : Int64
+  post : Int64
+  deriving DecidableEq
+
+def postRoute : Http.Route PostAt :=
+  .get <| ("users" /> .int64 </> "posts" /> .int64).map
+    (fun (user, post) => { user, post }) (fun r => (r.user, r.post))
+
+def postEditRoute : Http.Route PostAt :=
+  .post <| ("users" /> .int64 </> "posts" /> .int64 </ "edit").map
+    (fun (user, post) => { user, post }) (fun r => (r.user, r.post))
+
+-- A link to `postRoute` is given its captures by name: a positional pair does not compile.
+/--
+error: Application type mismatch: The argument
+  (7, 42)
+has type
+  ?_ × ?_
+but is expected to have type
+  PostAt
+in the application
+  postRoute.link (7, 42)
+-/
+#guard_msgs in
+set_option pp.mvars false in
+example : String := postRoute.link (7, 42)
+
+-- A map that drops a capture is refused: `/users/1/posts/42` and `/users/2/posts/42` would read
+-- as one value, and its links would print a user that was never given.
+/--
+error: could not synthesize default value for parameter 'forth' using tactics
+---
+error: Tactic `rfl` failed: The left-hand side
+  (0,
+    match a✝ with
+    | (fst, post) => post)
+is not definitionally equal to the right-hand side
+  a✝
+
+a✝ : Int64 × Int64
+⊢ (0,
+      match a✝ with
+      | (fst, post) => post) =
+    a✝
+-/
+#guard_msgs in
+example : Http.Route Int64 :=
+  .get <| ("users" /> .int64 </> "posts" /> .int64).map (fun (_, post) => post)
+    (fun post => (0, post))
+
+/-- A receipt's Routes section reads a route's path from its pattern, which `Path.map` keeps. -/
+example : postEditRoute.path.pattern =
+    .exact [.lit "users", .int64, .lit "posts", .int64, .lit "edit"] := rfl
+
+/-- Captures given to a link swapped are another value, so another link. -/
+example : postRoute.link { user := 7, post := 42 } ≠ postRoute.link { user := 42, post := 7 } :=
+  fun h => absurd (congrArg PostAt.user (Http.Route.link_injective postRoute h)) (by decide)
+
 def tests : List (String × Bool) :=
   [ ("html: elements, components, spliced lists and attributes render",
       (cart [("apple", 2)]).render ==
@@ -136,6 +197,11 @@ def tests : List (String × Bool) :=
       (<html></html> : Html).document == "<!DOCTYPE html><html></html>"),
     ("html: a fragment renders its children with nothing around them",
       (<><b>"a"</b>"b"</>).render == "<b>a</b>b"),
+    ("html: a fragment whose last child is a term still closes at `</>`, next to the route operator",
+      let n : Nat := 3
+      let path : Http.Path (Nat × Nat) := .nat </> .nat
+      (<><b>"a"</b>{n}</>).render == "<b>a</b>3" && (<>{n}</>).render == "3"
+        && path.print (1, 2) == ["1", "2"]),
     ("html: a class list keeps the names whose condition holds",
       (<a class={Html.classes [("btn", true), ("active", false), ("wide", true)]}/>).render
         == "<a class=\"btn wide\"></a>"),
@@ -225,8 +291,19 @@ def tests : List (String × Bool) :=
         && Http.Response.empty.noStore.headers == [("cache-control", "no-store")]
         && Http.Response.empty.noFraming.headers
           == [("content-security-policy", "frame-ancestors 'none'")]),
+    ("route: two captures read by name, link and match back, and a trailing segment after them",
+      let request (method : Http.Method) (path : List String) : Http.Request := { method, path }
+      postRoute.link { user := 7, post := 42 } == "/users/7/posts/42"
+        && postRoute.link { user := 42, post := 7 } == "/users/42/posts/7"
+        && ((postRoute.match? (request .get ["users", "7", "posts", "42"])).map (·.1))
+          == some { user := 7, post := 42 }
+        && (postRoute.match? (request .get ["users", "7", "posts", "x"])).isNone
+        && (postRoute.match? (request .get ["users", "7", "posts", "42", "edit"])).isNone
+        && postEditRoute.link { user := 7, post := 42 } == "/users/7/posts/42/edit"
+        && ((postEditRoute.match? (request .post ["users", "7", "posts", "42", "edit"])).map
+          (·.1.post)) == some 42),
     ("route: put, patch and delete routes take their methods, and a path appended to another reads both",
-      let item : Http.Route (Nat × Http.Slug) := .put (("items" /> .nat).append .slug)
+      let item : Http.Route (Nat × Http.Slug) := .put ("items" /> .nat </> .slug)
       let request (method : Http.Method) : Http.Request := { method, path := ["items", "3", "x"] }
       ((item.match? (request .put)).map fun ((n, s), _) => (n, toString s)) == some (3, "x")
         && (item.match? (request .get)).isNone
