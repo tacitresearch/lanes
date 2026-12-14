@@ -445,15 +445,19 @@ Commands (the top-level write transactions):
               Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
             resp.status = 405
   ```
-- `Shop.Web.orderStatus_shows`: **An order's status is what is stored**: run in `Loopback` on any database, `GET /orders/<order>` ends in a response, not a store fault, and answers the status of the order stored under its id (`StatusBody`), or `404` when there is none.
+- `Shop.Web.orderStatus_shows`: **An order's status is what is stored**: the router serves `GET /orders/<order>` by the endpoint whose handler is `orderStatus` of the route's capture, and that handler, run in `Loopback` on any database, ends in a response, not a store fault, and answers the status of the order stored under its id (`StatusBody`), or `404` when there is none.
   ```lean
-  ∀ (db : Shop.ShopDb) (order : Shop.OrderId),
-    have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
-    (lb.runProgram (Lanes.Http.HandlerM.run (Shop.Web.orderStatus order))).snd =
-      Except.ok
-        (match db.orders.get order with
-        | some o => (Shop.Web.Said.read o.status).response
-        | none => (Shop.Web.Said.refused 404 "no such order").response)
+  ∀ (config : Shop.Config) (db : Shop.ShopDb) (order : Shop.OrderId),
+    (Shop.Web.subRouter config).mountEndpoint
+          (Lanes.Http.Endpoint.read "orderStatus" Shop.Web.Routes.orderStatus Lanes.Http.Access.anon
+            (fun r ↦ Shop.Web.orderStatus r.captures) (some Lanes.Http.RoutePolicy.api) ⋯) ∈
+        Lanes.Http.Router.endpoints (Shop.Web.router config) ∧
+      have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
+      (lb.runProgram (Lanes.Http.HandlerM.run (Shop.Web.orderStatus order))).snd =
+        Except.ok
+          (match db.orders.get order with
+          | some o => (Shop.Web.Said.read o.status).response
+          | none => (Shop.Web.Said.refused 404 "no such order").response)
   ```
 
 ## 5. The propositions those statements name

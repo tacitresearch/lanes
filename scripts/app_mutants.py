@@ -615,10 +615,6 @@ TESTED = {
     "payments answers: an order placed under another key is answered placed":
         "`Web.Said` is the answers' table, data the Loopback tests read through the router; a "
         "theorem of it would restate the table",
-    "payments router: the status route reads another order than its capture":
-        "`orderStatus_shows` is of the handler: no library lemma ties `Router.decide` to an "
-        "endpoint's handler without unfolding the router, so the binding is what the Loopback "
-        "tests read through the router",
     "payments answers: a webhook that settles its order says it changed nothing":
         "as the mutant before: an arm of the answers' table, read by the tests through the router",
     "shelf writes: pending uploads whose form has expired are never pruned":

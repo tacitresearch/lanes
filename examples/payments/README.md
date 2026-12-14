@@ -168,9 +168,9 @@ proof, or a test it lists, stops it.
   the body with the endpoint's secret at a time within five minutes of its arrival
   (`Shop.Web.router_webhook_signed`); no two routes answer one request
   (`Shop.Web.router_routesDisjoint`), and a method a path does not allow is answered `405`
-  (`Shop.Web.router_405_on_wrong_method`). The handler of `GET /orders/<order>` answers, on any
-  database, the status of the order stored under its id, or `404` (`Shop.Web.orderStatus_shows`);
-  that the router serves the route by it is tested, not proved. A webhook
+  (`Shop.Web.router_405_on_wrong_method`). `GET /orders/<order>` is served by its handler, which
+  answers, on any database, the status of the order stored under its id, or `404`
+  (`Shop.Web.orderStatus_shows`). A webhook
   about the payment the shop made for a charge names
   that charge, another shop's says nothing, and a webhook changes only an order of its payment's
   amount (`Shop.hook?_create`, `Shop.hook?_other`, `Shop.hook?_named`, `Shop.settle_amount`).

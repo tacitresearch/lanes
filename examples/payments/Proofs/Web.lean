@@ -106,16 +106,25 @@ theorem router_webhook_signed (config : Config) (req : Request) :
     · exact HandlerM.commandsHold_pure _
     · exact HandlerM.commandsHold_pure _
 
-/-- **An order's status is what is stored**: run in `Loopback` on any database, `GET
-/orders/<order>` ends in a response, not a store fault, and answers the status of the order
-stored under its id (`StatusBody`), or `404` when there is none. -/
-theorem orderStatus_shows (db : ShopDb) (order : OrderId) :
+/-- **An order's status is what is stored**: the router serves `GET /orders/<order>` by the
+endpoint whose handler is `orderStatus` of the route's capture, and that handler, run in
+`Loopback` on any database, ends in a response, not a store fault, and answers the status of the
+order stored under its id (`StatusBody`), or `404` when there is none. -/
+theorem orderStatus_shows (config : Config) (db : ShopDb) (order : OrderId) :
+    (subRouter config).mountEndpoint (.read "orderStatus" Routes.orderStatus .anon
+        (policy := RoutePolicy.api) fun r => orderStatus r.captures) ∈
+      (router config).endpoints ∧
     let lb := Loopback.ofSchema (Http.Router.of [] : Http.Router ShopDb ShopError Db.NoCmd)
       (fun c => nomatch c) db
     (lb.runProgram (HandlerM.run (orderStatus order))).2 =
       .ok (match db.orders.get order with
         | some o => (Said.read o.status).response
         | none => (Said.refused 404 "no such order").response) := by
+  refine ⟨?_, ?_⟩
+  · unfold router
+    refine SubRouter.mountEndpoint_mem_of _ (List.mem_singleton_self _) ?_
+    simp only [subRouter]
+    exact List.mem_cons_of_mem _ (List.mem_cons_self ..)
   intro lb
   have hq : ∀ m, (statusQuery order).runQuery m db = .ok ((db.orders.get order).map (·.status)) :=
     fun m => by simp [statusQuery, Db.DbM.runQuery_map, Except.map]
