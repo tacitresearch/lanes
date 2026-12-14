@@ -134,7 +134,37 @@ def tokenTests : List (String × Bool) :=
         && t1 != t2
         && unbox? keys p 1999 t1 "a" == some pl1
         && unbox? keys p 1999 t2 "a\x00b" == some pl2
-        && unbox? keys p 1999 t1 "a\x00b" == none) ]
+        && unbox? keys p 1999 t1 "a\x00b" == none),
+    ("box: a typed value opens for its purpose and scope, before expiry, across a rotation",
+      let b : Box (List Nat × String) := ⟨{ name := "prefs" }⟩
+      let elsewhere : Box (List Nat × String) := ⟨{ name := "other" }⟩
+      let v := ([1, 2, 3], "dark \"theme\"")
+      match b.box keys 2000 v "s" with
+      | some t =>
+        b.unbox? keys 1999 t "s" == some v && b.unbox? rotated 1999 t "s" == some v
+          && b.unbox? keys 2000 t "s" == none && b.unbox? keys 1999 t "" == none
+          && b.unbox? keys 1999 t "s2" == none && elsewhere.unbox? keys 1999 t "s" == none
+          && b.unbox? otherKeys 1999 t "s" == none
+          && unbox? keys b.purpose 1999 t "s" == some (Json.text v).toUTF8
+      | none => false),
+    ("box: a value whose token would pass 3800 bytes is refused, and one at the bound is made",
+      let b : Box String := ⟨{ name := "flash" }⟩
+      let sized (n : Nat) := (Auth.box keys b.purpose 2000 (Json.text (String.ofList (List.replicate n 'x'))).toUTF8).utf8ByteSize
+      let made (n : Nat) := (b.box keys 2000 (String.ofList (List.replicate n 'x'))).isSome
+      let ns := List.range 40 |>.map (· + 2795)
+      ns.all (fun n => made n == decide (sized n ≤ box_max))
+        && ns.any made && ns.any (! made ·)
+        && ns.any (fun n => made n && !made (n + 1) && sized n ≤ 3800 && 3800 < sized (n + 1))
+        && box_max == 3800 && b.unbox? keys 0 (String.ofList (List.replicate 3801 'v')) == none),
+    ("flash: a notice under the bound is set and reads back; one past it, by JSON escaping too, is refused",
+      let cfg : Flash.Config := {}
+      let set (msg : String) := Flash.set keys cfg 0 msg (Response.empty 303)
+      let value? (r : Response) := (((r.header? "set-cookie").getD "").splitOn "; ").headD ""
+        |>.dropPrefix? s!"{Flash.cookieName cfg}="
+      ((set "Saved.").bind value? |>.bind fun v => Flash.decode keys 299 v.toString) == some "Saved."
+        && (set (String.ofList (List.replicate 1500 'x'))).isSome
+        && (set (String.ofList (List.replicate 4000 'x'))).isNone
+        && (set (String.ofList (List.replicate 1500 '\x01'))).isNone) ]
 
 def password : Password := { cost := { ops := 1, mem_kib := 64 }, pepper := "pepper".toUTF8 }
 

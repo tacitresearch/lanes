@@ -68,7 +68,12 @@ def loopbackTests : List (String × Bool) :=
           && toggledElsewhere.header? "location" == some "/" && savedCookie.startsWith "site_prefs=v2."
           && homeDark.status == 200 && shows (text homeDark) "data-theme=\"dark\""),
       ("site loopback: tampered cookie falls back cleanly to default light theme",
-        homeTampered.status == 200 && shows (text homeTampered) "data-theme=\"light\"") ]
+        homeTampered.status == 200 && shows (text homeTampered) "data-theme=\"light\""),
+      ("site loopback: a theme whose cookie would pass Auth.box_max bytes, under a key id of 4000 digits, is refused 500 with no cookie",
+        let longKeys : Auth.Keys := { current := ⟨10 ^ 4000, testKeys.current.key⟩ }
+        let (_, refused) := (Http.Loopback.ofUnit (Web.router longKeys testOrigin)).send
+          (postTheme testOrigin)
+        refused.status == 500 && (refused.header? "set-cookie").isNone) ]
 
 def liveAndExportTests : IO (List (String × Bool)) := do
   -- Live `App.run` on ephemeral port 0 with `[]` args: NO `--memory` and NO `DATABASE_URL`.

@@ -18,9 +18,7 @@ namespace Lanes.Db.Jobs
 /-- A JSON payload of a plain type reads back what it wrote. -/
 instance Payload.json_lawful {W : Type} [ToJson W] [FromJson W] [LawfulJson W] [PlainJson W] :
     (Payload.json : Payload W).Lawful :=
-  ⟨fun w => by
-    simp [Payload.json, Json.parse_compress_plain (toJson_plain w), Except.toOption,
-      fromJson?_toJson]⟩
+  ⟨Json.ofText?_text⟩
 
 variable {S W : Type} [DbState S] (q : Queue S W)
 

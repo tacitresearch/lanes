@@ -60,7 +60,9 @@ def prgNotice (ctx : Ctx AppEnv) (target : String) (msg : String)
   if ctx.request.isHtmx then
     fragment (if isError then Error msg else <span>{msg}</span>)
   else
-    Flash.set s.keys s.flash ctx.arrived_s msg (Http.Response.redirect target)
+    -- A notice too long for its cookie is shown in the page answered, not carried by a redirect.
+    (Flash.set s.keys s.flash ctx.arrived_s msg (Http.Response.redirect target)).getD
+      (fragment (if isError then Error msg else <span>{msg}</span>))
 
 def encodeActPrg (ctx : Ctx AppEnv) : ActReply → Http.Response
   | .posted id => prgNotice ctx (Routes.home.link ()) s!"Posted #{id.toInt}."
@@ -139,8 +141,8 @@ def signedUp (ctx : Ctx AppEnv) (csrf : Option String) :
     Except RookeryError Unit → HandlerM RookeryDb RookeryError Cmd Http.Response
   | .ok () =>
     let s := ctx.env.settings
-    return Flash.set s.keys s.flash ctx.arrived_s "Signed up. Log in."
-      (Http.Response.redirect (Routes.login.link ()))
+    let to := Http.Response.redirect (Routes.login.link ())
+    return (Flash.set s.keys s.flash ctx.arrived_s "Signed up. Log in." to).getD to
   | .error .nameTaken => return page (LoginPage (some (Error "That name is taken.")) csrf) 409
   | .error .accountsFull =>
     return page (LoginPage (some (Error "No more accounts can be made.")) csrf) 503
@@ -207,8 +209,8 @@ def logOut (r : BrowserIn Unit Unit .required) :
   let s := r.env.settings
   (← HandlerM.cmd ⟨r.me.user.name, .logOut r.now_s r.me.user.session⟩) |> orAnswer fun
     | true =>
-      return Flash.set s.keys s.flash r.arrived_s "Logged out."
-        ((Http.Response.redirect (Routes.login.link ())).clearCookie (cookie s ""))
+      let to := (Http.Response.redirect (Routes.login.link ())).clearCookie (cookie s "")
+      return (Flash.set s.keys s.flash r.arrived_s "Logged out." to).getD to
     | false => return sessionGone s
 
 def newToken (r : BrowserIn Unit Unit .required) :
