@@ -22,11 +22,15 @@ end Routes
 def stylesheet : Http.Static.Asset :=
   Http.Static.Asset.ofText ["style.css"] (include_str "../assets/style.css")
 
+/-- The element that shows the count: the live region of the page, and where htmx swaps an
+increment's answer. -/
+def countId : Html.Id := .lit "counter"
+
 def CounterView (value : Int64) (error : Option String := none) : Html :=
   <>
     <p class="count">{s!"Count: {value}"}</p>
     {error.map fun msg => <p class="error">{msg}</p>}
-    <Form route={Routes.increment} csrf={.originOnly} htmx {Hx.target "#counter"} {Hx.swap .innerHTML}>
+    <Form route={Routes.increment} csrf={.originOnly} htmx {Hx.target (.id countId)} {Hx.swap .innerHTML}>
       <button type="submit">"Add one"</button>
     </Form>
   </>
@@ -58,7 +62,7 @@ shows the count it reads. -/
 def home (request : Http.Request) : Http.ReadHandlerM CounterDb CounterError Http.Response :=
   Http.HandlerM.liveTotal request readCount fun c live =>
     let view := CounterView c.value
-    return .html (Page <Live of={live} id="counter">{view}</Live>).document
+    return .html (Page <Live of={live} id={countId}>{view}</Live>).document
 
 /-- Add one: to htmx, the count it reached; a form posted without htmx goes back to the live page
 (`303`), so reloading it does not post again. At the limit both are answered `422` with why: to a
@@ -68,7 +72,7 @@ def increment (request : Http.Request) : Http.HandlerM CounterDb CounterError Cm
   | .ok _, false => return Http.Response.redirectFor request Routes.home ()
   | result, _ =>
     let (view, status) := incrementView result
-    return Http.Response.view request (fun v => Page <div id="counter">{v}</div>) view status
+    return Http.Response.view request (fun v => Page <div id={countId}>{v}</div>) view status
 
 abbrev Router :=
   Http.Router CounterDb CounterError Cmd

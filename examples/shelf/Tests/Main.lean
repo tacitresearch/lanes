@@ -20,9 +20,31 @@ open Lanes Lanes.Db Lanes.Http Lanes.Check Lanes.Testing Std.Async Shelf.Web
 
 /-! ## Pure `Loopback` tests -/
 
-/-- The forms of a page whose `action` is `route`'s link at `a`. -/
-def formsTo {α β : Type} (page : Response) (route : Route α β) (a : α) : Nat :=
-  ((tags (text page)).filter fun t => t.name == "form" && t.attr? "action" == some (route.link a)).length
+open Lanes.Testing.Html
+
+/-- Whether the page `r` has the form that submits to `route` at `a`. -/
+def hasForm {ρ α β : Type} [Body ρ] (r : ρ) (route : Route α β) (a : α) : Bool :=
+  Testing.page r fun p => (p.formFor? route a).isSome
+
+/-- Whether the page `r` has no form that submits to `route` at `a`; `false` when it is no page. -/
+def noForm {ρ α β : Type} [Body ρ] (r : ρ) (route : Route α β) (a : α) : Bool :=
+  Testing.page r fun p => (p.formFor? route a).isNone
+
+/-- The element of the page that names `file`: its link, or the line of a pending upload. -/
+def fileEntry (p : Page) (file : FileId) : Option Element :=
+  p.all.find? fun e => (e.tag == "a" || e.tag == "span") && e.text == s!"File {file.val}"
+
+/-- Whether the page `r` lists `file`, and whether it does not; `false` when it is no page. -/
+def lists {ρ : Type} [Body ρ] (r : ρ) (file : FileId) : Bool := Testing.page r fun p => (fileEntry p file).isSome
+def listsNot {ρ : Type} [Body ρ] (r : ρ) (file : FileId) : Bool := Testing.page r fun p => (fileEntry p file).isNone
+
+/-- What the upload page `r` posts the file to: the upload form's action and hidden fields. -/
+def uploadOf {ρ : Type} [Body ρ] (r : ρ) : Option (String × List (String × String)) := do
+  let f ← (← parse (text r)).byId uploadId
+  let fields := (Node.elementsAll f.children).filterMap fun i => do
+    guard (i.tag == "input" && i.attr? "type" == some "hidden")
+    return (← i.attr? "name", (i.attr? "value").getD "")
+  return ((f.attr? "action").getD "", fields)
 
 open Http.Loopback (fetch peek) in
 def loopback : List (String × Bool) :=
@@ -51,34 +73,39 @@ def loopback : List (String × Bool) :=
     let signedOutAgain ← fetch (post Routes.signOut () () alice)
     return [
       ("shelf: signed out, GET / links each provider's sign-in, and the stylesheet and the deferred script it loads are served",
-        signedOut.status == 200 && shows (text signedOut) s!"href=\"{Routes.signIn.link ⟨"id", by decide⟩}\""
-          && shows (text signedOut) s!"href=\"{stylesheet.url}\"" && css.status == 200
-          && shows (text signedOut) s!"<script src=\"{uploadScript.url}\" defer=\"defer\">"
-          && js.status == 200 && shows (text js) "dataset.then"),
+        signedOut.status == 200 && css.status == 200 && js.status == 200 && shows (text js) "dataset.then"
+          && Testing.page signedOut fun p =>
+            (p.elements "a").any (·.attr? "href" == some (Routes.signIn.link ⟨"id", by decide⟩))
+              && (p.elements "link").any (·.attr? "href" == some stylesheet.url)
+              && (p.elements "script").any fun e =>
+                e.attr? "src" == some uploadScript.url && (e.attr? "defer").isSome),
       ("shelf: a write signed out is sent home (303)",
         anonBegin.status == 303 && anonBegin.header? "location" == some (Routes.home.link ())),
       ("shelf: a write with a forged token, or from another site, is refused (403)",
         forged.status == 403 && crossSite.status == 403),
       ("shelf: POST /files answers the form that posts the file to the store, under files/<id>, and the form that lists it",
-        began.status == 200 && (form? (some began) uploadFormId).any (·.fields.contains ("key", (objectKey file1).val))
-          && formsTo began Routes.uploaded file1 == 1),
+        began.status == 200 && (uploadOf began).any (·.2.contains ("key", (objectKey file1).val))
+          && Testing.page began fun p =>
+            ((p.byId uploadId).any fun f => f.attr? "data-then" == some uploadedId.name
+              && f.attr? "data-status" == some statusId.name)
+            && (p.byId uploadedId).any fun f => f.submits == some (.post, Routes.uploaded.link file1)),
       ("shelf: an upload begun is on its member's page, not yet uploaded, with its Delete button, and on no other's",
-        shows (text pendingPage) "not uploaded yet" && formsTo pendingPage Routes.delete file1 == 1
-          && !shows (text pendingToBob) "File 1"),
+        shows (text pendingPage) "not uploaded yet" && hasForm pendingPage Routes.delete file1
+          && listsNot pendingToBob file1),
       ("shelf: a full shelf takes no upload (409)", full.status == 409),
       ("shelf: when the store gives no answer, whether it holds the file is not known (504)",
         unknown.status == 504 && shows (text unknown) "Not known"),
       ("shelf: a file the store does not hold is not listed (409)", missing.status == 409),
       ("shelf: an upload another member began is not theirs to list (409)", notBegun.status == 409),
       ("shelf: a file the store holds is listed (303), and every member sees it with its size",
-        listed.status == 303 && shows (text bobPage) "File 1" && shows (text bobPage) "12 bytes"),
+        listed.status == 303 && lists bobPage file1 && shows (text bobPage) "12 bytes"),
       ("shelf: only its uploader's page has the file's Delete button",
-        formsTo alicePage Routes.delete file1 == 1 && formsTo bobPage Routes.delete file1 == 0),
+        hasForm alicePage Routes.delete file1 && noForm bobPage Routes.delete file1),
       ("shelf: another member's delete is refused (403)", notTheirs.status == 403),
       ("shelf: GET on a POST route is 405, and an id that is no number is 404",
         wrongMethod.status == 405 && noId.status == 404),
       ("shelf: its uploader deletes it (303), and it is gone",
-        deleted.status == 303 && formsTo gone Routes.delete file1 == 0 && !shows (text gone) "File 1"),
+        deleted.status == 303 && noForm gone Routes.delete file1 && listsNot gone file1),
       ("shelf: signing out sends home and clears the session's cookie",
         signedOutAgain.status == 303
           && signedOutAgain.headers.any fun (n, v) => n == "set-cookie"
@@ -140,9 +167,9 @@ def setupTests : List (String × Bool) :=
 def googleUser (subject : String) : Testing.OAuth.User := { subject }
 
 /-- The id an upload page's listing form names. -/
-def fileOf (page : Option Response) : Option FileId := do
-  let f ← form? page uploadedFormId
-  let (file, _) ← Routes.uploaded.match? { method := .post, path := segments f.action }
+def fileOf (r : Option Response) : Option FileId := do
+  let f ← (← parse (text r)).byId uploadedId
+  let (file, _) ← Routes.uploaded.match? { method := .post, path := segments (← f.attr? "action") }
   return file
 
 /-- The whole flow on `store`, named `on`: two members sign in, one uploads a file and another
@@ -166,19 +193,17 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   let _ ← Testing.OAuth.signIn a provider "id" (googleUser "alice")
   let _ ← Testing.OAuth.signIn b provider "id" (googleUser "bob")
   let shelfPage ← a.get (Routes.home.path.print ())
-  let page ← a.submit shelfPage (Routes.begin.path.print ())
-  let upload := form? page uploadFormId
-  let posted ← Testing.S3.postForm ((upload.map (·.action)).getD "") ((upload.map (·.fields)).getD [])
-    "twelve bytes".toUTF8
-  let file := (fileOf page).getD ⟨-1⟩
-  let listed ← a.submit page (Routes.uploaded.path.print file)
+  let uploadPage ← a.submit shelfPage (Routes.begin.path.print ())
+  let (action, fields) := (uploadOf uploadPage).getD ("", [])
+  let posted ← Testing.S3.postForm action fields "twelve bytes".toUTF8
+  let file := (fileOf uploadPage).getD ⟨-1⟩
+  let listed ← a.submit uploadPage (Routes.uploaded.path.print file)
   let seenByBob ← b.get (Routes.home.path.print ())
-  let link := ((tags (text seenByBob)).find? (·.name == "a")).bind (·.attr? "href")
+  let link := ((parse (text seenByBob)).bind (fileEntry · file)).bind (·.attr? "href")
   let fetched ← Testing.S3.follow (link.getD "") .get
   let big ← a.submit shelfPage (Routes.begin.path.print ())
-  let bigUpload := form? big uploadFormId
-  let tooLarge ← Testing.S3.postForm ((bigUpload.map (·.action)).getD "") ((bigUpload.map (·.fields)).getD [])
-    (ByteArray.mk (Array.replicate 2048 0))
+  let (bigAction, bigFields) := (uploadOf big).getD ("", [])
+  let tooLarge ← Testing.S3.postForm bigAction bigFields (ByteArray.mk (Array.replicate 2048 0))
   let bigChecked ← a.submit big (Routes.uploaded.path.print ((fileOf big).getD ⟨-1⟩))
   server.stop
   let again ← start
@@ -190,14 +215,13 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   return [
     (s!"shelf {on}: signed in by the provider, the store takes the file the form posts", status posted == 204),
     (s!"shelf {on}: the store holds it, so it is listed, and another member's link gets its bytes",
-      status listed == 303 && shows seenByBob s!"File {file.val}" && shows seenByBob "12 bytes"
+      status listed == 303 && lists seenByBob file && shows seenByBob "12 bytes"
         && (fetched.map (·.body) == some "twelve bytes".toUTF8)),
     (s!"shelf {on}: the store refuses a file over the policy's size, and so it is not listed",
       Testing.S3.code tooLarge == "EntityTooLarge" && status bigChecked == 409),
     (s!"shelf {on}: the shelf is in the store: after a restart its uploader deletes the file",
-      shows afterRestart s!"File {file.val}" && status deleted == 303
-        && (afterRestart.map (formsTo · Routes.delete file)) == some 1
-        && (gone.map (formsTo · Routes.delete file)) == some 0) ]
+      lists afterRestart file && hasForm afterRestart Routes.delete file && status deleted == 303
+        && noForm gone Routes.delete file && listsNot gone file) ]
 
 /-- The flow on the store in memory, and on PostgreSQL when `LANES_POSTGRES` names one, its
 tables made by `migrations`. -/

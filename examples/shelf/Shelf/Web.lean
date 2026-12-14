@@ -193,15 +193,12 @@ def ShelfPage (config : Config) (s : Settings) (me : AuthenticatedAs Member) (fi
       <button type="submit">"Sign out"</button>
     </Form>]
 
-/-- The `id` of the form that posts an upload's file to the store. -/
-def uploadFormId : String := "upload"
-
-/-- The `id` of the form that asks the shelf to list an upload, which the upload form's
-`data-then` names for `upload.js` to submit. -/
-def uploadedFormId : String := "uploaded"
-
-/-- The `id` of the element `upload.js` writes a failed upload's reason into. -/
-def statusId : String := "status"
+/-- The form that sends the file to the object store, the line that says how it went, and the
+form that says it arrived: the upload form's `data-then` and `data-status` name the last two for
+`upload.js`. -/
+def uploadId : Html.Id := .lit "upload"
+def statusId : Html.Id := .lit "status"
+def uploadedId : Html.Id := .lit "uploaded"
 
 /-- The page that uploads `file`: the form that posts it straight to the store, and the form
 that then asks the shelf to list it. -/
@@ -209,14 +206,14 @@ def UploadPage (config : Config) (s : Settings) (me : AuthenticatedAs Member) (f
     (at_s : Nat) : Html :=
   let form := uploadForm config s file at_s
   Layout [
-    <form id={uploadFormId} method="post" action={form.url} enctype="multipart/form-data"
-        data-then={uploadedFormId} data-status={statusId}>
+    <form id={uploadId} method="post" action={form.url} enctype="multipart/form-data"
+        data-then={uploadedId} data-status={statusId}>
       {form.fields.map fun (name, value) => <input type="hidden" name={name} value={value}/>}
       <input type="file" name="file" required/>
       <button type="submit">"Upload"</button>
       <span id={statusId} role="status"></span>
     </form>,
-    <Form route={Routes.uploaded} path={file} csrf={.token me.csrfToken} id={uploadedFormId}/>]
+    <Form route={Routes.uploaded} path={file} csrf={.token me.csrfToken} id={uploadedId}/>]
 
 /-- A page that says what happened, under `title`. -/
 def Message (title text : String) : Html := Layout [<h2>{title}</h2>, <p>{text}</p>]
