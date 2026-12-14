@@ -1,51 +1,68 @@
 # shelf
 
-A cloud SaaS file shelf with OAuth/OIDC sign-in (`OAuth.subRouter`), direct-to-S3 presigned POST
-uploads and presigned GET downloads (`S3.Post.form`, `S3.presign`), and in-route modelled
-external calls (`HandlerM.call` for S3 `HEAD` and OAuth token exchange), served through
-`App.run` with router-enforced `AuthScheme`, `Access.required`, CSRF, and security headers.
+A file shelf for a team. Members sign in with Google or GitHub (`OAuth.subRouter`), upload
+files straight to S3 from the browser (`S3.Post.form`), and download them by links S3 signs
+(`S3.presign`). Every member sees every file the store holds; only its uploader can delete it.
+The shelf asks S3 whether it holds a file (`HandlerM.call`, a `HEAD`) before listing it. The
+router checks every write's session, its CSRF token and its origin.
 
 ```bash
 cd examples/shelf
-lake build            # the application, proofs, and tests
-lake test             # model checks, ownership proof gate, Loopback, and live fake-OIDC/S3 tests
+lake build --wfail    # the application, its proofs, and its tests
+lake test             # the proofs built, Loopback and served tests, then the model check
+LANES_REQUIRE=postgres ../../scripts/with-postgres lake test
 cp .env.example .env  # then set the two keys to `openssl rand -base64 32` each, and AWS_SECRET_ACCESS_KEY
 lake exe shelf --memory 8080
 ```
 
+The last line needs no outside service: the shelf starts on the store in memory, and its page
+offers a sign-in for each provider configured (none until you set one, below).
+
 ## Over HTTP
 
-- `GET /` — renders the sign-in links when signed out, or the authenticated member's uploaded
-  files with presigned S3 download links and a direct-to-S3 upload form.
-- `GET /sign-in/<provider>` and `GET /sign-in/<provider>/callback` (`OAuth.beginRoute`,
-  `OAuth.callbackRoute`) — mounted via `OAuth.subRouter`, binding browser state cookies, claiming one-time `oauth_states` rows in
-  `ShelfDb`, exchanging authorization codes via modelled `OAuth.Call`, and setting the signed
-  session cookie.
-- `POST /files` — allocates a file row (`ShelfCmd.begin`) and returns a direct-to-S3 presigned POST
-  form bound to `files/<id>` and the configured byte-length range.
-- `POST /files/<id>/uploaded` — checks S3 via an in-route `HandlerM.call` (`HEAD`), records the
-  observed object size (`ShelfCmd.seen`) only when S3 confirms it exists, and redirects to `/`.
-- `POST /files/<id>/delete` — deletes the file row only for its uploader (`ShelfCmd.delete`).
-- `GET /style.css` and `GET /upload.js` — the stylesheet and the script that posts the upload form
-  to S3 (`assets/`).
+- `GET /`: signed out, a link to sign in with each provider. Signed in, every member's files
+  the store holds, each with a link to its bytes and its size, a Delete button on the member's
+  own, a button that begins an upload, and one that signs out.
+- `POST /files`: begins an upload (`ShelfCmd.begin`), pending until the store holds its file, and
+  answers a page with the form that posts the file to S3 under `files/<id>`, within the size
+  range of `Config.length`. A full shelf (`SHELF_MAX_FILES`) answers `409`.
+- `POST /files/<id>/uploaded`: `upload.js` posts it once S3 took the file. The shelf asks S3 for
+  the file (`HEAD`) and lists it with the size S3 gave (`ShelfCmd.seen`, `303` to `/`). It answers
+  `409` when S3 does not hold the file or the member began no such upload, and `504` when S3 gave
+  no answer, since S3 may hold it.
+- `POST /files/<id>/delete`: takes the member's own file off the shelf (`ShelfCmd.delete`, `303`);
+  another member's is `403`.
+- `POST /sign-out`: clears the session's cookie.
+- `GET /sign-in/<provider>` and `GET /sign-in/<provider>/callback`: the sign-in, which claims its
+  one-time state in the database and sets the session's cookie, the member sealed in it
+  (`sessionBox`) for a week.
+- `GET /style.css` and `GET /upload.js`.
+
+A write with no session is sent to `/` (`303`); one with a wrong CSRF token or from another
+origin is `403`.
 
 ## Environment
 
-Read once at start by `setup`, from the process's environment and `.env`, where the process wins
-(`docs/DEPLOY.md`); `.env.example` is what `lake exe shelf --env-example` prints.
+Read once at start by `setup` (`Shelf/Config.lean`), from the process's environment and `.env`,
+where the process wins (`docs/DEPLOY.md`). The library's own variables (`LANES_ORIGIN`,
+`LANES_HOST`, `DATABASE_URL` and the rest) are in `.env.example`, which is what
+`lake exe shelf --env-example` prints. The shelf's own:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `SHELF_SESSION_KEY` | required | Signing key for session cookies and CSRF tokens: at least 32 bytes of text |
-| `SHELF_OAUTH_KEY` | required | Signing key for OAuth callback state cookies: at least 32 bytes of text, not the same as `SHELF_SESSION_KEY` (`Environment.distinct`) |
-| `S3_BUCKET` | `shelf` | S3 bucket for uploaded objects |
-| `S3_REGION` | `us-east-1` | S3 region for SigV4 signing |
-| `S3_HOST` | `s3.us-east-1.amazonaws.com` | S3 endpoint host |
-| `AWS_ACCESS_KEY_ID` | `dev` | S3 access key ID |
-| `AWS_SECRET_ACCESS_KEY` | required | S3 secret access key |
-| `LANES_ORIGIN` | `http://<host>:<port>` as served | Public origin: OAuth redirect URLs, same-origin checks, and `Secure` cookies when `https:` (`Setup.boot`, `App.publicOrigin`) |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | Enables Google OIDC sign-in; one without the other is refused at start (`Environment.pairOrNeither`) |
-| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | optional | Enables GitHub OAuth sign-in; one without the other is refused at start (`Environment.pairOrNeither`) |
+| `SHELF_SESSION_KEY` | required | Key session cookies and form tokens are sealed with: at least 32 bytes of text |
+| `SHELF_OAUTH_KEY` | required | Key the sign-in's state cookies are signed with: at least 32 bytes, not `SHELF_SESSION_KEY` |
+| `SHELF_MAX_FILES` | `100` | Uploads on the shelf at once, begun or stored: from 1 to 10000 |
+| `S3_BUCKET` | `shelf` | The bucket uploads go to |
+| `S3_REGION` | `us-east-1` | Its region, for SigV4 signing |
+| `S3_HOST` | `s3.us-east-1.amazonaws.com` | Its endpoint's host |
+| `AWS_ACCESS_KEY_ID` | `dev` | The access key forms, links and `HEAD`s are signed with |
+| `AWS_SECRET_ACCESS_KEY` | required | Its secret |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | optional | Sign-in with Google; one without the other is refused at start |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | optional | Sign-in with GitHub; one without the other is refused at start |
+
+`LANES_ORIGIN` is the origin the providers redirect to and the shelf takes writes from; the
+cookies are `Secure` and `__Host-` when it is `https:`.
 
 ## What a run needs
 
@@ -63,23 +80,46 @@ Read once at start by `setup`, from the process's environment and `.env`, where 
   Downloads are links the browser follows, which need no rule.
 - **S3 over HTTPS.** The endpoint is `S3_HOST` on port 443, with the bucket in the host name; no
   variable names another port, plain HTTP or the bucket in the path. The fake provider and the fake
-  S3 of the test kit (`Lanes.Testing.OAuth.Fake`, and the one in `Lanes/Services/S3/Testing.lean`) run inside `lake test`
-  only.
+  S3 of the test kit (`Lanes.Testing.OAuth.Fake`, and the one in `Lanes/Services/S3/Testing.lean`)
+  run inside `lake test` only.
+- **Sessions end by signing out or after a week.** A session is a sealed cookie, not a row: signing
+  out clears it in that browser, and nothing revokes a copy taken from it before its week is up.
 
 ## What is proved and checked
 
-- **Proved (`Proofs/Domain.lean`, `Proofs/Axioms.lean`):**
-  - `Shelf.only_uploader_deletes` — no command changes an upload row of a member it is not made as (`ShelfCmd.MadeAs`); the sign-in's claim changes none.
-  - `Shelf.commands_as_caller` — every command the shelf's own routes issue (all but the sign-in's) for a request signed in as a member is made as that member (`ShelfCmd.OnlyAs`): the member `only_uploader_deletes` speaks of is the caller, not one the request names.
-  - `Shelf.claimOAuthState_preserves_uploads` — OAuth callback state claiming leaves `uploads` untouched.
-  - `Shelf.keyed_always` — every reachable SQL state under `Shelf.writes` keeps every upload row indexed under `(owner, id)`.
-  - `Shelf.begin_full`, `Shelf.begin_stores` — a `begin` on a full shelf answers `full` and writes nothing; below `maxFiles` it stores the upload unseen under the id drawn, which no upload of any member held, so the file it names in the bucket (`files/<id>`) is no other upload's, and answers that id's form, or aborts because the id is taken.
-  - `Shelf.seen_lists`, `Shelf.seen_unknown` — a `seen` stores the size the store gave on the member's upload and answers `listed`; for an id the member has no upload under it answers `notSeen` and writes nothing.
-  - `Shelf.delete_removes`, `Shelf.delete_refused` — a `delete` removes the member's upload and answers `deleted`; for an id the member has no upload under it answers `refused` with every upload as it was.
-  - `Shelf.list_seen` — every upload on the shelf a member sees (`Shelf.listed`) has a size.
-  - `Shelf.claimOAuthState_once` — claiming a sign-in state that is stored answers `false` and writes nothing; one that is not is stored and answers `true`.
-  - `Shelf.router_routesDisjoint` — no two routes in `Shelf.router` shadow each other.
-- **Model-checked & tested (`Tests/Main.lean`):**
-  - `Check.Service` checks ownership and upload invariants on the real `Shelf.cmdHandler` (and verifies a seeded cross-user delete bug is caught).
-  - `Setup.boot` builds the redirect URLs, the settings and the cookies' `Secure` for the origin the arguments and `LANES_ORIGIN` give (port 9000 redirects to port 9000), and a short key is refused.
-  - End-to-end live HTTP test against the test kit's fake OIDC provider and fake S3 server.
+Each theorem below is gated in `Proofs/Axioms.lean`, and `python3 ../../scripts/app_mutants.py
+shelf` breaks each one with a mutant of the code it is about.
+
+- **Isolation** (`Proofs/Domain.lean`, `Proofs/Web.lean`):
+  - `Shelf.commands_isolated`: no command changes an upload of a member it is not made as
+    (`ShelfCmd.MadeAs`); the sign-in's claim changes none.
+  - `Shelf.commands_as_caller`: every command the shelf's own routes issue for a request signed
+    in as a member is made as that member, never one the request names.
+- **An id is one member's** (`OneOwner`): two uploads of one id are one member's, so a member's
+  upload never names another's file in the bucket. `Shelf.cmd_preserves`: every command keeps
+  it. `Shelf.oneOwner_always`: every database the store reaches in SQL keeps it.
+  `Shelf.oneOwner_served`: so does every state of the model check's requests through `router`,
+  with crashes, failed and unanswered store calls, and any answer of S3 or none.
+- **What each command does** (`Proofs/Domain.lean`):
+  - `Shelf.begin_full`, `Shelf.begin_stores`: a `begin` on a full shelf answers `full` and writes
+    nothing; below `maxFiles` it stores the upload pending under an id no upload held and answers
+    that id's form, or aborts because the id is taken.
+  - `Shelf.seen_lists`, `Shelf.seen_missing`, `Shelf.seen_unknown`: a `seen` stores the size S3
+    gave on the member's upload and answers `listed`; when S3 does not hold the file, or the
+    member has no such upload, it answers `notSeen` and writes nothing.
+  - `Shelf.delete_removes`, `Shelf.delete_refused`: a `delete` removes the member's upload; for an
+    id the member has no upload under it answers `refused` with every upload as it was.
+  - `Shelf.listed_stored`: every file the page lists is one S3 said it holds.
+  - `Shelf.claimOAuthState_once`: a sign-in's state is claimed once.
+- **The router** (`Proofs/Web.lean`):
+  - `Shelf.router_routesDisjoint`: no two routes answer one request.
+  - `Shelf.router_enforces_csrf`: a write from another origin, or with a session and no form
+    token that checks against it, is answered without a query, a transaction or a call.
+  - `Shelf.router_requires_session`: so is a write with no session.
+  - `Shelf.router_405_on_wrong_method`: a method a path does not take is answered `405`.
+  - `Shelf.home_shows`: a member's page is the files `listed` reads.
+- **Checked** (`Tests/Main.lean`, `Proofs/Checked.lean`): the model check runs a member's
+  upload, listing and delete, and another member's delete, through `router` (`Shelf/Model.lean`),
+  and finds that no request of the other member's deletes the file; it catches a seeded delete
+  that takes the file off whoever asks. Pure `Loopback` tests cover every route's answers, and a
+  served test runs the whole flow against the test kit's fake OIDC provider and fake S3.

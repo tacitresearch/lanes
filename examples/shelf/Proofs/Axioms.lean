@@ -62,3 +62,6 @@ or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Shelf.router_requires_session' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.router_requires_session
+
+/-- info: 'Shelf.home_shows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.home_shows

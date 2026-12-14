@@ -139,4 +139,23 @@ theorem router_requires_session (config : Config) (s : Settings) (signIn : OAuth
     simp [signInSub, SubRouter.mapCall, OAuth.subRouter, AuthScheme.checkCsrf, AuthScheme.extract,
       defaultCheckCsrf]
 
+/-- **The page shows every file the store holds**: run in `Loopback` on any database, the page's
+handler for a member ends in a response, not a store fault, and that response is the shelf's
+page for the member with the files `listed` reads from the database. -/
+theorem home_shows (config : Config) (s : Settings) (db : ShelfDb) (me : AuthenticatedAs Member)
+    (at_s : Nat) :
+    let lb := Loopback.ofSchema
+      (Http.Router.of [] : Http.Router ShelfDb ShelfError Db.NoCmd ShelfCall ShelfReply)
+      (fun c => nomatch c) db
+    ∃ files, (listed config).runQuery lb.moment db = .ok files ∧
+      (lb.runProgram (HandlerM.run (home config s (some me) at_s))).2 =
+        .ok (page (ShelfPage config s me files at_s)) := by
+  intro lb
+  cases hq : (listed config).runQuery lb.moment db with
+  | error e => exact nomatch e
+  | ok files =>
+    refine ⟨files, rfl, ?_⟩
+    simp only [lb, home, Loopback.ofSchema] at hq ⊢
+    simp [HandlerM.run_total, Loopback.runProgram_query, hq, Db.Workflow.Of.bind, Except.mapError]
+
 end Shelf

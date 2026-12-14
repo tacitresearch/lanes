@@ -27,13 +27,13 @@ def Member.of (issuer subject : String) : Member :=
 instance : Scalar Member :=
   Scalar.ofIso Member.key (fun k => some ⟨k⟩) (fun _ => rfl) (fun h => by cases h; rfl)
 
-/-- A member in a session's cookie is its key: `Web.sessionBox` seals it. -/
+/-- A member in a session's cookie is its key: `sessionBox` seals it. -/
 instance : ToJson Member := ⟨fun m => toJson m.key⟩
 instance : FromJson Member := ⟨fun j => (fromJson? j : Except String String).map Member.ofKey⟩
 instance : LawfulJson Member := ⟨fun m => by simp [toJson, fromJson?, Json.getStr?, Except.map]⟩
 instance : PlainJson Member := ⟨fun m => toJson_plain m.key⟩
 
-/-- An upload's id, drawn by `begin`. The file it names in the store is `Web.objectKey`. -/
+/-- An upload's id, drawn by `begin`. The file it names in the store is `objectKey`. -/
 structure FileId where
   val : Int64
   deriving DecidableEq, Hashable, Repr, Ord

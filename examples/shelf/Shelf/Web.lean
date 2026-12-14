@@ -1,6 +1,5 @@
 import Lanes
 import Lanes.Services.S3
-import Lanes.Proof.Utf8
 import Shelf.Domain
 
 /-!
@@ -92,13 +91,24 @@ def shelfAuth (s : Settings) : AuthScheme ShelfDb Member ShelfError where
 
 /-! ## The store -/
 
+/-- A string's bytes are at most four for each of its characters. -/
+private theorem utf8ByteSize_le (l : List Char) : (String.ofList l).utf8ByteSize ≤ 4 * l.length := by
+  induction l with
+  | nil => simp
+  | cons c cs ih =>
+    rw [show c :: cs = [c] ++ cs from rfl, String.ofList_append, String.utf8ByteSize_append,
+      ← String.singleton_eq_ofList, String.utf8ByteSize_singleton]
+    have := Char.utf8Size_le_four c
+    simp only [List.length_cons, List.nil_append, List.cons_append] at ih ⊢
+    omega
+
 /-- The key an upload's file has in the store: `files/` and the id's number, as `Int64` bits,
 never more than 26 bytes. -/
 def objectKey (file : FileId) : S3.Key :=
   ⟨"files/" ++ file.val.toUInt64.toNat.repr, by
     have hlen : file.val.toUInt64.toNat.repr.length ≤ 20 :=
       (Nat.length_repr_le_iff (by decide)).mpr (Nat.lt_trans (UInt64.toNat_lt _) (by decide))
-    have hsize := utf8ByteSize_ofList_le file.val.toUInt64.toNat.repr.toList
+    have hsize := utf8ByteSize_le file.val.toUInt64.toNat.repr.toList
     rw [String.ofList_toList, String.length_toList] at hsize
     simp only [String.utf8ByteSize_append]
     constructor <;> simp only [show "files/".utf8ByteSize = 6 by decide] <;> omega⟩
@@ -252,6 +262,14 @@ def faultPage (req : Http.Request) (status : Nat) (msg : String) : Http.Response
   | 504 => page (Message "Not known" msg) status
   | _ => Http.formatError req status msg
 
+/-- The shelf's page for `me` at `at_s`: signed in, every file the store holds (`listed`);
+signed out, the sign-in's links. -/
+def home (config : Config) (s : Settings) (me : Option (AuthenticatedAs Member)) (at_s : Nat) :
+    Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Http.Response :=
+  match me with
+  | some who => return page (ShelfPage config s who (← Http.HandlerM.total (listed config)) at_s)
+  | none => return page (SignedOut s)
+
 /-- The shelf's own routes: its page, its uploads, signing out and its assets. -/
 def shelfSub (config : Config) (s : Settings) :
     Http.SubRouter ShelfDb ShelfError ShelfCmd Member Unit ShelfCall ShelfReply := {
@@ -259,11 +277,7 @@ def shelfSub (config : Config) (s : Settings) :
     auth := shelfAuth s
     formatError := faultPage
     endpoints := [
-      .read "home" Routes.home .optional fun r => do
-        match r.me with
-        | some who =>
-          return page (ShelfPage config s who (← Http.HandlerM.total (listed config)) r.arrived_s)
-        | none => return page (SignedOut s),
+      .read "home" Routes.home .optional fun r => home config s r.me r.arrived_s,
       .write "begin" Routes.begin .required fun r => do
         let said := Said.of .begun (← Http.HandlerM.cmd (.begin r.me.user))
         return said.response config s r.me r.request r.arrived_s,

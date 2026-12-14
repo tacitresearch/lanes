@@ -102,35 +102,35 @@ MUTANTS = [
      "examples/counter/Counter/Domain.lean",
      "  | none => return { name := mainKey, value := 0 }",
      "  | none => return { name := mainKey, value := 1 }"),
-    # examples/shelf: the commands `begin`, `seen`, `delete` and `claimOAuthState`, and the
-    # query `listed`.
+    # examples/shelf: the commands `begin`, `seen`, `delete` and `claimOAuthState`, the query
+    # `listed`, the routes' members, the session, the CSRF check, the page and the routes.
     ("shelf begin: a full shelf takes another upload", "examples/shelf/Shelf/Domain.lean",
      "  if config.maxFiles ≤ (← DbM.liftQuery (onShelf config)).length then return .full\n", ""),
     ("shelf begin: the upload is stored under another member", "examples/shelf/Shelf/Domain.lean",
-     "  if ← ShelfDb.uploadsRef.insert { owner := who, id, size := none } then",
-     "  if ← ShelfDb.uploadsRef.insert { owner := \"\", id, size := none } then"),
+     "  ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending }",
+     "  ShelfDb.uploadsRef.upsert_ { owner := Member.of \"\" \"\", id, state := .pending }"),
     ("shelf begin: an upload begun is listed before the store holds it",
      "examples/shelf/Shelf/Domain.lean",
-     "  if ← ShelfDb.uploadsRef.insert { owner := who, id, size := none } then",
-     "  if ← ShelfDb.uploadsRef.insert { owner := who, id, size := some 0 } then"),
+     "  ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending }",
+     "  ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .stored 0 }"),
     ("shelf begin: the form is for another upload than the one stored",
      "examples/shelf/Shelf/Domain.lean",
-     "    return .form id", "    return .form (id + 1)"),
-    ("shelf begin: an upload whose id is taken is written over", "examples/shelf/Shelf/Domain.lean",
-     "  if ← ShelfDb.uploadsRef.insert { owner := who, id, size := none } then\n"
-     "    return .form id\n  else\n    DbM.abort .idTaken",
-     "  ShelfDb.uploadsRef.upsert_ { owner := who, id, size := none }\n"
-     "  return .form id"),
+     "  return .form id", "  return .form ⟨id.val + 1⟩"),
+    ("shelf begin: an id another member's upload holds is drawn again, naming its file",
+     "examples/shelf/Shelf/Domain.lean",
+     "  if ← ShelfDb.uploadsRef.existsWhere (uploads.col.id.eq id) then DbM.abort .idTaken\n", ""),
     ("shelf seen: the size stored is not the one the store gave",
      "examples/shelf/Shelf/Domain.lean",
-     "{ owner := who, id := file, size := some (Int64.ofNat n) }",
-     "{ owner := who, id := file, size := some 0 }"),
+     "({ · with state := .stored bytes })", "({ · with state := .stored 0 })"),
     ("shelf seen: an upload never begun is listed", "examples/shelf/Shelf/Domain.lean",
-     "    if ← ShelfDb.uploadsRef.replace { owner := who, id := file, size := some (Int64.ofNat n) } then",
-     "    if (← ShelfDb.uploadsRef.upsert { owner := who, id := file, size := some (Int64.ofNat n) }) || true then"),
+     "    if ← ShelfDb.uploadsRef.modify (who, file) ({ · with state := .stored bytes }) then",
+     "    if (← ShelfDb.uploadsRef.upsert { owner := who, id := file, state := .stored bytes }) || true then"),
     ("shelf seen: an upload that is not the member's is answered listed",
      "examples/shelf/Shelf/Domain.lean",
      "    else return .notSeen\n", "    else return .listed\n"),
+    ("shelf seen: a file the store does not hold is answered listed",
+     "examples/shelf/Shelf/Domain.lean",
+     "  | .missing => return .notSeen", "  | .missing => return .listed"),
     ("shelf delete: a member takes another's upload off", "examples/shelf/Shelf/Domain.lean",
      "  if ← ShelfDb.uploadsRef.delete (who, file) then return .deleted",
      "  if (← ShelfDb.uploadsRef.deleteWhereCount (uploads.col.id.eq file)) > 0 then return .deleted"),
@@ -140,23 +140,43 @@ MUTANTS = [
     ("shelf delete: an upload that is not the member's is answered deleted",
      "examples/shelf/Shelf/Domain.lean",
      "  else return .refused", "  else return .deleted"),
-    ("shelf list: uploads the store does not hold are listed", "examples/shelf/Shelf/Domain.lean",
-     "((← onShelf config).filter (·.size.isSome))", "(← onShelf config)"),
+    ("shelf list: files the store does not hold are listed", "examples/shelf/Shelf/Domain.lean",
+     "  return (← onShelf config).filter (·.state matches .stored _)", "  return (← onShelf config)"),
     ("shelf claimOAuthState: a state is accepted and not used up",
      "examples/shelf/Shelf/Domain.lean",
      "      Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms",
      "      Pure.pure true"),
-    ("shelf begin: an id another member's upload holds is drawn again, naming its file",
-     "examples/shelf/Shelf/Domain.lean",
-     "  if ← ShelfDb.uploadsRef.existsWhere (uploads.col.id.eq id) then DbM.abort .idTaken\n", ""),
     ("shelf route begin: an upload is begun as another member", "examples/shelf/Shelf/Web.lean",
-     "Http.HandlerM.cmd (.begin r.me.user)", "Http.HandlerM.cmd (.begin \"\")"),
+     "Http.HandlerM.cmd (.begin r.me.user)", "Http.HandlerM.cmd (.begin (Member.of \"\" \"\"))"),
     ("shelf route uploaded: an upload is listed as another member", "examples/shelf/Shelf/Web.lean",
-     "Http.HandlerM.cmd (.seen r.me.user r.captures size)",
-     "Http.HandlerM.cmd (.seen \"\" r.captures size)"),
+     "Http.HandlerM.cmd (.seen r.me.user r.captures head)",
+     "Http.HandlerM.cmd (.seen (Member.of \"\" \"\") r.captures head)"),
     ("shelf route delete: a file is deleted as another member", "examples/shelf/Shelf/Web.lean",
      "Http.HandlerM.cmd (.delete r.me.user r.captures)",
-     "Http.HandlerM.cmd (.delete \"\" r.captures)"),
+     "Http.HandlerM.cmd (.delete (Member.of \"\" \"\") r.captures)"),
+    ("shelf route uploaded: a store that gave no answer is said not to hold the file",
+     "examples/shelf/Shelf/Web.lean",
+     "          | Http.HandlerM.fail .unknown",
+     "          | return (Said.seen .notSeen).response config s r.me r.request r.arrived_s"),
+    ("shelf routes: the shelf's writes check no CSRF token or origin", "examples/shelf/Shelf/Web.lean",
+     "    formatError := faultPage\n    endpoints := [",
+     "    formatError := faultPage\n    defaultPolicy := some { csrf := false }\n    endpoints := ["),
+    ("shelf session: a request without a session is someone's", "examples/shelf/Shelf/Web.lean",
+     "  verify now_s req := (s.session? now_s req).map fun who =>",
+     "  verify now_s req := (some ((s.session? now_s req).getD (Member.of \"\" \"\"))).map fun who =>"),
+    ("shelf session: a form token is checked against no key", "examples/shelf/Shelf/Web.lean",
+     "  keys := some s.keys\n", "  keys := none\n"),
+    ("shelf session: signing out keeps the session's cookie", "examples/shelf/Shelf/Web.lean",
+     "        return (Http.Response.redirectFor r.request Routes.home ()).clearCookie (cookie s \"\"),",
+     "        return Http.Response.redirectFor r.request Routes.home (),"),
+    ("shelf member: two providers' members of one subject are one", "examples/shelf/Shelf/Web.lean",
+     "def memberOf (who : OAuth.Identity) : Member := Member.of who.issuer who.subject",
+     "def memberOf (who : OAuth.Identity) : Member := Member.of \"\" who.subject"),
+    ("shelf page: a member's page lists files the store does not hold", "examples/shelf/Shelf/Web.lean",
+     "(← Http.HandlerM.total (listed config))", "(← Http.HandlerM.total (onShelf config))"),
+    ("shelf routes: delete is served where the listing is", "examples/shelf/Shelf/Web.lean",
+     "def delete : Route FileId := .post (\"files\" /> file </ \"delete\")",
+     "def delete : Route FileId := .post (\"files\" /> file </ \"uploaded\")"),
 
     # examples/payments: the commands `place` and `webhook`, what the charge worker
     # records, and whether an attempt is sent (`Shop.Config.send`).
@@ -415,6 +435,18 @@ MUTANTS = [
 
 # Mutants the proofs do not kill and the tests do, each with the reason no theorem is asked.
 TESTED = {
+    "shelf route uploaded: a store that gave no answer is said not to hold the file":
+        "what a route answers each outcome with is a page and a status, checked by the Loopback "
+        "tests; the theorems are of what the commands store and whom they are made as",
+    "shelf session: a form token is checked against no key":
+        "with no key every write is refused, which no safety theorem forbids: the Loopback tests' "
+        "writes that must succeed fail",
+    "shelf session: signing out keeps the session's cookie":
+        "a session is a sealed cookie, not a row: clearing it is a header of the answer, which the "
+        "Loopback test reads",
+    "shelf member: two providers' members of one subject are one":
+        "that the key of `Member.of` tells issuers apart is a fact of base64 text around a `.`, "
+        "a proof about strings the shelf does not otherwise need; the setup tests check it",
     "payments place: a key used again for another amount is answered as before":
         "`placeOrder_payload_mismatch` assumes the two fingerprints differ: that `placeHash` "
         "tells two payloads apart is that two decimal numbers around a colon can be split, a "

@@ -1,64 +1,22 @@
 import Lanes.Check
 import Lanes.Testing
 import Lanes.Services.S3.Testing
+import Lanes.Services.Postgres
+import Lanes.Services.Postgres.Testing
 import Shelf.Migrations
-import Shelf.Model
 import Shelf.Serve
+import Tests.Service
 
 /-!
 `lake test` for `examples/shelf`: the proofs built, then pure `Loopback` tests of every route
 with sealed session cookies and the store's answers stubbed, what `main` reads and builds from
 its environment, the whole flow served against the test kit's fake OIDC provider and fake S3,
-and last the model check of requests through `router`, with a seeded bug it must catch.
+and last the model check of requests through `router` (`Tests/Service.lean`).
 -/
 
 namespace Shelf.Tests
 
 open Lanes Lanes.Db Lanes.Http Lanes.Check Lanes.Testing Std.Async
-
-/-! ## A shelf to test -/
-
-def origin : String := "http://shelf.test"
-
-def config : Config := { maxFiles := 1, length := ⟨1, 1024, by decide, by decide⟩ }
-
-def keys : Auth.Keys := .of (.of "the key of the test, thirty-two bytes or more of it".toUTF8)
-
-def settings : Settings :=
-  { keys, origin, providers := [⟨"id", by decide⟩]
-    bucket := { name := "shelf", region := "us-east-1", endpoint := { host := "s3.test" } }
-    creds := { accessKeyId := "AKIDTEST", secretAccessKey := ⟨"secret"⟩ } }
-
-/-- A sign-in with no provider: the Loopback and model tests sign in by cookie. -/
-def noSignIn : OAuth.SignIn.Config :=
-  { providers := [], key := .of "shelf-test-oauth-key, thirty-two bytes or more of it".toUTF8 }
-
-def alice : Member := Member.of "https://issuer.test" "alice"
-def bob : Member := Member.of "https://issuer.test" "bob"
-
-/-- The headers of a request from the shelf's page by `who`, signed in: the session's cookie and
-the shelf's origin. -/
-def as (who : Member) (from_ : String := origin) : List (String × String) :=
-  [("cookie", s!"{settings.cookieName}={(sessionBox.box keys 4_000_000_000 who).getD ""}"),
-   ("origin", from_), ("content-type", "application/x-www-form-urlencoded")]
-
-/-- The form `who`'s page posts: the session's CSRF token. -/
-def tokenOf (who : Member) : ByteArray := (encodeForm [("csrf", Auth.formToken keys who.key)]).toUTF8
-
-/-- A form post of `route` at `a` by `who`, from `from_`, with `who`'s token. -/
-def post {α β : Type} (route : Route α β) (a : α) (b : β) (who : Member) (from_ : String := origin) :
-    Request :=
-  route.request a b (as who from_) (tokenOf who)
-
-def file1 : FileId := ⟨1⟩
-
-/-- The store's answer to every call: `head`, or none. -/
-def store (head : Option Head) : Nat → ShelfCall → Nat → Rpc.Reply ShelfReply
-  | _, .head _, _ => (head.map (.answer ∘ .head)).getD .unknown
-  | _, .oauth _, _ => .unknown
-
-def shelf (head : Option Head) : Loopback ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply :=
-  Loopback.ofSchema (router config settings noSignIn) (cmdHandler config).run ShelfDb.empty (store head)
 
 /-! ## Pure `Loopback` tests -/
 
@@ -163,8 +121,9 @@ def setupTests : List (String × Bool) :=
       problems (vars [("SHELF_OAUTH_KEY", "shelf-test-session-key, thirty-two bytes or more")])
         == ["SHELF_OAUTH_KEY: the same as SHELF_SESSION_KEY: they must differ"]),
     ("shelf: one subject at two issuers is two members",
-      Member.of "https://a.example" "x" != Member.of "https://b.example" "x"
-        && Member.of "a b" "c" != Member.of "a" "b c"),
+      memberOf { issuer := "https://a.example", subject := "x" }
+          != memberOf { issuer := "https://b.example", subject := "x" }
+        && memberOf { issuer := "a b", subject := "c" } != memberOf { issuer := "a", subject := "b c" }),
     ("shelf: the migrations make ShelfDb.schema",
       let made := migrations.foldl (fun s m => m.schema s) []
       made.length == ShelfDb.schema.length && ShelfDb.schema.all made.contains) ]
@@ -179,18 +138,19 @@ def fileOf (page : Option Response) : Option FileId := do
   let (file, _) ← Routes.uploaded.match? { method := .post, path := segments f.action }
   return file
 
-def flow (s3 : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testing.OAuth.Fake) :
+/-- The whole flow on `store`, named `on`: two members sign in, one uploads a file and another
+fetches it, a file over the policy's size is not listed, and after a restart its uploader
+deletes the file. -/
+def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fake)
+    (creds : SigV4.Credentials) (provider : Testing.OAuth.Fake) :
     Async (List (String × Bool)) := do
   let s : Settings := { settings with bucket := s3.bucket, creds }
   let signIn : OAuth.SignIn.Config :=
     { providers := [(provider.oidc "id", provider.client origin "id")], key := noSignIn.key
       secure := false, http := { timeout_ms := 5000 } }
   let started ← OAuth.SignIn.start signIn
-  let rows ← Db.Memory.Database.new (migrations := migrations)
-  let .ok () ← rows.declareSchema ShelfDb.schema
-    | return [("shelf: schema declared on the store in memory", false)]
   let config : Config := { config with maxFiles := 100 }
-  let start := App.start (writes config) (router config s signIn) (rows.store ShelfDb ShelfError) { port := 0 }
+  let start := App.start (writes config) (router config s signIn) store { port := 0 }
     (opts := ({ call := performCall s started } : Http.RouterOptions ShelfCall ShelfReply))
   let server ← start
   let a ← Browser.new server.port origin
@@ -219,64 +179,52 @@ def flow (s3 : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testing.
   let deleted ← a.submit afterRestart (Routes.delete.path.print file)
   again.stop
   return [
-    ("shelf: signed in by the provider, the store takes the file the form posts", status posted == 204),
-    ("shelf: the store holds it, so it is listed, and another member's link gets its bytes",
+    (s!"shelf {on}: signed in by the provider, the store takes the file the form posts", status posted == 204),
+    (s!"shelf {on}: the store holds it, so it is listed, and another member's link gets its bytes",
       status listed == 303 && shows seenByBob s!"File {file.val}" && shows seenByBob "12 bytes"
         && (fetched.map (·.body) == some "twelve bytes".toUTF8)),
-    ("shelf: the store refuses a file over the policy's size, and so it is not listed",
+    (s!"shelf {on}: the store refuses a file over the policy's size, and so it is not listed",
       Testing.S3.code tooLarge == "EntityTooLarge" && status bigChecked == 409),
-    ("shelf: the shelf is in the store: after a restart its uploader deletes the file",
+    (s!"shelf {on}: the shelf is in the store: after a restart its uploader deletes the file",
       shows afterRestart s!"File {file.val}" && status deleted == 303 && !shows deleted s!"File {file.val}") ]
 
-def live : Async (List (String × Bool)) := do
+/-- The flow on the store in memory, and on PostgreSQL when `LANES_POSTGRES` names one, its
+tables made by `migrations`. -/
+def live : IO (List (String × Bool)) := do
   unless ← Testing.OAuth.hasOpenssl do
     return ← Lanes.Testing.skip "shelf: the flow end to end" .openssl
   let creds : SigV4.Credentials := { accessKeyId := "AKIDTUTORIAL", secretAccessKey := ⟨"secret"⟩ }
-  let s3 ← Testing.S3.Fake.start creds
-  let provider ← Testing.OAuth.Fake.start
-  try flow s3 creds provider
+  let s3 ← Testing.S3.Fake.start creds |>.block
+  let provider ← Testing.OAuth.Fake.start |>.block
+  try
+    let rows ← Db.Memory.Database.new (migrations := migrations)
+    let declared ← rows.declareSchema ShelfDb.schema
+    let inMemory ← (flow "in memory" (rows.store ShelfDb ShelfError) s3 creds provider).block
+    let onPostgres ← Postgres.Testing.withServer "shelf on postgres" fun pg => Lanes.block do
+      let errors ← Postgres.Database.once pg
+        (Postgres.reset ShelfDb.schema (migrations.map (·.name)) [{}])
+      unless errors.isEmpty do return [(s!"shelf on postgres: the tables are dropped: {errors}", false)]
+      let db ← Postgres.Database.open
+        { pool := ← Postgres.Pool.new pg, migrations := Db.Migration.postgresFiles migrations
+          source := some { sequence := {} } }
+      try
+        let problems ← db.prepareSchema ShelfDb.schema
+        unless problems.isEmpty do
+          return [(s!"shelf on postgres: the migrations make ShelfDb.schema: {problems}", false)]
+        flow "on postgres" (db.store ShelfDb ShelfError) s3 creds provider
+      finally db.close
+    return (("shelf: the schema is declared on the store in memory", declared matches .ok ()) :: inMemory)
+      ++ onPostgres
   finally
-    s3.stop
-    provider.stop
-
-/-! ## The model check: requests through `router` -/
-
-instance : DecidableEq State := Check.Service.instDecidableEqState
-instance : BEq State := instBEqOfDecidableEq
-
-def bobDeletes : Request := post Routes.delete file1 () bob
-def aliceDeletes : Request := post Routes.delete file1 () alice
-
-def requests : List Request :=
-  [post Routes.begin () () alice, post Routes.uploaded file1 () alice, bobDeletes, aliceDeletes]
-
-/-- The seeded bug: a delete takes the file off whoever asks. -/
-def buggy : CmdHandler ShelfDb ShelfError ShelfCmd where
-  run
-    | .delete _ file => do
-      if ← ShelfDb.uploadsRef.existsWhere (uploads.col.id.eq file) then
-        let _ ← ShelfDb.uploadsRef.deleteWhere (uploads.col.id.eq file)
-        return .deleted
-      else return .refused
-    | cmd => (cmdHandler config).run cmd
-
-def modelReport (handler : CmdHandler ShelfDb ShelfError ShelfCmd) :=
-  let app := service config settings noSignIn requests [.stored ⟨12, by decide⟩, .missing]
-    { crashes := 1, callUnknowns := 1 }
-  let routes : Service.Routes ShelfDb ShelfError ShelfCmd Unit Head ShelfCall ShelfReply :=
-    { routes config with cmd := fun c => handler.run c }
-  Check.search (Service.model { app with task := routes.decide (router config settings noSignIn) (·.status) })
-    (properties ++
-      [ .always "no request of bob's takes alice's file off" fun s => !s.results.contains (bobDeletes, 303),
-        .sometimes "alice takes her file off" fun s => s.results.contains (aliceDeletes, 303) ])
-    { states_max := 250000 } Check.Service.Label.kind
+    Lanes.block s3.stop
+    Lanes.block provider.stop
 
 end Shelf.Tests
 
 open Lanes.Testing Shelf.Tests in
 def main (args : List String) : IO UInt32 := do
   let proofs ← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms", "Proofs.Checked"]
-  let liveResults ← live.block
+  let liveResults ← live
   let fixed := modelReport (Shelf.cmdHandler config)
   let seeded := modelReport buggy
   report args <|

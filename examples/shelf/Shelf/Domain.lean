@@ -64,7 +64,7 @@ def listed (config : Config) : QueryM ShelfDb Empty (List Upload) := do
 
 /-- Begin an upload, pending until the store holds its file: refused with `full` past `maxFiles`.
 Its id is drawn by `DbM.freshId`, and a `begin` that draws an id any upload holds, of whichever
-member, aborts: the id names the file in the store (`Web.objectKey`), which all members share. -/
+member, aborts: the id names the file in the store (`objectKey`), which all members share. -/
 def begin (config : Config) (who : Member) : TxnM ShelfDb ShelfError Begun := do
   if config.maxFiles ≤ (← DbM.liftQuery (onShelf config)).length then return .full
   let id := ⟨← DbM.freshId⟩

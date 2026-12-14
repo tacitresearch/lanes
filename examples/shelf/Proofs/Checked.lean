@@ -1,5 +1,5 @@
 import Proofs.Domain
-import Tests.Main
+import Tests.Service
 
 /-! The theorems are of the runs `lake test` checks. The tests do not import the proofs, so the
 proofs import the tests' setups and say so here. -/

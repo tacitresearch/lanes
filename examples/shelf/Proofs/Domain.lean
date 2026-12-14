@@ -73,7 +73,7 @@ theorem begin_full (config : Config) (who : Member) {m : Moment} {db : ShelfDb}
 
 /-- **An upload begun is stored pending, under an id no upload holds.** Below `maxFiles`, a
 `begin` either commits, answers the form of the id drawn, which no upload of any member had, so
-that the file it names in the store (`Web.objectKey`) is no other upload's, and stores that
+that the file it names in the store (`objectKey`) is no other upload's, and stores that
 upload pending, leaving every other upload and the sign-in states as they were; or it aborts
 because the id drawn is taken. -/
 theorem begin_stores (config : Config) (who : Member) {m : Moment} {db : ShelfDb}
