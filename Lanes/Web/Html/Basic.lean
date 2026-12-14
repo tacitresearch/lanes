@@ -676,6 +676,48 @@ def classes (names : List (String × Bool)) : List String :=
 def document (page : Html) : String :=
   renderTo "<!DOCTYPE html>" page
 
+/-- A character an id may hold: one a CSS selector `#id` reads as written. -/
+def Id.char (c : Char) : Bool :=
+  c.isAlphanum || c == '-' || c == '_'
+
+/-- Whether `name` may be an `Html.Id`: a letter, then letters, digits, `-` and `_`. -/
+def Id.isName (name : String) : Bool :=
+  match name.toList with
+  | c :: cs => c.isAlpha && cs.all Id.char
+  | [] => false
+
+/-- The id of an element: declared once, `def counterId : Html.Id := .lit "counter"`, and used by
+name wherever the element is named: `id={counterId}` on a tag, `<Form id={…}>`, `<Live id={…}>`,
+`Hx.target (.id counterId)`. Renaming it renames every use. It is a letter, then letters,
+digits, `-` and `_`, so `#name` is a CSS selector that names it as written. -/
+structure Id where
+  name : String
+  checked : Id.isName name = true
+  deriving DecidableEq, Repr
+
+/-- The id `name`, checked when it is compiled: `.lit "counter"`. -/
+def Id.lit (name : String) (h : Id.isName name = true := by decide) : Id := ⟨name, h⟩
+
+theorem Id.isName_append {a : String} (b : List Char) (ha : Id.isName a = true)
+    (hb : b.all Id.char = true) : Id.isName (a ++ String.ofList b) = true := by
+  unfold Id.isName at ha ⊢
+  rw [String.toList_append, String.toList_ofList]
+  split at ha
+  · next c cs h =>
+    rw [h]
+    simp only [List.cons_append, Bool.and_eq_true, List.all_append] at ha ⊢
+    exact ⟨ha.1, ha.2, hb⟩
+  · simp at ha
+
+/-- The id of one of a list of elements, by its key: `lineId.index 3` is `line-3`. -/
+def Id.index (base : Id) (n : Int) : Id :=
+  -- `toString n` is digits and `-`, which the filter keeps: it only shows the kernel so.
+  ⟨base.name ++ String.ofList ('-' :: (toString n).toList.filter Id.char),
+    Id.isName_append _ base.checked (List.all_eq_true.mpr fun c hc => by
+      rcases List.mem_cons.mp hc with rfl | hc
+      · decide
+      · exact (List.mem_filter.mp hc).2)⟩
+
 end Html
 
 /-- What may be written as `{value}` in a template's children. -/
@@ -706,6 +748,8 @@ instance : ToAttr Nat := ⟨fun name v => [⟨name, some (toString v)⟩]⟩
 instance : ToAttr Int := ⟨fun name v => [⟨name, some (toString v)⟩]⟩
 instance : ToAttr Int64 := ⟨fun name v => [⟨name, some (toString v.toInt)⟩]⟩
 instance : ToAttr Bool := ⟨fun name v => if v then [⟨name, none⟩] else []⟩
+/-- An id as the value of an attribute that names an element, such as `for` or `aria-controls`. -/
+instance : ToAttr Html.Id := ⟨fun name v => [⟨name, some v.name⟩]⟩
 instance {α : Type} [ToAttr α] : ToAttr (Option α) where
   toAttr name
     | some v => ToAttr.toAttr name v

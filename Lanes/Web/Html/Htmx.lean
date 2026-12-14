@@ -15,7 +15,8 @@ to a route that only answers `GET` or link to a path no route has. Attribute spe
 here and nowhere else.
 
 Written against htmx 2. Splice the values among a tag's attributes: `<button {Hx.request
-Routes.transfer ()} {Hx.target "#result"}>`.
+Routes.transfer ()} {Hx.target (.id resultId)}>`, where `resultId : Html.Id` is also the `id` of
+the element the answer goes into.
 -/
 
 @[expose] public section
@@ -36,9 +37,30 @@ def methodAttr : Method → String
 def request {α β : Type} (route : Route α β) (a : α) : List Html.Attr :=
   [⟨methodAttr route.method, some (route.link a)⟩]
 
-/-- A CSS selector, or one of htmx's `this`, `closest …`, `find …`, `next …`, `previous …`. -/
-def target (selector : String) : List Html.Attr :=
-  [⟨"hx-target", some selector⟩]
+/-- The element htmx swaps the answer into. -/
+inductive Target where
+  /-- The element with this id, which the page must have: `Testing.Html.Page.missingTargets`
+  finds an `hx-target` id no element of a rendered page has. -/
+  | id (i : Html.Id)
+  /-- The element that makes the request. -/
+  | this
+  /-- The nearest element with this tag name, from the one that makes the request out. It is a
+  name: what a name does not hold is dropped (`Html.safeName`), and a selector is `.css`. -/
+  | closest (tag : String)
+  /-- A CSS selector htmx reads as written: the last resort, where no other case says it. No
+  check reads it. -/
+  | css (selector : String)
+  deriving Repr
+
+def Target.render : Target → String
+  | .id i => "#" ++ i.name
+  | .this => "this"
+  | .closest tag => "closest " ++ Html.safeName tag
+  | .css selector => selector
+
+/-- Where the answer goes: `{Hx.target (.id counterId)}`. -/
+def target (t : Target) : List Html.Attr :=
+  [⟨"hx-target", some t.render⟩]
 
 inductive Swap where
   | innerHTML | outerHTML | textContent | beforebegin | afterbegin | beforeend | afterend
@@ -103,8 +125,8 @@ def pushUrl : List Html.Attr :=
   [⟨"hx-push-url", some "true"⟩]
 
 /-- The element shown while the request is in flight. -/
-def indicator (selector : String) : List Html.Attr :=
-  [⟨"hx-indicator", some selector⟩]
+def indicator (id : Html.Id) : List Html.Attr :=
+  [⟨"hx-indicator", some ("#" ++ id.name)⟩]
 
 /-- The element's content is each event of the stream at `route`, as it comes (htmx's `sse`
 extension, whose script the page loads). -/

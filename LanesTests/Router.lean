@@ -161,8 +161,8 @@ def appSub (scheme : AuthScheme NotesDb String := authScheme) :
         let content : Html :=
           <div>
             {match r.flash with | some f => <p class="flash">{f}</p> | none => Html.empty}
-            <Live of={live} id="items" tag="ul">
-              {ns.map fun n => <li id={s!"n-{n.id.toInt}"}>{n.author}": "{n.body}</li>}
+            <Live of={live} id={.lit "items"} tag="ul">
+              {ns.map fun n => <li id={(Html.Id.lit "n").index n.id.toInt}>{n.author}": "{n.body}</li>}
             </Live>
           </div>
         return Response.view r.request (Page "Home") content
@@ -1678,7 +1678,7 @@ where
             { route := "/page?q=a%20b", version := 1, token := some "tok", versionHeader := some "1" }
           let spliced : List Html.Attr :=
             [⟨"id", some "other"⟩, ⟨"DATA-LANES-LIVE", some "/other"⟩, ⟨"class", some "c"⟩]
-          let trLive := (<Live of={handle} id="r" {spliced}>"x"</Live>).render
+          let trLive := (<Live of={handle} id={.lit "r"} {spliced}>"x"</Live>).render
           let trRedir := (Response.empty 200).hxRedirect rRead ()
           rCount.status == 200 && bodyText rCount == "count=0"
             && rOverDel.status == 200 && bodyText rOverDel == "deleted=42"

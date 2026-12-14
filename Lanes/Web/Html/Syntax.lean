@@ -23,6 +23,8 @@ at the template line, and hover and go-to-definition work inside templates.
 - `{term}` splices a Lean term as a child (any `ToHtml` type) or as an attribute value (any
   `ToAttr` type). A `Bool` attribute value adds or omits the attribute.
 - `{term}` among the attributes splices a `List Html.Attr`, such as the `Hx` vocabulary gives.
+- `id={term}` takes an `Html.Id` (`id="…"` does not compile), on a tag and on a component, so
+  an id is declared once and every element and selector that names it uses the declaration.
 - `<>…</>` is a fragment: several nodes with no element around them.
 - Attribute names may contain hyphens (`hx-post`, `data-id`) and may be Lean keywords (`class`,
   `for`, `open`).
@@ -109,15 +111,26 @@ private meta def checkAttrName (name : Syntax) : MacroM String := do
     Macro.throwErrorAt name s!"attribute `{n}` is blocked in templates so route links stay typed; use `\{Hx.request route a}` instead"
   return n
 
+/-- An `id` is an `Html.Id`, so a literal is refused where it is written. -/
+private meta def idLiteral (at_ : Syntax) : MacroM α :=
+  Macro.throwErrorAt at_ "an element id is an `Html.Id`, declared once and used by name: \
+    `def counterId : Html.Id := .lit \"counter\"`, then `id={counterId}`"
+
+private meta def isIdName (name : Syntax) : Bool :=
+  (attrName name).toLower == "id"
+
 private meta def expandAttr : Syntax → MacroM (TSyntax `term)
   | `(lanesAttr| $name:lanesAttrName = $v:str) => do
     let n ← checkAttrName name.raw
+    if isIdName name.raw then idLiteral v
     `(Lanes.ToAttr.toAttr $(quote n) ($v : String))
   | `(lanesAttr| $name:lanesAttrName = { $v }) => do
     let n ← checkAttrName name.raw
-    `(Lanes.ToAttr.toAttr $(quote n) $v)
+    if isIdName name.raw then `(Lanes.ToAttr.toAttr $(quote n) ($v : Lanes.Html.Id))
+    else `(Lanes.ToAttr.toAttr $(quote n) $v)
   | `(lanesAttr| $name:lanesAttrName) => do
     let n ← checkAttrName name.raw
+    if isIdName name.raw then idLiteral name
     `(Lanes.ToAttr.toAttr $(quote n) true)
   | `(lanesAttr| { $attrs }) => `(($attrs : List Lanes.Html.Attr))
   | _ => Macro.throwUnsupported
@@ -129,7 +142,9 @@ private meta def mkNamedArg (id : Ident) (v : TSyntax `term) : Syntax :=
 private meta def expandCompArg : Syntax → MacroM Syntax
   | `(lanesAttr| $name:lanesAttrName = $v:str) =>
     match name.raw with
-    | .node _ _ #[id] => pure (mkNamedArg ⟨id⟩ v)
+    | .node _ _ #[id] => do
+      if isIdName name.raw then idLiteral v
+      pure (mkNamedArg ⟨id⟩ v)
     | _ => Macro.throwErrorAt name "a component argument needs a plain name, without hyphens, colons or dots"
   | `(lanesAttr| $name:lanesAttrName = { $v }) =>
     match name.raw with
@@ -137,7 +152,9 @@ private meta def expandCompArg : Syntax → MacroM Syntax
     | _ => Macro.throwErrorAt name "a component argument needs a plain name, without hyphens, colons or dots"
   | `(lanesAttr| $name:lanesAttrName) =>
     match name.raw with
-    | .node _ _ #[id] => do pure (mkNamedArg ⟨id⟩ (← `(true)))
+    | .node _ _ #[id] => do
+      if isIdName name.raw then idLiteral name
+      pure (mkNamedArg ⟨id⟩ (← `(true)))
     | _ => Macro.throwErrorAt name "a component argument needs a plain name, without hyphens, colons or dots"
   | stx => Macro.throwErrorAt stx "a component argument needs a plain name, without hyphens, colons, dots or braces"
 

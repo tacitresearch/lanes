@@ -414,7 +414,8 @@ template. It is the one way to write a form that targets a route.
 - `path` gives the route's path parameters, and is left out when it has none.
 - `csrf` is required unless the route is `GET`: leaving it out does not compile. `.token t`
   renders the hidden field `Http.defaultCheckCsrf` reads; `.originOnly` renders none.
-- `id` is the form's `id`; other attributes are spliced, as on a tag: `{Hx.target "#out"}`.
+- `id` is the form's `Html.Id`; other attributes are spliced, as on a tag:
+  `{Hx.target (.id outId)}`.
 - It is a plain form: `method` and `action`, with a hidden `_method` field for `PUT`, `PATCH`
   and `DELETE` (`Form.overrideMethod`).
 - With `htmx` it also has `Hx.request route path`, which htmx (`Hx.script`) submits it by; where
@@ -426,7 +427,7 @@ def Form {α β : Type} (route : Route α β) (path : α := by exact ())
       first
         | exact Lanes.Form.Csrf.ofGet _ (by decide)
         | fail "this form needs `csrf={.token t}`, or `csrf={.originOnly}` where no session is checked: its route is not GET, or `decide` does not show that it is")
-    (htmx : Bool := false) (id : Option String := none) (attrs : List Html.Attr := [])
+    (htmx : Bool := false) (id : Option Html.Id := none) (attrs : List Html.Attr := [])
     (children : List Html := [])
     (csrfField : String := "csrf") (methodField : String := "_method") : Html :=
   let method := route.method
@@ -446,7 +447,7 @@ def Form {α β : Type} (route : Route α β) (path : α := by exact ())
         then [⟨"hx-params", some s!"not {",".intercalate hiddenNames}"⟩] else [])
   let csrfNodes := (token?.map (hidden csrfField)).toList
   let methodNodes := (override?.map (hidden methodField)).toList
-  .element "form" ((id.map fun v => (⟨"id", some v⟩ : Html.Attr)).toList ++ plainAttrs ++ hxAttrs ++ attrs)
+  .element "form" ((id.map fun v => (⟨"id", some v.name⟩ : Html.Attr)).toList ++ plainAttrs ++ hxAttrs ++ attrs)
     (csrfNodes ++ methodNodes ++ children)
 
 namespace Hx
