@@ -86,6 +86,9 @@ lanes_data structure Upload where
   owner : Member
   id : FileId
   state : UploadState
+  /-- When the upload was begun, in milliseconds since the epoch: a pending upload whose form
+  has expired since is pruned. -/
+  begun_ms : Int64
   deriving DecidableEq, Repr, Hashable
   table uploads key owner, id
     index byId on id

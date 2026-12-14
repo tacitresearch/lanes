@@ -16,6 +16,7 @@ and workers.
 Commands (the top-level write transactions):
 - `Shelf.begin`: commits by `Shelf.begin_full`
 - `Shelf.delete`: commits by `Shelf.delete_removes`, `Shelf.delete_refused`
+- `Shelf.prunePending`: commits by `Shelf.prunePending_takes`
 - `Shelf.seen`: commits by `Shelf.seen_lists`, `Shelf.seen_missing`, `Shelf.seen_unknown`
 
 ## 2. Migrations that change rows (run at start, outside `App.Writes`)
@@ -52,39 +53,44 @@ Commands (the top-level write transactions):
           Lanes.Http.RouteM.CommandsHold (fun {β} c ↦ Shelf.ShelfCmd.OnlyAs a.user c)
             ((Shelf.Web.router config s signIn).decide req)
   ```
-- `Shelf.cmd_preserves`: **Every command keeps an id one member's.**
+- `Shelf.cmd_preserves`: **Every command keeps an id one member's, and the shelf at most `maxFiles` uploads.**
   ```lean
   ∀ (config : Shelf.Config),
-    Lanes.Db.DbM.CmdPreserves (fun {R} ↦ (Shelf.cmdHandler config).run) Shelf.OneOwner
+    Lanes.Db.DbM.CmdPreserves (fun {R} ↦ (Shelf.cmdHandler config).run) (Shelf.ShelfInv config)
   ```
 - `Shelf.first_keeps`: The empty database, which the shelf starts from, has no upload.
   ```lean
-  Shelf.OneOwner Shelf.ShelfDb.empty
+  ∀ (config : Shelf.Config), Shelf.ShelfInv config Shelf.ShelfDb.empty
   ```
-- `Shelf.oneOwner_always`: **An id is one member's, in SQL.** Every raw database the store reaches, running as SQL any transaction the shelf writes (`writes`: its commands and the prune of sign-in states), stores a `ShelfDb` in which an id is one member's.
+- `Shelf.shelfInv_always`: **An id is one member's, and the shelf holds at most `maxFiles` uploads, in SQL.** Every raw database the store reaches, running as SQL any transaction the shelf writes (`writes`: its commands and the prunes of sign-in states and of pending uploads), stores a `ShelfDb` in which an id is one member's and at most `maxFiles` uploads are.
   ```lean
-  ∀ (config : Shelf.Config), (Shelf.writes config).Always Shelf.OneOwner
+  ∀ (config : Shelf.Config), (Shelf.writes config).Always (Shelf.ShelfInv config)
   ```
-- `Shelf.oneOwner_served`: **An id is one member's, through the router.** In every state `Check.Service.model` reaches of any setup from the empty database whose every task is a request through `Web.router` (`route`): under every interleaving of their steps, with crashes, store calls failed or not answered that commit late or never, and any answer of the outside or none.
+- `Shelf.shelfInv_served`: **An id is one member's, and the shelf holds at most `maxFiles` uploads, through the router.** In every state `Check.Service.model` reaches of any setup from the empty database whose every task is a request through `Web.router` (`route`) or the prune of pending uploads: under every interleaving of their steps, with crashes, store calls failed or not answered that commit late or never, and any answer of the outside or none.
   ```lean
   ∀ {X R D OE : Type} [inst : BEq X] (config : Shelf.Config) (s : Shelf.Web.Settings)
     (signIn : Lanes.OAuth.SignIn.Config)
     (app : Lanes.Check.Service.Setup X Shelf.ShelfDb Shelf.ShelfError Unit Shelf.Head R D OE),
     app.db = Shelf.ShelfDb.empty →
-      (∀ (x : X), ∃ observe request, app.task x = Shelf.route config s signIn observe request) →
-        autoParam (app.taskAt = none) Shelf.oneOwner_served._auto_1 →
-          (Lanes.Check.Service.model app).toSpec.Invariant fun st ↦ Shelf.OneOwner st.db
+      (∀ (x : X),
+          (∃ observe request, app.task x = Shelf.route config s signIn observe request) ∨
+            ∃ cutoff_ms f,
+              app.task x =
+                Lanes.Db.Workflow.Of.txn (Shelf.prunePending cutoff_ms) fun o ↦
+                  Lanes.Db.Workflow.Of.done (f o)) →
+        autoParam (app.taskAt = none) Shelf.shelfInv_served._auto_1 →
+          (Lanes.Check.Service.model app).toSpec.Invariant fun st ↦ Shelf.ShelfInv config st.db
   ```
 - `Shelf.begin_full`: **A full shelf takes no upload.** With `maxFiles` uploads on the shelf, a `begin` commits, answers `full`, and leaves the database as it was.
   ```lean
   ∀ (config : Shelf.Config) (who : Shelf.Member) {m : Lanes.Moment} {db : Shelf.ShelfDb},
-    config.maxFiles ≤ (Shelf.shelfOf config db).length →
+    config.maxFiles ≤ db.uploads.size →
       Lanes.Db.DbM.wpTotal (Shelf.begin config who) (fun a db' ↦ a = Shelf.Begun.full ∧ db' = db) m db
   ```
 - `Shelf.begin_stores`: **An upload begun is stored pending, under an id no upload holds.** Below `maxFiles`, a `begin` either commits, answers the form of the id drawn, which no upload of any member had, so that the file it names in the store (`Web.objectKey`) is no other upload's, and stores that upload pending, leaving every other upload and the sign-in states as they were; or it aborts because the id drawn is taken.
   ```lean
   ∀ (config : Shelf.Config) (who : Shelf.Member) {m : Lanes.Moment} {db : Shelf.ShelfDb},
-    (Shelf.shelfOf config db).length < config.maxFiles →
+    db.uploads.size < config.maxFiles →
       Lanes.Db.DbM.wpResult (Shelf.begin config who)
         (fun a db' ↦
           ∃ id,
@@ -92,7 +98,9 @@ Commands (the top-level write transactions):
               (∀ (k : Shelf.ShelfDb.uploadsCodec.KeyType) (u : Shelf.ShelfDb.uploadsCodec.RowType),
                   db.uploads.get k = some u → u.id ≠ id) ∧
                 db'.uploads.get (who, id) =
-                    some { owner := who, id := id, state := Shelf.UploadState.pending } ∧
+                    some
+                      { owner := who, id := id, state := Shelf.UploadState.pending,
+                        begun_ms := Int64.ofNat m.now_ms } ∧
                   (∀ (k : Shelf.Member × Shelf.FileId),
                       k ≠ (who, id) → db'.uploads.get k = db.uploads.get k) ∧
                     db'.oauthStates = db.oauthStates)
@@ -108,7 +116,9 @@ Commands (the top-level write transactions):
           (fun a db' ↦
             a = Shelf.Seen.listed ∧
               db'.uploads.get (who, file) =
-                  some { owner := who, id := file, state := Shelf.UploadState.stored bytes } ∧
+                  some
+                    { owner := u.owner, id := u.id, state := Shelf.UploadState.stored bytes,
+                      begun_ms := u.begun_ms } ∧
                 (∀ (k : Shelf.Member × Shelf.FileId),
                     k ≠ (who, file) → db'.uploads.get k = db.uploads.get k) ∧
                   db'.oauthStates = db.oauthStates)
@@ -154,8 +164,8 @@ Commands (the top-level write transactions):
   ```
 - `Shelf.listed_stored`: **The shelf lists only files the store holds, and the member's own.** Every upload on the shelf a member sees is stored, or is the member's.
   ```lean
-  ∀ (config : Shelf.Config) (who : Shelf.Member) (m : Lanes.Moment) (db : Shelf.ShelfDb),
-    Lanes.Db.DbM.wpTotal (Shelf.listed config who)
+  ∀ (who : Shelf.Member) (m : Lanes.Moment) (db : Shelf.ShelfDb),
+    Lanes.Db.DbM.wpTotal (Shelf.listed who)
       (fun files db' ↦
         (∀ (u : Shelf.Upload),
             u ∈ files → (∃ bytes, u.state = Shelf.UploadState.stored bytes) ∨ u.owner = who) ∧
@@ -221,9 +231,26 @@ Commands (the top-level write transactions):
     (me : Lanes.Http.AuthenticatedAs Shelf.Member) (at_s : Nat),
     have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
     ∃ files,
-      Lanes.Db.DbM.runQuery (Shelf.listed config me.user) lb.moment db = Except.ok files ∧
+      Lanes.Db.DbM.runQuery (Shelf.listed me.user) lb.moment db = Except.ok files ∧
         (lb.runProgram (Lanes.Http.HandlerM.run (Shelf.Web.home config s (some me) at_s))).snd =
           Except.ok (Shelf.Web.page (Shelf.Web.ShelfPage config s me files at_s))
+  ```
+- `Shelf.prunePending_preserves`: **The prune keeps an id one member's, and the shelf at most `maxFiles` uploads**: it only takes uploads off.
+  ```lean
+  ∀ (config : Shelf.Config) (cutoff_ms : Int64),
+    Lanes.Db.DbM.Preserves (Shelf.prunePending cutoff_ms) (Shelf.ShelfInv config)
+  ```
+- `Shelf.prunePending_takes`: **The prune takes off exactly the pending uploads begun before its cutoff**: an upload stays when its file is stored, or when it was begun at the cutoff or after; the sign-in states stay.
+  ```lean
+  ∀ (cutoff_ms : Int64) {m : Lanes.Moment} {db : Shelf.ShelfDb},
+    Lanes.Db.DbM.wpTotal (Shelf.prunePending cutoff_ms)
+      (fun x db' ↦
+        (∀ (kv : Shelf.ShelfDb.uploadsCodec.KeyType × Shelf.ShelfDb.uploadsCodec.RowType),
+            kv ∈ db'.uploads.entries ↔
+              kv ∈ db.uploads.entries ∧
+                ¬(kv.snd.state = Shelf.UploadState.pending ∧ kv.snd.begun_ms < cutoff_ms)) ∧
+          db'.oauthStates = db.oauthStates)
+      m db
   ```
 
 ## 5. The propositions those statements name
@@ -240,12 +267,9 @@ Commands (the top-level write transactions):
   ```lean
   fun {R} who c ↦ ∀ (m : Shelf.Member), c.MadeAs m → m = who
   ```
-- `Shelf.OneOwner`: **An id is one member's.** Two uploads of one id are of one member: the id names a file in the store all members share, so no member's upload names another's file.
+- `Shelf.ShelfInv`: What every write of the shelf keeps: an id is one member's, and the shelf holds at most `maxFiles` uploads.
   ```lean
-  fun db ↦
-    Lanes.Db.TableMap.Every
-      (fun u ↦ Lanes.Db.TableMap.Every (fun u' ↦ u'.id = u.id → u'.owner = u.owner) db.uploads)
-      db.uploads
+  fun config db ↦ Shelf.OneOwner db ∧ Shelf.Bounded config db
   ```
 - `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from the empty database of the schema `S` declares (`Sql.State.empty (DbState.schema S)`), running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
   ```lean
@@ -254,12 +278,16 @@ Commands (the top-level write transactions):
           (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
       fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
   ```
-- `Shelf.shelfOf`: The uploads `onShelf` reads from a database (specification helper).
+- `Shelf.OneOwner`: **An id is one member's.** Two uploads of one id are of one member: the id names a file in the store all members share, so no member's upload names another's file.
   ```lean
-  fun config db ↦
-    (Shelf.ShelfDb.uploadsRef.scanWhereOp Lanes.Db.WhereClause.true_ Lanes.Db.OrderBy.pk
-          config.maxFiles).eval
-      db
+  fun db ↦
+    Lanes.Db.TableMap.Every
+      (fun u ↦ Lanes.Db.TableMap.Every (fun u' ↦ u'.id = u.id → u'.owner = u.owner) db.uploads)
+      db.uploads
+  ```
+- `Shelf.Bounded`: **The shelf holds at most `maxFiles` uploads**, begun or stored.
+  ```lean
+  fun config db ↦ db.uploads.size ≤ config.maxFiles
   ```
 
 Sections 4 and 5 print with the notation of Lean and Lanes only.

@@ -7,8 +7,8 @@ import Shelf.Schema
 The shelf's queries and transactions on `ShelfDb`, the commands the store runs (`ShelfCmd`,
 `cmdHandler`, `writes`), and what each answers. A member begins an upload (`begin`), the store
 is asked whether it holds the file (`seen`), and a member takes their own file off (`delete`).
-The invariant every command keeps
-(`OneOwner`). No IO, no HTTP and no theorems.
+The invariant every write keeps
+(`ShelfInv`). No IO, no HTTP and no theorems.
 -/
 
 namespace Shelf
@@ -58,23 +58,28 @@ inductive Deleted where
   | refused
   deriving DecidableEq, Repr, Hashable
 
-/-- The uploads on the shelf, at most `maxFiles`. -/
-def onShelf {E : Type} (config : Config) : QueryM ShelfDb E (List Upload) :=
-  ShelfDb.uploadsRef.scanWhere .true_ .pk config.maxFiles
+/-- The uploads on the shelf, at most one scan's worth (`Sql.Scan.limit_max`), which is at least
+`maxFiles`: lowering `maxFiles` hides none. -/
+def onShelf {E : Type} : QueryM ShelfDb E (List Upload) :=
+  ShelfDb.uploadsRef.scanWhere .true_ .pk Sql.Scan.limit_max
+
+/-- How many uploads are on the shelf, begun or stored. -/
+def count {E : Type} : QueryM ShelfDb E Nat :=
+  ShelfDb.uploadsRef.countWhere .true_
 
 /-- The shelf `who` sees: every member's uploads whose file the store said it holds, and `who`'s
 own still pending, which `who` may take off. -/
-def listed (config : Config) (who : Member) : QueryM ShelfDb Empty (List Upload) := do
-  return (← onShelf config).filter fun u => (u.state matches .stored _) || u.owner == who
+def listed (who : Member) : QueryM ShelfDb Empty (List Upload) := do
+  return (← onShelf).filter fun u => (u.state matches .stored _) || u.owner == who
 
 /-- Begin an upload, pending until the store holds its file: refused with `full` past `maxFiles`.
 Its id is drawn by `DbM.freshId`, and a `begin` that draws an id any upload holds, of whichever
 member, aborts: the id names the file in the store (`Web.objectKey`), which all members share. -/
 def begin (config : Config) (who : Member) : TxnM ShelfDb ShelfError Begun := do
-  if config.maxFiles ≤ (← DbM.liftQuery (onShelf config)).length then return .full
+  if config.maxFiles ≤ (← DbM.liftQuery count) then return .full
   let id := ⟨← DbM.freshId⟩
   if ← ShelfDb.uploadsRef.existsWhere (uploads.col.id.eq id) then DbM.abort .idTaken
-  ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending }
+  ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending, begun_ms := ← DbM.nowMs }
   return .form id
 
 /-- The browser says it posted the file, and `head` is what the store answered when asked. The
@@ -91,6 +96,22 @@ def seen (who : Member) (file : FileId) : Head → TxnM ShelfDb ShelfError Seen
 def delete (who : Member) (file : FileId) : TxnM ShelfDb ShelfError Deleted := do
   if ← ShelfDb.uploadsRef.delete (who, file) then return .deleted
   else return .refused
+
+/-- `state IS NULL`: the uploads still pending. -/
+def pending : WhereClause uploads where
+  sql := .atom uploads.col.state.index .isNull
+  eval u := u.state matches .pending
+  sound u := by
+    simp only [Sql.Where.holds, uploads.col.state.get_encode, Sql.Cond.holds]
+    show (ColumnValue.toValue u.state == Sql.Value.null) = _
+    cases u.state with
+    | pending => rfl
+    | stored b => exact beq_eq_false_iff_ne.mpr (Scalar.toValue_ne_null b)
+
+/-- Take off the shelf every upload still pending that was begun before `cutoff_ms`: its form
+has expired, so its file never reaches the store. -/
+def prunePending (cutoff_ms : Int64) : TxnM ShelfDb ShelfError Nat :=
+  ShelfDb.uploadsRef.deleteWhereCount (pending.and (uploads.col.begun_ms.lt cutoff_ms))
 
 /-- What the shelf writes: the router's routes issue these, and the store runs them. -/
 lanes_data inductive ShelfCmd : Type → Type where
@@ -115,12 +136,25 @@ def OneOwner (db : ShelfDb) : Prop :=
   db.uploads.Every fun u => db.uploads.Every fun u' => u'.id = u.id → u'.owner = u.owner
   deriving Decidable
 
-/-- `OneOwner`, for the checks. -/
-def oneOwner : Invariant ShelfDb := { name := "an id is one member's", holds := OneOwner }
+/-- **The shelf holds at most `maxFiles` uploads**, begun or stored. -/
+def Bounded (config : Config) (db : ShelfDb) : Prop := db.uploads.size ≤ config.maxFiles
+  deriving Decidable
 
-/-- Everything the shelf writes with: its commands, and the task that prunes sign-in states. -/
+/-- What every write of the shelf keeps: an id is one member's, and the shelf holds at most
+`maxFiles` uploads. -/
+def ShelfInv (config : Config) (db : ShelfDb) : Prop := OneOwner db ∧ Bounded config db
+  deriving Decidable
+
+/-- `ShelfInv`, for the checks. -/
+def shelfInv (config : Config) : Invariant ShelfDb :=
+  { name := "an id is one member's, and the shelf holds at most maxFiles uploads"
+    holds := ShelfInv config }
+
+/-- Everything the shelf writes with: its commands, and the tasks that prune sign-in states and
+pending uploads whose form has expired (`upload_s`). -/
 def writes (config : Config) : App.Writes ShelfDb ShelfError ShelfCmd where
   commands := cmdHandler config
-  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef]
+  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,
+    { name := "prune.uploads", retention_ms := config.upload_s.val * 1000, run := prunePending }]
 
 end Shelf

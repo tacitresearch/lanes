@@ -16,7 +16,8 @@ The HTTP edge of the shelf. Its routes:
 - `GET /style.css` and `GET /upload.js`: the stylesheet and the script that posts the upload form.
 
 A session's cookie seals the member (`sessionBox`); the router checks it, and the CSRF token of
-every form, on every route of the shelf's own (`shelfAuth`).
+every form, on every route of the shelf's own (`shelfAuth`). Last, the routes' settings and the
+sign-in at a public origin, from the `Setup` (`Setup.settings`, `Setup.signIn`).
 -/
 
 namespace Shelf.Web
@@ -277,7 +278,7 @@ def home (config : Config) (s : Settings) (me : Option (AuthenticatedAs Member))
     Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Http.Response :=
   match me with
   | some who =>
-    return page (ShelfPage config s who (← Http.HandlerM.total (listed config who.user)) at_s)
+    return page (ShelfPage config s who (← Http.HandlerM.total (listed who.user)) at_s)
   | none => return page (SignedOut s)
 
 /-- The shelf's own routes: its page, its uploads, signing out and its assets. -/
@@ -328,3 +329,23 @@ def router (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config) :
   Http.Router.of [(shelfSub config s).mount, (signInSub config s signIn).mount]
 
 end Shelf.Web
+
+namespace Shelf
+
+open Lanes Web
+
+/-- The routes' settings at `origin`. -/
+def Setup.settings (s : Setup) (origin : String) : Settings :=
+  { keys := .of s.sessionKey, origin, bucket := s.bucket, creds := s.creds
+    providers := s.providers.map (·.name) }
+
+/-- The sign-in at `origin`: each provider redirects to its callback there, and the cookie that
+binds a sign-in to its browser is `Secure` when the origin is HTTPS. -/
+def Setup.signIn (s : Setup) (origin : String) : OAuth.SignIn.Config :=
+  { providers := s.providers.map fun p =>
+      (p.provider, { id := p.clientId, secret := p.secret
+                     redirect := origin ++ Routes.callback.link p.name })
+    key := s.oauthKey
+    secure := (s.settings origin).secure }
+
+end Shelf

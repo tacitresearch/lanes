@@ -8,9 +8,11 @@ namespace Shelf.Tests
 
 open Lanes Lanes.Check Shelf Shelf.Web
 
-/-- `Shelf.oneOwner_served` is of the runs the model check searches: its requests are tasks of
-the router's. -/
-example : (Service.model checked).toSpec.Invariant fun s => OneOwner s.db :=
-  oneOwner_served config settings noSignIn checked rfl fun _ => ⟨_, _, rfl⟩
+/-- `Shelf.shelfInv_served` is of the runs the model check searches: its requests are tasks of
+the router's, and its prunes the prune of pending uploads. -/
+example : (Service.model checked).toSpec.Invariant fun s => ShelfInv config s.db :=
+  shelfInv_served config settings noSignIn checked rfl fun
+    | .request _ => .inl ⟨_, _, rfl⟩
+    | .prune _ => .inr ⟨_, _, rfl⟩
 
 end Shelf.Tests

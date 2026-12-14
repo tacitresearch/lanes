@@ -18,11 +18,11 @@ or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shelf.first_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.first_keeps
 
-/-- info: 'Shelf.oneOwner_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shelf.oneOwner_always
+/-- info: 'Shelf.shelfInv_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.shelfInv_always
 
-/-- info: 'Shelf.oneOwner_served' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Shelf.oneOwner_served
+/-- info: 'Shelf.shelfInv_served' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.shelfInv_served
 
 /-- info: 'Shelf.begin_full' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.begin_full
@@ -65,3 +65,9 @@ or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Shelf.Web.home_shows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.Web.home_shows
+
+/-- info: 'Shelf.prunePending_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.prunePending_preserves
+
+/-- info: 'Shelf.prunePending_takes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.prunePending_takes

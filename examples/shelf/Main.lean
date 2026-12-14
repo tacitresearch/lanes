@@ -18,4 +18,4 @@ def main (args : List String) : IO UInt32 := do
   | .error why => IO.eprintln s!"shelf: {why}"; return 2
   | .ok origin =>
     let signIn ← OAuth.SignIn.start (s.signIn origin)
-    App.run { Serve.app s origin signIn with stores := [Postgres.App.store, Sqlite.App.store] } args
+    App.run { Serve.app s signIn with stores := [Postgres.App.store, Sqlite.App.store] } args

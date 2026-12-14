@@ -26,8 +26,9 @@ offers a sign-in for each provider configured (none until you set one, below).
   and one that signs out.
 - `POST /files`: begins an upload (`ShelfCmd.begin`), pending until the store holds its file, and
   answers a page with the form that posts the file to S3 under `files/<id>`, within the size
-  range of `Config.length`. A full shelf (`SHELF_MAX_FILES`, pending uploads included) answers
-  `409` until a member deletes a file.
+  range of `Config.length`. A full shelf (`SHELF_MAX_FILES` uploads, pending ones included)
+  answers `409` until a member deletes a file or a pending upload expires: once its form has
+  (`Config.upload_s`), a pruner takes it off (`prunePending`).
 - `POST /files/<id>/uploaded`: `upload.js` posts it once S3 took the file. The shelf asks S3 for
   the file (`HEAD`) and lists it with the size S3 gave (`ShelfCmd.seen`, `303` to `/`). It answers
   `409` when S3 does not hold the file or the member began no such upload, and `504` when S3 gave
@@ -92,21 +93,32 @@ cookies are `Secure` and `__Host-` when it is `https:`.
   signing out clears it in that browser, and nothing revokes a copy taken from it before its week is
   up.
 
+## Upgrading
+
+Before Lanes 1.0 the first migration is rewritten in place when the schema changes: recreate the
+database (`--memory` needs nothing; drop the SQLite file, or the PostgreSQL tables and their
+`lanes_migrations` rows) rather than starting on one an earlier shelf made, which it refuses.
+
 ## What is proved and checked
 
-Each theorem below is gated in `Proofs/Axioms.lean`, and `python3 ../../scripts/app_mutants.py
-shelf` breaks each one with a mutant of the code it is about.
+Each theorem below is gated in `Proofs/Axioms.lean`. `python3 ../../scripts/app_mutants.py
+shelf` breaks each of the shelf's own with a mutant of the code it is about; the router's
+route-agnostic `Shelf.Web.router_405_on_wrong_method` and the empty start `Shelf.first_keeps` have
+none.
 
 - **Isolation** (`Proofs/Domain.lean`, `Proofs/Web.lean`):
   - `Shelf.commands_isolated`: no command changes an upload of a member it is not made as
     (`ShelfCmd.MadeAs`); the sign-in's claim changes none.
   - `Shelf.Web.commands_as_caller`: every command the shelf's own routes issue for a request signed
     in as a member is made as that member, never one the request names.
-- **An id is one member's** (`OneOwner`): two uploads of one id are one member's, so a member's
-  upload never names another's file in the bucket. `Shelf.cmd_preserves`: every command keeps
-  it. `Shelf.oneOwner_always`: every database the store reaches in SQL keeps it.
-  `Shelf.oneOwner_served`: so does every state of the model check's requests through `Web.router`,
-  with crashes, failed and unanswered store calls, and any answer of S3 or none.
+- **An id is one member's, and the shelf holds at most `maxFiles` uploads** (`ShelfInv`: `OneOwner`
+  and `Bounded`). Two uploads of one id are one member's, so a member's upload never names
+  another's file in the bucket. `Shelf.cmd_preserves` and `Shelf.prunePending_preserves`: every
+  command and the prune keep it. `Shelf.shelfInv_always`: every database the store reaches in SQL
+  keeps it. `Shelf.shelfInv_served`: so does every state of the model check's requests through
+  `Web.router` and prunes, with crashes, failed and unanswered store calls, and any answer of S3.
+  `Shelf.prunePending_takes`: the prune takes off exactly the pending uploads begun before its
+  cutoff.
 - **What each command does** (`Proofs/Domain.lean`):
   - `Shelf.begin_full`, `Shelf.begin_stores`: a `begin` on a full shelf answers `full` and writes
     nothing; below `maxFiles` it stores the upload pending under an id no upload held and answers

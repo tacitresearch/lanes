@@ -112,8 +112,10 @@ def setupTests : List (String × Bool) :=
   [ ("shelf: the origin names the sign-in's redirects, the settings and the cookies' Secure",
       bootAt "http://127.0.0.1:9000" s && bootAt "https://shelf.example" s),
     ("shelf: SHELF_MAX_FILES is the one Config's, and one out of 1 to the scan's limit is refused",
-      s.config.maxFiles == 7 && 
-        problems (vars [("SHELF_MAX_FILES", "0")]) == ["SHELF_MAX_FILES=\"0\": not at least 1"]),
+      s.config.maxFiles == 7
+        && problems (vars [("SHELF_MAX_FILES", "0")]) == ["SHELF_MAX_FILES=\"0\": not at least 1"]
+        && problems (vars [("SHELF_MAX_FILES", toString (Db.Sql.Scan.limit_max + 1))])
+          == [s!"SHELF_MAX_FILES=\"{Db.Sql.Scan.limit_max + 1}\": not at most {Db.Sql.Scan.limit_max}"]),
     ("shelf: a session key shorter than 32 bytes is refused without being shown",
       problems (vars [("SHELF_SESSION_KEY", "dev-session")])
         == ["SHELF_SESSION_KEY: shorter than 32 bytes (a secret, not shown)"]),
@@ -156,7 +158,8 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   let started ← OAuth.SignIn.start signIn
   let config : Config := { config with maxFiles := 100 }
   let start := App.start (writes config) (router config s signIn) store { port := 0 }
-    (opts := ({ call := performCall s started } : Http.RouterOptions ShelfCall ShelfReply))
+    (opts := ({ call := performCall { testSetup with bucket := s3.bucket, creds } started } :
+      Http.RouterOptions ShelfCall ShelfReply))
   let server ← start
   let a ← Browser.new server.port testOrigin
   let b ← Browser.new server.port testOrigin
@@ -182,6 +185,7 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   let a := a.at again.port
   let afterRestart ← a.get (Routes.home.path.print ())
   let deleted ← a.submit afterRestart (Routes.delete.path.print file)
+  let gone ← a.get (Routes.home.path.print ())
   again.stop
   return [
     (s!"shelf {on}: signed in by the provider, the store takes the file the form posts", status posted == 204),
@@ -191,7 +195,9 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
     (s!"shelf {on}: the store refuses a file over the policy's size, and so it is not listed",
       Testing.S3.code tooLarge == "EntityTooLarge" && status bigChecked == 409),
     (s!"shelf {on}: the shelf is in the store: after a restart its uploader deletes the file",
-      shows afterRestart s!"File {file.val}" && status deleted == 303 && !shows deleted s!"File {file.val}") ]
+      shows afterRestart s!"File {file.val}" && status deleted == 303
+        && (afterRestart.map (formsTo · Routes.delete file)) == some 1
+        && (gone.map (formsTo · Routes.delete file)) == some 0) ]
 
 /-- The flow on the store in memory, and on PostgreSQL when `LANES_POSTGRES` names one, its
 tables made by `migrations`. -/

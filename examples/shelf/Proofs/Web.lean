@@ -147,11 +147,11 @@ theorem home_shows (config : Config) (s : Settings) (db : ShelfDb) (me : Authent
     let lb := Loopback.ofSchema
       (Http.Router.of [] : Http.Router ShelfDb ShelfError Db.NoCmd ShelfCall ShelfReply)
       (fun c => nomatch c) db
-    ∃ files, (listed config me.user).runQuery lb.moment db = .ok files ∧
+    ∃ files, (listed me.user).runQuery lb.moment db = .ok files ∧
       (lb.runProgram (HandlerM.run (home config s (some me) at_s))).2 =
         .ok (page (ShelfPage config s me files at_s)) := by
   intro lb
-  cases hq : (listed config me.user).runQuery lb.moment db with
+  cases hq : (listed me.user).runQuery lb.moment db with
   | error e => exact nomatch e
   | ok files =>
     refine ⟨files, rfl, ?_⟩

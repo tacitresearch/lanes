@@ -19,16 +19,26 @@ def testOrigin : String := "http://shelf.test"
 
 def config : Config := { maxFiles := 1, length := ⟨1, 1024, by decide, by decide⟩ }
 
-def keys : Auth.Keys := .of (.of "the key of the test, thirty-two bytes or more of it".toUTF8)
-
-def settings : Settings :=
-  { keys, origin := testOrigin, providers := [⟨"id", by decide⟩]
+/-- What the tests' shelf is set up with, as `main` reads a `Setup`: no provider, since the tests
+sign in by cookie or with the test kit's fake provider. -/
+def testSetup : Setup :=
+  { env := { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000
+             database := none, liveKey := none }
+    config
+    sessionKey := .of "the key of the test, thirty-two bytes or more of it".toUTF8
+    oauthKey := .of "shelf-test-oauth-key, thirty-two bytes or more of it".toUTF8
     bucket := { name := "shelf", region := "us-east-1", endpoint := { host := "s3.test" } }
-    creds := { accessKeyId := "AKIDTEST", secretAccessKey := ⟨"secret"⟩ } }
+    creds := { accessKeyId := "AKIDTEST", secretAccessKey := ⟨"secret"⟩ }
+    providers := [] }
 
-/-- A sign-in with no provider: the Loopback and model tests sign in by cookie. -/
-def noSignIn : OAuth.SignIn.Config :=
-  { providers := [], key := .of "shelf-test-oauth-key, thirty-two bytes or more of it".toUTF8 }
+/-- The routes' settings at `testOrigin`, with a provider `id` to link to. -/
+def settings : Settings :=
+  { testSetup.settings testOrigin with providers := [⟨"id", by decide⟩] }
+
+def keys : Auth.Keys := settings.keys
+
+/-- The sign-in at `testOrigin`, with no provider: the Loopback and model tests sign in by cookie. -/
+def noSignIn : OAuth.SignIn.Config := testSetup.signIn testOrigin
 
 def alice : Member := Member.of "https://issuer.test" "alice"
 def bob : Member := Member.of "https://issuer.test" "bob"
@@ -78,31 +88,35 @@ def buggy : CmdHandler ShelfDb ShelfError ShelfCmd where
       else return .refused
     | cmd => (cmdHandler config).run cmd
 
-/-- What the model check runs: alice begins an upload and lists it, bob deletes it, alice
-deletes it, with a crash and a call not answered, and the store answering that it holds the
-file or that it does not. -/
-def checked : Service.Setup Request ShelfDb ShelfError Unit Head Nat Unit Empty :=
-  service config settings noSignIn requests [.stored ⟨12, by decide⟩, .missing]
+/-- What the model check runs: alice begins an upload and lists it, bob deletes it, alice deletes
+it, and the pending uploads begun before `1` are pruned;
+with a crash and a call not answered, and the store answering that it holds the file or that it
+does not. -/
+def checked : Service.Setup Task ShelfDb ShelfError Unit Head Nat Unit Empty :=
+  service config settings noSignIn (requests.map .request ++ [.prune 1]) [.stored ⟨12, by decide⟩, .missing]
     { crashes := 1, callUnknowns := 1 }
 
 /-- The model check of `app` against `properties` and the two members' own. -/
-def search (app : Service.Setup Request ShelfDb ShelfError Unit Head Nat Unit Empty) :=
+def search (app : Service.Setup Task ShelfDb ShelfError Unit Head Nat Unit Empty) :=
   Check.search (Service.model app)
-    (properties ++
-      [ .always "no request of bob's takes alice's file off" fun s => !s.results.contains (bobDeletes, 303),
-        .sometimes "alice takes her file off" fun s => s.results.contains (aliceDeletes, 303) ])
+    (properties config ++
+      [ .always "no request of bob's takes alice's file off" fun s => !s.results.contains (.request bobDeletes, 303),
+        .sometimes "alice takes her file off" fun s => s.results.contains (.request aliceDeletes, 303) ])
     { states_max := 250000 } Check.Service.Label.kind
 
 /-- The model check of `checked`. -/
 def modelCheck : Testing.Result :=
   let report := search checked
-  .check "shelf in the service model: an id is one member's and no request of another member's \
-    deletes a file, with a crash and a call not answered" report (report.render (fun _ => "") reprStr)
+  .check "shelf in the service model: an id is one member's, the shelf holds at most maxFiles \
+    uploads, and no request of another member's deletes a file, with a prune, a crash and a call \
+    not answered" report (report.render (fun _ => "") reprStr)
 
 /-- The model check of `checked` with `buggy` for its commands: it must fail. -/
 def seededCaught : Bool :=
   let routes : Service.Routes ShelfDb ShelfError ShelfCmd Unit Head ShelfCall ShelfReply :=
     { routes config with cmd := fun c => buggy.run c }
-  !(search { checked with task := routes.decide (router config settings noSignIn) (·.status) }).passed
+  !(search { checked with task := fun
+    | .request r => routes.decide (router config settings noSignIn) (·.status) r
+    | t => checked.task t }).passed
 
 end Shelf.Tests
