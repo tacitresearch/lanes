@@ -48,6 +48,20 @@ runs:
       run: |
         rm -rf "$GITHUB_WORKSPACE/.lake/cache"
         echo "LAKE_CACHE_DIR=$GITHUB_WORKSPACE/.lake/cache" >> "$GITHUB_ENV"
+    - id: shared-check
+      shell: bash
+      run: |
+        if [ -n "${LANES_SHARED:-}" ]; then
+          echo "warm=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "warm=false" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Cache elan and the Lean toolchain
+      if: steps.shared-check.outputs.warm != 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.elan
+        key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}
     - name: Install elan and the toolchain
       shell: bash
       run: |

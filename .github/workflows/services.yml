@@ -138,3 +138,20 @@ jobs:
         run: lake build lanesServiceOracle
       - name: The store models against PostgreSQL ${{ matrix.version }}
         run: oracles/postgres/run.sh --version ${{ matrix.version }}
+
+  notify-failure:
+    needs: [services, postgres]
+    if: always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions/notify-failure
+      - uses: ./.github/actions/notify-failure
+        with:
+          workflow: Services
+          details: "Service oracle or live PostgreSQL/Redis/moto test failed."

@@ -1,0 +1,89 @@
+name: Cache cleanup
+
+# Deletes Actions caches belonging to closed pull requests and merge-queue branches so
+# `main`'s warm `.lake/build` caches are not evicted by GitHub's 10 GB cache limit.
+
+on:
+  pull_request:
+    types: [closed]
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+concurrency:
+  group: cache-cleanup-${{ github.event.pull_request.number || 'sweep' }}
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Delete caches for closed pull request
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+        run: |
+          ref="refs/pull/${PR_NUM}/merge"
+          ids=$(gh api --paginate "repos/${REPO}/actions/caches?ref=${ref}" --jq '.actions_caches[].id')
+          count=0
+          for id in $ids; do
+            gh api -X DELETE "repos/${REPO}/actions/caches/${id}" >/dev/null 2>&1 || true
+            count=$((count + 1))
+          done
+          echo "Deleted $count cache(s) for $ref"
+
+      - name: Prune merge-queue and stale per-SHA caches
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, subprocess, sys
+
+          repo = os.environ["REPO"]
+          raw = subprocess.check_output(
+              ["gh", "api", "--paginate", f"repos/{repo}/actions/caches", "--jq", ".actions_caches[]"],
+              text=True,
+          )
+          caches = [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+          # Always delete merge-queue caches; for main keep only the newest entry per (os/prefix) group.
+          to_delete = []
+          by_ref_prefix = {}
+          for c in caches:
+              ref = c.get("ref", "")
+              key = c.get("key", "")
+              if ref.startswith("refs/heads/gh-readonly-queue/"):
+                  to_delete.append(c["id"])
+              elif ref.startswith("refs/pull/") and key.startswith(("lake-build-", "lake-system-", "lake-docs-")):
+                  # Keep only the newest cache per (ref, prefix-without-sha)
+                  prefix = key.rsplit("-", 1)[0]
+                  by_ref_prefix.setdefault((ref, prefix), []).append(c)
+              elif ref == "refs/heads/main" and key.startswith(("lake-build-", "lake-system-", "lake-docs-")):
+                  prefix = key.rsplit("-", 1)[0]
+                  by_ref_prefix.setdefault((ref, prefix), []).append(c)
+
+          for (ref, prefix), group in by_ref_prefix.items():
+              group.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+              keep = 2 if ref == "refs/heads/main" else 1
+              for old in group[keep:]:
+                  to_delete.append(old["id"])
+
+          deleted = 0
+          for cid in to_delete:
+              res = subprocess.run(
+                  ["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/caches/{cid}"],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              )
+              if res.returncode == 0:
+                  deleted += 1
+          print(f"Pruned {deleted} stale cache(s) out of {len(caches)} total.")
+          EOF
