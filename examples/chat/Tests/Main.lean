@@ -27,8 +27,10 @@ def serve (store : Db.Store ChatDb ChatError) (keys : List Auth.Signer)
   App.start writes (Web.router testOrigin) store config
     { live := { keys, origin := some testOrigin }, announcements := some announcements }
 
-def formPost (fields : List (String × String)) (headers := ServiceTests.formHeaders) : Http.Request :=
-  Web.Routes.say.request () () headers (Http.encodeForm fields).toUTF8
+/-- A browser's post of the form, without htmx, with `headers`: the page's origin unless given. -/
+def formPost (fields : List (String × String)) (headers : List (String × String) := [("origin", testOrigin)]) :
+    Http.Request :=
+  Web.Routes.say.formRequest () () fields headers
 
 /-- `GET /`, the page. -/
 def getHome : Http.Request := Web.Routes.home.request () ()
@@ -45,17 +47,17 @@ def front : List (String × Bool) :=
     let htmxJs ← fetch Hx.script.request
     let formOk ← fetch (formPost [("line", "hi")])
     let afterForm ← fetch getLines
-    let htmxOk ← fetch (formPost [("line", "hello")] (ServiceTests.formHeaders ++ [("hx-request", "true")]))
+    let htmxOk ← fetch (formPost [("line", "hello")]).fromHtmx
     let afterHtmx ← fetch getLines
     let cursorPage ← fetch (getLines (some 1))
-    let emptyBad ← fetch (formPost [("line", "")] (ServiceTests.formHeaders ++ [("hx-request", "true")]))
+    let emptyBad ← fetch (formPost [("line", "")]).fromHtmx
     let missingFormField ← fetch (formPost [])
     let longBad ← fetch (formPost [("line", String.ofList (List.replicate (line_max + 1) 'x'))])
     let multiBad ← fetch (formPost [("line", "a\nb")])
-    let noOrigin ← fetch (formPost [("line", "cross")] [("content-type", "application/x-www-form-urlencoded")])
+    let noOrigin ← fetch (formPost [("line", "cross")] [])
     let htmxReadsFail ← peek fun lb =>
       ({ lb with runQuery := fun _ _ _ => .failed .unavailable }.send
-        (formPost [("line", "")] (ServiceTests.formHeaders ++ [("hx-request", "true")]))).2
+        (formPost [("line", "")]).fromHtmx).2
     let missing ← fetch { method := .get, path := ["missing"] }
     let rendered := (LinesView [{ id := 1, body := "a" }, { id := 2, body := "<b>" }]).render
     return [ ("chat: pinned Day-1 migrations produce ChatDb.schema",

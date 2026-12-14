@@ -99,12 +99,6 @@ def postSub (port : UInt16) (req : Live.SubRequest) (headers : List (String × S
     body := req.toJson.compress.toUTF8
   }
 
-def parseSubResp (r : Response) : Option Live.SubResponse :=
-  (String.fromUTF8? r.body).bind fun s =>
-    match Json.parse s with
-    | .ok j => (Live.SubResponse.ofJson? j).toOption
-    | .error _ => none
-
 def named (name : String) (es : List Sse.Event) : List String :=
   (es.filter (·.event == some name)).map (·.data)
 
@@ -112,11 +106,9 @@ def named (name : String) (es : List Sse.Event) : List String :=
 def subWatch (port : UInt16) (tokens : List String) (enough : List Sse.Event → Bool)
     (onEvent : Sse.Event → Async Unit := fun _ => pure ()) (timeout_ms : Nat := 5000) :
     IO (List Sse.Event) := do
-  let items := tokens.zipIdx.map fun (t, i) => ({ id := i, token := t } : Live.SubWatch)
-  let res ← postSub port (.create items)
-  match parseSubResp res with
-  | some (.subscribed h _ _ _) => subStream port h enough onEvent timeout_ms
-  | _ => return []
+  match ← Testing.Live.subscribe port "http://127.0.0.1" tokens with
+  | some sub => sub.events port enough timeout_ms onEvent
+  | none => return []
 
 /-- The tests on any store + `Announcements` (Memory, PostgreSQL, or SQLite). -/
 def serving (label : String)
@@ -152,7 +144,7 @@ def serving (label : String)
   let subTok1 := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
   let subTok2 := ((← get port ["notes", "2"]).header? Live.tokenHeader).getD ""
   let subCreateRes ← postSub port (.create [{ id := 0, token := subTok1 }])
-  let subHandle := match parseSubResp subCreateRes with | some (.subscribed h _ _ _) => h | _ => ""
+  let subHandle := match Testing.Live.answer? subCreateRes with | some (.subscribed h _ _ _) => h | _ => ""
   let subCookiePair := ((subCreateRes.header? "set-cookie").getD "").splitOn ";" |>.headD ""
   let subCookieHdr := if subCookiePair.isEmpty then [] else [("cookie", subCookiePair)]
   let subUpserted ← IO.mkRef false
@@ -198,7 +190,7 @@ def serving (label : String)
   IO.sleep settle_ms.toUInt32
   let capTok := ((← get capPort ["notes", "1"]).header? Live.tokenHeader).getD ""
   let capCreate ← postSub capPort (.create [{ id := 0, token := capTok }])
-  let capHandle := match parseSubResp capCreate with | some (.subscribed h _ _ _) => h | _ => ""
+  let capHandle := match Testing.Live.answer? capCreate with | some (.subscribed h _ _ _) => h | _ => ""
   let capCookie := ((capCreate.header? "set-cookie").getD "").splitOn ";" |>.headD ""
   let capFull ← IO.mkRef ([] : List String)
   let capDone ← IO.mkRef false
@@ -209,7 +201,7 @@ def serving (label : String)
       let second ← Client.events capPort
         { method := .get, path := Live.streamPath, headers := [("cookie", capCookie)] }
         (fun es => !(named "full" es).isEmpty) (timeout_ms := 1000)
-      if postFull.status == 503 && parseSubResp postFull == some (.err "full" "conns_max") then
+      if postFull.status == 503 && Testing.Live.answer? postFull == some (.err "full" "conns_max") then
         capFull.set (named "full" second)
   let capGot ← capFull.get
   capped.stop.block
@@ -254,7 +246,7 @@ def serving (label : String)
   IO.sleep settle_ms.toUInt32
   let revTok := ((← get revPort ["notes", "1"]).header? Live.tokenHeader).getD ""
   let revCreate ← postSub revPort (.create [{ id := 0, token := revTok }])
-  let revHandle := match parseSubResp revCreate with | some (.subscribed h _ _ _) => h | _ => ""
+  let revHandle := match Testing.Live.answer? revCreate with | some (.subscribed h _ _ _) => h | _ => ""
   let revFlipped ← IO.mkRef false
   let revEvents ← if revHandle.isEmpty then pure [] else
     subStream revPort revHandle (fun es => !(named "expired" es).isEmpty) (timeout_ms := 3000) fun e => do
@@ -545,7 +537,7 @@ def pushNotifyAndDisconnect : IO (List (String × Bool)) := do
     let first ← get port ["notes", "1"]
     let tok := (first.header? Live.tokenHeader).getD ""
     let createRes ← postSub port (.create [{ id := 0, token := tok }])
-    let handle := match parseSubResp createRes with | some (.subscribed h _ _ _) => h | _ => ""
+    let handle := match Testing.Live.answer? createRes with | some (.subscribed h _ _ _) => h | _ => ""
     let cookiePair := ((createRes.header? "set-cookie").getD "").splitOn ";" |>.headD ""
     let wroteAt ← IO.mkRef 0
     let gotAt ← IO.mkRef 0
@@ -648,8 +640,8 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
       && setCookie.contains "SameSite=Lax"
       && !(setCookie.contains "Path=/;")
     let cookiePair := (setCookie.splitOn ";").headD ""
-    let subHandle := match parseSubResp createRes with | some (.subscribed h _ _ _) => h | _ => ""
-    let hasJsonToken := match parseSubResp createRes with | some (.subscribed _ _ _ (some t)) => !t.isEmpty | _ => false
+    let subHandle := match Testing.Live.answer? createRes with | some (.subscribed h _ _ _) => h | _ => ""
+    let hasJsonToken := match Testing.Live.answer? createRes with | some (.subscribed _ _ _ (some t)) => !t.isEmpty | _ => false
     -- Before GET /_lanes/live?sub=<subHandle> hydrates srvB's StreamTable, POST upsert/remove on srvB
     -- must return 404 even when the __lanes_live cookie is present!
     let upsertMissB ← Client.fetch portB {
@@ -670,12 +662,16 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
         if e.event == some "watching" && !(← wrote.get) then
           wrote.set true
           discard <| get portA ["write", "1", "from-instance-a"])
-    let upsertB ← Client.fetch portB {
-      method := .post, path := Live.streamPath
-      headers := [("content-type", "application/json"), ("cookie", cookiePair)]
-      body := (Live.SubRequest.upsert subHandle [{ id := 1, token := watchTok2 }]).toJson.compress.toUTF8 }
-    let upsertScoped := (upsertB.header? "set-cookie").any fun c =>
-      c.contains s!"{Live.subCookieName}=" && c.contains "Path=/_lanes/live"
+    let created := Testing.Live.Sub.answered [] createRes
+    let upsertB ← match created with
+      | some sub => sub.upsert portB "http://127.0.0.1" [{ id := 1, token := watchTok2 }]
+      | none => pure none
+    -- The answer to an upsert carries the cookie of the new set of watches, which replaces the old.
+    let upsertScoped := upsertB.any fun sub =>
+      (sub.response.header? "set-cookie").any (fun c =>
+        c.contains s!"{Live.subCookieName}=" && c.contains "Path=/_lanes/live")
+        && sub.cookies.length == 1
+        && created.any (fun was => was.cookies.length == 1 && was.cookies != sub.cookies)
     -- Direct Shell.opened / Shell.pulled / Shell.pull Stream.Part check
     let shell ← Live.Shell.start liveOpts signing mem.announcements
     let partMiss ← shell.pull { method := .get, path := ["other"] } 1 0 none
@@ -694,7 +690,7 @@ def statelessMultiInstance : IO (List (String × Bool)) := do
         upsertMissB.status == 404 && removeMissB.status == 404
           && eventsB.any (·.event == some "watching")
           && eventsB.any (·.event == some "changed")
-          && upsertB.status == 200 && upsertScoped
+          && upsertScoped
           && directPartsOk) ]
   catch e =>
     srvA.stop.block

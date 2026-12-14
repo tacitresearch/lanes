@@ -285,6 +285,11 @@ These rules are model-checked in `LanesTests/LiveWatch.lean`, unit-tested in Nod
 (`scripts/test_live_js.py`), and verified end-to-end across two PostgreSQL-backed Lanes instances
 in real Chromium (`scripts/live_browser_test.py`).
 
+An application's tests subscribe as `live.js` does with `Testing.Live.subscribe` (the tokens of
+the routes a page watches, from the page's origin), and read the stream, on the same server or
+another sharing the live key, with `Testing.Live.Sub.events`, or with `Testing.Live.Sub.watch`,
+which runs a write once the stream is watching and reads until it says `changed`.
+
 ## Timing
 
 - A tick, every `tick_ms` (50) plus up to `jitter_ms` (25), flushes any remaining marked watches;
