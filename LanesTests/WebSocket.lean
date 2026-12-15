@@ -431,7 +431,7 @@ def topicFeedRouter : Http.Router FeedDb String FeedCmd :=
             | .unknown _ => return .reply cursor []
           | .binary _ => return .close 1003 "text frames only")
         (watch := .topic
-          (subscribe := fun r cursor => (r.captures.text, cursor))
+          (subscribe := fun r cursor => { topic := r.captures.text, initCursor := cursor })
           (poll := fun _ room cursor => do
             let rows ← feedAfter cursor
             return rows.map fun row =>
@@ -744,7 +744,7 @@ def topicRaceLive : Async (List (String × Bool)) := do
               | .aborted _ | .failed _ | .unknown _ => return .reply cursor []
             | .binary _ => return .close 1003 "text frames only")
           (watch := .topic
-            (subscribe := fun r cursor => (r.captures.text, cursor))
+            (subscribe := fun r cursor => { topic := r.captures.text, initCursor := cursor })
             (poll := fun _ _ cursor => do
               let rows ← feedAfter cursor
               return rows.map fun row =>
@@ -937,7 +937,7 @@ def topicRaceLive : Async (List (String × Bool)) := do
                 | .aborted _ | .failed _ | .unknown _ => return .reply cursor []
               | .binary _ => return .close 1003 "text frames only")
             (watch := .topic
-              (subscribe := fun r cursor => (r.captures.text, cursor))
+              (subscribe := fun r cursor => { topic := r.captures.text, initCursor := cursor })
               (poll := fun _ _ cursor => do
                 let rows ← feedAfter cursor
                 return rows.map fun row =>

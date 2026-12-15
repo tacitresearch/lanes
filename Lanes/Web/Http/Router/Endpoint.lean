@@ -251,11 +251,11 @@ def ws {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β σ C A : Ty
                 | .none => .none
                 | .perSocket w => .perSocket (w r)
                 | .topic subscribe poll advance cursorOf =>
-                  let (topic, initCursor) := subscribe r init
+                  let sub := subscribe r init
                   .topic {
-                    topic
-                    initCursor
-                    poll := poll r.env topic
+                    topic := sub.topic
+                    initCursor := sub.initCursor
+                    poll := poll r.env sub.topic
                     advance
                     cursorOf } }
           | .error fault => .response ((fault.after e).response formatErr ctx.request)

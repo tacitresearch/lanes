@@ -106,8 +106,10 @@ theorem Endpoint.ws_resultCommandsHold {S E : Type} [DbState S] {Cmd : Type → 
                       | .none => .none
                       | .perSocket w => .perSocket (w r)
                       | .topic subscribe poll advance cursorOf =>
-                        let (topic, initCursor) := subscribe r init
-                        .topic { topic, initCursor, poll := poll r.env topic, advance, cursorOf } }
+                        let sub := subscribe r init
+                        .topic {
+                          topic := sub.topic, initCursor := sub.initCursor
+                          poll := poll r.env sub.topic, advance, cursorOf } }
                 | .error fault => .response ((fault.after e).response fmt ctx.request)) := by
           intro e p
           induction p generalizing e with
@@ -125,16 +127,16 @@ theorem Endpoint.ws_resultCommandsHold {S E : Type} [DbState S] {Cmd : Type → 
           | offload _ _ ih => exact fun x => ih x _
         exact hread .clean (HandlerM.run (onConnect r))
 
-/-- **Cross-tenant topic poll independence**: for any `Endpoint.ws` using `WsWatch.topic`, the
-compiled `WsTopicWatch.poll` query depends only on `(ctx.env, topic)` — never on the caller's
-identity (`r.me`), HTTP request (`r.request`), captures, query parameters, or initial socket
-cursor. Two connections that subscribe to the same `topic` under the same `env` therefore always
-share the exact same `poll` query. -/
+/-- **Topic poll independence**: for any `Endpoint.ws` using `WsWatch.topic`, the compiled
+`WsTopicWatch.poll` query depends only on `(ctx.env, topic)` — never on the caller's identity
+(`r.me`), HTTP request (`r.request`), captures, query parameters, or initial socket cursor. Two
+connections that subscribe to the same `topic` under the same `env` therefore always share the
+exact same `poll` query. -/
 theorem Endpoint.ws_topic_poll_independent {S E : Type} [DbState S] {Cmd : Type → Type v}
     {U Env α β σ C A : Type}
     (name : String) (route : Route α β) (access : Access U)
     (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A (WsStep σ))
-    (subscribe : In U Env α β access → σ → String × Int64)
+    (subscribe : In U Env α β access → σ → WsSubscription)
     (poll : Env → String → Int64 → QueryM S E (List WsTopicBatch))
     (advance : σ → Int64 → σ) (cursorOf : σ → Option Int64)
     (policy : Option RoutePolicy) (config : WebSocket.Session.Config)
@@ -152,8 +154,8 @@ theorem Endpoint.ws_topic_poll_independent {S E : Type} [DbState S] {Cmd : Type 
     (hcap₂ : access.resolve auth₂ = .ok cap₂)
     (hcheck₁ : WebSocket.check ctx₁.request = .ok key₁)
     (hcheck₂ : WebSocket.check ctx₂.request = .ok key₂)
-    (htopic₁ : (subscribe { ctx₁ with captures := a₁, params := b₁, me := cap₁ } init₁).1 = topic)
-    (htopic₂ : (subscribe { ctx₂ with captures := a₂, params := b₂, me := cap₂ } init₂).1 = topic) :
+    (htopic₁ : (subscribe { ctx₁ with captures := a₁, params := b₁, me := cap₁ } init₁).topic = topic)
+    (htopic₂ : (subscribe { ctx₂ with captures := a₂, params := b₂, me := cap₂ } init₂).topic = topic) :
     let ep := Endpoint.ws name route access
       (fun _ => pure (.accept init₁ send₁ proto₁))
       onMessage (.topic subscribe poll advance cursorOf) policy config hmethod
@@ -166,7 +168,7 @@ theorem Endpoint.ws_topic_poll_independent {S E : Type} [DbState S] {Cmd : Type 
         onMessage := onMessage { ctx₁ with captures := a₁, params := b₁, me := cap₁ }
         watch := .topic {
           topic
-          initCursor := (subscribe { ctx₁ with captures := a₁, params := b₁, me := cap₁ } init₁).2
+          initCursor := (subscribe { ctx₁ with captures := a₁, params := b₁, me := cap₁ } init₁).initCursor
           poll := poll env topic
           advance, cursorOf } })) ∧
     (∃ fn₂, ep₂.match? req₂ = some fn₂ ∧
@@ -175,19 +177,17 @@ theorem Endpoint.ws_topic_poll_independent {S E : Type} [DbState S] {Cmd : Type 
         onMessage := onMessage { ctx₂ with captures := a₂, params := b₂, me := cap₂ }
         watch := .topic {
           topic
-          initCursor := (subscribe { ctx₂ with captures := a₂, params := b₂, me := cap₂ } init₂).2
+          initCursor := (subscribe { ctx₂ with captures := a₂, params := b₂, me := cap₂ } init₂).initCursor
           poll := poll env topic
           advance, cursorOf } })) := by
   constructor
   · simp only [Endpoint.ws, hroute₁, Option.map_some]
     refine ⟨_, rfl, ?_⟩
     simp only [hcap₁, hcheck₁, HandlerM.run, HandlerM.bindFrom, Pure.pure, HandlerM.mk,
-      Db.Workflow.Of.mapCmd, henv₁]
-    rw [← htopic₁]
+      Db.Workflow.Of.mapCmd, henv₁, htopic₁]
   · simp only [Endpoint.ws, hroute₂, Option.map_some]
     refine ⟨_, rfl, ?_⟩
     simp only [hcap₂, hcheck₂, HandlerM.run, HandlerM.bindFrom, Pure.pure, HandlerM.mk,
-      Db.Workflow.Of.mapCmd, henv₂]
-    rw [← htopic₂]
+      Db.Workflow.Of.mapCmd, henv₂, htopic₂]
 
 end Lanes.Http

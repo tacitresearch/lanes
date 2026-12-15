@@ -429,17 +429,23 @@ answered "not posted": `watch` sends the row if it did. Each socket is sent each
 **Coalesced topic watches (`Http.WsWatch.topic`).** When many sockets watch the same shared stream
 (for example a chat room or collaborative canvas), use `Http.WsWatch.topic`:
 
-- `subscribe : In U Env α β access → σ → String × Int64` chooses the topic name and initial cursor
-  from the authenticated upgrade request and `onConnect` state. Topics are namespaced per
-  `(endpointName, topic)` on each core. Applications must authorize topic membership in `Access` /
-  `onConnect` and choose tenant-scoped topic keys whenever data is tenant-private.
+- `subscribe : In U Env α β access → σ → Http.WsSubscription` chooses the topic name (`topic`) and
+  initial cursor (`initCursor`) from the authenticated upgrade request and `onConnect` state. Topics
+  are namespaced per `(endpointName, topic)` on each core. Applications must authorize topic
+  membership in `Access` / `onConnect` and choose tenant-scoped topic keys whenever data is
+  tenant-private.
 - `poll : Env → String → Int64 → QueryM S E (List WsTopicBatch)` reads cursor-stamped batches after
   the topic's `headCursor`. By type it receives only `(env, topic, cursor)` and never `r.me` or
   `r.request`, so for a fixed `(env, topic, cursor)` the shared poll query is independent of which
   caller triggered it (`Http.Endpoint.ws_topic_poll_independent`).
 - `advance : σ → Int64 → σ` (optional) keeps the socket's `onMessage` state in sync with topic
   pushes; `cursorOf : σ → Option Int64` (optional) advances the subscriber's topic cursor after
-  `onMessage` directly sends rows, preventing duplicate echoes.
+  `onMessage` directly sends rows, preventing duplicate echoes (including discarding deferred topic
+  batches with `b.cursor ≤ echoedCursor` that arrived while `onMessage` was in flight). `cursorOf`
+  must return a **contiguous delivered prefix** — i.e., only advance `cursorOf` when every row up
+  to that cursor has been delivered to the socket (such as a post-commit query returning all rows
+  `> prevCursor`). If `onMessage` only echoes its own inserted row without reading concurrent
+  writers' rows, leave `cursorOf := fun _ => none` so the topic poll delivers every row in order.
 - **Per-core coalescing & MVCC skew.** Each core runs one single-flight `poll` query per active
   `(endpoint, topic)` on each announcement round (and at least once a second while any socket is
   open), using a synthetic per-core `ReqId` so disconnecting one socket never cancels the shared
