@@ -49,12 +49,12 @@ def gates(text):
     found = set(re.findall(r"^#guard_msgs in #print axioms (\S+)", code, re.MULTILINE))
     # Strip negative test blocks (`#guard_msgs ... in lanes_gate [...]`), including multiline headers.
     cleaned = re.sub(
-        r"#guard_msgs\b(?:\s*\([^)]*\))*\s+in\s+lanes_gate\s*\[[^\]]*\]",
+        r"^#guard_msgs\b(?:\s*\([^)]*\))*\s+in\s+lanes_gate\s*\[[^\]]*\]",
         "",
         code,
-        flags=re.DOTALL,
+        flags=re.MULTILINE | re.DOTALL,
     )
-    for m in re.finditer(r"(?<![A-Za-z0-9_.'!?])lanes_gate\s*\[([^\]]*)\]", cleaned, re.DOTALL):
+    for m in re.finditer(r"^lanes_gate\s*\[([^\]]*)\]", cleaned, re.MULTILINE | re.DOTALL):
         for part in m.group(1).split(","):
             name = part.strip()
             if name:

@@ -32,7 +32,8 @@ class Gates(unittest.TestCase):
                      "my_lanes_gate [A.x]\n",
                      "/-- error: bad -/\n#guard_msgs in\nlanes_gate [A.bad]\n",
                      "#guard_msgs\n  in lanes_gate [A.bad]\n",
-                     "#guard_msgs (error)\n  in\n  lanes_gate [A.bad]\n"):
+                     "#guard_msgs (error)\n  in\n  lanes_gate [A.bad]\n",
+                     "def q := `(command| lanes_gate [A.bad])\n"):
             self.assertEqual(gates(text), set(), text)
 
     def test_guard_msgs_does_not_swallow_following_gate(self):
