@@ -1910,3 +1910,44 @@ info: 'Lanes.Http.ClientPool.Attempt.safe_retries_stale_once_and_succeeds' depen
 
 /-- info: 'Lanes.Auth.Rows.Sessions.wpTotal_accepts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.wpTotal_accepts
+
+-- Lanes.Web.MailSound
+
+/-- info: 'Lanes.Mail.Address.no_crlf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Address.no_crlf
+
+/-- info: 'Lanes.Mail.Subject.no_crlf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Subject.no_crlf
+
+/-- info: 'Lanes.Mail.Address.length_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Address.length_le
+
+/-- info: 'Lanes.Mail.Subject.length_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Subject.length_le
+
+/-- info: 'Lanes.Mail.Message.fromJson?_toJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Message.fromJson?_toJson
+
+/-- info: 'Lanes.Mail.Message.toJson_plain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Message.toJson_plain
+
+/-- info: 'Lanes.Mail.Message.payload_lawful' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Message.payload_lawful
+
+/-- info: 'Lanes.Mail.Transport.httpVerdict_2xx' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Mail.Transport.httpVerdict_2xx
+
+/-- info: 'Lanes.Mail.Transport.httpVerdict_429' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Transport.httpVerdict_429
+
+/-- info: 'Lanes.Mail.Transport.httpVerdict_5xx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Transport.httpVerdict_5xx
+
+/-- info: 'Lanes.Mail.Transport.httpVerdict_4xx_permanent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Transport.httpVerdict_4xx_permanent
+
+/-- info: 'Lanes.Mail.Transport.httpVerdict_failure' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Mail.Transport.httpVerdict_failure
+
+/-- info: 'Lanes.Mail.Transport.httpJson?_carries_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Transport.httpJson?_carries_key

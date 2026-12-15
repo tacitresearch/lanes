@@ -10,6 +10,7 @@ public import Lanes.Testing.Browser
 public import Lanes.Testing.FindDb
 public import Lanes.Testing.FindMigration
 public import Lanes.Testing.Live
+public import Lanes.Testing.Mail
 public import Lanes.Testing.Migrations
 public import Lanes.Testing.OAuth
 public import Lanes.Testing.Route
@@ -35,7 +36,8 @@ What an application's tests run against, imported as `Lanes.Testing` beside `Lan
   `Testing.setCookie`, `Testing.parity` against `Loopback`, a live subscription
   (`Testing.Live.subscribe`), and `Testing.waitFor` in place of a sleep;
 - the migrations against the schema (`Testing.migrationsDeclare`), a fake identity provider
-  (`Lanes.Testing.OAuth`), and the runner of a test program (`Testing.report`).
+  (`Lanes.Testing.OAuth`), a fake mail transport (`Lanes.Testing.Mail`), and the runner of a
+  test program (`Testing.report`).
 
 The fakes of services are with the services: PostgreSQL for a test is
 `Lanes.Services.Postgres.Testing` (`Postgres.Testing.withReset`), and the fake S3, which checks

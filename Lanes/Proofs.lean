@@ -17,6 +17,7 @@ public import Lanes.Check.ServiceLiveSound
 public import Lanes.Outside.Effects.Basic
 public import Lanes.Outside.Events
 public import Lanes.Outside.Idempotent
+public import Lanes.Outside.Mail
 public import Lanes.Outside.ObjectStore
 public import Lanes.Outside.PubSub
 public import Lanes.Proof.DbSimp
@@ -56,6 +57,7 @@ public import Lanes.Runtime.OffloadSound
 public import Lanes.Web.Http.StreamingSound
 public import Lanes.Web.Http.LiveWireSound
 public import Lanes.Web.LiveStateSound
+public import Lanes.Web.MailSound
 public import Lanes.Web.ServerConfigSound
 public import Lanes.Web.Http.ClientSound
 public import Lanes.Web.Http.ClientPoolSound
