@@ -609,7 +609,7 @@ def answer (core : Core) (who : Who) (reply : who.kind.Answer) : BaseIO Unit := 
       let wsCfg ← core.wsConfigs.modifyGet fun m => (m[id]?.getD {}, m.erase id)
       let session := WebSocket.Session.start wsCfg now head response
       let wsLine : WsLine := {
-        id, session, use := line.use, tls := line.tls, farewell := line.farewell
+        id, cfg := wsCfg, session, use := line.use, tls := line.tls, farewell := line.farewell
         out := line.out, sent := line.sent, waiting_ms := line.waiting_ms
         readable := line.readable, hungUp := line.hungUp, ended := line.ended }
       core.wsConns.modify (·.insert id ⟨who.handle.socket, line.use⟩)

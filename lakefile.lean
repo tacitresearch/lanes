@@ -300,6 +300,10 @@ lean_exe lanesStopChild where
 lean_exe lanesLiveFixture where
   root := `LanesTests.LiveFixtureMain
 
+/-- WebSocket echo server for the Autobahn conformance suite (`scripts/autobahn.py`). -/
+lean_exe lanesAutobahnEcho where
+  root := `LanesTests.AutobahnEchoMain
+
 /-- A program served on SQLite as an application serves it, which `LanesTests/Sqlite/Store.lean` runs. -/
 lean_exe lanesSqliteChild where
   root := `LanesTests.SqliteChildMain
