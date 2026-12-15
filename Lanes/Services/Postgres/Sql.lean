@@ -950,14 +950,14 @@ def claimSkipLockedAttempt {E : Type} (table : Table) :
   | .rows r =>
     match decodeClaimSkipLockedRows table r with
     | some res => .committed res
-    | none => .error "malformed SKIP LOCKED claim reply"
+    | none => .unknown
   | .error fields =>
     if retryable (sqlstate fields) then .conflict
     else if unavailable (sqlstate fields) then .unknown
     else .error (sqlstate fields)
   | .refused .notReady | .refused .busy | .stale _ => .dropped
-  | .refused .invalid | .tooLarge => .error "54000"
-  | .unknown => .unknown
+  | .refused .invalid => .error "54000"
+  | .tooLarge | .unknown => .unknown
   | .batchRows _ | .committed | .rolledBack => .error ""
 
 /-- **An autocommit `claimSkipLockedStmt` is never retried after a possible commit**: `Retry.next`

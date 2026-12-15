@@ -85,6 +85,8 @@ def Store.claimDue {S E W : Type} [DbState S] (store : Store S E) (kind : String
   let now_ms := Int64.ofNat moment.now_ms
   let maxAttempts := Jobs.Config.clampMs cfg.attemptsLimit
   let nextDue := Jobs.Config.addMsSat now_ms (Jobs.Config.clampMs cfg.lease_ms)
+  if q.table.columns != (Jobs.JobRow.table q.name).columns then
+    return ← store.txn kind moment (Lease.claimDue q cfg onEnd limit)
   match store.claimSkipLocked kind moment q.table maxAttempts nextDue effLimit with
   | none => store.txn kind moment (Lease.claimDue q cfg onEnd limit)
   | some fast =>
