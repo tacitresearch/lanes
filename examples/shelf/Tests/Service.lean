@@ -52,19 +52,44 @@ def alice : Member := ⟨"https://issuer.test", "alice"⟩
 /-- Another member, whose requests must not touch alice's uploads. -/
 def bob : Member := ⟨"https://issuer.test", "bob"⟩
 
-/-- `who`'s session token, good until far past any test. -/
-def session? (who : Member) : Option String := sessionBox.box keys 4_000_000_000 who
+/-- Seeded session id for `alice` (negative so `freshId` starting at `1` draws `file1` first). -/
+def aliceSid : SessionId := ⟨-1⟩
+/-- Seeded session id for `bob`. -/
+def bobSid : SessionId := ⟨-2⟩
 
-/-- The headers of a request from the shelf's page by `who`, signed in: the session's cookie
-(`setupTests` asks that each member's seals) and the shelf's origin. -/
-def as (who : Member) (from_ : String := testOrigin) : List (String × String) :=
-  ((session? who).map fun token => ("cookie", Http.cookieHeader [(settings.session.cookieName, token)])).toList
+/-- The default seeded session id for a test member. -/
+def sidOf (who : Member) : SessionId :=
+  if who == alice then aliceSid else bobSid
+
+/-- The session claim for `who` under `sid`. -/
+def claimOf (who : Member) (sid : SessionId := sidOf who) : SessionClaim :=
+  { session := sid, member := who }
+
+/-- `who`'s session token under `sid`, good until far past any test. -/
+def session? (who : Member) (sid : SessionId := sidOf who) : Option String :=
+  sessionBox.box keys 4_000_000_000 (claimOf who sid)
+
+/-- The headers of a request from the shelf's page by `who`, signed in under `sid`: the session's
+cookie (`setupTests` asks that each member's seals) and the shelf's origin. -/
+def as (who : Member) (from_ : String := testOrigin) (sid : SessionId := sidOf who) :
+    List (String × String) :=
+  ((session? who sid).map fun token => ("cookie", Http.cookieHeader [(settings.session.cookieName, token)])).toList
     ++ [("origin", from_)]
 
-/-- A form post of `route` at `a` by `who`, from `from_`, with `who`'s CSRF token. -/
-def post {α β : Type} (route : Route α β) (a : α) (b : β) (who : Member) (from_ : String := testOrigin) :
-    Request :=
-  route.formRequest a b [("csrf", Auth.formToken keys who.key)] (as who from_)
+/-- A form post of `route` at `a` by `who` under `sid`, from `from_`, with that session's CSRF token. -/
+def post {α β : Type} (route : Route α β) (a : α) (b : β) (who : Member)
+    (from_ : String := testOrigin) (sid : SessionId := sidOf who) : Request :=
+  route.formRequest a b [("csrf", Auth.formToken keys (claimOf who sid).key)] (as who from_ sid)
+
+/-- A database with open sessions for `alice` (`aliceSid`) and `bob` (`bobSid`) at `at_s`, and
+no uploads. -/
+def seededDb (at_s : Int64 := 0) : ShelfDb :=
+  { ShelfDb.empty with
+    sessions :=
+      ((ShelfDb.empty.sessions.upsert aliceSid.val
+          { id := aliceSid.val, user := alice.key, started_s := at_s, used_s := at_s }).upsert
+        bobSid.val
+          { id := bobSid.val, user := bob.key, started_s := at_s, used_s := at_s }) }
 
 /-- The id the store draws first: the first upload's. -/
 def file1 : FileId := ⟨1⟩
@@ -74,10 +99,11 @@ def store (head : Option Head) : Nat → ShelfCall → Nat → Rpc.Reply ShelfRe
   | _, .head _, _ => (head.map (.answer ∘ .head)).getD .unknown
   | _, .oauth _, _ => .unknown
 
-/-- The shelf in `Loopback`, from the empty database, the store answering every `HEAD` with
-`head`. -/
+/-- The shelf in `Loopback`, from `seededDb 1_700_000_000` (matching `Loopback`'s clock, with open
+sessions for `alice` and `bob` and no uploads), the store answering every `HEAD` with `head`. -/
 def shelf (head : Option Head) : Loopback ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply :=
-  Loopback.ofSchema (router config settings noSignIn) (cmdHandler config).run ShelfDb.empty (store head)
+  Loopback.ofSchema (router config settings noSignIn) (cmdHandler config).run
+    (seededDb 1_700_000_000) (store head)
 
 /-! ## The model check: requests through `Web.router` composed with `Outside.ObjectStore.server` -/
 
@@ -103,40 +129,77 @@ def buggy : CmdHandler ShelfDb ShelfError ShelfCmd where
       else return .refused
     | cmd => (cmdHandler config).run cmd
 
-/-- What the model check runs: alice begins an upload (and once `begin` returns `303`, her browser
-posts its bytes through the signed form via `Task.upload`, a `granted` put in
-`Outside.ObjectStore.server`, and posts `uploaded`), bob deletes it, alice deletes it, and the
-pending uploads begun before `1` are pruned; with a crash and a call not answered, and
-`Outside.ObjectStore.server` answering `head` with stored or missing. -/
+/-- What the model check runs: alice begins an upload, and once `begin` returns `303`, her browser
+posts its bytes through the signed form via `Task.upload` (a `granted` put in
+`Outside.ObjectStore.server`), posts `uploaded`, and concurrently bob tries to delete it and alice
+deletes it, alongside a prune of pending uploads begun before `1`; with a crash and a call not
+answered, and `Outside.ObjectStore.server` answering `head` with stored or missing. -/
 def checked : Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer Nat StoreState Empty :=
   { service config settings noSignIn
-      (requests.map .request ++ [.prune 1])
+      [.request (post Routes.begin () () alice), .prune 1]
       [.head (.stored ⟨12, by decide⟩), .head .missing]
-      { crashes := 1, callUnknowns := 1 } with
+      { crashes := 1, callUnknowns := 1 }
+      (db := seededDb) with
     keep := fun
-      | .upload .. | .put .. | .deleteObject _ => false
+      | .upload .. | .put .. | .deleteObject _ | .signIn .. | .pruneSessions _ => false
       | .request r => r != post Routes.begin () () alice
       | .prune _ => true
     follow := fun x r =>
       if x == .request (post Routes.begin () () alice) && r == 303 then
-        [.upload file1 ⟨12, by decide⟩, .request (post Routes.uploaded file1 () alice)]
+        [.upload file1 ⟨12, by decide⟩,
+         .request (post Routes.uploaded file1 () alice),
+         .request bobDeletes,
+         .request aliceDeletes]
       else [] }
 
 /-- A focused scenario with an outside `put`, an outside bucket `delete`, and all store/call faults:
-alice begins an upload, an object is put and settles (`put` + `.stored`), alice lists it, and an
-outside client deletes the object in the bucket (`deleteObject` + `.deleted`). Because the `put`
-settles before the `delete`, `s.outside.possible (objectKey file1)` reaches `[none]` (deterministically
-absent) while `file1` stays listed with a size. -/
+alice begins an upload, and once `begin` returns `303`, an object is put and settles (`put` +
+`.stored`), alice lists it, and an outside client deletes the object in the bucket (`deleteObject`
++ `.deleted`). Because the `put` settles before the `delete`,
+`s.outside.possible (objectKey file1)` reaches `[none]` (deterministically absent) while `file1`
+stays listed with a size. -/
 def withBucketDelete :
     Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer Nat StoreState Empty :=
   { service config settings noSignIn
-      [.request (post Routes.begin () () alice),
-       .put file1 ⟨12, by decide⟩,
-       .request (post Routes.uploaded file1 () alice),
-       .deleteObject file1]
+      [.request (post Routes.begin () () alice)]
       [.head (.stored ⟨12, by decide⟩), .head .missing, .stored, .deleted]
-      { crashes := 1, storeFails := 1, storeUnknowns := 1, callUnknowns := 1 } with
-    keep := fun _ => false }
+      { crashes := 1, storeFails := 1, storeUnknowns := 1, callUnknowns := 1 }
+      (db := seededDb) with
+    keep := fun _ => false
+    follow := fun x r =>
+      if x == .request (post Routes.begin () () alice) && r == 303 then
+        [.put file1 ⟨12, by decide⟩,
+         .request (post Routes.uploaded file1 () alice),
+         .deleteObject file1]
+      else [] }
+
+/-- A focused sign-in + upload + sign-out scenario from the empty database: alice opens a session
+(`Task.signIn`, drawing session id `1`), begins and uploads a file (id `2`), signs out
+(`POST /sign-out`, deleting session `1`), and tries to begin another upload with the revoked
+session cookie, which is rejected without creating an upload. -/
+def withSignOut :
+    Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer Nat StoreState Empty :=
+  let sid1 : SessionId := ⟨1⟩
+  let file2 : FileId := ⟨2⟩
+  let beginReq := post Routes.begin () () alice (sid := sid1)
+  let signOutReq := post Routes.signOut () () alice (sid := sid1)
+  let afterSignOutBegin := { beginReq with headers := ("x-after-signout", "1") :: beginReq.headers }
+  { service config settings noSignIn
+      [.signIn alice 0]
+      [.head (.stored ⟨12, by decide⟩), .head .missing]
+      { crashes := 1, callUnknowns := 1 }
+      (db := ShelfDb.empty) with
+    keep := fun
+      | .request r => r == signOutReq || r == afterSignOutBegin
+      | _ => false
+    follow := fun x r =>
+      if x == .signIn alice 0 && r == 0 then
+        [.request beginReq, .request signOutReq]
+      else if x == .request beginReq && r == 303 then
+        [.upload file2 ⟨12, by decide⟩, .request (post Routes.uploaded file2 () alice (sid := sid1))]
+      else if x == .request signOutReq && r == 303 then
+        [.request afterSignOutBegin]
+      else [] }
 
 /-- The model check of `app` against `properties` and the two members' own. -/
 def search (app : Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer Nat StoreState Empty) :=
@@ -173,6 +236,30 @@ def bucketDeleteCheck : IO Testing.Result := do
     across crashes, store/call faults and an outside delete"
     report (report.render (fun _ => "") reprStr)
 
+/-- The model check of `withSignOut`: exercises sign-in (`openSession`), upload, `POST /sign-out`,
+and rejecting a revoked session cookie under crashes and unanswered calls. -/
+def signOutCheck : IO Testing.Result := do
+  let sid1 : SessionId := ⟨1⟩
+  let signOutReq := post Routes.signOut () () alice (sid := sid1)
+  let beginReq := post Routes.begin () () alice (sid := sid1)
+  let afterSignOutBegin := { beginReq with headers := ("x-after-signout", "1") :: beginReq.headers }
+  let report := Check.search (Service.model withSignOut)
+    [ (shelfInv config).always (·.db),
+      .always "every listed upload was answered present by a head, so a put was sent under its key"
+        storedHeldSent,
+      .always "once sign-out commits (303), session 1 is deleted from the database" fun s =>
+        !s.results.contains (.request signOutReq, 303) || s.db.sessions.get sid1.val == none,
+      .sometimes "alice signs in and lists an upload" fun s =>
+        s.db.uploads.rows.any (·.state matches .stored _),
+      .sometimes "alice signs out and a subsequent request with her revoked cookie is sent home (303)" fun s =>
+        s.results.contains (.request signOutReq, 303)
+          && s.results.contains (.request afterSignOutBegin, 303)
+          && s.db.sessions.get sid1.val == none ]
+    { states_max := 250000 } Check.Service.Label.kind
+  return .check "shelf sign-in + upload + sign-out in the service model: sign-out deletes the \
+    session row and rejects subsequent requests with that cookie"
+    report (report.render (fun _ => "") reprStr)
+
 /-- The model check catches seeded bugs: (1) a delete that takes off whoever asks, and (2) an
 `uploaded` handler that lists a file without asking the object store (`head`). -/
 def seededCaught : IO (List (String × Bool)) := do
@@ -186,7 +273,8 @@ def seededCaught : IO (List (String × Bool)) := do
     { service config settings noSignIn
         [.request (post Routes.begin () () alice), .request (post Routes.uploaded file1 () alice)]
         [.head (.stored ⟨12, by decide⟩), .head .missing]
-        {} with
+        {}
+        (db := seededDb) with
       task := fun
         | .request r =>
           if r == post Routes.uploaded file1 () alice then

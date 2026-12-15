@@ -137,15 +137,39 @@ has expired, so its file never reaches the store. -/
 def prunePending (cutoff_ms : Int64) : TxnM ShelfDb ShelfError Nat :=
   ShelfDb.uploadsRef.deleteWhereCount (pending.and (uploads.col.begun_ms.lt cutoff_ms))
 
+/-- Open a revocable session for `who` at `at_s` under a fresh id (`Auth.Rows.Sessions.createFresh`),
+aborting `idTaken` if the drawn id is already held. -/
+def openSession (who : Member) (at_s : Int64) : TxnM ShelfDb ShelfError SessionId := do
+  let some id ← Auth.Rows.Sessions.createFresh ShelfDb.sessionsRef who.key at_s
+    | DbM.abort .idTaken
+  return ⟨id⟩
+
+/-- Revoke a session by deleting its row: any cookie carrying `sid` is rejected immediately. -/
+def closeSession (sid : SessionId) : TxnM ShelfDb ShelfError Unit :=
+  Auth.Rows.Sessions.close ShelfDb.sessionsRef sid.val
+
+/-- The `started_s` column of `ShelfDb.sessions`, for pruning expired session rows. -/
+def sessionStarted : Column ShelfDb.sessionsCodec Int64 :=
+  Column.of ShelfDb.sessionsCodec 2 "started_s" (·.started_s)
+    (fun s t => { s with started_s := t }) (fun _ => rfl) (fun _ _ => rfl) (by decide)
+
+/-- Take off every session begun before `cutoff_ms / 1000`: past `Config.session_s`, it has
+expired and lets no one in. -/
+def pruneSessions (cutoff_ms : Int64) : TxnM ShelfDb ShelfError Nat :=
+  ShelfDb.sessionsRef.deleteWhereCount (sessionStarted.lt (cutoff_ms / 1000))
+
 /-- What the shelf writes: the router's routes issue these, and the store runs them. -/
 lanes_data inductive ShelfCmd : Type → Type where
   | begin (who : Member) : ShelfCmd Begun
   | seen (who : Member) (file : FileId) (head : Head) : ShelfCmd Seen
   | delete (who : Member) (file : FileId) : ShelfCmd Deleted
   | claimOAuthState (state : String) (expires_ms : Int64) : ShelfCmd Bool
+  | openSession (who : Member) (at_s : Int64) : ShelfCmd SessionId
+  | closeSession (sid : SessionId) : ShelfCmd Unit
   deriving CmdKind
 
-/-- Each command as the transaction the store runs; the sign-in's claim is the library's. -/
+/-- Each command as the transaction the store runs; the sign-in's claim and session writes use
+the library's `Auth.Rows`. -/
 def cmdHandler (config : Config) : CmdHandler ShelfDb ShelfError ShelfCmd where
   run
     | .begin who => begin config.maxFiles config.pendingMax who
@@ -153,6 +177,8 @@ def cmdHandler (config : Config) : CmdHandler ShelfDb ShelfError ShelfCmd where
     | .delete who file => delete who file
     | .claimOAuthState state expires_ms =>
       Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms
+    | .openSession who at_s => openSession who at_s
+    | .closeSession sid => closeSession sid
 
 /-- **An id is one member's.** Two uploads of one id are of one member: the id names a file in
 the store all members share, so no member's upload names another's file. -/
@@ -185,11 +211,12 @@ it, in milliseconds. -/
 def pendingRetention_ms (config : Config) : Nat :=
   (config.upload_s.val + config.prune_grace_s.val) * 1000
 
-/-- Everything the shelf writes with: its commands, and the tasks that prune sign-in states and
-pending uploads kept `pendingRetention_ms`. -/
+/-- Everything the shelf writes with: its commands, and the tasks that prune sign-in states,
+pending uploads kept `pendingRetention_ms`, and expired sessions. -/
 def writes (config : Config) : App.Writes ShelfDb ShelfError ShelfCmd where
   commands := cmdHandler config
   prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,
-    { name := "prune.uploads", retention_ms := pendingRetention_ms config, run := prunePending }]
+    { name := "prune.uploads", retention_ms := pendingRetention_ms config, run := prunePending },
+    { name := "prune.sessions", retention_ms := config.session_s.val * 1000, run := pruneSessions }]
 
 end Shelf

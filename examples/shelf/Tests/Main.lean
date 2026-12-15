@@ -90,6 +90,10 @@ def loopback : IO (List (String × Bool)) :=
     let deleted ← fetch (post Routes.delete file1 () alice)
     let gone ← fetch (Routes.home.request () () (as alice))
     let signedOutAgain ← fetch (post Routes.signOut () () alice)
+    -- A copied cookie of alice's is rejected immediately after sign-out; bob's session still works.
+    let copiedHome ← fetch (Routes.home.request () () (as alice))
+    let copiedBegin ← fetch (post Routes.begin () () alice)
+    let bobStillIn ← fetch (Routes.home.request () () (as bob))
     return [
       ("shelf: signed out, GET / links each provider's sign-in",
         signedOut.status == 200 && Testing.page signedOut fun p =>
@@ -142,7 +146,13 @@ def loopback : IO (List (String × Bool)) :=
       ("shelf: its uploader deletes it (303)", deleted.status == 303),
       ("shelf: a deleted file is gone from the page", noForm gone Routes.delete file1 && listsNot gone file1),
       ("shelf: signing out sends home (303)", signedOutAgain.status == 303),
-      ("shelf: signing out clears the session's cookie", clearsSession signedOutAgain) ]
+      ("shelf: signing out clears the session's cookie", clearsSession signedOutAgain),
+      ("shelf: after sign-out, a copied session cookie sees the signed-out page on GET /",
+        copiedHome.status == 200 && noForm copiedHome Routes.begin ()),
+      ("shelf: after sign-out, a copied session cookie is rejected on POST /files (303 to /)",
+        copiedBegin.status == 303 && copiedBegin.header? "location" == some (Routes.home.link ())),
+      ("shelf: signing out one member leaves another member's session open",
+        bobStillIn.status == 200 && hasForm bobStillIn Routes.begin ()) ]
 
 open Http.Loopback (fetch peek) in
 /-- Per-member pending upload cap (`Config.pendingMax`) in `Loopback`: at and one past the cap,
@@ -151,7 +161,7 @@ def pendingCap : IO (List (String × Bool)) := do
   let capConfig : Config := { config with maxFiles := ⟨10, by decide⟩, pendingMax := ⟨2, by decide⟩ }
   let lb : Loopback ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply :=
     Loopback.ofSchema (router capConfig settings noSignIn) (cmdHandler capConfig).run
-      ShelfDb.empty (store (some (.stored ⟨12, by decide⟩)))
+      (seededDb 1_700_000_000) (store (some (.stored ⟨12, by decide⟩)))
   return lb.session do
     let a1 ← fetch (post Routes.begin () () alice)
     let a2 ← fetch (post Routes.begin () () alice)
@@ -358,6 +368,17 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   let a := a.at again.port
   let afterRestart ← a.send Routes.home () ()
   let gone ← a.submit afterRestart Routes.delete file ()
+  -- Copy alice's session cookie into another browser before she signs out.
+  let copiedVal ← a.cookie settings.session.cookieName
+  let copied ← Browser.new again.port testOrigin (redirects := 0)
+  if let some v := copiedVal then
+    copied.keep { name := settings.session.cookieName, value := v }
+  let copiedBefore ← copied.send Routes.home () ()
+  -- Sign alice out: her session row is deleted in the database.
+  let _ ← a.submit gone Routes.signOut () ()
+  -- The copied cookie must be rejected immediately on the very next request.
+  let copiedAfterHome ← copied.send Routes.home () ()
+  let copiedAfterBegin ← copied.submit copiedBefore Routes.begin () ()
   again.stop
   return [
     (s!"shelf {on}: an identity that is no member is refused (403)", status outsider == 403),
@@ -383,7 +404,14 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
     (s!"shelf {on}: the shelf is in the store: after a restart its uploader's page has the file's Delete button",
       hasForm afterRestart Routes.delete file),
     (s!"shelf {on}: its uploader deletes the file, and it is gone",
-      status gone == 200 && noForm gone Routes.delete file && listsNot gone file) ]
+      status gone == 200 && noForm gone Routes.delete file && listsNot gone file),
+    (s!"shelf {on}: before sign-out, a copied session cookie accesses the shelf",
+      status copiedBefore == 200 && hasForm copiedBefore Routes.begin ()),
+    (s!"shelf {on}: after sign-out, the copied session cookie sees the signed-out page on GET /",
+      status copiedAfterHome == 200 && noForm copiedAfterHome Routes.begin ()),
+    (s!"shelf {on}: after sign-out, the copied session cookie is rejected on POST /files (303 to /)",
+      status copiedAfterBegin == 303 &&
+        (copiedAfterBegin.bind (·.header? "location")) == some (Routes.home.link ())) ]
 
 /-- The flow on the store in memory, and on PostgreSQL when `LANES_POSTGRES` names one, its
 tables made by `migrations`. -/
@@ -422,5 +450,5 @@ def main (args : List String) : IO UInt32 :=
   Lanes.Testing.run args
     [ .build "the proofs and their axiom gate" ["Proofs.Axioms", "Proofs.Checked"],
       .tests [loopback, pendingCap, setupTests, live],
-      .checks [modelCheck, bucketDeleteCheck],
+      .checks [modelCheck, bucketDeleteCheck, signOutCheck],
       .tests [seededCaught] ]

@@ -15,8 +15,11 @@ and workers.
 
 Commands (the top-level write transactions):
 - `Shelf.begin`: commits by `Shelf.begin_full`, `Shelf.begin_tooManyPending`
+- `Shelf.closeSession`: commits by `Shelf.closeSession_commits`
 - `Shelf.delete`: commits by `Shelf.delete_removes`, `Shelf.delete_refused`
+- `Shelf.openSession`: commits by `Shelf.openSession_stores`
 - `Shelf.prunePending`: commits by `Shelf.prunePending_takes`
+- `Shelf.pruneSessions`: commits by `Shelf.pruneSessions_takes`
 - `Shelf.seen`: commits by `Shelf.seen_lists`, `Shelf.seen_missing`, `Shelf.seen_unknown`
 
 ## 2. Migrations that change rows (run at start, outside `App.Writes`)
@@ -45,15 +48,18 @@ Commands (the top-level write transactions):
       ∀ (k : Shelf.Member × Shelf.FileId),
         ¬cmd.MadeAs k.fst → db'.uploads.get k = db.uploads.get k
   ```
-- `Shelf.Web.commands_as_caller`: **Every command the shelf's own routes issue is made as the member signed in.** For any request outside the sign-in (`Routes.signInAt`) that `shelfAuth s` authenticates as `a`, every command `Shelf.Web.router` issues for it, past every answer a store may give a read (`RouteM.Answers`), is made as no one but `a.user` (`ShelfCmd.OnlyAs`): so the member a `begin`, `seen` or `delete` is made as, which `commands_isolated` and `begin_stores` speak of, is the caller, never a member named by the request.
+- `Shelf.Web.commands_as_caller`: **Every command the shelf's own routes issue is made as the member signed in, and closes no other session.** For any request outside the sign-in (`Routes.signInAt`), every command `Shelf.Web.router` issues for it, past every answer a store may give a read (`RouteM.Answers`), comes from a verified session cookie (`shelfAuth.extract`), is made as no one but that cookie's member (`ShelfCmd.OnlyAs`), and closes no session other than that cookie's (`ShelfCmd.OnlySession`).
   ```lean
   ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (signIn : Lanes.OAuth.SignIn.Config)
     (req : Lanes.Http.Request),
     Lanes.Http.Endpoint.stripPrefix Shelf.Web.Routes.signInAt req.path = none →
-      ∀ {a : Lanes.Http.AuthenticatedAs Shelf.Member},
-        (Shelf.Web.shelfAuth s).authenticate req = some a →
-          Lanes.Http.RouteM.CommandsHold (fun {β} c ↦ Shelf.ShelfCmd.OnlyAs a.user c)
-            ((Shelf.Web.router config s signIn).decide req)
+      Lanes.Http.RouteM.CommandsHold
+        (fun {β} c ↦
+          ∃ raw,
+            (Shelf.Web.shelfAuth config s).extract req = some raw ∧
+              Shelf.ShelfCmd.OnlyAs raw.user.user.member c ∧
+                Shelf.ShelfCmd.OnlySession raw.user.user.session c)
+        ((Shelf.Web.router config s signIn).decide req)
   ```
 - `Shelf.cmd_preserves`: **Every command keeps an id one member's, the shelf at most `maxFiles` uploads, and each member at most `pendingMax` pending uploads.**
   ```lean
@@ -64,28 +70,36 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Shelf.Config), Shelf.ShelfInv config Shelf.ShelfDb.empty
   ```
-- `Shelf.shelfInv_always`: **An id is one member's, the shelf holds at most `maxFiles` uploads, and each member at most `pendingMax` pending uploads, in SQL.** Every raw database the store reaches, running as SQL any transaction the shelf writes (`writes`: its commands and the prunes of sign-in states and of pending uploads), stores a `ShelfDb` in which an id is one member's, at most `maxFiles` uploads are, and each member holds at most `pendingMax` pending uploads.
+- `Shelf.shelfInv_always`: **An id is one member's, the shelf holds at most `maxFiles` uploads, and each member at most `pendingMax` pending uploads, in SQL.** Every raw database the store reaches, running as SQL any transaction the shelf writes (`writes`: its commands and the prunes of sign-in states, pending uploads, and expired sessions), stores a `ShelfDb` in which an id is one member's, at most `maxFiles` uploads are, and each member holds at most `pendingMax` pending uploads.
   ```lean
   ∀ (config : Shelf.Config), (Shelf.writes config).Always (Shelf.ShelfInv config)
   ```
-- `Shelf.shelfInv_served`: **An id is one member's, the shelf holds at most `maxFiles` uploads, and each member at most `pendingMax` pending uploads, through the router.** In every state `Check.Service.model` reaches of any setup from the empty database whose every task is a request through `Web.router` (`route`), the prune of pending uploads, or an outside call (such as a browser's `granted` upload or an outside `put` or `delete`): under every interleaving of their steps, with crashes, store calls failed or not answered that commit late or never, and any answer of the outside or none.
+- `Shelf.shelfInv_served`: **An id is one member's, the shelf holds at most `maxFiles` uploads, and each member at most `pendingMax` pending uploads, through the router.** In every state `Check.Service.model` reaches of any setup from a database satisfying `ShelfInv config` whose every task is a request through `Web.router` (`route`), a prune of pending uploads or expired sessions, opening a session (`openSession`), or an outside call (such as a browser's `granted` upload or an outside `put` or `delete`): under every interleaving of their steps, with crashes, store calls failed or not answered that commit late or never, and any answer of the outside or none.
   ```lean
   ∀ {X R D OE : Type} [inst : BEq X] (config : Shelf.Config) (s : Shelf.Web.Settings)
     (signIn : Lanes.OAuth.SignIn.Config)
     (app :
       Lanes.Check.Service.Setup X Shelf.ShelfDb Shelf.ShelfError Shelf.StoreCall
         Shelf.StoreAnswer R D OE),
-    app.db = Shelf.ShelfDb.empty →
+    Shelf.ShelfInv config app.db →
       (∀ (x : X),
           (∃ observe request, app.task x = Shelf.route config s signIn observe request) ∨
             (∃ cutoff_ms f,
                 app.task x =
                   Lanes.Db.Workflow.Of.txn (Shelf.prunePending cutoff_ms) fun o ↦
                     Lanes.Db.Workflow.Of.done (f o)) ∨
-              ∃ req deadline_ms f,
-                app.task x =
-                  Lanes.Db.Workflow.Of.call req deadline_ms fun reply ↦
-                    Lanes.Db.Workflow.Of.done (f reply)) →
+              (∃ cutoff_ms f,
+                  app.task x =
+                    Lanes.Db.Workflow.Of.txn (Shelf.pruneSessions cutoff_ms) fun o ↦
+                      Lanes.Db.Workflow.Of.done (f o)) ∨
+                (∃ who at_s f,
+                    app.task x =
+                      Lanes.Db.Workflow.Of.txn (Shelf.openSession who at_s) fun o ↦
+                        Lanes.Db.Workflow.Of.done (f o)) ∨
+                  ∃ req deadline_ms f,
+                    app.task x =
+                      Lanes.Db.Workflow.Of.call req deadline_ms fun reply ↦
+                        Lanes.Db.Workflow.Of.done (f reply)) →
         autoParam (app.taskAt = none) Shelf.shelfInv_served._auto_1 →
           (Lanes.Check.Service.model app).toSpec.Invariant fun st ↦ Shelf.ShelfInv config st.db
   ```
@@ -214,22 +228,81 @@ Commands (the top-level write transactions):
               db'.uploads = db.uploads)
       m db
   ```
+- `Shelf.openSession_stores`: **Opening a session commits and stores a live row under every fresh id.** For every drawn id not already held in `db.sessions`, `openSession` commits (`DbM.wpTotalFresh`), storing a live session row for `who` at `at_s` and leaving `uploads` and `oauthStates` unchanged.
+  ```lean
+  ∀ (who : Shelf.Member) (at_s : Int64) {m : Lanes.Moment} {db : Shelf.ShelfDb},
+    Lanes.Db.DbM.wpTotalFresh (fun id d ↦ d.sessions.get id = none) (Shelf.openSession who at_s)
+      (fun sid db' ↦
+        db.sessions.get sid.val = none ∧
+          db'.sessions.get sid.val =
+              some { id := sid.val, user := who.key, started_s := at_s, used_s := at_s } ∧
+            (∀ (k : Int64), k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
+              db'.uploads = db.uploads ∧ db'.oauthStates = db.oauthStates)
+      m db
+  ```
+- `Shelf.closeSession_commits`: **Closing a session commits and removes its row**, leaving every other session, upload and sign-in state unchanged.
+  ```lean
+  ∀ (sid : Shelf.SessionId) {m : Lanes.Moment} {db : Shelf.ShelfDb},
+    Lanes.Db.DbM.wpTotal (Shelf.closeSession sid)
+      (fun x db' ↦
+        db'.sessions.get sid.val = none ∧
+          (∀ (k : Int64), k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
+            db'.uploads = db.uploads ∧ db'.oauthStates = db.oauthStates)
+      m db
+  ```
+- `Shelf.closeSession_revokes`: **Closing a session immediately revokes it.** After `closeSession sid` commits on `db`, its row is gone from `db'.sessions`, every other session, upload and sign-in state is unchanged, and `Auth.Rows.Sessions.holder` returns `none` for `sid` at any timestamp `at_s`.
+  ```lean
+  ∀ (config : Shelf.Config) (sid : Shelf.SessionId) (at_s : Int64) (m m' : Lanes.Moment)
+    (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : Shelf.ShelfDb},
+    Lanes.Db.DbM.run (Shelf.closeSession sid) m ids i db = Except.ok ((), db', i') →
+      db'.sessions.get sid.val = none ∧
+        (∀ (k : Int64), k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
+          db'.uploads = db.uploads ∧
+            db'.oauthStates = db.oauthStates ∧
+              (Lanes.Auth.Rows.Sessions.holder config.sessions Shelf.ShelfDb.sessionsRef sid.val
+                      at_s).run
+                  m' ids' i₂ db' =
+                Except.ok (none, db', i₂)
+  ```
+- `Shelf.pruneSessions_preserves`: **The session prune keeps `ShelfInv`**: it writes only `sessions`.
+  ```lean
+  ∀ (config : Shelf.Config) (cutoff_ms : Int64),
+    Lanes.Db.DbM.Preserves (Shelf.pruneSessions cutoff_ms) (Shelf.ShelfInv config)
+  ```
+- `Shelf.pruneSessions_takes`: **The session prune takes off exactly the sessions begun before `cutoff_ms / 1000`**, leaving uploads and sign-in states unchanged.
+  ```lean
+  ∀ (cutoff_ms : Int64) {m : Lanes.Moment} {db : Shelf.ShelfDb},
+    Lanes.Db.DbM.wpTotal (Shelf.pruneSessions cutoff_ms)
+      (fun x db' ↦
+        (∀ (kv : Shelf.ShelfDb.sessionsCodec.KeyType × Shelf.ShelfDb.sessionsCodec.RowType),
+            kv ∈ db'.sessions.entries ↔
+              kv ∈ db.sessions.entries ∧ ¬kv.snd.started_s < cutoff_ms / 1000) ∧
+          db'.uploads = db.uploads ∧ db'.oauthStates = db.oauthStates)
+      m db
+  ```
+- `Shelf.writes_prunes_sessions`: **Expired sessions are pruned**: `writes` holds `pruneSessions`, kept `config.session_s`, which the pruner runs (`Lanes.Db.IO.Prune`).
+  ```lean
+  ∀ (config : Shelf.Config),
+    ∃ p,
+      p ∈ (Shelf.writes config).prunes ∧
+        p.retention_ms = config.session_s.val * 1000 ∧ p.run = Shelf.pruneSessions
+  ```
 - `Shelf.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and each sub-router's name is its own** (the sign-in's included): what a server checks before it starts, proved.
   ```lean
   ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (signIn : Lanes.OAuth.SignIn.Config),
     (Shelf.Web.router config s signIn).routesDisjoint = true
   ```
-- `Shelf.Web.router_enforces_csrf`: **Every state-changing request needs the shelf's origin and its session's form token**: whatever its path, a request of a mutating method that fails `sameOrigin s.origin`, or that carries a member's session but no form token that checks against it (`Auth.checkForm`), is answered without a query, a transaction or a call.
+- `Shelf.Web.router_enforces_csrf`: **Every state-changing request needs the shelf's origin and its session's form token**: whatever its path, a request of a mutating method that fails `sameOrigin s.origin`, or that carries a session cookie but no form token that checks against it (`Auth.checkForm`), is answered without a query, a transaction or a call.
   ```lean
   ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (signIn : Lanes.OAuth.SignIn.Config)
     (req : Lanes.Http.Request),
     req.method.isMutating = true →
       (req.sameOrigin s.origin = false ∨
-          ∃ who,
-            s.session.read s.keys (req.arrived_ms / 1000) req = some who ∧
+          ∃ claim,
+            s.session.read s.keys (req.arrived_ms / 1000) req = some claim ∧
               ∀ (tok : String),
-                ((Shelf.Web.shelfAuth s).csrf Shelf.Member).supplied? req = some tok →
-                  Lanes.Auth.checkForm s.keys who.key tok = false) →
+                (Shelf.Web.shelfAuth config s).csrf.supplied? req = some tok →
+                  Lanes.Auth.checkForm s.keys claim.key tok = false) →
         Lanes.Db.Workflow.Of.isDone ((Shelf.Web.router config s signIn).decide req) = true
   ```
 - `Shelf.Web.router_405_on_wrong_method`: **A wrong HTTP method on a route of the shelf's is answered `405 Method Not Allowed`**, naming the methods the path allows, without a query, a transaction or a call: whatever the path, when some route answers it and none with the request's method.
@@ -243,7 +316,7 @@ Commands (the top-level write transactions):
               Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response resp) ∧
             resp.status = 405
   ```
-- `Shelf.Web.router_requires_session`: **Every state-changing request needs a session**: whatever its path, a request of a mutating method whose session cookie seals no member at its arrival (`Settings.session`) is answered without a query, a transaction or a call.
+- `Shelf.Web.router_requires_session`: **Every state-changing request needs a session cookie**: whatever its path, a request of a mutating method whose session cookie seals no claim at its arrival (`Settings.session`) is answered without a query, a transaction or a call.
   ```lean
   ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (signIn : Lanes.OAuth.SignIn.Config)
     (req : Lanes.Http.Request),
@@ -251,13 +324,67 @@ Commands (the top-level write transactions):
       s.session.read s.keys (req.arrived_ms / 1000) req = none →
         Lanes.Db.Workflow.Of.isDone ((Shelf.Web.router config s signIn).decide req) = true
   ```
+- `Shelf.Web.shelfAuth_session_open`: **Every admitted request has an open, live session row in the database.** Whoever `shelfAuth config s` admits on any route, by a store that may fail or not answer a read (`Loopback.FaultsBy`), is the member and session the request's cookie names, read at the request's arrival time, and that session's row is present in `db.sessions`, belongs to that member, and is live at that time.
+  ```lean
+  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings)
+    {lb :
+      Lanes.Http.Loopback Shelf.ShelfDb Shelf.ShelfError Shelf.ShelfCmd
+        Shelf.Web.ShelfCall Shelf.Web.ShelfReply}
+    {rule : Lanes.Http.Loopback.FaultRule Shelf.ShelfDb Shelf.ShelfError},
+    Lanes.Http.Loopback.FaultsBy (fun {β} ↦ rule) lb →
+      ∀ (req : Lanes.Http.Request) {me : Lanes.Http.AuthenticatedAs Shelf.Web.SessionUser},
+        (Shelf.Web.shelfAuth config s).admittedBy (fun {β} q ↦ lb.runQuery lb.moment lb.db q) req =
+            some me →
+          ∃ raw,
+            (Shelf.Web.shelfAuth config s).extract req = some raw ∧
+              me.user = raw.user.user ∧
+                raw.user.at_s = Int64.ofNat (req.arrived_ms / 1000) ∧
+                  ∃ r,
+                    lb.db.sessions.get me.user.session.val = some r ∧
+                      r.user = me.user.member.key ∧
+                        Lanes.Auth.Rows.Sessions.SessionRow.live config.sessions r
+                            (max raw.user.at_s r.used_s) =
+                          true
+  ```
+- `Shelf.Web.signOut_revokes_cookie`: **Signing out immediately revokes a copied session cookie.** After `closeSession sid` commits on `db` yielding `db'`, `shelfAuth config s` refuses any request `req` whose sealed cookie names `sid`, at any arrival time, even when the cookie itself is still cryptographically valid and unexpired.
+  ```lean
+  ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (sid : Shelf.SessionId) (m : Lanes.Moment)
+    (ids : Nat → Int64) (i i' : Nat) {db db' : Shelf.ShelfDb},
+    Lanes.Db.DbM.run (Shelf.closeSession sid) m ids i db = Except.ok ((), db', i') →
+      ∀
+        {lb :
+          Lanes.Http.Loopback Shelf.ShelfDb Shelf.ShelfError Shelf.ShelfCmd
+            Shelf.Web.ShelfCall Shelf.Web.ShelfReply}
+        {rule : Lanes.Http.Loopback.FaultRule Shelf.ShelfDb Shelf.ShelfError},
+        Lanes.Http.Loopback.FaultsBy (fun {β} ↦ rule) lb →
+          lb.db = db' →
+            ∀ (req : Lanes.Http.Request) {claim : Shelf.Web.SessionClaim},
+              s.session.read s.keys (req.arrived_ms / 1000) req = some claim →
+                claim.session = sid →
+                  (Shelf.Web.shelfAuth config s).admittedBy
+                      (fun {β} q ↦ lb.runQuery lb.moment lb.db q) req =
+                    none
+  ```
+- `Shelf.Web.signOut_closes_session`: **Signing out closes the caller's session in the database and clears the session cookie.** `signOut` issues `ShelfCmd.closeSession me.user.session` before redirecting home with `s.session.clear`.
+  ```lean
+  ∀ (s : Shelf.Web.Settings) (req : Lanes.Http.Request)
+    (me : Lanes.Http.AuthenticatedAs Shelf.Web.SessionUser),
+    ∃ k,
+      Lanes.Http.HandlerM.run (Shelf.Web.signOut s req me) =
+          Lanes.Db.Workflow.Of.txn (Shelf.ShelfCmd.closeSession me.user.session) k ∧
+        k (Lanes.Db.Outcome.ok ()) =
+          Lanes.Db.Workflow.Of.done
+            (Except.ok
+              ((Lanes.Http.Response.redirectFor req Shelf.Web.Routes.home ()).setCookie
+                s.session.clear))
+  ```
 - `Shelf.Web.home_shows`: **The page shows every file the store holds**: run in `Loopback` on any database, the page's handler for a member ends in a response, not a store fault, and that response is the shelf's page for the member with the files `listed` reads for the member from the database.
   ```lean
   ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (names : Lanes.Http.CsrfNames)
-    (db : Shelf.ShelfDb) (me : Lanes.Http.AuthenticatedAs Shelf.Member) (at_s : Nat),
+    (db : Shelf.ShelfDb) (me : Lanes.Http.AuthenticatedAs Shelf.Web.SessionUser) (at_s : Nat),
     have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
     ∃ files,
-      Lanes.Db.DbM.runQuery (Shelf.listed me.user) lb.moment db = Except.ok files ∧
+      Lanes.Db.DbM.runQuery (Shelf.listed me.user.member) lb.moment db = Except.ok files ∧
         (lb.runProgram
               (Lanes.Http.HandlerM.run (Shelf.Web.home config s names (some me) at_s))).snd =
           Except.ok (Shelf.Web.page (Shelf.Web.ShelfPage config s names me files at_s)).noStore
@@ -308,24 +435,33 @@ Commands (the top-level write transactions):
   ∀ (a b : Lanes.OAuth.Identity),
     Shelf.Web.memberOf a = Shelf.Web.memberOf b ↔ a.issuer = b.issuer ∧ a.subject = b.subject
   ```
-- `Shelf.Web.signedIn_refuses`: **An identity that is not a member gets no session**: signing in as one that `admits` does not admit (with `SHELF_MEMBERS` unset, anyone: `admits_nil`) answers `notMember`, which sets no cookie.
+- `Shelf.Web.signedIn_refuses`: **An identity that is not a member gets no session**: signing in as one that `admits` does not admit (with `SHELF_MEMBERS` unset, anyone: `admits_nil`) writes no session row and answers `notMember`, which sets no cookie.
   ```lean
   ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (who : Lanes.OAuth.Identity)
     (arrived_s : Nat),
     Shelf.admits config.members who = false →
-      Shelf.Web.signedIn config s who arrived_s = Shelf.Web.notMember ∧
+      Lanes.Http.HandlerM.run (Shelf.Web.signedIn config s who arrived_s) =
+          Lanes.Db.Workflow.Of.done (Except.ok Shelf.Web.notMember) ∧
         (Shelf.Web.notMember.headers.all fun h ↦ h.fst != "set-cookie") = true
   ```
-- `Shelf.Web.signedIn_admits`: **A member's sign-in seals the member in the session's cookie**: signing in as an identity `admits` admits sets the session's cookie (`Settings.session`) that seals its member, good for `Config.session_s`, and sends it to the shelf (unless the member is too long for a cookie).
+- `Shelf.Web.signedIn_admits`: **A member's sign-in opens a session row and seals its id and member in the cookie**: signing in as an identity `admits` admits issues `ShelfCmd.openSession` for that member at `arrived_s`, and when it commits with `sid`, sets the session's cookie (`Settings.session`) sealing `sid` and the member for `Config.session_s`, and sends them to the shelf.
   ```lean
   ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (who : Lanes.OAuth.Identity)
     (arrived_s : Nat),
     Shelf.admits config.members who = true →
-      ∀ {cookie : Lanes.Http.Cookie},
-        s.session.make s.keys arrived_s config.session_s.val (Shelf.Web.memberOf who) =
-            some cookie →
-          Shelf.Web.signedIn config s who arrived_s =
-            (Lanes.Http.Response.redirect (Shelf.Web.Routes.home.link ())).setCookie cookie
+      ∃ k,
+        Lanes.Http.HandlerM.run (Shelf.Web.signedIn config s who arrived_s) =
+            Lanes.Db.Workflow.Of.txn
+              (Shelf.ShelfCmd.openSession (Shelf.Web.memberOf who) (Int64.ofNat arrived_s)) k ∧
+          ∀ (sid : Shelf.SessionId) (cookie : Lanes.Http.Cookie),
+            s.session.make s.keys arrived_s config.session_s.val
+                  { session := sid, member := Shelf.Web.memberOf who } =
+                some cookie →
+              k (Lanes.Db.Outcome.ok sid) =
+                Lanes.Db.Workflow.Of.done
+                  (Except.ok
+                    ((Lanes.Http.Response.redirect (Shelf.Web.Routes.home.link ())).setCookie
+                      cookie))
   ```
 - `Shelf.claimOAuthState_replay`: **A claimed state is refused on every later claim**: the library's `Auth.Rows.OAuthStates.claim_once` on the shelf's table. A claim that answers `true` found the state unclaimed and stored it, and any claim of it after that answers `false` and changes nothing.
   ```lean
@@ -363,7 +499,7 @@ Commands (the top-level write transactions):
     (app :
       Lanes.Check.Service.Setup X Shelf.ShelfDb Shelf.ShelfError Shelf.StoreCall
         Shelf.StoreAnswer R Shelf.StoreState Empty),
-    app.db = Shelf.ShelfDb.empty →
+    app.db.uploads = Lanes.Db.TableMap.empty →
       app.outside = Shelf.objectStore →
         (∀ (x : X),
             (∃ observe request, app.task x = Shelf.route config s signIn observe request) ∨
@@ -371,10 +507,18 @@ Commands (the top-level write transactions):
                   app.task x =
                     Lanes.Db.Workflow.Of.txn (Shelf.prunePending cutoff_ms) fun o ↦
                       Lanes.Db.Workflow.Of.done (f o)) ∨
-                ∃ req deadline_ms f,
-                  app.task x =
-                    Lanes.Db.Workflow.Of.call req deadline_ms fun reply ↦
-                      Lanes.Db.Workflow.Of.done (f reply)) →
+                (∃ cutoff_ms f,
+                    app.task x =
+                      Lanes.Db.Workflow.Of.txn (Shelf.pruneSessions cutoff_ms) fun o ↦
+                        Lanes.Db.Workflow.Of.done (f o)) ∨
+                  (∃ who at_s f,
+                      app.task x =
+                        Lanes.Db.Workflow.Of.txn (Shelf.openSession who at_s) fun o ↦
+                          Lanes.Db.Workflow.Of.done (f o)) ∨
+                    ∃ req deadline_ms f,
+                      app.task x =
+                        Lanes.Db.Workflow.Of.call req deadline_ms fun reply ↦
+                          Lanes.Db.Workflow.Of.done (f reply)) →
           autoParam (app.taskAt = none) Shelf.listed_held_sent._auto_1 →
             (Lanes.Check.Service.model app).toSpec.Invariant fun st ↦
               Lanes.Outside.ObjectStore.HeldSent st.outside ∧
@@ -388,7 +532,7 @@ Commands (the top-level write transactions):
   ```
 
 ## 5. The propositions those statements name
-- `Shelf.ShelfCmd.MadeAs`: `cmd` is made as `m`: the member whose uploads alone it may change. The sign-in's claim is made as no one. Each command is named, with no default, so one added later is classified when it is written.
+- `Shelf.ShelfCmd.MadeAs`: `cmd` is made as `m`: the member whose uploads alone it may change. The sign-in's claim and session commands are made as no one (they write no upload). Each command is named, with no default, so one added later is classified when it is written.
   ```lean
   fun {R} x x_1 ↦
     match R, x, x_1 with
@@ -396,10 +540,19 @@ Commands (the top-level write transactions):
     | .(Shelf.Seen), Shelf.ShelfCmd.seen who file head, m => who = m
     | .(Shelf.Deleted), Shelf.ShelfCmd.delete who file, m => who = m
     | .(Bool), Shelf.ShelfCmd.claimOAuthState state expires_ms, x => False
+    | .(Shelf.SessionId), Shelf.ShelfCmd.openSession who at_s, x => False
+    | .(Unit), Shelf.ShelfCmd.closeSession sid, x => False
   ```
-- `Shelf.ShelfCmd.OnlyAs`: `c` is made as no one but `who`: a `begin`, `seen` or `delete` names `who`, and the sign-in's claim, made as no one, holds of every member.
+- `Shelf.ShelfCmd.OnlyAs`: `c` is made as no one but `who`: a `begin`, `seen` or `delete` names `who`, and commands that write no upload (`claimOAuthState`, `openSession`, `closeSession`) hold of every member.
   ```lean
   fun {R} who c ↦ ∀ (m : Shelf.Member), c.MadeAs m → m = who
+  ```
+- `Shelf.ShelfCmd.OnlySession`: `c` closes no session other than `sid`: `closeSession` names `sid`, and every other command closes no session.
+  ```lean
+  fun {R} sid x ↦
+    match R, x with
+    | .(Unit), Shelf.ShelfCmd.closeSession s => s = sid
+    | R, x => True
   ```
 - `Shelf.ShelfInv`: What every write of the shelf keeps: an id is one member's, the shelf holds at most `maxFiles` uploads, and each member holds at most `pendingMax` pending uploads.
   ```lean

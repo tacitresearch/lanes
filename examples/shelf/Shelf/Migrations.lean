@@ -7,9 +7,8 @@ namespace Shelf
 open Lanes Lanes.Db
 
 /-- The migrations, from the first: a schema change adds a `0002_...` entry, and an existing
-database keeps the checksums of those it ran. Before Lanes 1.0 the first is still rewritten in
-place, and a database made by an earlier one is made again (README.md, "Upgrading"). It creates
-the two tables and `lanes_ids`, the sequence `begin` draws upload ids from. -/
+database keeps the checksums of those it ran. `0001_initial` creates `uploads`, `oauth_states` and
+`lanes_ids`; `0002_sessions` adds `sessions` (`Auth.Rows.Sessions`). -/
 def migrations : List Migration :=
   [ Migration.ofOps "0001_initial"
       [ .createTable
@@ -20,6 +19,13 @@ def migrations : List Migration :=
         .createTable
           { name := "oauth_states", key := 1
             columns := [{ name := "state", ty := .text }, { name := "expires_ms", ty := .int }] },
-        .createSequence ] ]
+        .createSequence ],
+    Migration.ofOps "0002_sessions"
+      [ .createTable
+          { name := "sessions", key := 1
+            columns :=
+              [ { name := "id", ty := .int }, { name := "account", ty := .text },
+                { name := "started_s", ty := .int }, { name := "used_s", ty := .int } ]
+            indexes := [{ name := "by_user", columns := [1] }] } ] ]
 
 end Shelf

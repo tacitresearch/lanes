@@ -124,8 +124,8 @@ EXTENSIONS = [
      "  | claimOAuthState (state : String) (expires_ms : Int64) : ShelfCmd Bool\n"
      "  | lanesExtension : ShelfCmd Unit\n"),
     ("shelf command's classification", "examples/shelf/Proofs/Invariants.lean",
-     "  | .claimOAuthState .., _ => False\n",
-     "  | .claimOAuthState .., _ => False\n  | .lanesExtension, _ => False\n"),
+     "  | .claimOAuthState .., _ | .openSession .., _ | .closeSession _, _ => False\n",
+     "  | .claimOAuthState .., _ | .openSession .., _ | .closeSession _, _ => False\n  | .lanesExtension, _ => False\n"),
     ("shelf command's transaction", "examples/shelf/Shelf/Domain.lean",
      "      Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms\n",
      "      Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms\n"

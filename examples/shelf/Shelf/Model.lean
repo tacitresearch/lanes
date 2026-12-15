@@ -66,11 +66,14 @@ def route {R : Type} (config : Config) (s : Settings) (signIn : OAuth.SignIn.Con
   (routes config).decide (router config s signIn) observe request
 
 /-- What the model runs: an HTTP request, a prune of the pending uploads begun before `cutoff_ms`
-as `writes`' prune task runs it, a browser's upload through the signed form (`granted`, never
-answered to the shelf), or an outside write (`put` or `delete`) to the bucket. -/
+as `writes`' prune task runs it, a prune of expired sessions, opening a session (`openSession`),
+a browser's upload through the signed form (`granted`, never answered to the shelf), or an outside
+write (`put` or `delete`) to the bucket. -/
 inductive Task where
   | request (request : Http.Request)
   | prune (cutoff_ms : Int64)
+  | pruneSessions (cutoff_ms : Int64)
+  | signIn (who : Member) (at_s : Int64)
   | upload (file : FileId) (bytes : Bytes)
   | put (file : FileId) (bytes : Bytes)
   | deleteObject (file : FileId)
@@ -82,23 +85,27 @@ def pruned : Db.Outcome ShelfError Nat → Nat
   | _ => 0
 
 /-- A task as the model runs it: a request through `route`, answered with its status; a prune,
-answered with how many uploads it took off (`pruned`); or an object-store call (`upload`, `put`,
+answered with how many rows it took off (`pruned`); opening a session (`openSession`), answered
+with `0` (committed) or `503` (aborted/failed); or an object-store call (`upload`, `put`,
 `deleteObject`). -/
 def Task.run (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config) :
     Task → Workflow ShelfDb ShelfError StoreCall StoreAnswer Nat
   | .request r => route config s signIn (·.status) r
   | .prune cutoff_ms => .txn (prunePending cutoff_ms) fun o => .done (pruned o)
+  | .pruneSessions cutoff_ms => .txn (Shelf.pruneSessions cutoff_ms) fun o => .done (pruned o)
+  | .signIn who at_s => .txn (openSession who at_s) fun o => .done (match o with | .ok _ => 0 | _ => 503)
   | .upload file bytes => .call (some (.granted (objectKey file) bytes)) 0 fun _ => .done 0
   | .put file bytes => .call (some (.put (objectKey file) bytes)) 0 fun _ => .done 0
   | .deleteObject file => .call (some (.delete (objectKey file))) 0 fun _ => .done 0
 
-/-- The shelf as `Check.Service.model` runs it: each of `tasks` from the empty database, composed
-with `objectStore` (`Outside.ObjectStore.server`), under `faults`. -/
+/-- The shelf as `Check.Service.model` runs it: each of `tasks` from `db` (defaulting to the
+empty database), composed with `objectStore` (`Outside.ObjectStore.server`), under `faults`. -/
 def service (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config)
-    (tasks : List Task) (answers : List StoreAnswer) (faults : Service.Faults := {}) :
+    (tasks : List Task) (answers : List StoreAnswer) (faults : Service.Faults := {})
+    (db : ShelfDb := ShelfDb.empty) :
     Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer Nat StoreState Empty where
   task := Task.run config s signIn
-  db := ShelfDb.empty
+  db := db
   todo := tasks
   outside := objectStore
   answers _ _ := answers
