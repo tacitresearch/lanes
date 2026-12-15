@@ -144,14 +144,7 @@ def claimSkipLocked {E : Type} (db : Database) (kind : String) (moment : Moment)
   let stmt := Sql.claimSkipLockedStmt table.name now_ms maxAttempts nextDue limit
   let s : Script (Attempt E (List Db.Sql.Row × List Int64)) := do
     let reply ← Script.statement stmt
-    return match Sql.classify reply with
-      | .rows r =>
-        match Sql.decodeClaimSkipLockedRows table r with
-        | some res => .committed res
-        | none => .error "malformed SKIP LOCKED claim reply"
-      | .conflict => .conflict
-      | .dropped => .dropped
-      | .error code => .error code
+    return Sql.claimSkipLockedAttempt table reply
   db.attempt s (some kind)
 
 /-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced to

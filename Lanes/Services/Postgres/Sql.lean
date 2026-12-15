@@ -940,4 +940,49 @@ theorem claimSkipLockedStmt_prepare (tableName : String) (now_ms maxAttempts nex
 theorem decodeClaimSkipLockedRows_empty (table : Table) (cols : List String) :
     decodeClaimSkipLockedRows table { columns := cols, rows := [] } = some ([], []) := rfl
 
+/-- Classify the reply to an autocommit `claimSkipLockedStmt`: unlike `classify` (which assumes
+an open transaction that rolls back on disconnect), an autocommit `UPDATE ... RETURNING` may have
+committed before the reply was lost, so `.unknown` and `unavailable` SQLSTATEs map to `.unknown`
+(never retried). Only failures known to precede commit (`.refused .notReady`, `.refused .busy`,
+`.stale _`, or a retryable SQLSTATE) are retried. -/
+def claimSkipLockedAttempt {E : Type} (table : Table) :
+    Reply → Attempt E (List Row × List Int64)
+  | .rows r =>
+    match decodeClaimSkipLockedRows table r with
+    | some res => .committed res
+    | none => .error "malformed SKIP LOCKED claim reply"
+  | .error fields =>
+    if retryable (sqlstate fields) then .conflict
+    else if unavailable (sqlstate fields) then .unknown
+    else .error (sqlstate fields)
+  | .refused .notReady | .refused .busy | .stale _ => .dropped
+  | .refused .invalid | .tooLarge => .error "54000"
+  | .unknown => .unknown
+  | .batchRows _ | .committed | .rolledBack => .error ""
+
+/-- **An autocommit `claimSkipLockedStmt` is never retried after a possible commit**: `Retry.next`
+retries only on failures known to precede commit (`.refused .notReady`, `.refused .busy`, `.stale`,
+or a retryable SQLSTATE), never on `.unknown` or an `unavailable` SQLSTATE. -/
+theorem claimSkipLockedAttempt_retried {E : Type} {table : Table} {r : Reply} {attempts_max n : Nat}
+    (h : Retry.next attempts_max n (claimSkipLockedAttempt (E := E) table r) = none) :
+    r = .refused .notReady ∨ r = .refused .busy ∨ (∃ s, r = .stale s) ∨
+      ∃ fields, r = .error fields ∧ retryable (sqlstate fields) = true := by
+  cases r with
+  | refused why =>
+    cases why with
+    | notReady => exact .inl rfl
+    | busy => exact .inr (.inl rfl)
+    | invalid => simp [claimSkipLockedAttempt, Retry.next] at h
+  | stale s => exact .inr (.inr (.inl ⟨s, rfl⟩))
+  | error fields =>
+    refine .inr (.inr (.inr ⟨fields, rfl, ?_⟩))
+    simp only [claimSkipLockedAttempt] at h
+    split at h
+    · assumption
+    · split at h <;> simp [Retry.next] at h
+  | rows r =>
+    simp only [claimSkipLockedAttempt] at h
+    split at h <;> simp [Retry.next] at h
+  | _ => simp [claimSkipLockedAttempt, Retry.next] at h
+
 end Lanes.Postgres.Sql
