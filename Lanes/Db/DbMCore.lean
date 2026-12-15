@@ -995,6 +995,12 @@ def mapError {eff : Effect} {Db E E' α : Type} [DbState Db] (f : E → E') :
   | .write hw op k => .write hw op fun r => mapError f (k r)
   | .bothK l r k => .bothK (mapError f l) (mapError f r) fun ab => mapError f (k ab)
 
+/-- Lift a total database step (`E = Empty`, cannot abort) to any error type `E`. Use `q.ofTotal`
+or `QueryM.ofTotal q` instead of `q.mapError nofun`. -/
+def ofTotal {eff : Effect} {Db E α : Type} [DbState Db] (m : DbM eff Db Empty α) :
+    DbM eff Db E α :=
+  m.mapError nofun
+
 /-- Embed a read-only `QueryM` into a read-write `TxnM`, preserving `bothK` so pipelined read
 batches coalesce into 1-RTT extended-query batches inside transactions. -/
 def liftQuery {Db E α : Type} [DbState Db] : QueryM Db E α → TxnM Db E α
@@ -1134,6 +1140,10 @@ def runQueryViaSql {S E α : Type} [DbState S] (q : QueryM S E α) (m : Moment) 
   (q.runViaSql m (fun _ => 0) 0 db).map (·.1)
 
 end DbM
+
+/-- Lift a total read-only query (`QueryM Db Empty α`, cannot abort) to any error type `E`. -/
+abbrev QueryM.ofTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α) : QueryM Db E α :=
+  DbM.ofTotal q
 
 /-- An indexed write-command interpreter over concrete database `Db`, typed abort error `E`,
 and GADT `Cmd : Type → Type`. -/

@@ -65,4 +65,23 @@ inductive WsWatch (S : Type) [DbState S] (E U Env α β : Type) (access : Access
       (advance : σ → Int64 → σ := fun s _ => s)
       (cursorOf : σ → Option Int64 := fun _ => none)
 
+namespace WsWatch
+
+/-- Per-socket watch driven by a total query (`QueryM S Empty`, cannot abort). -/
+def perSocketTotal {S E U Env α β : Type} [DbState S] {access : Access U} {σ : Type}
+    (watch : In U Env α β access → σ → QueryM S Empty (σ × List WebSocket.Message)) :
+    WsWatch S E U Env α β access σ :=
+  .perSocket fun r s => (watch r s).ofTotal
+
+/-- Topic-coalesced watch driven by a total poll query (`QueryM S Empty`, cannot abort). -/
+def topicTotal {S E U Env α β : Type} [DbState S] {access : Access U} {σ : Type}
+    (subscribe : In U Env α β access → σ → WsSubscription)
+    (poll : Env → String → Int64 → QueryM S Empty (List WsTopicBatch))
+    (advance : σ → Int64 → σ := fun s _ => s)
+    (cursorOf : σ → Option Int64 := fun _ => Option.none) :
+    WsWatch S E U Env α β access σ :=
+  .topic subscribe (fun env t c => (poll env t c).ofTotal) advance cursorOf
+
+end WsWatch
+
 end Lanes.Http

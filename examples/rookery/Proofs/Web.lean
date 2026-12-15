@@ -83,13 +83,13 @@ theorem router_enforces_csrf (s : Web.Settings) (req : Http.Request)
         (AuthScheme.extract_viaCookie _ req (browserAuth_cookie s))
     · rw [hraw]
       exact AuthScheme.checkCsrf_cookie_token _ req rfl rfl hsrc htok
-  refine Router.forall_mutating_routes (Web.router s) req hmut
-    (forall_endpoint s (fun e he hm => ?_) fun e _ hm => ?_) <;>
-    rw [Router.normalizeReq_strict (Web.router s) req] at hm ⊢
-  · exact .inr (SubRouter.csrf_of_mem_mount _ rfl ((SubRouter.mem_mount _ _).mpr ⟨e, he, rfl⟩)
-      hmut hm hfail)
-  · have hpre := SubRouter.stripPrefix_of_matchesReq _ hm
-    simp [Web.apiSubRouter, hnotApi] at hpre
+  exact Router.enforces_csrf_of_subrouters req hmut fun sub hsub ep hep hm => by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hsub
+    rcases hsub with rfl | rfl
+    · exact SubRouter.csrf_of_mem_mount _ rfl hep hmut hm hfail
+    · obtain ⟨e, _, rfl⟩ := (SubRouter.mem_mount _ ep).mp hep
+      have hpre := SubRouter.stripPrefix_of_matchesReq _ hm
+      simp [Web.apiSubRouter, hnotApi] at hpre
 
 /-! ## Principal → command write authorization (`Rookery.Web.api_commands_as_token`) -/
 

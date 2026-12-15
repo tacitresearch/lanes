@@ -1848,6 +1848,23 @@ where
           && stGzip.status == 200 && stGzip.header? "content-encoding" == some "gzip"
           && bodyText stGzip == "GZIPBYTES"
           && stGzipZero.status == 200 && (stGzipZero.header? "content-encoding").isNone),
+      ("static: unhashed Asset.ofBytes / Asset.ofText default to no-cache while immutable opts in",
+        let txt := Static.Asset.ofText ["static", "app.css"] "body{}"
+        let bin := Static.Asset.ofBytes ["static", "app.bin"] "abc".toUTF8
+        let imm := txt.immutable
+        let resp200 := Static.serve [txt] { method := .get, path := txt.path }
+        let resp304 := Static.serve [txt] {
+          method := .get, path := txt.path
+          headers := [("if-none-match", txt.etag)] }
+        txt.cacheControl == "no-cache"
+          && bin.cacheControl == "no-cache"
+          && imm.cacheControl == Static.immutableCacheControl
+          && (match resp200 with
+              | some r => r.status == 200 && r.header? "cache-control" == some "no-cache"
+              | none => false)
+          && (match resp304 with
+              | some r => r.status == 304 && r.header? "cache-control" == some "no-cache"
+              | none => false)),
       ("static: Asset.fingerprinted inserts content hash into URL, marks immutable, and serves 200/304",
         let bodyA := "body{color:#111}"
         let bodyB := "body{color:#222}"

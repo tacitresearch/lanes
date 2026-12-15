@@ -83,23 +83,22 @@ theorem router_enforces_csrf (config : Config) (s : Settings) (signIn : OAuth.Si
     (hbad : req.sameOrigin s.origin = false ∨
       ∃ who, s.session.read s.keys (req.arrived_ms / 1000) req = some who ∧
         ∀ tok, (shelfAuth s).csrf.supplied? req = some tok → Auth.checkForm s.keys who.key tok = false) :
-    ((router config s signIn).decide req).isDone = true := by
-  refine Router.forall_mutating_routes _ req hmut (Router.forall_mem_of fun sub hsub ep hep hm => ?_)
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at hsub
-  rw [Router.normalizeReq_strict (router config s signIn) req] at hm ⊢
-  rcases hsub with rfl | rfl
-  · refine .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm ?_)
-    rcases hbad with hbad | ⟨who, hses, htok⟩
-    · exact AuthScheme.checkCsrf_cross_origin _ req rfl rfl hbad
-        (AuthScheme.extract_viaCookie _ req fun _ _ _ => Auth.cookieScheme_viaCookie)
-    · obtain ⟨a, hx, -, hsrc⟩ := AuthScheme.extract_of_verify (shelfSub config s).auth req
-        (v := { cred := who, source := .cookie who.key })
-        (by simp [shelfSub, shelfAuth]; exact ⟨who, hses, rfl, rfl⟩)
-      rw [hx]
-      exact AuthScheme.checkCsrf_cookie_token _ req rfl rfl hsrc htok
-  · -- The sign-in names no origin, so its scheme refuses every mutating request.
-    exact .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
-      (checkCsrf_none_origin _ req rfl rfl _ rfl))
+    ((router config s signIn).decide req).isDone = true :=
+  Router.enforces_csrf_of_subrouters req hmut fun sub hsub ep hep hm => by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hsub
+    rcases hsub with rfl | rfl
+    · refine SubRouter.csrf_of_mem_mount _ rfl hep hmut hm ?_
+      rcases hbad with hbad | ⟨who, hses, htok⟩
+      · exact AuthScheme.checkCsrf_cross_origin _ req rfl rfl hbad
+          (AuthScheme.extract_viaCookie _ req fun _ _ _ => Auth.cookieScheme_viaCookie)
+      · obtain ⟨a, hx, -, hsrc⟩ := AuthScheme.extract_of_verify (shelfSub config s).auth req
+          (v := { cred := who, source := .cookie who.key })
+          (by simp [shelfSub, shelfAuth]; exact ⟨who, hses, rfl, rfl⟩)
+        rw [hx]
+        exact AuthScheme.checkCsrf_cookie_token _ req rfl rfl hsrc htok
+    · -- The sign-in names no origin, so its scheme refuses every mutating request.
+      exact SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
+        (checkCsrf_none_origin _ req rfl rfl _ rfl)
 
 /-- **A wrong HTTP method on a route of the shelf's is answered `405 Method Not Allowed`**, naming
 the methods the path allows, without a query, a transaction or a call: whatever the path, when

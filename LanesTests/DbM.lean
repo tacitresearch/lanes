@@ -92,6 +92,37 @@ theorem readBalance_preserves (acctId : Int64) :
     DbM.Preserves (readBalance acctId) NonNegBalances :=
   QueryM.preserves_all (readBalance acctId) NonNegBalances
 
+/-! ### `int64_omega` and `DbM.ofTotal` / `QueryM.ofTotal` ergonomics tests -/
+
+private example (a b c : Int64) (h1 : a ≤ b) (h2 : b < c) : a < c := by int64_omega
+private example (a b : Int64) (h1 : a ≤ b) (h2 : b ≤ a) : a = b := by int64_omega
+private example (a b : Int64) (h1 : a < b) : a ≠ b := by int64_omega
+private example (n : Nat) (h : n < 2 ^ 63) : (0 : Int64) ≤ Int64.ofNat n := by int64_omega
+private example (m n : Nat) (h1 : m < n) (h2 : n < 2 ^ 63) :
+    Int64.ofNat m < Int64.ofNat n := by int64_omega
+private example (a : Int64) (h1 : (0 : Int64) ≤ a) (h2 : a < 10) : a ≤ 9 := by int64_omega
+private example (a : Int64) (h : (-10 : Int64) < a) : (-11 : Int64) < a := by int64_omega
+private example (z : Int) (h1 : -(2 ^ 63 : Int) ≤ z) (h2 : z < 2 ^ 63) (h3 : 0 ≤ z) :
+    (0 : Int64) ≤ Int64.ofInt z := by int64_omega
+private example (a b : Int64) (h1 : (0 : Int64) ≤ a) (h2 : a < 100)
+    (h3 : (0 : Int64) ≤ b) (h4 : b < 100) : a + b < 200 := by int64_omega
+private example (a b : Int64) (h1 : (0 : Int64) ≤ b) (h2 : b ≤ a) (h3 : a < 100) :
+    (0 : Int64) ≤ a - b := by int64_omega
+
+private def totalBalance (acctId : Int64) : QueryM LedgerDb Empty (Option Int64) := do
+  return (← LedgerDb.accountsRef.get acctId).map (·.balance)
+
+private example (acctId : Int64) (m : Moment) (db : LedgerDb) :
+    (QueryM.ofTotal (E := String) (totalBalance acctId)).wp
+      (fun bal? db' => db' = db ∧ bal? = (db.accounts.get acctId).map (·.balance)) m db := by
+  unfold totalBalance
+  db_wp
+
+private example (acctId : Int64) (m : Moment) (db : LedgerDb) :
+    (QueryM.ofTotal (E := String) (totalBalance acctId)).runQuery m db =
+      .ok ((db.accounts.get acctId).map (·.balance)) := by
+  simp [totalBalance, DbM.runQuery_ofTotal, DbM.runQuery_map, Except.map, Except.mapError]
+
 theorem depositTxn_preserves (acctId amount : Int64) :
     DbM.Preserves (depositTxn acctId amount) NonNegBalances := by
   intro m db hinv
