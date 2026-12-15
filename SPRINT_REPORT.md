@@ -1,10 +1,26 @@
 # Flight Sprint Report (`sprint/flight-2026-12`)
 
-Autonomous engineering sprint branched off `main`. **Nothing has been pushed or merged to `main`.** Every change was opened as a PR targeting `sprint/flight-2026-12`, run through GitHub CI and Codex cross-model review, audited, and merged here only after green CI.
+Autonomous engineering sprint branched off `main`. **Nothing has been pushed or merged to `main`** (`main` remains at `edee378f`). Every change was opened as a PR targeting `sprint/flight-2026-12`, run through full GitHub CI (Linux, macOS, Windows, PostgreSQL, oracles, examples) and Codex cross-model review, audited, and squash-merged here only after green CI.
+
+## Executive Summary
+
+- **29 PRs merged** into `sprint/flight-2026-12` (zero open PRs remaining, zero leftover worktrees, `main` untouched).
+- **100% of `v0.1.x`** and **100% of `v0.2.0`** issues either landed or skeptically triaged with written rationale (and comments posted on skipped/already-done GitHub issues).
+- **4 major `v0.3.0` items landed:** pure HTTP client pool (`#975`), Serving-path DST (`#1170` M1), PostgreSQL driver DST (`#1170` M2), and WebSocket Autobahn conformance suite (`#359`, 301/301 passing).
+- **4 real production bugs uncovered & fixed** in the unproved IO shell by DST and Autobahn (listed below), plus multiple real P0s caught and fixed during Codex review (`WsTopic` async `onMessage` race, `TableRef.insertFresh` fail-closed `Option Int64`, `TableMap.groupCountsOf` stack-safe `Std.TreeMap`, PostgreSQL `countBy` `"count"` column ambiguity, SQLite `COLLATE BINARY` on `countBy`, `scripts/install.sh` `set -e` bug, `scripts/autobahn.py` stale `index.json`).
+
+## Real Production Bugs Uncovered & Fixed (DST + Autobahn)
+
+| Source | File | Bug | Fix |
+|---|---|---|---|
+| Serving-path DST (PR #1255) | `Lanes/Web/IO/Cores/Loop.lean` | `Core.broke` and `Core.wsBroke` left `ended := false` / `farewell := false` on `write_ms` timeout or broken writes, causing unwanted `linger_ms` holds or TLS `close_notify` retry loops. | Set `ended := true` / `farewell := true` on broken write paths and verify via deterministic simulation. |
+| Serving-path DST (PR #1255) | `Lanes/Web/IO/Cores/Loop.lean` | `waiting_ms : Nat := 0` sentinel disabled `write_ms` timeouts whenever the monotonic clock was `0`. | Replaced `0` sentinel with `Option Nat` (Tiger Style). |
+| Postgres Driver DST (PR #1270) | `Lanes/Services/Postgres/IO/Core.lean` | `Core.wakeAt` omitted pending cancel timeouts, allowing blackholed `CancelRequest` FDs to sit open while the driver was otherwise idle. | Included pending cancel deadlines in `Core.wakeAt` and verified reaping in 30-seed swarm DST. |
+| Autobahn Conformance (PR #1275) | `Lanes/Web/IO/Cores/Loop.lean` | `answer` passed `wsCfg` to `WebSocket.Session.start` but omitted `cfg := wsCfg` when constructing `WsLine`, silently resetting every post-upgrade WebSocket step to default `4 MiB` `outbox_max` and `64 KiB` `frame_max`. | Passed `cfg := wsCfg` into `WsLine` and added a live fragmentation regression test (`LanesTests/WebSocket.lean`). |
 
 ---
 
-## Merged PRs
+## Merged PRs (29)
 
 - **PR #1250 (`#1182`)** — *test: fix macOS live CI flakes in TLS 600-request loop and DNS deadline bounds.* Fixed two concrete test bugs: `Peer.until` looping `[0:256]` for 600 pipelined TLS responses (raised to `4096`), and `deadlineTest` asserting `90 ≤ lookup_ms < 2000` on a 100 ms libuv timer (now tracks `slowDone` directly with 200 ms deadline and `[100, 4000)` bounds). CI green + Codex LGTM.
 - **PR #1249 (`#1237`)** — *ci: run examples PostgreSQL tests in PR CI and include shelf in nightly services.* Enabled `scripts/with-postgres` + `LANES_REQUIRE=postgres` for `services` (`payments`, `shelf`) and `web` (`chat`, `site`) in PR CI, and added `examples/shelf` to nightly `services.yml`. CI green (including `macos-test`, `windows`, `examples (services/web)`) + Codex LGTM.
@@ -33,6 +49,8 @@ Autonomous engineering sprint branched off `main`. **Nothing has been pushed or 
 - **PR #1271 (`#1085` PR 2)** — *feat(db): typed `GROUP BY` count (`TableRef.countBy` + `Sql.GroupOrder`) with 3-store parity and proofs.* Added `Sql.GroupOrder` (`.keyAsc | .keyDesc | .countDesc | .countAsc`), `Sql.Op.countBy`, stack-safe O(N log N) `Std.TreeMap`-backed `TableMap.groupCountsOf`, `TableRef.countBy`, multi-table `Footprint` soundness, 9 lines of new axiom gates in `LanesTests/Axioms/Db.lean`, and Memory ≡ SQLite ≡ PostgreSQL parity tests (including `COLLATE BINARY` on `NOCASE` text columns, grouping by a column literally named `"count"`, and a 25,000-distinct-key high-cardinality test). Addressed all 3 Codex P0s (`COLLATE BINARY`, table-qualified column names, stack-safe `Std.TreeMap` grouping) and `TRUST.md` P1. All CI jobs green.
 - **PR #1274 (`#1248`)** — *test(payments): split nightly 5-fault `check --large` scenario into three exhaustive scenarios.* Diagnosed the nightly `Services` failure (`BOUNDED`, exit code 2 at 8M states after `Check.Service` enriched the state space ~3x) and split `examples/payments`'s combined 5-fault `large` scenario into three exhaustive scenarios (`537k`, `582k`, and `1.00M` states; `3.05M` total across all 7 scenarios, 0 bounded, exit code 0) while the `dst` check continues testing all 5 fault dimensions together across 2 orders. All CI jobs green + Codex LGTM on first pass.
 - **PR #1275 (`#359`)** — *feat(ws,ci): Autobahn WebSocket conformance suite (301/301 passing) + `WsLine` config-drop bug fix.* Added `lanesAutobahnEcho` serving real `Endpoint.ws`, `scripts/autobahn.py` + `scripts/test_autobahn.py` (running `crossbario/autobahn-testsuite` excluding `permessage-deflate` `12.*`/`13.*`, enforcing all 301 non-compression cases on full runs and fresh report directories), and the nightly `autobahn` CI job in `.github/workflows/services.yml`. **Bug found & fixed:** Running Autobahn section 9 uncovered that `Lanes/Web/IO/Cores/Loop.lean` passed `wsCfg` to `WebSocket.Session.start` but omitted `cfg := wsCfg` when constructing `WsLine`, silently resetting every post-upgrade step to the default 4 MiB `outbox_max` and 64 KiB `frame_max`; fixed and covered by a live fragmentation regression test (`LanesTests/WebSocket.lean`). Addressed Codex P0/P1 findings (expected 301-case minimum on default runs + fresh temp report dir preventing stale `index.json`). All CI jobs green.
+- **PR #1277 (`#1176` prep)** — *ci(gates-kept): recognize `lanes_gate [...]` syntax ahead of `#1176`.* Upgraded `scripts/gates_kept.py` and `scripts/test_gates_kept.py` to parse both legacy `#guard_msgs in #print axioms` and line-anchored `lanes_gate [...]` (handling multiline `#guard_msgs` headers and single-line syntax quotations) so `pr-issue.yml`'s base-branch `gates-kept` check verifies all 1,580 migrated gates with 0 dropped. All CI jobs green.
+- **PR #1276 (`#1176`)** — *feat(proof): one-line axiom gate `lanes_gate [thm, ...]` and repo-wide migration (`-2,471` net lines).* Added `lanes_gate [thm₁, ...]` in `Lanes/Proof/Gate.lean` (exported from `Lanes/Proofs.lean`, keeping production `Lanes` free of `Lean.Elab`), verifying every declaration's transitive axioms are a subset of `{propext, Classical.choice, Quot.sound}`; migrated all 1,580 axiom gates across `LanesTests/Axioms/*.lean`, all 6 `examples/*/Proofs/Axioms.lean`, and `LanesCli/templates/app/Axioms.lean.tmpl`; updated `LanesCli/Lint.lean`, `scripts/mutants.py`, `scripts/app_mutants.py`, `scripts/visibility/plan.py`, and docs. All 27 CI jobs (including `gates-kept`, `macos-test`, `windows`, all 6 examples, and all 4 oracle shards) green with 0 P0s. *(Optional future hardening noted by Codex: require resolved name to match written identifier in `Lanes/Proof/Gate.lean` to prevent namespace-shadowing ambiguity.)*
 
 ---
 
@@ -75,3 +93,9 @@ Autonomous engineering sprint branched off `main`. **Nothing has been pushed or 
   - *Why:* `f5fa4b3` and `ec390a2` already landed `Effects`, `StoreFault`, `StoreFault.after`, `StoreFault.response`, `HandlerM.Of`, the soundness theorems in `RouteM.lean`/`EndpointSound.lean`/`WebSocketSound.lean` proving `503` retry advice is never given after a commit or outside call, and migrated all examples.
 - **#923** (*Typed job payloads without string-encoded `JobRow` / `decodeJobRow` in invariants*) — **Deferred (poison-pill dead-lettering requires raw row storage; high-level combinators already hide `decodeJobRow`).**
   - *Why:* `JobRow` intentionally stores raw `work : String` and `status : Int64` so corrupt/poison-pill rows can be dead-lettered inside `DbM` without aborting SQL row decoding. Across the entire `examples/` tree, `Queue.Has`, `Queue.Reworked`, `Queue.Grew`, and `Lease.World.view` already eliminate `decodeJobRow` everywhere except ~15 lines in `examples/payments/Proofs/Charged.lean`.
+
+### Remaining `v0.3.0` / `v1.0.0` Backlog (Not Started in Sprint)
+- **#963** (*Jobs: `FOR UPDATE SKIP LOCKED` claim path for PostgreSQL*) — needs its own skipping spec/model; current `SERIALIZABLE` path is clean up to ~2 claimers/table.
+- **#887** & **#888** (*Investigations: per-core/PG loops as pure turn functions + `Check.Service.model` soundness theorem*) — deep architecture investigations requiring `bench/` hot-path numbers.
+- **#316**, **#318**, **#322**, **#323** (*OIDC discovery/UserInfo, OAuth refresh tokens, S3 streaming/MinIO oracle, PG Unix sockets/COPY/binary*) — production service expansions.
+- **#329**, **#331**, **#978**, **#1198**, **#1199**, **#1203** (*v1.0.0 Checker v2, dev tools, API freeze, example polish*).
