@@ -661,41 +661,61 @@ private theorem int64_ge_compare (a b : Int64) :
     · have hg : b.toInt ≤ a.toInt := by omega
       simp [h1, h2, hg]
 
-/-- `col < $1` on an `Int64` column. -/
-def lt {K V : Type} {t : TableCodec K V} (col : Column t Int64) (x : Int64)
+/-- `col < $1` on an `Int64`-backed column (including refined subtypes and `Int64Scalar` wrappers). -/
+def lt {K V β : Type} {t : TableCodec K V} [Scalar β] [Int64Scalar β]
+    (col : Column t β) (x : Int64)
     (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.lt (.int x))
-  eval v := decide (col.get v < x)
+  eval v := decide (Int64Scalar.toInt64 (col.get v) < x)
   sound v := by
     simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
-      Scalar.toValue_int64, val_int_bne_null, Bool.true_and, int64_lt_compare]
+      Int64Scalar.toValue_eq, val_int_bne_null, Bool.true_and, int64_lt_compare]
 
-/-- `col <= $1` on an `Int64` column. -/
-def le {K V : Type} {t : TableCodec K V} (col : Column t Int64) (x : Int64)
+/-- `col <= $1` on an `Int64`-backed column (including refined subtypes and `Int64Scalar` wrappers). -/
+def le {K V β : Type} {t : TableCodec K V} [Scalar β] [Int64Scalar β]
+    (col : Column t β) (x : Int64)
     (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.le (.int x))
-  eval v := decide (col.get v ≤ x)
+  eval v := decide (Int64Scalar.toInt64 (col.get v) ≤ x)
   sound v := by
     simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
-      Scalar.toValue_int64, val_int_bne_null, Bool.true_and, int64_le_compare]
+      Int64Scalar.toValue_eq, val_int_bne_null, Bool.true_and, int64_le_compare]
 
-/-- `col > $1` on an `Int64` column. -/
-def gt {K V : Type} {t : TableCodec K V} (col : Column t Int64) (x : Int64)
+/-- `col > $1` on an `Int64`-backed column (including refined subtypes and `Int64Scalar` wrappers). -/
+def gt {K V β : Type} {t : TableCodec K V} [Scalar β] [Int64Scalar β]
+    (col : Column t β) (x : Int64)
     (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.gt (.int x))
-  eval v := decide (x < col.get v)
+  eval v := decide (x < Int64Scalar.toInt64 (col.get v))
   sound v := by
     simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
-      Scalar.toValue_int64, val_int_bne_null, Bool.true_and, int64_gt_compare]
+      Int64Scalar.toValue_eq, val_int_bne_null, Bool.true_and, int64_gt_compare]
 
-/-- `col >= $1` on an `Int64` column. -/
-def ge {K V : Type} {t : TableCodec K V} (col : Column t Int64) (x : Int64)
+/-- `col >= $1` on an `Int64`-backed column (including refined subtypes and `Int64Scalar` wrappers). -/
+def ge {K V β : Type} {t : TableCodec K V} [Scalar β] [Int64Scalar β]
+    (col : Column t β) (x : Int64)
     (henc : col.encode = ColumnValue.toValue := by rfl) : WhereClause t where
   sql := .atom col.index (.ge (.int x))
-  eval v := decide (x ≤ col.get v)
+  eval v := decide (x ≤ Int64Scalar.toInt64 (col.get v))
   sound v := by
     simp only [Sql.Where.holds, col.get_encode, henc, Sql.Cond.holds, ColumnValue.toValue_scalar,
-      Scalar.toValue_int64, val_int_bne_null, Bool.true_and, int64_ge_compare]
+      Int64Scalar.toValue_eq, val_int_bne_null, Bool.true_and, int64_ge_compare]
+
+@[simp] theorem lt_eval {K V β : Type} {t : TableCodec K V} [Scalar β] [Int64Scalar β]
+    (col : Column t β) (x : Int64) (henc : col.encode = ColumnValue.toValue) (v : V) :
+    (col.lt x henc).eval v = decide (Int64Scalar.toInt64 (col.get v) < x) := rfl
+
+@[simp] theorem le_eval {K V β : Type} {t : TableCodec K V} [Scalar β] [Int64Scalar β]
+    (col : Column t β) (x : Int64) (henc : col.encode = ColumnValue.toValue) (v : V) :
+    (col.le x henc).eval v = decide (Int64Scalar.toInt64 (col.get v) ≤ x) := rfl
+
+@[simp] theorem gt_eval {K V β : Type} {t : TableCodec K V} [Scalar β] [Int64Scalar β]
+    (col : Column t β) (x : Int64) (henc : col.encode = ColumnValue.toValue) (v : V) :
+    (col.gt x henc).eval v = decide (x < Int64Scalar.toInt64 (col.get v)) := rfl
+
+@[simp] theorem ge_eval {K V β : Type} {t : TableCodec K V} [Scalar β] [Int64Scalar β]
+    (col : Column t β) (x : Int64) (henc : col.encode = ColumnValue.toValue) (v : V) :
+    (col.ge x henc).eval v = decide (x ≤ Int64Scalar.toInt64 (col.get v)) := rfl
 
 /-- Generic `<` on any `Scalar β` column (ordered by wire `Sql.Value.compare`). -/
 def cmpLt {K V β : Type} {t : TableCodec K V} [Scalar β] (col : Column t β) (x : β)
@@ -777,6 +797,15 @@ def setCol {K V β : Type} {t : TableCodec K V} (col : Column t β) (val : β)
     exact hnk
 
 end Column
+
+/-- A `TableMap` whose `Int64`-backed keys all lie in `[lo, lo + n)` has at most `n` rows. -/
+theorem TableMap.size_le_of_int64_window {K V : Type} [Scalar K] [Int64Scalar K]
+    (m : TableMap K V) (lo : Int) (n : Nat)
+    (hbound : ∀ kv ∈ m.entries,
+      lo ≤ (Int64Scalar.toInt64 kv.1).toInt ∧ (Int64Scalar.toInt64 kv.1).toInt < lo + n) :
+    m.size ≤ n :=
+  m.size_le_of_key_window (fun k => (Int64Scalar.toInt64 k).toInt)
+    (fun _ _ h => Int64Scalar.toInt64_inj (Int64.toInt_inj.mp h)) lo n hbound
 
 /-! ## State stored as tables (`Tables`), steps (`ReadOp`, `WriteOp`), & `DbM (.read | .write) Db E` -/
 

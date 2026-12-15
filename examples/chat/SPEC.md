@@ -32,6 +32,13 @@ Commands (the top-level write transactions):
   ∀ (config : Chat.Config),
     Lanes.Db.DbM.CmdPreserves (fun {R} ↦ (Chat.cmdHandler config).run) (Chat.Valid config)
   ```
+- `Chat.say_shrinks`: **A say shrinks an over-bound room back to `config.kept`.** In any keyed room (even one holding more than `config.kept` lines after `CHAT_LINES_KEPT` was lowered), when `sayLine` commits, the room it leaves holds at most `config.kept` lines.
+  ```lean
+  ∀ (config : Chat.Config) (line : Chat.Line) (m : Lanes.Moment) (db : Chat.ChatDb),
+    Lanes.Db.TableMap.EveryEntry (fun id l ↦ l.id = id) db.lines →
+      Lanes.Db.DbM.wp (Chat.sayLine config line) (fun x db' ↦ db'.lines.size ≤ config.kept.val) m
+        db
+  ```
 - `Chat.say_above`: **A line said is stored above every other.** When `sayLine line` commits with `row`, the database it leaves holds `row` at its id, and every other line in it has a smaller id.
   ```lean
   ∀ (config : Chat.Config) (line : Chat.Line) (m : Lanes.Moment) (db : Chat.ChatDb),
@@ -42,7 +49,7 @@ Commands (the top-level write transactions):
             db'.lines.get k = some l → k ≠ r.id → l.id.val.toInt < r.id.val.toInt)
       m db
   ```
-- `Chat.say_commits`: **A line is said while an id is left.** In a `Valid` room whose latest line is below the greatest `Int64`, or that has none, `sayLine line` commits, answers the line with the id after the latest's and `line`'s text, and stores it at that id. When the room held `config.kept` lines, the oldest is deleted; every other line keeps its row.
+- `Chat.say_commits`: **A line is said while an id is left.** In a `Valid` room whose latest line is below the greatest `Int64`, or that has none, `sayLine line` commits, answers the line with the id after the latest's and `line`'s text, and stores it at that id. Every line at or below `id - config.kept` is deleted; every other line keeps its row.
   ```lean
   ∀ (config : Chat.Config) (line : Chat.Line) {m : Lanes.Moment} {db : Chat.ChatDb}
     {id : Chat.LineId},
@@ -56,8 +63,7 @@ Commands (the top-level write transactions):
           (fun r db' ↦
             r = { id := id, body := line.val } ∧
               db'.lines.get id = some r ∧
-                (∀ (k : Chat.LineId), Chat.KeepsOthers config db db' id k) ∧
-                  Chat.DeletesOldest config db db')
+                ∀ (k : Chat.LineId), Chat.KeptWindow config db db' id k)
           m db
   ```
 - `Chat.first_keeps`: The empty database, which the room starts from, is `Valid`.
@@ -157,28 +163,12 @@ Commands (the top-level write transactions):
   fun s ↦
     s ≠ "" ∧ s.utf8ByteSize ≤ Chat.line_max ∧ s.contains '\n' = false ∧ s.contains '\x00' = false
   ```
-- `Chat.KeepsOthers`: What a say leaves of every other line: its row as it was, or, when the room held `config.kept` lines, nothing at the oldest line, whose id is the least of the lines stored.
+- `Chat.KeptWindow`: What a say leaves of every other line: every line with `id ≤ new - config.kept` is deleted, and every line above `new - config.kept` keeps its row as it was.
   ```lean
   fun config db db' id k ↦
     k ≠ id →
-      db'.lines.get k = db.lines.get k ∨
-        db'.lines.get k = none ∧
-          config.kept.val ≤ db.lines.size ∧
-            ∃ l,
-              db.lines.get k = some l ∧
-                ∀ (k' : Chat.ChatDb.linesCodec.KeyType)
-                  (l' : Chat.ChatDb.linesCodec.RowType),
-                  db.lines.get k' = some l' → l.id.val.toInt ≤ l'.id.val.toInt
-  ```
-- `Chat.DeletesOldest`: A say in a room that held `config.kept` lines deletes the oldest: a line stored at `k`, whose id is the least of the lines stored, is not in the room it leaves.
-  ```lean
-  fun config db db' ↦
-    config.kept.val ≤ db.lines.size →
-      ∃ k l,
-        db.lines.get k = some l ∧
-          (∀ (k' : Chat.ChatDb.linesCodec.KeyType) (l' : Chat.ChatDb.linesCodec.RowType),
-              db.lines.get k' = some l' → l.id.val.toInt ≤ l'.id.val.toInt) ∧
-            db'.lines.get k = none
+      if k.val.toInt ≤ id.val.toInt - ↑config.kept.val then db'.lines.get k = none
+      else db'.lines.get k = db.lines.get k
   ```
 - `Lanes.App.Writes.Always`: **`I` holds always**: every raw database the store reaches from the empty database of the schema `S` declares (`Sql.State.empty (DbState.schema S)`), running any of `writes`'s transactions as SQL across commits, aborts, commits not answered and database crashes, stores a state satisfying `I`. An application's headline invariant is stated as `writes.Always I` and proved by `Writes.always`.
   ```lean

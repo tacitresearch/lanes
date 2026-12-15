@@ -577,6 +577,54 @@ theorem countWhere_updateWhere_le (m : TableMap K V) (q : V → Bool) (f : V →
     (m.updateWhere q f).2.countWhere p ≤ m.countWhere p :=
   length_filter_map_update_le m.entries q f p hpres
 
+private theorem nodup_int_window_length_le (lo : Int) :
+    ∀ (n : Nat) (l : List Int), l.Nodup → (∀ x ∈ l, lo ≤ x ∧ x < lo + n) → l.length ≤ n
+  | 0, l, _, hbound => by
+    cases l with
+    | nil => exact Nat.le_refl 0
+    | cons x _ =>
+      have := hbound x List.mem_cons_self
+      omega
+  | n + 1, l, hnd, hbound => by
+    by_cases hmem : (lo + n) ∈ l
+    · have hnd' : (l.erase (lo + n)).Nodup := hnd.erase _
+      have hbound' : ∀ x ∈ l.erase (lo + n), lo ≤ x ∧ x < lo + n := by
+        intro x hx
+        have hxl : x ∈ l := List.mem_of_mem_erase hx
+        have hne : x ≠ lo + n := by
+          intro heq
+          subst heq
+          exact (List.Nodup.not_mem_erase hnd) hx
+        have hb := hbound x hxl
+        omega
+      have hih := nodup_int_window_length_le lo n (l.erase (lo + n)) hnd' hbound'
+      have hlen : (l.erase (lo + n)).length = l.length - 1 := List.length_erase_of_mem hmem
+      have hpos : 0 < l.length := List.length_pos_of_mem hmem
+      omega
+    · have hbound' : ∀ x ∈ l, lo ≤ x ∧ x < lo + n := by
+        intro x hx
+        have hne : x ≠ lo + n := fun heq => hmem (heq ▸ hx)
+        have hb := hbound x hx
+        omega
+      have hih := nodup_int_window_length_le lo n l hnd hbound'
+      omega
+
+/-- A `TableMap` whose keys inject into an integer window `[lo, lo + n)` has at most `n` rows. -/
+theorem size_le_of_key_window (m : TableMap K V) (f : K → Int)
+    (hinj : ∀ a b, f a = f b → a = b) (lo : Int) (n : Nat)
+    (hbound : ∀ kv ∈ m.entries, lo ≤ f kv.1 ∧ f kv.1 < lo + n) :
+    m.size ≤ n := by
+  have hnd : ((m.entries.map Prod.fst).map f).Nodup :=
+    m.nodup.map f fun _ _ hne heq => hne (hinj _ _ heq)
+  have hlen : ((m.entries.map Prod.fst).map f).length = m.size := by
+    simp [size]
+  rw [← hlen]
+  apply nodup_int_window_length_le lo n _ hnd
+  intro x hx
+  rcases List.mem_map.mp hx with ⟨k, hk, rfl⟩
+  rcases List.mem_map.mp hk with ⟨kv, hkv, rfl⟩
+  exact hbound kv hkv
+
 /-! ## Decidable table-wide predicates for invariants and model checking -/
 
 /-- Every row value in the table satisfies `P`. -/

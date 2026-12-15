@@ -347,6 +347,15 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.TableMap.existsWhere_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableMap.existsWhere_iff
 
+/-- info: 'Lanes.Db.TableMap.size_le_of_key_window' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.size_le_of_key_window
+
+/-- info: 'Lanes.Db.TableMap.size_le_of_int64_window' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.size_le_of_int64_window
+
+/-- info: 'Lanes.Db.Int64Scalar.toInt64_inj' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.Int64Scalar.toInt64_inj
+
 -- Lanes.Db.CallFlow
 /-- info: 'Lanes.Db.CallFlow.clampUInt32_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.CallFlow.clampUInt32_le

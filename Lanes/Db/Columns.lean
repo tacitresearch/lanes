@@ -162,6 +162,46 @@ instance {α : Type} [Scalar α] {p : α → Prop} [DecidablePred p] : Scalar { 
 
 end Scalar
 
+/-- A `Scalar` stored as a SQL `BIGINT` (`Sql.Value.int`), exposing its underlying `Int64` so
+order comparisons (`Column.lt`, `le`, `gt`, `ge`) and integer-window size bounds work uniformly on
+`Int64` and refined `Int64` types (subtypes, `ofIso` wrappers, `Fin`). -/
+class Int64Scalar (α : Type) [Scalar α] where
+  toInt64 : α → Int64
+  toValue_eq : ∀ a, Scalar.toValue a = .int (toInt64 a)
+
+namespace Int64Scalar
+
+theorem toInt64_inj {α : Type} [Scalar α] [Int64Scalar α] {a b : α}
+    (h : toInt64 a = toInt64 b) : a = b := by
+  have h1 := Scalar.ofValue_toValue a
+  have h2 := Scalar.ofValue_toValue b
+  rw [toValue_eq, h, ← toValue_eq] at h1
+  exact Option.some.inj (h1.symm.trans h2)
+
+instance : Int64Scalar Int64 where
+  toInt64 := id
+  toValue_eq _ := rfl
+
+instance {α : Type} [Scalar α] [Int64Scalar α] {p : α → Prop} [DecidablePred p] :
+    Int64Scalar { a : α // p a } where
+  toInt64 a := Int64Scalar.toInt64 a.val
+  toValue_eq a := Int64Scalar.toValue_eq a.val
+
+/-- Lift `Int64Scalar` across a wrapper `β` whose `Scalar` encodes through `to : β → α` (e.g.
+`Scalar.ofIso`). -/
+@[instance_reducible] def ofIso {α β : Type} [Scalar α] [Int64Scalar α] [Scalar β]
+    (to : β → α) (hto : ∀ b, Scalar.toValue b = Scalar.toValue (to b) := by intro _; rfl) :
+    Int64Scalar β where
+  toInt64 b := Int64Scalar.toInt64 (to b)
+  toValue_eq b := (hto b).trans (Int64Scalar.toValue_eq (to b))
+
+@[simp, grind =] theorem toInt64_int64 (i : Int64) : toInt64 i = i := rfl
+@[simp, grind =] theorem toInt64_subtype {α : Type} [Scalar α] [Int64Scalar α]
+    {p : α → Prop} [DecidablePred p] (a : { x : α // p x }) :
+    toInt64 a = toInt64 a.val := rfl
+
+end Int64Scalar
+
 /-- A type stored in one column: a `Scalar`, or `Option` of one, which is nullable. -/
 class ColumnValue (α : Type) where
   ty : Sql.Ty

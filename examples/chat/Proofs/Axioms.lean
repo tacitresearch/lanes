@@ -11,6 +11,9 @@ If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Chat.cmd_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Chat.cmd_preserves
 
+/-- info: 'Chat.say_shrinks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Chat.say_shrinks
+
 /-- info: 'Chat.say_above' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Chat.say_above
 
