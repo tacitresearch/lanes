@@ -56,7 +56,7 @@ build`, which builds every proof and gate, then `lanesTest`, and for a file of `
 also `lanesCheck`. Each mutant ends as one of these:
 
 - proved: `lake build` stopped with a Lean error at a line of a `theorem`, a `lemma`, an
-  `example` or a command such as a gate's `#print axioms`.
+  `example` or a command such as `lanes_gate`.
 - killed: a Lean error at a line of another definition only, or a test that failed.
 - invalid: a Lean error inside the mutated declaration itself. It is no mutant.
 - ERROR: the build did not end in time, was stopped by a signal, failed on the machine (a full
@@ -627,13 +627,30 @@ def claimed_files():
     module_of = {}
     for gate in sorted(pathlib.Path("LanesTests/Axioms").glob("*.lean")):
         module = None
+        in_gate = False
         for lineno, text in enumerate(gate.read_text().splitlines(), 1):
             if m := re.match(r"-- ([A-Z][\w.]*)$", text):
                 module = m.group(1)
             elif re.match(r"-- Lanes\.", text):
                 raise ValueError(f"{gate}:{lineno}: malformed module header: {text!r}")
-            elif m := re.match(r"#guard_msgs in #print axioms (\S+)", text):
-                module_of[m.group(1)] = module
+            else:
+                code = text.split("--", 1)[0]
+                if not in_gate:
+                    if m := re.match(r"\s*lanes_gate\s*\[(.*)", code):
+                        in_gate = True
+                        code = m.group(1)
+                    else:
+                        continue
+                if in_gate:
+                    if "]" in code:
+                        body, _ = code.split("]", 1)
+                        in_gate = False
+                    else:
+                        body = code
+                    for part in body.split(","):
+                        name = part.strip()
+                        if name:
+                            module_of[name] = module
     trusted = trusted_entries(pathlib.Path("TRUST.md").read_text())
     files = {}
     for text in pathlib.Path("TRUST.md").read_text().splitlines():
@@ -714,13 +731,13 @@ def generated():
 
 def kind_at(path, number):
     """The kind of the declaration or command that holds line `number` (from 1) of `path`:
-    `theorem`, `def`, ..., or `#` for a command such as a gate's `#print axioms`."""
+    `theorem`, `def`, ..., or `#` for a command such as `lanes_gate`."""
     try:
         lines = pathlib.Path(path).read_text().splitlines()
     except OSError:
         return None
     for text in reversed(lines[:number]):
-        if text.startswith("#"):
+        if text.startswith("#") or text.startswith("lanes_gate"):
             return "#"
         if m := DECLARATION.match(text):
             return m.group(1)

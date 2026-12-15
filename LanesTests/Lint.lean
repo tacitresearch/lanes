@@ -392,22 +392,16 @@ def supersededLintTests (root : System.FilePath) : IO (List (String × Bool)) :=
       unlinted == ["Proofs/Axioms.lean", "Proofs/Loose.lean"])]
 
 def gateTests : List (String × Bool) :=
-  let gate (doc name : String) := gates s!"{doc}\n#guard_msgs in #print axioms {name}\n"
-  let none_ := "/-- info: 'A.x' does not depend on any axioms -/"
-  [ ("lint claims: a gate's answer is the docstring before it, about its name, a prime included",
-      gate none_ "A.x" == [("A.x", some [])]
-        && gate "/-- info: 'A.x'' depends on axioms: [propext,\n sorryAx] -/" "A.x'"
-          == [("A.x'", some ["sorryAx"])]
-        && gate none_ "A.y" == [("A.y", none)] && gate "" "A.x" == [("A.x", none)]),
-    ("lint claims: a gate in another form is found, and one in a comment or a string is not",
+  [ ("lint claims: `gates` parses single-line and multi-line `lanes_gate [...]`, including primes and trailing commas",
+      gates "lanes_gate [A.x]\nlanes_gate [\n  A.x',\n  B.y,\n]\n"
+          == [("A.x", 1), ("A.x'", 3), ("B.y", 4)]
+        && gates "-- lanes_gate [A.x]\n/- lanes_gate [A.y] -/\ndef s := \"lanes_gate [A.z]\"\n" == []
+        && gates "lanes_gate [A.x]\n#exit\nlanes_gate [A.after]\n" == [("A.x", 1)]
+        && gates "my_lanes_gate [A.x]\nlanes_gate2 [A.y]\n" == []),
+    ("lint claims: legacy `#print axioms` or `#guard_msgs` in a gate file is found, and one in a comment or a string is not",
       otherForms ("#guard_msgs (info) in #print axioms A.x\n#guard_msgs in\n#print axioms A.x\n"
-          ++ "  #guard_msgs in #print axioms A.x\n#guard_msgs in #print axioms A.x\n"
+          ++ "#guard_msgs in #print axioms A.x\nlanes_gate [A.x]\n"
           ++ "-- #print axioms A.x\ndef s := \"#print axioms A.x\"\n") == [1, 2, 3, 4]),
-    ("lint claims: a comment is not the docstring a gate expects",
-      let wrong := "/-- error: Unknown constant `A.x` -/"
-      [s!"{wrong}\n-- 'A.x' does not depend on any axioms", s!"{wrong}\n-- {none_}",
-        s!"{wrong}\n/- {none_} -/", s!"{wrong}\n/-\n{none_}\n-/", s!"{none_}\n{wrong}"].all fun doc =>
-        gate doc "A.x" == [("A.x", none)]),
     ("lint claims: `improved` and `unproved` before a name are not `proved`",
       !provedWithoutColon "improved `X`" && !provedWithoutColon "unproved `X`"
         && provedWithoutColon "is proved `X`" && provedWithoutColon "Proved by `X`"
@@ -418,33 +412,25 @@ def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "lakefile.toml" "[[lean_lib]]\nname = \"Tests\"\nglobs = [\"Tests.+\"]\n"
   write root "app/lakefile.toml" "[[lean_lib]]\nname = \"App\"\nroots = [\"Proofs.Axioms\"]\n"
   write root "loose/lakefile.toml" "[[lean_lib]]\nname = \"Loose\"\nroots = [\"Loose\"]\n"
-  write root "loose/Loose/Axioms.lean" "/-- info: 'Loose.unbuilt' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Loose.unbuilt\n"
-  write root "Tests/Axioms/Bad.lean" ("/-- info: 'Lanes.Bad.sorried' depends on axioms: [propext,\n"
-    ++ " sorryAx] -/\n#guard_msgs in #print axioms Lanes.Bad.sorried\n"
-    ++ "/-- info: 'Lanes.Bad.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/\n"
-    ++ "#guard_msgs in #print axioms Lanes.Bad.sound\n"
-    ++ "#exit\n#guard_msgs in #print axioms Lanes.Bad.afterExit\n")
-  write root "Tests/Axioms/Area.lean" ("/-- info: 'Lanes.Area.kept' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Lanes.Area.kept\n"
-    ++ "/-- info: 'Lanes.Area.Inner.held' does not depend on any axioms -/\n"
-    ++ "#guard_msgs in #print axioms Lanes.Area.Inner.held\n"
-    ++ "/-- error: Unknown constant `Lanes.Area.missing` -/\n"
-    ++ "#guard_msgs in #print axioms Lanes.Area.missing\n"
-    ++ "-- #guard_msgs in #print axioms Lanes.Area.noted\n"
-    ++ "/- #guard_msgs in #print axioms Lanes.Area.blocked\n-/\n"
+  write root "loose/Loose/Axioms.lean" "lanes_gate [Loose.unbuilt]\n"
+  write root "Tests/Axioms/Bad.lean" ("lanes_gate [Lanes.Bad.sound]\n"
+    ++ "#exit\nlanes_gate [Lanes.Bad.afterExit]\n")
+  write root "Tests/Axioms/Area.lean" ("lanes_gate [\n  Lanes.Area.kept,\n  Lanes.Area.Inner.held,\n]\n"
+    ++ "-- lanes_gate [Lanes.Area.noted]\n"
+    ++ "/- lanes_gate [Lanes.Area.blocked]\n-/\n"
     ++ "#print axioms Lanes.Area.unguarded\n"
-    ++ "/-- info: 'Tests.Fixtures.App.safe' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Tests.Fixtures.App.safe\n")
-  write root "app/Proofs/Axioms.lean" "/-- info: 'App.safe' depends on axioms: [propext] -/\n#guard_msgs in #print axioms App.safe\n"
+    ++ "lanes_gate [Tests.Fixtures.App.safe]\n")
+  write root "app/Proofs/Axioms.lean" "lanes_gate [App.safe]\n"
   write root "TRUST.md" ("# Claims\n\n- It is kept. proved: `Lanes.Area.kept`, `Lanes.Area.Inner.held`. rests on: the shell\n"
     ++ "- The app is safe. proved: `App.safe`. tested: `Lost.name`\n"
     ++ "- It is lost. proved: `Lanes.Area.lost`, `Area.kept`\n- It is bare. proved: none\n- It is open. not proved\n"
     ++ "- A comment is no gate. proved: `Lanes.Area.noted`, `Lanes.Area.blocked`\n"
-    ++ "- Nor is a line without `#guard_msgs`. proved: `Lanes.Area.unguarded`\n"
+    ++ "- Nor is a legacy `#print axioms`. proved: `Lanes.Area.unguarded`\n"
     ++ "- Twice. proved: `Lanes.Area.kept`. tested: `Lost.name`. proved: `Lanes.Area.second`\n"
     ++ "- Not built. proved: `Loose.unbuilt`\n- After `#exit`. proved: `Lanes.Bad.afterExit`\n"
     ++ "- No colon. proved `Lanes.Area.kept`\n- Sound. proved: `Lanes.Bad.sound`\n"
     ++ "- By. It is proved by `Lanes.Area.kept`\n- Capital. Proved `Lanes.Area.kept`\n"
-    ++ "- Prose. What is proved holds, as `Lanes.Area.kept` says. proved: `Lanes.Area.kept`\n"
-    ++ "- An error is no answer. proved: `Lanes.Area.missing`\n")
+    ++ "- Prose. What is proved holds, as `Lanes.Area.kept` says. proved: `Lanes.Area.kept`\n")
   let gateFindings := ((← lint root).findings.filter fun f =>
     f.rule == "claims" && f.file.toString != "TRUST.md").map fun f =>
       (f.file.toString, f.message)
@@ -460,27 +446,23 @@ def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
       claims.filter (·.1 ≤ 6) == [(5, "`Lanes.Area.lost` is in no axiom gate"),
         (5, "`Area.kept` is in no axiom gate (`Lanes.Area.kept` is)"),
         (6, "`proved:` names no theorem")]),
-    ("lint claims: `#print axioms` in a comment, or without `#guard_msgs`, gates nothing",
+    ("lint claims: `lanes_gate` in a comment, or legacy `#print axioms`, gates nothing",
       claims.filter (fun c => c.1 == 8 || c.1 == 9) == [(8, "`Lanes.Area.noted` is in no axiom gate"),
         (8, "`Lanes.Area.blocked` is in no axiom gate"), (9, "`Lanes.Area.unguarded` is in no axiom gate")]),
     ("lint claims: the names after every `proved:` of a line are read",
       claims.filter (·.1 == 10) == [(10, "`Lanes.Area.second` is in no axiom gate")]),
-    ("lint claims: a gate that expects another axiom than the standard three is a finding, and "
-        ++ "so is a gate file its lakefile does not build",
-      gateFindings == [("Tests/Axioms/Area.lean", "the gate of `Lanes.Area.missing` expects no "
-          ++ "answer about its axioms, so it gates nothing"),
-        ("Tests/Axioms/Area.lean", "a gate is the one line `#guard_msgs in #print axioms X`"),
-        ("Tests/Axioms/Bad.lean", "the gate of `Lanes.Bad.sorried` expects sorryAx"),
+    ("lint claims: legacy `#print axioms` and unbuilt gate files are findings",
+      gateFindings == [
+        ("Tests/Axioms/Area.lean", "use `lanes_gate [...]` instead of `#print axioms` or `#guard_msgs`"),
         ("loose/Loose/Axioms.lean", "`Loose.Axioms` is neither a root nor under a glob of its "
           ++ "lakefile, so no build checks its gates")]),
-    ("lint claims: a gate in a file no build checks, after `#exit`, or that expects an error, "
-        ++ "gates nothing; `proved` or `proved by` before a name needs its colon, in either case",
+    ("lint claims: a gate in a file no build checks or after `#exit` gates nothing; "
+        ++ "`proved` or `proved by` before a name needs its colon, in either case",
       claims.filter (·.1 ≥ 11) == [(11, "`Loose.unbuilt` is in no axiom gate"),
         (12, "`Lanes.Bad.afterExit` is in no axiom gate"),
         (13, "write `proved:` before a theorem's name"),
         (15, "write `proved:` before a theorem's name"),
-        (16, "write `proved:` before a theorem's name"),
-        (18, "`Lanes.Area.missing` is in no axiom gate")]),
+        (16, "write `proved:` before a theorem's name")]),
     ("lint claims: a name loses its gate though another gate has a name that ends with it",
       ungated.filter (·.1 == 4)
         == [(4, "`App.safe` is in no axiom gate (`Tests.Fixtures.App.safe` is)")])]
@@ -661,11 +643,8 @@ def parserBlindSpotTests (root : System.FilePath) : IO (List (String × Bool)) :
     ("-- lean_lib Commented where\n--   globs := #[.submodules `Commented]\n"
       ++ "/- lean_lib Hidden where\n   roots := #[`Commented.Axioms]\n-/\n"
       ++ "lean_lib Real where\n  roots := #[`Other]\n")
-  write root "commented/Commented/Axioms.lean"
-    "/-- info: 'Commented.th' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Commented.th\n"
-  write root "LanesTests/Axioms/Multi.lean"
-    ("/-- info: 'Lanes.M.a' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Lanes.M.a\n"
-      ++ "/-- info: 'Lanes.M.b' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Lanes.M.b\n")
+  write root "commented/Commented/Axioms.lean" "lanes_gate [Commented.th]\n"
+  write root "LanesTests/Axioms/Multi.lean" "lanes_gate [\n  Lanes.M.a,\n  Lanes.M.b,\n]\n"
   write root "lakefile.lean"
     "lean_lib LanesTests where\n  globs := #[.submodules `LanesTests]\n"
   write root "TRUST.md"
@@ -758,7 +737,7 @@ def dagAndEdgeTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "App/Plain.lean" "import App.Schema\n"
   write root "Examples/Uses.lean" "import Proofs.Domain\n"
   write root "toml/lakefile.toml" "# [[lean_lib]]\n# globs = [\"Toml.+\"]\n[[lean_lib]]\nname = \"Other\"\n"
-  write root "toml/Toml/Axioms.lean" "/-- info: 'Toml.th' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Toml.th\n"
+  write root "toml/Toml/Axioms.lean" "lanes_gate [Toml.th]\n"
   write root "TRUST.md" "- Toml commented. proved: `Toml.th`\n| Shell | `Shell.lean`, 1 lines |\n"
   let rep ← lint (root.toString ++ "/")
   let found := rep.findings.map fun f => (f.file.toString, f.line, f.rule, f.message)
@@ -828,33 +807,27 @@ def standaloneAndTemplateTests (root : System.FilePath) : IO (List (String × Bo
   write root "Shell.lean" "-- ok\n"
   write root "README.md" "Standalone app.\n"
   write root "lakefile.toml" "[[lean_lib]]\nname = \"Proofs\"\nroots = [\"Proofs.Axioms\"]\n"
-  write root "Proofs/Axioms.lean"
-    ("import Lanes.Proofs\n/-- info: 'App.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/\n"
-      ++ "#guard_msgs in #print axioms App.sound\n")
+  write root "Proofs/Axioms.lean" "import Lanes.Proofs\nlanes_gate [App.sound]\n"
   write root "LanesCli/templates/Bad.lean" "theorem ignoredTemplate : False := sorry\n"
   let clean ← lint root
   write root "App/Web/templates/View.lean" "theorem userTemplateBad : False := sorry\n"
   write root "unbuilt/lakefile.toml" "[[lean_lib]]\nname = \"Unbuilt\"\nroots = [\"Unbuilt\"]\n"
-  write root "unbuilt/Proofs/Axioms.lean"
-    "/-- info: 'Unbuilt.ok' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Unbuilt.ok\n"
+  write root "unbuilt/Proofs/Axioms.lean" "lanes_gate [Unbuilt.ok]\n"
   write root "Proofs/Axioms.lean"
-    ("/-- info: 'App.sorried' depends on axioms: [propext, sorryAx] -/\n"
-      ++ "#guard_msgs in #print axioms App.sorried\n"
-      ++ "/-- error: Unknown constant `App.missing` -/\n"
-      ++ "#guard_msgs in #print axioms App.missing\n"
+    ("/-- info: 'App.legacy' depends on axioms: [propext] -/\n"
+      ++ "#guard_msgs in #print axioms App.legacy\n"
       ++ "#print axioms App.unguarded\n")
   let broken ← lint root
   let found := broken.findings.map fun f => (f.file.toString, f.line, f.rule, f.message)
   return [
     ("lint claims without TRUST.md: a valid built `Proofs/Axioms.lean` passes and `LanesCli/templates/` is skipped",
       clean.findings.isEmpty),
-    ("lint claims without TRUST.md: catches `sorryAx` gates, missing answers, bare `#print axioms`, and unbuilt gate files",
+    ("lint claims without TRUST.md: catches legacy `#print axioms`/`#guard_msgs` and unbuilt gate files",
       (found.filter (·.2.2.1 == "claims")) == [
-        ("Proofs/Axioms.lean", 1, "claims", "the gate of `App.sorried` expects sorryAx"),
-        ("Proofs/Axioms.lean", 1, "claims",
-          "the gate of `App.missing` expects no answer about its axioms, so it gates nothing"),
-        ("Proofs/Axioms.lean", 5, "claims",
-          "a gate is the one line `#guard_msgs in #print axioms X`"),
+        ("Proofs/Axioms.lean", 2, "claims",
+          "use `lanes_gate [...]` instead of `#print axioms` or `#guard_msgs`"),
+        ("Proofs/Axioms.lean", 3, "claims",
+          "use `lanes_gate [...]` instead of `#print axioms` or `#guard_msgs`"),
         ("unbuilt/Proofs/Axioms.lean", 1, "claims",
           "`Proofs.Axioms` is neither a root nor under a glob of its lakefile, so no build checks its gates")]),
     ("lint sourceFiles: user `templates/` directories are scanned while `LanesCli/templates/` is ignored",

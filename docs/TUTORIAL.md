@@ -69,7 +69,7 @@ my-app/
 ├── Main.lean             # Imperative shell: loads env, passes drivers to App.run
 ├── assets/style.css      # Embedded static stylesheet
 ├── Tests/                # Fast tests & model checks (imports no proofs)
-├── Proofs/               # Lean 4 kernel theorems & #print axioms gate
+├── Proofs/               # Lean 4 kernel theorems & lanes_gate axiom gate
 ├── SPEC.md               # Generated verification receipt checked by lanesReach
 └── .env.example          # Generated environment template
 ```
@@ -188,7 +188,7 @@ theorem reset_sets_zero (m : Moment) (db : MyAppDb) :
   simp_all
 ```
 
-Gate the new theorem in `Proofs/Axioms.lean` with `#guard_msgs in #print axioms` so no `sorry` or
+Gate the new theorem in `Proofs/Axioms.lean` with `lanes_gate [...]` so no `sorry` or
 custom axiom can ever reach it.
 
 ## 6. Verify everything and update `SPEC.md`

@@ -7,5 +7,4 @@ import Lanes.Proofs
 /-! The axiom gate (see `LanesTests/Axioms.lean`) for the theorems of `Lanes/Data/`. -/
 
 -- Lanes.Data.Secret
-/-- info: 'Lanes.Secret.toString_eq' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Secret.toString_eq
+lanes_gate [Lanes.Secret.toString_eq]
