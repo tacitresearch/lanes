@@ -97,8 +97,10 @@ def tests : IO (List (String × Bool)) := do
   let released := requires (pinned (some "v0.2.0") "0123abc" true)
   let unreleased := requires (pinned none "0123abc" false)
   let untagged := requires (pinned none "0123abc" true)
-  let standalone := requires (resolveSource .checkout none).1
-  let checkoutSample := (pinned (some "v0.2.0") "0123abc" true, ["dirty"])
+  let standalone := requires (resolveSource .checkout .standalone).1
+  let checkoutSrc := pinned (some "v0.2.0") "0123abc" true
+  let checkoutStatus := CheckoutStatus.ok checkoutSrc ["dirty"]
+  let gitUnavailableRes := resolveSource .checkout .gitUnavailable
   return written ++ argTests ++ [
     ("lanes new: every module the Lanes package declares is one `lanesModule` reserves",
       roots.contains "LanesCli" && roots.contains "LanesReach" && roots.contains "LanesTests"
@@ -106,12 +108,16 @@ def tests : IO (List (String × Bool)) := do
     ("lanes new: defaultRev matches version in lakefile.lean",
       let expected := s!"version := v!\"{defaultRev.drop 1}\""
       defaultRev.startsWith "v" && (lakefileText.splitOn expected).length == 2),
-    ("lanes new: resolveSource prefers explicit --lanes-path and --rev, uses checkout when present, and falls back to defaultRev standalone",
-      resolveSource (.path "../..") (some checkoutSample) == (.path "../..", [])
-        && resolveSource (.rev "v0.3.0") (some checkoutSample) == (.git repository "v0.3.0", [])
-        && resolveSource (.rev "v0.3.0") none == (.git repository "v0.3.0", [])
-        && resolveSource .checkout (some checkoutSample) == checkoutSample
-        && resolveSource .checkout none == (defaultSource, [])
+    ("lanes new: resolveSource prefers explicit --lanes-path and --rev, uses checkout when present, and distinguishes standalone from gitUnavailable",
+      resolveSource (.path "../..") checkoutStatus == (.path "../..", [])
+        && resolveSource (.rev "v0.3.0") checkoutStatus == (.git repository "v0.3.0", [])
+        && resolveSource (.rev "v0.3.0") .standalone == (.git repository "v0.3.0", [])
+        && resolveSource .checkout checkoutStatus == (checkoutSrc, ["dirty"])
+        && resolveSource .checkout .standalone == (defaultSource, [])
+        && gitUnavailableRes.1 == defaultSource
+        && gitUnavailableRes.2.length == 1
+        && (gitUnavailableRes.2.head!.splitOn "git cannot say").length == 2
+        && (gitUnavailableRes.2.head!.splitOn defaultRev).length == 2
         && (standalone.splitOn s!"git = \"{repository}\"\nrev = \"{defaultRev}\"").length == 2),
     ("lanes new: an app made at a release requires its tag",
       released.endsWith "name = \"lanes\"\n# Lanes v0.2.0, the release this app was made from.\n\

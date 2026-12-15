@@ -131,6 +131,7 @@ class InstallScriptTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(installed, payload)
             self.assertIn("Verified SHA-256 checksum.", proc.stdout)
+            self.assertIn("lanes new my-app --rev v0.1.0", proc.stdout)
 
     def test_with_sha256_sidecar(self) -> None:
         archive_name = host_archive_name()

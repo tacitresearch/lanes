@@ -231,7 +231,7 @@ main() {
   esac
   echo ""
   echo "Next: create your first app with:"
-  echo "  lanes new my-app"
+  echo "  lanes new my-app --rev ${tag}"
 }
 
 main "$@"

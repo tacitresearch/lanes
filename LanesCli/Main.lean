@@ -82,10 +82,10 @@ def main (args : List String) : IO UInt32 := do
     IO.print usage
     return 0
   | .ok (.new cfg) =>
-    let checkout? ← match cfg.source with
+    let status ← match cfg.source with
       | .checkout => New.ofCheckout
-      | _ => pure none
-    let (source, warnings) := New.resolveSource cfg.source checkout?
+      | _ => pure .standalone
+    let (source, warnings) := New.resolveSource cfg.source status
     for warning in warnings do IO.eprintln s!"lanes new: warning: {warning}"
     New.run cfg.name cfg.dir source
   | .ok (.lint cfg) =>
