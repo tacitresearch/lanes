@@ -310,6 +310,178 @@ private theorem browser_admits (s : Web.Settings)
   let ⟨raw, hraw, huser, _, _⟩ := browser_session_open s faults req h
   ⟨raw, hraw, huser⟩
 
+/-! ## Browser cookie-session principal → command authorization (`Rookery.Web.browser_commands_as_session_member`) -/
+
+/-- The session a command carries: a browser session command's (`logOut`, `newToken`, `web`),
+which its transaction checks is still open for the member (`Auth.Rows.Sessions.holder`); none for
+entry (`signUp`, `logIn`) or API (`api`) commands. Each command is named, with no default, so one
+added later is classified when it is written. -/
+def _root_.Rookery.Op.session? {β : Type} : Op β → Option SessionId
+  | .logOut _ session | .newToken _ session | .web _ session _ => some session
+  | .signUp .. | .logIn .. | .api .. => none
+
+private theorem sessionAuth_names (config : Config) (c : Web.SessionCred) (_src : Auth.Source)
+    (m : Moment) (db : RookeryDb) (u : Web.BrowserUser)
+    (h : ((Web.sessionUserQuery config c).mapError (E' := RookeryError) nofun).runQuery m db =
+      .ok (some u)) :
+    u = c.user := by
+  rw [DbM.runQuery_mapError] at h
+  cases hq : (Web.sessionUserQuery config c).runQuery m db with
+  | error e => exact e.elim
+  | ok v =>
+    rw [hq] at h
+    cases h
+    exact (sessionUserQuery_ok config c hq).1
+
+private theorem refusedHome_commandsHold (r : Web.BrowserIn Unit Unit .required)
+    (refused : Form.Data) (status : Nat) (notice : Option String)
+    {Allowed : ∀ {γ : Type}, Cmd γ → Prop} :
+    RouteM.CommandsHold Allowed (HandlerM.run (Web.refusedHome r refused status notice)) :=
+  HandlerM.commandsHold_bind (HandlerM.commandsHold_total _) fun _ =>
+    HandlerM.commandsHold_pure _
+
+private theorem refusedOnHome_commandsHold (r : Web.BrowserIn Unit Unit .required)
+    (why : Web.Refusal) {Allowed : ∀ {γ : Type}, Cmd γ → Prop} :
+    RouteM.CommandsHold Allowed (HandlerM.run (Web.refusedOnHome r why)) :=
+  refusedHome_commandsHold r _ _ _
+
+private theorem refusedAction_commandsHold (r : Web.BrowserIn Unit Unit .required)
+    (op : Action) (why : Web.Refusal) {Allowed : ∀ {γ : Type}, Cmd γ → Prop} :
+    RouteM.CommandsHold Allowed (HandlerM.run (Web.refusedAction r op why)) := by
+  unfold Web.refusedAction
+  cases op.next with
+  | home => exact refusedOnHome_commandsHold r why
+  | profile whom =>
+    refine HandlerM.commandsHold_bind (HandlerM.commandsHold_total _) fun res => ?_
+    rcases res with ⟨_ | _, _⟩
+    · exact refusedOnHome_commandsHold r why
+    · exact HandlerM.commandsHold_pure _
+
+private theorem saidBrowse_commandsHold {α : Type} (r : Ctx Web.Settings)
+    (refused : Web.Refusal → HandlerM RookeryDb RookeryError Cmd Http.Response)
+    (done : α → String → HandlerM RookeryDb RookeryError Cmd Http.Response)
+    (said : Web.Said α) {Allowed : ∀ {γ : Type}, Cmd γ → Prop}
+    (href : ∀ why, RouteM.CommandsHold Allowed (HandlerM.run (refused why)))
+    (hdone : ∀ a text, RouteM.CommandsHold Allowed (HandlerM.run (done a text))) :
+    RouteM.CommandsHold Allowed (HandlerM.run (said.browse r refused done)) := by
+  cases said with
+  | done a _ text => exact hdone a text
+  | refused why => exact href why
+  | loggedOut => exact HandlerM.commandsHold_pure _
+  | retry => exact HandlerM.commandsHold_fail _
+
+private theorem act_commandsHold (form : Form.Parser Action)
+    (r : Web.BrowserIn Unit Unit .required) {Allowed : ∀ {γ : Type}, Cmd γ → Prop}
+    (hown : ∀ at_s op, Allowed ⟨r.me.user.name, .web at_s r.me.user.session op⟩) :
+    RouteM.CommandsHold Allowed (HandlerM.run (Web.act form r)) := by
+  unfold Web.act
+  cases Form.run form r.request with
+  | error data => exact refusedHome_commandsHold r data 422 none
+  | ok op =>
+    refine HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd (hown _ op)) fun o => ?_
+    exact saidBrowse_commandsHold _ _ _ _
+      (fun why => refusedAction_commandsHold r op why)
+      (fun _ _ => HandlerM.commandsHold_pure _)
+
+private theorem logOut_commandsHold (r : Web.BrowserIn Unit Unit .required)
+    {Allowed : ∀ {γ : Type}, Cmd γ → Prop}
+    (hown : ∀ at_s, Allowed ⟨r.me.user.name, .logOut at_s r.me.user.session⟩) :
+    RouteM.CommandsHold Allowed (HandlerM.run (Web.logOut r)) := by
+  unfold Web.logOut
+  refine HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd (hown _)) fun o => ?_
+  exact saidBrowse_commandsHold _ _ _ _
+    (fun why => refusedOnHome_commandsHold r why)
+    (fun _ _ => HandlerM.commandsHold_pure _)
+
+private theorem newToken_commandsHold (r : Web.BrowserIn Unit Unit .required)
+    {Allowed : ∀ {γ : Type}, Cmd γ → Prop}
+    (hown : ∀ at_s, Allowed ⟨r.me.user.name, .newToken at_s r.me.user.session⟩) :
+    RouteM.CommandsHold Allowed (HandlerM.run (Web.newToken r)) := by
+  unfold Web.newToken
+  refine HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd (hown _)) fun o => ?_
+  refine saidBrowse_commandsHold _ _ _ _ (fun why => refusedOnHome_commandsHold r why)
+    fun gen _ => ?_
+  dsimp only
+  split
+  · split <;> exact HandlerM.commandsHold_pure _
+  · exact HandlerM.commandsHold_fail _
+
+/-- **A browser commands as its cookie's session alone (`Rookery.Web.browser_commands_as_session_member`).**
+For any request outside `/api`, `/signup`, and `/login` — covering all browser cookie-session form
+mutations (`POST /post`, `POST /delete`, `POST /follow`, `POST /unfollow`, `POST /logout`,
+`POST /token`) as well as all read and static routes — every command `(Web.router s).decide req`
+can reach, past every answer a store may give a read, names the member the request's session
+cookie names (never one named in the form body) and carries that cookie's session id, which
+`browserAuth` (`Auth.Rows.Sessions.holder`) and the command's transaction (`underSession`) verify
+is open and live for that member. -/
+theorem browser_commands_as_session_member (s : Web.Settings) (req : Http.Request)
+    (hnotApi : Http.Endpoint.stripPrefix Web.Routes.apiPrefix req.path = none)
+    (hnotSignUp : req.path ≠ Web.Routes.signUp.path.print ())
+    (hnotLogIn : req.path ≠ Web.Routes.logIn.path.print ()) :
+    RouteM.CommandsHold (fun c => ∃ raw, (Web.browserAuth s).extract req = some raw ∧
+      c.name = raw.user.user.name ∧ c.op.session? = some raw.user.user.session)
+      ((Web.router s).decide req) := by
+  refine Router.commands_allowed (Web.router s) req _
+    (forall_endpoint s (fun e he eff hrun => ?_) (fun e _ eff hrun => ?_))
+  · rw [Router.normalizeReq_strict (Web.router s) req] at hrun
+    have hstep : ∀ r, (r = req ∨ r = { req with method := .get }) →
+        ((Web.browserSubRouter s).mountEndpoint e).run (Web.router s).proxy r = some eff →
+        RouteM.CommandsHold (fun c => ∃ raw, (Web.browserAuth s).extract req = some raw ∧
+          c.name = raw.user.user.name ∧ c.op.session? = some raw.user.user.session) eff := by
+      intro r hr hrun'
+      have hmat : ((Web.browserSubRouter s).mountEndpoint e).matchesReq r = true := by
+        rw [← ((Web.browserSubRouter s).mountEndpoint e).run_some_iff (Web.router s).proxy r, hrun']; rfl
+      have hfit := ((Web.browserSubRouter s).mountEndpoint e).fitsPattern r hmat
+      simp only [Web.browserSubRouter, List.mem_cons, List.not_mem_nil, or_false] at he
+      repeat' rcases he with rfl | he
+      all_goals
+        refine SubRouter.mountEndpoint_commandsHold _ _ _ hrun' fun _ fn ctx auth' _ _ hres hm => ?_
+        first
+          | exact Endpoint.static_commandsHold _ _ _ hm _ _ _
+          | exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ _
+          | (have hpath : r.path = req.path := by rcases hr with rfl | rfl <;> rfl
+             have hacc := hfit.2
+             rw [hpath] at hacc
+             exact absurd ((PathPat.accepts_exact_lit ["signup"] req.path).mp hacc) hnotSignUp)
+          | (have hpath : r.path = req.path := by rcases hr with rfl | rfl <;> rfl
+             have hacc := hfit.2
+             rw [hpath] at hacc
+             exact absurd ((PathPat.accepts_exact_lit ["login"] req.path).mp hacc) hnotLogIn)
+          | (have hreq : r = req := by
+               rcases hr with rfl | rfl
+               · rfl
+               · cases hfit.1
+             subst hreq
+             refine Endpoint.write_commandsHold _ _ _ _ _ _ _ hm _ ctx auth' fun _ _ cap hcap => ?_
+             have hauth : auth' = some cap := by
+               cases auth' with
+               | none => cases hcap
+               | some a => exact (Access.resolve_required _ cap).mp hcap
+             obtain ⟨raw, hex, hu⟩ :=
+               (hres _ cap (browserAuth_resolve s) hauth).names
+                 (Names := fun c u => u = c.user) (sessionAuth_names s.config)
+             first
+               | exact act_commandsHold _ { toCtx := ctx, captures := _, params := _, me := cap }
+                   fun _ _ => ⟨raw, hex, by simp [hu], by simp [Op.session?, hu]⟩
+               | exact logOut_commandsHold { toCtx := ctx, captures := _, params := _, me := cap }
+                   fun _ => ⟨raw, hex, by simp [hu], by simp [Op.session?, hu]⟩
+               | exact newToken_commandsHold { toCtx := ctx, captures := _, params := _, me := cap }
+                   fun _ => ⟨raw, hex, by simp [hu], by simp [Op.session?, hu]⟩)
+    rcases hrun with hd | ⟨_, hg⟩
+    · exact hstep req (.inl rfl) hd
+    · exact hstep { req with method := .get } (.inr rfl) hg
+  · rw [Router.normalizeReq_strict (Web.router s) req] at hrun
+    have hcontra : ∀ r, (r = req ∨ r = { req with method := .get }) →
+        ((Web.apiSubRouter s).mountEndpoint e).run (Web.router s).proxy r = some eff → False := by
+      intro r hr hrun'
+      have hm : ((Web.apiSubRouter s).mountEndpoint e).matchesReq r = true := by
+        rw [← ((Web.apiSubRouter s).mountEndpoint e).run_some_iff (Web.router s).proxy r, hrun']; rfl
+      have hpre := SubRouter.stripPrefix_of_matchesReq _ hm
+      rcases hr with rfl | rfl <;> simp [Web.apiSubRouter, hnotApi] at hpre
+    rcases hrun with hd | ⟨_, hg⟩
+    · exact False.elim (hcontra req (.inl rfl) hd)
+    · exact False.elim (hcontra { req with method := .get } (.inr rfl) hg)
+
 private theorem postsOf_runQuery_congr (config : Config) (name : Name)
     (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb}
     (hposts : db₁.posts.filter (·.author == name) = db₂.posts.filter (·.author == name)) :
