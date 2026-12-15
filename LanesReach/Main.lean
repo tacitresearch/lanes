@@ -489,10 +489,24 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
         && libraryProduction `Lanes.Db.Jobs
         && !libraryProduction `Lanes.Db.JobsSound
         && !libraryProduction `Lanes.Testing),
-    ("write-set allow-list gate flags a guarded store/serving bypass in an `App.Writes`-gated app "
-      ++ "and passes when only allow-listed entrypoints are called",
+    ("write-set allow-list gate flags direct and transitive guarded store/serving bypasses in an "
+      ++ "`App.Writes`-gated app and passes when only allow-listed entrypoints are called",
       siteFacts.writeBypasses site.gated (writesPrefix := ns ++ `page) (guarded := [ns ++ `client])
-        == #[⟨ns ++ `page, ns ++ `client⟩]
+        == #[⟨ns ++ `page, ns ++ `client, none⟩]
+        -- Indirect bypass: `page` -> `client` -> `sent` (caught transitively when `client` is not allowed).
+        && siteFacts.writeBypasses site.gated (writesPrefix := ns ++ `page) (guarded := [ns ++ `sent])
+            (allowed := []) (allowedExact := [])
+            == #[⟨ns ++ `page, ns ++ `sent, some (ns ++ `client)⟩]
+        -- Allow-listing `client` stops transitive traversal at `client`.
+        && (siteFacts.writeBypasses site.gated (writesPrefix := ns ++ `page) (guarded := [ns ++ `sent])
+            (allowed := [ns ++ `client]) (allowedExact := [])).isEmpty
+        -- Indirect bypass through `@[no_expose]` + `private` helpers: `page` -> `serve` -> `hiddenStep` -> `pump` -> `behindPartial`.
+        && siteFacts.writeBypasses site.gated (writesPrefix := ns ++ `page) (guarded := [ns ++ `behindPartial])
+            (allowed := []) (allowedExact := [])
+            == #[⟨ns ++ `page, ns ++ `behindPartial, some (ns ++ `serve)⟩]
+        -- Allow-listing `serve` stops transitive traversal at `serve`.
+        && (siteFacts.writeBypasses site.gated (writesPrefix := ns ++ `page) (guarded := [ns ++ `behindPartial])
+            (allowed := [ns ++ `serve]) (allowedExact := [])).isEmpty
         && (siteFacts.writeBypasses site.gated (writesPrefix := ns ++ `page) (guarded := [ns ++ `step])).isEmpty
         && (siteFacts.writeBypasses site.gated (guarded := [ns ++ `client])).isEmpty),
     ("unproved-writes flags reached judged definitions returning `writesHead` that no gated theorem names",
@@ -756,7 +770,10 @@ def gate (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
       findings := findings ++ [⟨"Axioms", s!"the gated `{t}` is in no module that was read", "reach-lists", ""⟩]
   for b in facts.writeBypasses package.gated do
     let file := ((moduleOf facts.env b.caller).map fun m => s!"{dir}/{modulePath m}").getD dir
-    findings := findings ++ [⟨file, s!"write-set bypass: `{b.caller}` directly references `{b.target}` "
+    let how := match b.via with
+      | none => s!"directly references `{b.target}`"
+      | some hop => s!"transitively reaches `{b.target}` via `{hop}`"
+    findings := findings ++ [⟨file, s!"write-set bypass: `{b.caller}` {how} "
       ++ "outside the allow-listed `App.run` / `App.withStore` surface of `App.Writes`", "reach-lists", ""⟩]
   let unprovedWrites := facts.unprovedWrites analysis package.gated
   let writesJson := ",\"unprovedWrites\":["

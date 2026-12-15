@@ -87,16 +87,16 @@ private partial def eraseStep {eff : Effect} {S E α : Type} [DbState S]
       eraseStep iso m liveTables trackChanges trackSpans onCommit onAbort
         (stage.next iso m liveTables trackChanges trackSpans reply)) stage.isCommit
 
-def push (core : Core) (item : Todo) : BaseIO Unit :=
+private def push (core : Core) (item : Todo) : BaseIO Unit :=
   core.todo.modify (·.push item)
 
-def number (core : Core) : BaseIO Nat :=
+private def number (core : Core) : BaseIO Nat :=
   core.fresh.modifyGet fun n => (n, n + 1)
 
-def count (core : Core) (call : CallKind) (f : Tally → Tally) : BaseIO Unit := do
+private def count (core : Core) (call : CallKind) (f : Tally → Tally) : BaseIO Unit := do
   if let (some c, some kind) := (core.counts, call.counted?) then c.count kind f
 
-def takeLine (core : Core) (id : Nat) : BaseIO (Option Line) :=
+private def takeLine (core : Core) (id : Nat) : BaseIO (Option Line) :=
   core.lines.modifyGet fun lines => (lines[id]?, lines.erase id)
 
 private def putLine (core : Core) (id : Nat) (line : Line) : BaseIO Unit :=
@@ -235,7 +235,7 @@ private def runSignals (core : Core) (id : Nat) (line : Line) (sigs : Array Wire
     BaseIO Line :=
   handleSignals core id line sigs
 
-def keep (core : Core) (id : Nat) (line : Line) : BaseIO Unit := do
+private def keep (core : Core) (id : Nat) (line : Line) : BaseIO Unit := do
   unless line.wire.closed && !line.wire.opened do core.putLine id line
 
 private def open_ (core : Core) : BaseIO Unit := do
@@ -256,14 +256,14 @@ private def drop (core : Core) (id : Nat) : BaseIO Unit := do
       core.pool.cfg core.trusted core.hosts { line.wire with opened := false } .stop
     discard <| Wire.shutSocket (core.closeSocket) w'
 
-def submit (core : Core) (id : Nat) (request : Request) (use : Nat → Use) : BaseIO Bool := do
+private def submit (core : Core) (id : Nat) (request : Request) (use : Nat → Use) : BaseIO Bool := do
   let some line ← core.takeLine id | return false
   let (w', num, sigs) ← Wire.submit core.place.watch (core.closeSocket) core.place.now_ms
     core.pool.cfg core.trusted core.hosts line.wire request
   core.keep id (← core.runSignals id { wire := w', use := use num } sigs)
   return true
 
-def ready (core : Core) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
+private def ready (core : Core) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   if let some c ← core.cancels.modifyGet fun m => (m[socket]?, m.erase socket) then
     if let some c' ← c.step core.place.close flags then
       core.cancels.modify (·.insert socket c')
@@ -276,16 +276,16 @@ def ready (core : Core) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
     core.moreReadable.modify (·.push (w'.socket, flags))
   core.keep id (← core.runSignals id { line with wire := w' } sigs)
 
-def checkout (core : Core) (want : Want) : BaseIO Unit := do
+private def checkout (core : Core) (want : Want) : BaseIO Unit := do
   let client ← core.number
   core.clients.modify (·.insert client (want, (← core.place.now_ms) + core.checkout_ms))
   core.push (.pool (.checkout client))
 
-def refused (core : Core) : Want → BaseIO Unit
+private def refused (core : Core) : Want → BaseIO Unit
   | .ids job .. | .attempt job .. => core.push (.ended job .dropped (pure ()))
   | .prune => core.pool.pruner.modify (·.finished)
 
-def pooled (core : Core) (event : Lanes.Pool.Event) : BaseIO Unit := do
+private def pooled (core : Core) (event : Lanes.Pool.Event) : BaseIO Unit := do
   let actions ← core.poolState.modifyGet fun state =>
     let (state, actions) := Lanes.Pool.step core.policy state event
     (actions, state)
@@ -347,7 +347,7 @@ def ended (core : Core) (job : Job) (attempt : Attempt Unit Unit) (deliver : Bas
     job.rstate.set next
     core.retries.modify (·.push (now + wait, .start job))
 
-def drain (core : Core) : BaseIO Unit := do
+private def drain (core : Core) : BaseIO Unit := do
   repeat
     let todo ← core.todo.modifyGet fun t => (t, #[])
     if todo.isEmpty then break
@@ -365,7 +365,7 @@ private def start (core : Core) (reqId : ReqId) (call : CallKind)
   core.push (.start { reqId, call, startStep := pure step, onFinalFailure, rstate })
   core.drain
 
-def enqueue {eff : Effect} {S E α : Type} [DbState S] (core : Core) (liveTables : List String)
+private def enqueue {eff : Effect} {S E α : Type} [DbState S] (core : Core) (liveTables : List String)
     (reqId : ReqId) (kind : String) (moment : Moment) (watch : Bool) (start : LiveStage.Step eff S E α)
     (onCommit : α × Option Version × List Span → BaseIO Unit)
     (onAbort : E → BaseIO Unit)
@@ -380,7 +380,7 @@ def script {E α : Type} (core : Core) (reqId : ReqId) (kind : Option String)
     (s : Script (Attempt E α)) (onDone : Outcome E α → BaseIO Unit) : BaseIO Unit :=
   core.start reqId (match kind with | some k => .counted k | none => .uncounted) (Step.ofScript onDone false s) fun outcome => onDone (unanswered outcome)
 
-def query {S E β : Type} [DbState S] (core : Core) (liveTables : List String) (reqId : ReqId)
+private def query {S E β : Type} [DbState S] (core : Core) (liveTables : List String) (reqId : ReqId)
     (moment : Moment) (q : QueryM S E β)
     (onDone : Outcome E β → BaseIO Unit) (kind : String := "query") : BaseIO Unit :=
   core.enqueue liveTables reqId kind moment false
@@ -389,7 +389,7 @@ def query {S E β : Type} [DbState S] (core : Core) (liveTables : List String) (
     (fun e => onDone (.aborted e))
     (fun outcome => onDone (unanswered outcome))
 
-def watchQuery {S E β : Type} [DbState S] (core : Core) (liveTables : List String) (reqId : ReqId)
+private def watchQuery {S E β : Type} [DbState S] (core : Core) (liveTables : List String) (reqId : ReqId)
     (moment : Moment) (q : QueryM S E β)
     (onDone : Outcome E (β × Version × List Span) → BaseIO Unit) (kind : String := "watch") : BaseIO Unit :=
   core.enqueue liveTables reqId kind moment true (LiveStage.beginWatch q)
@@ -400,7 +400,7 @@ def watchQuery {S E β : Type} [DbState S] (core : Core) (liveTables : List Stri
     (fun e => onDone (.aborted e))
     (fun outcome => onDone (unanswered outcome))
 
-def txn {S E R : Type} [DbState S] (core : Core) (liveTables : List String) (reqId : ReqId)
+private def txn {S E R : Type} [DbState S] (core : Core) (liveTables : List String) (reqId : ReqId)
     (kind : String) (moment : Moment)
     (t : TxnM S E R) (onDone : Outcome E R → BaseIO Unit) : BaseIO Unit :=
   core.enqueue liveTables reqId kind moment false
@@ -409,7 +409,7 @@ def txn {S E R : Type} [DbState S] (core : Core) (liveTables : List String) (req
     (fun e => onDone (.aborted e))
     (fun outcome => onDone (unanswered outcome))
 
-def tick (core : Core) : BaseIO Unit := do
+private def tick (core : Core) : BaseIO Unit := do
   let now ← core.place.now_ms
   for (sock, flags) in ← core.moreReadable.modifyGet fun a => (a, #[]) do core.ready sock flags
   for sock in Core.collectStaleCancels now (← core.cancels.get) do
@@ -429,7 +429,7 @@ def tick (core : Core) : BaseIO Unit := do
       core.keep id (← core.runSignals id { line with wire := w' } sigs)
   core.drain
 
-def wakeAt (core : Core) : BaseIO (Option Nat) := do
+private def wakeAt (core : Core) : BaseIO (Option Nat) := do
   let now ← core.place.now_ms
   if !(← core.moreReadable.get).isEmpty then return some now
   let due := [nextRetryAt (← core.retries.get),

@@ -34,7 +34,8 @@ def Fed : List (Seen S A) → Workflow S E Q A R → Prop
     | .call _ _ k, .replied reply => Fed seen (k reply)
     | .done _, _ | .query .., .replied _ | .txn .., .replied _ | .call .., .ran ..
     | .call .., .failed | .call .., .unknown | .query .., .watched .. | .txn .., .watched ..
-    | .watch .., .replied _ | .watch .., .ran .. | .call .., .watched .. => False
+    | .watch .., .replied _ | .watch .., .ran .. | .call .., .watched ..
+    | .query .., .drew _ | .txn .., .drew _ | .watch .., .drew _ | .call .., .drew _ => False
 
 theorem rest_append : ∀ (seen more : List (Seen S A)) {t : Workflow S E Q A R}, Fed seen t →
     rest (seen ++ more) t = rest more (rest seen t)
@@ -77,6 +78,7 @@ structure Tasks (app : Setup X S E Q A R D OE) where
   Txn : S → D → ∀ {β : Type}, TxnM S E β → Prop
   /-- The runs the proof is of: those whose databases all fit. -/
   fits : S → Bool := fun _ => true
+  taskAt_none : app.taskAt = none := by rfl
   symm : ∀ {a b}, Apart a b → Apart b a
   init : World app.db app.outside.init 0
   begin : ∀ {db d n now_ms x}, World db d n →
@@ -282,15 +284,21 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
   have hfed := h.fed r hr
   unfold Setup.seat at hT
   unfold Setup.stepTask at hstep
-  split at hstep
-  · next result heq =>
+  have hlp : app.leftProgram r = Program.ofWorkflow (app.left r) := by
+    simp [Setup.leftProgram, Setup.runProgram, p.taskAt_none, restProgram_ofWorkflow, Setup.left, Setup.runTask]
+  rw [hlp] at hstep
+  cases heq : app.left r with
+  | offload op => exact nomatch op
+  | done result =>
+    simp only [heq, Program.ofWorkflow] at hstep
     rw [heq] at hT
     simp only [List.mem_singleton, Prod.mk.injEq] at hstep
     obtain ⟨-, rfl⟩ := hstep
     obtain ⟨hys, hpair⟩ := p.done (now_ms := s.now_ms) h.world hT
     refine h.swap p hi rfl rfl rfl rfl (fun y hy => ⟨(hys y hy).1, fun z hz hz' => ?_⟩) hpair rfl rfl
     exact (hys y hy).2 z hz (by simpa [Setup.seat, heq] using hz')
-  · next β q k heq =>
+  | @query β q k =>
+    simp only [heq, Program.ofWorkflow] at hstep
     rw [heq] at hT
     have hsaw : ∀ (saw : Seen S A) (o : Outcome E β), rest [saw] (app.left r) = k o →
         Fed [saw] (app.left r) → ∀ {s₁ : State X S A R D}, s₁.db = s.db → s₁.outside = s.outside →
@@ -314,7 +322,8 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
         exact hsaw .failed _ (by rw [heq]; rfl) (by rw [heq]; trivial) rfl rfl rfl rfl rfl rfl
       · obtain ⟨-, rfl⟩ := hstep
         exact hsaw .unknown _ (by rw [heq]; rfl) (by rw [heq]; trivial) rfl rfl rfl rfl rfl rfl
-  · next β c k heq =>
+  | @txn β c k =>
+    simp only [heq, Program.ofWorkflow] at hstep
     rw [heq] at hT
     obtain ⟨htxn, hother, hok⟩ := p.txn h.world hT
     have hsaw : ∀ (saw : Seen S A) (o : Outcome E β), (∀ a, o ≠ .ok a) →
@@ -373,7 +382,8 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
       · obtain ⟨-, rfl⟩ := hstep
         exact hsaw .unknown (.unknown Outcome.lostCommit) (fun _ h => by cases h) (by rw [heq]; rfl)
           (by rw [heq]; trivial) rfl rfl rfl rfl (.inr rfl) rfl
-  · next β q k heq =>
+  | @watch β q k =>
+    simp only [heq, Program.ofWorkflow] at hstep
     rw [heq] at hT
     have hsaw : ∀ (saw : Seen S A) (o : Outcome E (β × Version × List Span)),
         rest [saw] (app.left r) = k o →
@@ -398,7 +408,8 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
         exact hsaw .failed _ (by rw [heq]; rfl) (by rw [heq]; trivial) rfl rfl rfl rfl rfl rfl
       · obtain ⟨-, rfl⟩ := hstep
         exact hsaw .unknown _ (by rw [heq]; rfl) (by rw [heq]; trivial) rfl rfl rfl rfl rfl rfl
-  · next request deadline_ms k heq =>
+  | call request deadline_ms k =>
+    simp only [heq, Program.ofWorkflow] at hstep
     rw [heq] at hT
     split at hstep
     · next hcall =>
@@ -470,8 +481,13 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
       (List.eraseIdx_sublist ..).subset hr₀
     have hsame : p.Holds { s with lost := s.lost.eraseIdx i } :=
       { h with lost := fun r₀ hr₀ => h.lost r₀ (hless r₀ hr₀) }
-    split at hstep
-    · next β c k heq =>
+    have hlp : app.leftProgram r = Program.ofWorkflow (app.left r) := by
+      simp [Setup.leftProgram, Setup.runProgram, p.taskAt_none, restProgram_ofWorkflow, Setup.left, Setup.runTask]
+    rw [hlp] at hstep
+    cases heq : app.left r with
+    | offload op => exact nomatch op
+    | @txn β c k =>
+      simp only [heq, Program.ofWorkflow] at hstep
       obtain ⟨-, rfl⟩ := Prod.mk.inj hstep
       have htxn := h.lost r hr c k heq
       cases hrun : c.run (app.moment s) (ids s.nextId) 0 s.db with
@@ -491,7 +507,9 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
         exact { world := hworld, task := fun r₀ hr₀ => hstable _ (h.task r₀ hr₀), apart := h.apart,
                 fed := h.fed, todo := h.todo
                 lost := fun r₀ hr₀ _ t k' hl => hlate t (h.lost r₀ (hless r₀ hr₀) t k' hl) }
-    all_goals obtain ⟨-, rfl⟩ := Prod.mk.inj hstep; exact hsame
+    | done _ | query _ _ | watch _ _ | call _ _ _ =>
+      simp only [heq, Program.ofWorkflow] at hstep
+      obtain ⟨-, rfl⟩ := Prod.mk.inj hstep; exact hsame
   · simp only [Setup.eventSteps, List.mem_filterMap] at hstep
     obtain ⟨⟨e, xs⟩, hmem, hstep⟩ := hstep
     split at hstep

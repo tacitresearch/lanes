@@ -155,6 +155,9 @@ theorem stepTask_stepped {s b : State X S A R D} {i : Nat} {r : Running X S A} {
       · split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
         obtain ⟨-, rfl⟩ := h
         exact put_stepped hr _ rfl rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => nomatch h)
+  · simp only [List.mem_map, Prod.mk.injEq] at h
+    obtain ⟨_, -, -, rfl⟩ := h
+    exact put_stepped hr _ rfl rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => nomatch h)
 
 variable [BEq X]
 

@@ -272,23 +272,41 @@ def Facts.uses (f : Facts) : Array Name := Id.run do
   return found.toArray.qsort (·.toString < ·.toString)
 
 /-- Guarded store, driver, worker, pruner, and serving namespaces that an `App.Writes`-gated
-application's production code may never call directly: every store write, worker, pruner, and server
-must enter through the allow-listed `Lanes.App.{run, withStore}` (and `<Service>.App.backend`)
-surface so `App.Writes.alphabet` covers every write. -/
+application's production code may never reach directly or transitively outside `storeAndServeAllowed`:
+every store write, worker, pruner, and server must enter through the allow-listed
+`Lanes.App.{run, withStore}` (and `<Service>.App.store`) surface so `App.Writes.alphabet` covers
+every write. -/
 def storeAndServeGuarded : List Name :=
   [`Lanes.Db.Store, `Lanes.Db.Driver, `Lanes.Db.Memory.Database,
    `Lanes.Db.Worker, `Lanes.Db.Pruner,
    `Lanes.Http.Site, `Lanes.Http.serve, `Lanes.Http.Cores,
-   `Lanes.Postgres.Database, `Lanes.Postgres.Pool, `Lanes.Postgres.Core,
+   `Lanes.Postgres.Database, `Lanes.Postgres.Pool, `Lanes.Postgres.Core, `Lanes.Postgres.Wire,
    `Lanes.Sqlite.Database, `Lanes.Sqlite.Session, `Lanes.Sqlite.Store,
+   `Lanes.Sqlite.Conn, `Lanes.Sqlite.Stmt,
    `Lanes.App.LinkedStore.mk, `Lanes.App.LinkedStore.withOpened,
    `Lanes.App.start]
 
-/-- A direct reference from an `App.Writes`-gated application's production code into a guarded store,
-worker, or serving declaration outside the allow-listed `App.run` / `App.withStore` surface. -/
+/-- Allow-listed entrypoints (prefix-matched) that an `App.Writes`-gated application's production
+code may call and that legitimately reach `storeAndServeGuarded` internally. Transitive
+write-set closure stops expanding at these declarations. -/
+def storeAndServeAllowed : List Name :=
+  [`Lanes.App.run, `Lanes.App.withStore, `Lanes.App.Config, `Lanes.App.StoreHandle,
+   `Lanes.Postgres.App.store, `Lanes.Sqlite.App.store]
+
+/-- Exact non-prefix-matched type names allowed in signatures while keeping their constructors and
+projections guarded (`Lanes.App.LinkedStore` as a type, while `LinkedStore.mk` and
+`LinkedStore.withOpened` stay guarded). -/
+def storeAndServeAllowedExact : List Name :=
+  [`Lanes.App.LinkedStore]
+
+/-- A direct or transitive reference from an `App.Writes`-gated application's production code into
+a guarded store, worker, or serving declaration outside the allow-listed `App.run` / `App.withStore`
+surface. `via` is `none` for a direct reference and `some hop` for the first non-judged helper on
+an indirect path to `target`. -/
 structure WriteBypass where
   caller : Name
   target : Name
+  via : Option Name := none
   deriving BEq, Repr
 
 /-- Whether `theorem_`'s statement (looking through non-executable definitions and `Prop`s) names a
@@ -306,27 +324,80 @@ def Facts.mentionsPrefix (f : Facts) (pre : Name) (theorem_ : Name) : Bool := Id
     if !f.executable c then work := work ++ f.through c
   return false
 
-/-- Allow-list write-set closure gate: when any theorem in `gated` mentions `writesPrefix`
-(`Lanes.App.Writes`), every production constant of the application (`f.judged c`) is checked so that
-none directly references any declaration in `guarded`. -/
+/-- Transitive allow-list write-set closure gate: when any theorem in `gated` mentions
+`writesPrefix` (`Lanes.App.Writes`), every production constant of the application (`f.judged c`)
+is checked so that none reaches any declaration in `guarded` — neither directly nor transitively
+through non-judged wrappers outside `allowed` / `allowedExact`. -/
 def Facts.writeBypasses (f : Facts) (gated : List Name)
     (writesPrefix : Name := `Lanes.App.Writes)
-    (guarded : List Name := storeAndServeGuarded) : Array WriteBypass := Id.run do
+    (guarded : List Name := storeAndServeGuarded)
+    (allowed : List Name := storeAndServeAllowed)
+    (allowedExact : List Name := storeAndServeAllowedExact) : Array WriteBypass := Id.run do
   unless gated.any (f.mentionsPrefix writesPrefix) do return #[]
   let replaced := csimpReplacements f.env
   let isGuarded (d : Name) : Bool :=
     guarded.any fun g => g == d || g.isPrefixOf d
-  let mut seen : Std.HashSet (Name × Name) := {}
-  let mut found : Array WriteBypass := #[]
+  let isAllowed (d : Name) : Bool :=
+    allowedExact.contains d || allowed.any fun a => a == d || a.isPrefixOf d
+  -- Step 1: Collect direct non-judged, non-allowed references from judged code, and forward-reach
+  -- through non-judged, non-allowed, non-guarded helpers while building a reverse adjacency map.
+  let mut directRefs : Array (Name × Name) := #[]
+  let mut visited : Std.HashSet Name := {}
+  let mut work : Array Name := #[]
+  let mut hitGuarded : Std.HashSet Name := {}
   for (c, _) in f.env.constants.map₁ do
     if f.judged c then
       for d in refs f.env replaced c do
-        if !f.judged d && isGuarded d && !seen.contains (c, d) then
-          seen := seen.insert (c, d)
-          found := found.push ⟨c, d⟩
+        if !f.judged d && !isAllowed d then
+          directRefs := directRefs.push (c, d)
+          if isGuarded d then
+            hitGuarded := hitGuarded.insert d
+          else if !visited.contains d then
+            visited := visited.insert d
+            work := work.push d
+  let mut rev : Std.HashMap Name (Array Name) := {}
+  while !work.isEmpty do
+    let u := work.back!
+    work := work.pop
+    for v in refs f.env replaced u do
+      if !f.judged v && !isAllowed v then
+        rev := rev.insert v ((rev[v]?.getD #[]).push u)
+        if isGuarded v then
+          hitGuarded := hitGuarded.insert v
+        else if !visited.contains v then
+          visited := visited.insert v
+          work := work.push v
+  -- Step 2: Reverse-BFS from all hit guarded symbols along `rev` to mark every non-judged helper
+  -- that transitively reaches a guarded symbol without crossing `allowed`.
+  let mut reaches : Std.HashMap Name Name := {}
+  let mut rwork : Array Name := #[]
+  for g in hitGuarded do
+    reaches := reaches.insert g g
+    rwork := rwork.push g
+  while !rwork.isEmpty do
+    let v := rwork.back!
+    rwork := rwork.pop
+    let target := reaches[v]?.getD v
+    for u in rev[v]?.getD #[] do
+      unless reaches.contains u do
+        reaches := reaches.insert u target
+        rwork := rwork.push u
+  -- Step 3: Report direct and transitive bypasses for each judged caller.
+  let mut seen : Std.HashSet (Name × Name × Option Name) := {}
+  let mut found : Array WriteBypass := #[]
+  for (c, d) in directRefs do
+    if isGuarded d then
+      unless seen.contains (c, d, none) do
+        seen := seen.insert (c, d, none)
+        found := found.push ⟨c, d, none⟩
+    else if let some target := reaches[d]? then
+      unless seen.contains (c, target, some d) do
+        seen := seen.insert (c, target, some d)
+        found := found.push ⟨c, target, some d⟩
   return found.qsort fun x y =>
     if x.caller.toString != y.caller.toString then x.caller.toString < y.caller.toString
-    else x.target.toString < y.target.toString
+    else if x.target.toString != y.target.toString then x.target.toString < y.target.toString
+    else (x.via.map (·.toString)).getD "" < (y.via.map (·.toString)).getD ""
 
 /-- `e` past its outer `∀` and `let` binders and metadata: what a definition of type `e` returns. -/
 def returnType : Expr → Expr
