@@ -213,7 +213,10 @@ def step (s : State) (ev : Event) : State × Action :=
     | .exchangeResult outcome now_ms =>
       match outcome with
       | .ok =>
-        ({ s with done := true }, .succeed)
+        if s.deadline_ms ≤ now_ms then
+          ({ s with done := true }, .fail .timedOut)
+        else
+          ({ s with done := true }, .succeed)
       | .err why =>
         ({ s with done := true }, .fail why)
       | .stale =>

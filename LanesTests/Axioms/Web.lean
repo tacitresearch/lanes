@@ -1731,6 +1731,12 @@ info: 'Lanes.Http.ClientPool.Attempt.idle_skip_exhausted_terminates' depends on 
 /-- info: 'Lanes.Http.ClientPool.Attempt.deadline_stale_fails' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.deadline_stale_fails
 
+/-- info: 'Lanes.Http.ClientPool.Attempt.deadline_ok_fails' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.deadline_ok_fails
+
+/-- info: 'Lanes.Http.ClientPool.Attempt.ok_before_deadline_succeeds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.ok_before_deadline_succeeds
+
 /--
 info: 'Lanes.Http.ClientPool.Attempt.safe_retries_stale_once_and_succeeds' depends on axioms: [propext,
  Classical.choice,

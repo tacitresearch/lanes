@@ -302,10 +302,14 @@ private def exchangeOn (cfg : Config) (remaining_ms : Nat) (conn : PooledConn)
   let expired := late || timedOut
   match res with
   | .ok (some (resp, keep), _) =>
+    if expired then
+      conn.reusable.set false
+      conn.transport.closeSocket
+      return (.err .timedOut, none)
     let finished_ms ← IO.monoMsNow
     conn.lastUsed_ms.set finished_ms
     conn.uses.modify (· + 1)
-    if !keep || expired then
+    if !keep then
       conn.reusable.set false
     return (.ok, some resp)
   | .ok (none, gotAny) =>
@@ -342,29 +346,28 @@ private def exchangeWithAttempt (pool : Pool) (runner : Lanes.Pool.Shell PooledC
     (wireBytes : ByteArray) (body : Bool) (initState : ClientPool.Attempt.State) :
     Async (Except Failure Response) := do
   let mut st := initState
-  let now0 ← IO.monoMsNow
-  let (st0, act0) := ClientPool.Attempt.step st (.begin now0)
-  st := st0
-  let firstLeft ← match act0 with
-    | .checkout left => pure left
-    | .fail why => return .error why
-    | .discardAndCheckout _ | .discardAndFail _ | .send _ | .succeed | .noop =>
-      return .error .noConnection
-  let mut nextCheckout? : Option Nat := some firstLeft
   -- At most `2 * (st.skip_max + 1)` iterations; `ClientPool.Attempt.step` bounds both
-  -- idle skips (`≤ skip_max`) and stale retries (`≤ 1`).
+  -- idle skips (`≤ skip_max`) and stale retries (`≤ 1`). Recompute remaining budget from
+  -- a fresh monotonic timestamp immediately before every checkout so check-in / scheduling
+  -- time is never added back to the deadline.
   for _ in [0:2 * (st.skip_max + 1)] do
-    let some checkoutLeft := nextCheckout? | break
-    nextCheckout? := none
+    let beforeCheckout ← IO.monoMsNow
+    let (stStart, actStart) := ClientPool.Attempt.step st (.begin beforeCheckout)
+    st := stStart
+    let checkoutLeft ← match actStart with
+      | .checkout left => pure left
+      | .fail why => return .error why
+      | .discardAndCheckout _ | .discardAndFail _ | .send _ | .succeed | .noop =>
+        return .error .noConnection
     match ← runner.withSession checkoutLeft fun conn => do
         let now ← IO.monoMsNow
         let reusable ← conn.reusable.get
         let lastUsed ← conn.lastUsed_ms.get
         let (st1, act1) := ClientPool.Attempt.step st (.checkedOut reusable lastUsed now)
         match act1 with
-        | .discardAndCheckout left =>
+        | .discardAndCheckout _ =>
           conn.reusable.set false
-          return (st1, Sum.inl (some left))
+          return (st1, Sum.inl ())
         | .discardAndFail why =>
           conn.reusable.set false
           return (st1, Sum.inr (Except.error why))
@@ -379,17 +382,16 @@ private def exchangeWithAttempt (pool : Pool) (runner : Lanes.Pool.Shell PooledC
             match resp? with
             | some resp => return (st2, Sum.inr (Except.ok resp))
             | none => return (st2, Sum.inr (Except.error .incomplete))
-          | .checkout left' =>
-            return (st2, Sum.inl (some left'))
+          | .checkout _ =>
+            return (st2, Sum.inl ())
           | .fail why =>
             return (st2, Sum.inr (Except.error why))
           | .discardAndCheckout _ | .discardAndFail _ | .send _ | .noop =>
             return (st2, Sum.inr (Except.error .noConnection))
         | .checkout _ | .succeed | .noop =>
           return (st1, Sum.inr (Except.error .noConnection)) with
-    | .ok (st', .inl nextLeft) =>
+    | .ok (st', .inl ()) =>
       st := st'
-      nextCheckout? := nextLeft
     | .ok (_, .inr res) =>
       return res
     | .error refusal =>

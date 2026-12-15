@@ -356,7 +356,9 @@ theorem unsafe_never_retries (s : State) (ev : Event)
       · split <;> exact hzero
     | exchangeResult outcome now_ms =>
       cases outcome with
-      | ok => simp [step, hdone, hzero]
+      | ok =>
+        simp only [step, hdone, Bool.false_eq_true, ↓reduceIte]
+        split <;> exact hzero
       | err why => simp [step, hdone, hzero]
       | stale => simp [step, hdone, hunsafe, hzero]
 
@@ -387,7 +389,9 @@ theorem stale_retry_at_most_once (s : State) (ev : Event) (h : s.staleRetries �
       · split <;> exact h
     | exchangeResult outcome now_ms =>
       cases outcome with
-      | ok => simp [step, hdone, h]
+      | ok =>
+        simp only [step, hdone, Bool.false_eq_true, ↓reduceIte]
+        split <;> exact h
       | err why => simp [step, hdone, h]
       | stale =>
         simp only [step, hdone, Bool.false_eq_true, ↓reduceIte]
@@ -428,7 +432,9 @@ theorem idle_skip_bounded (s : State) (ev : Event) (h : s.idleSkips ≤ s.skip_m
       · split <;> exact h
     | exchangeResult outcome now_ms =>
       cases outcome with
-      | ok => simp [step, hdone, h]
+      | ok =>
+        simp only [step, hdone, Bool.false_eq_true, ↓reduceIte]
+        split <;> exact h
       | err why => simp [step, hdone, h]
       | stale =>
         simp only [step, hdone, Bool.false_eq_true, ↓reduceIte]
@@ -472,6 +478,20 @@ theorem deadline_stale_fails (s : State) (now_ms : Nat)
     (hdead : s.deadline_ms ≤ now_ms) :
     step s (.exchangeResult .stale now_ms) = ({ s with done := true }, .fail .timedOut) := by
   simp [step, hopen, hsafe, hzero, hdead]
+
+/-- Once the deadline has elapsed (`deadline_ms ≤ now_ms`), even an `.ok` exchange
+completes as `.fail .timedOut` rather than `.succeed`. -/
+theorem deadline_ok_fails (s : State) (now_ms : Nat)
+    (hopen : s.done = false) (hdead : s.deadline_ms ≤ now_ms) :
+    step s (.exchangeResult .ok now_ms) = ({ s with done := true }, .fail .timedOut) := by
+  simp [step, hopen, hdead]
+
+/-- Strictly before the deadline (`now_ms < deadline_ms`), an `.ok` exchange succeeds. -/
+theorem ok_before_deadline_succeeds (s : State) (now_ms : Nat)
+    (hopen : s.done = false) (hbefore : now_ms < s.deadline_ms) :
+    step s (.exchangeResult .ok now_ms) = ({ s with done := true }, .succeed) := by
+  have hnotdead : ¬ s.deadline_ms ≤ now_ms := by omega
+  simp [step, hopen, hnotdead]
 
 /-- Positive behavioral witness: a safe HTTP method (`GET`/`HEAD`/`OPTIONS`) that receives
 a stale pooled connection *does* retry once on a fresh connection and succeeds. -/

@@ -806,6 +806,8 @@ def attemptModelCheck (_ : Unit) :=
         !w.st.isSafe || w.sends ≤ 2,
       .always "finished phase agrees with st.done" fun w =>
         (w.phase matches .finished _) == w.st.done,
+      .always "no attempt ever succeeds at or after the absolute deadline" fun w =>
+        !(w.phase == .finished none && w.st.deadline_ms ≤ w.now_ms),
       .sometimes "safe method retries once on stale and succeeds" fun w =>
         w.st.isSafe && w.st.staleRetries == 1 && w.phase == .finished none,
       .sometimes "unsafe method fails immediately on stale without retrying" fun w =>
@@ -813,7 +815,9 @@ def attemptModelCheck (_ : Unit) :=
       .sometimes "exhausting idle skip bound fails with noConnection" fun w =>
         w.phase == .finished (some .noConnection) && w.st.idleSkips == w.st.skip_max,
       .sometimes "deadline expiry terminates with timedOut" fun w =>
-        w.phase == .finished (some .timedOut) ]
+        w.phase == .finished (some .timedOut),
+      .sometimes "exchange completing at the deadline fails with timedOut" fun w =>
+        w.sends > 0 && w.st.deadline_ms ≤ w.now_ms && w.phase == .finished (some .timedOut) ]
 
 set_option compiler.extract_closed false in
 def clientPoolTests (_ : Unit) : List (String × Bool) :=
@@ -862,7 +866,17 @@ def clientPoolTests (_ : Unit) : List (String × Bool) :=
       let (s4, a4) := ClientPool.Attempt.step s3 (.checkedOut true 900 1000)
       a2 == .discardAndCheckout 500 && s2.idleSkips == 1
         && a3 == .discardAndCheckout 500 && s3.idleSkips == 2
-        && a4 == .discardAndFail .noConnection && s4.done) ]
+        && a4 == .discardAndFail .noConnection && s4.done),
+    ("http client pool pure: ok exchange succeeds before deadline and times out at or after deadline",
+      let s0 := ClientPool.Attempt.init true 100 50 1000 2
+      let (s1, _) := ClientPool.Attempt.step s0 (.begin 100)
+      let (s2, _) := ClientPool.Attempt.step s1 (.checkedOut true 100 100)
+      let (sBefore, aBefore) := ClientPool.Attempt.step s2 (.exchangeResult .ok 149)
+      let (sAt, aAt) := ClientPool.Attempt.step s2 (.exchangeResult .ok 150)
+      let (sAfter, aAfter) := ClientPool.Attempt.step s2 (.exchangeResult .ok 151)
+      aBefore == .succeed && sBefore.done
+        && aAt == .fail .timedOut && sAt.done
+        && aAfter == .fail .timedOut && sAfter.done) ]
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
