@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Model
 import Lanes.Check
+import Lanes.Proof.Gate
 import Lanes.Check.SearchSound
 import Lanes.Check.LassoSound
 
@@ -134,43 +135,20 @@ def tests : List (String × Bool) :=
 
 /-! ### Axiom gates (only Lean's standard axioms) -/
 
-/-- info: 'Lanes.Model.Spec.Invariant.of_inductive' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Model.Spec.Invariant.of_inductive
-
-/-- info: 'Lanes.Model.Refines.id' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Model.Refines.id
-
-/-- info: 'Lanes.Model.Refines.trans' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Model.Refines.trans
-
-/-- info: 'Lanes.Model.Refines.preserves_invariant' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Model.Refines.preserves_invariant
-
-/-- info: 'Lanes.Model.Refines.of_map' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Model.Refines.of_map
-
-/-- info: 'Lanes.Model.LeadsTo.of_invariant' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Model.LeadsTo.of_invariant
-
-/-- info: 'Lanes.Model.LeadsTo.trans' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Model.LeadsTo.trans
-
-/-- info: 'Lanes.Model.LeadsTo.ensures_of_invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Model.LeadsTo.ensures_of_invariant
-
-/-- info: 'Lanes.Model.LeadsTo.induction' depends on axioms: [Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Model.LeadsTo.induction
-
-/-- info: 'Lanes.Check.Machine.reachable_iff_constrainedSpec' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Check.Machine.reachable_iff_constrainedSpec
-
-/-- info: 'Lanes.Check.Machine.reachable_iff_toSpec' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Check.Machine.reachable_iff_toSpec
-
-/-- info: 'Lanes.Check.search_sound_toSpec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_sound_toSpec
-
-/-- info: 'Lanes.Check.Machine.Run.fair_iff_toSpec' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Machine.Run.fair_iff_toSpec
+lanes_gate [
+  Lanes.Model.Spec.Invariant.of_inductive,
+  Lanes.Model.Refines.id,
+  Lanes.Model.Refines.trans,
+  Lanes.Model.Refines.preserves_invariant,
+  Lanes.Model.Refines.of_map,
+  Lanes.Model.LeadsTo.of_invariant,
+  Lanes.Model.LeadsTo.trans,
+  Lanes.Model.LeadsTo.ensures_of_invariant,
+  Lanes.Model.LeadsTo.induction,
+  Lanes.Check.Machine.reachable_iff_constrainedSpec,
+  Lanes.Check.Machine.reachable_iff_toSpec,
+  Lanes.Check.search_sound_toSpec,
+  Lanes.Check.Machine.Run.fair_iff_toSpec
+]
 
 end LanesTests.Model

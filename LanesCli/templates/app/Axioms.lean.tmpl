@@ -7,32 +7,15 @@ The axiom gate: each headline theorem depends only on Lean's three standard
 axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 -/
 
-/-- info: '{{Name}}.within_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.within_always
-
-/-- info: '{{Name}}.within_served' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.within_served
-
-/-- info: '{{Name}}.cmd_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.cmd_preserves
-
-/-- info: '{{Name}}.first_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.first_keeps
-
-/-- info: '{{Name}}.increment_adds_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.increment_adds_one
-
-/-- info: '{{Name}}.increment_refused_at_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.increment_refused_at_limit
-
-/-- info: '{{Name}}.Web.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.Web.router_routesDisjoint
-
-/-- info: '{{Name}}.Web.router_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.Web.router_enforces_csrf
-
-/-- info: '{{Name}}.Web.router_405_on_wrong_method' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.Web.router_405_on_wrong_method
-
-/-- info: '{{Name}}.Web.home_shows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms {{Name}}.Web.home_shows
+lanes_gate [
+  {{Name}}.within_always,
+  {{Name}}.within_served,
+  {{Name}}.cmd_preserves,
+  {{Name}}.first_keeps,
+  {{Name}}.increment_adds_one,
+  {{Name}}.increment_refused_at_limit,
+  {{Name}}.Web.router_routesDisjoint,
+  {{Name}}.Web.router_enforces_csrf,
+  {{Name}}.Web.router_405_on_wrong_method,
+  {{Name}}.Web.home_shows
+]

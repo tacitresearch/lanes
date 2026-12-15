@@ -15,7 +15,7 @@ import LanesReach.Graph
 What a person reads of a built application in place of its proofs, from Lean's compiled
 `Environment`: its `App.Writes` values and commands with the theorems that say they commit, its
 row-changing migrations with their `Migration.Keeps` theorems, each router with its routes, the
-statement of every `#print axioms`-gated theorem with the invariant definitions it names, and the
+statement of every `lanes_gate`-gated theorem with the invariant definitions it names, and the
 sections of `TRUST.md` that `main` reaches.
 
 The text is the same on every run of one build: no timing, no path outside the application, no

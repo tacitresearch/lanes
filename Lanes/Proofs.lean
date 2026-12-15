@@ -21,6 +21,7 @@ public import Lanes.Outside.Mail
 public import Lanes.Outside.ObjectStore
 public import Lanes.Outside.PubSub
 public import Lanes.Proof.DbSimp
+public import Lanes.Proof.Gate
 public import Lanes.Proof.UnfoldsLibrary
 public import Lanes.Proof.List
 public import Lanes.Db.DbMModel

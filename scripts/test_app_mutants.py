@@ -17,8 +17,10 @@ theorem say_visible (line : Line) :
 
 @[simp] private theorem helper : True := trivial
 
-/-- info: 'Chat.say_visible' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Chat.say_visible
+lanes_gate [
+  Chat.say_visible,
+  Chat.other,
+]
 """.splitlines()
 
 
@@ -29,6 +31,8 @@ class Declarations(unittest.TestCase):
 
     def test_a_gate_names_what_it_prints(self):
         self.assertEqual(app_mutants.declaration(PROOFS, 11), "gate Chat.say_visible")
+        self.assertEqual(app_mutants.declaration(PROOFS, 12), "gate Chat.other")
+        self.assertEqual(app_mutants.declaration(["lanes_gate [Chat.say_visible]"], 1), "gate Chat.say_visible")
 
     def test_a_line_before_every_declaration(self):
         self.assertEqual(app_mutants.declaration(PROOFS, 1), "no declaration")

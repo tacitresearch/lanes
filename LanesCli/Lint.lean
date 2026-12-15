@@ -44,12 +44,11 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   Markdown file at the root or under `docs/`, in every `README.md`, and in the comments of every
   Lean file. A file in a package of its own (an example) may also name paths from that package's
   directory.
-- `claims`: every axiom gate (`#guard_msgs in #print axioms` outside comments and before any
-  `#exit`, in a file named `Axioms.lean` or in a directory `Axioms`) expects, in the docstring
-  `#guard_msgs` reads, Lean's answer about its name with only the three standard axioms, and its
-  file is a root or under a glob of its package's lakefile. Where there is a `TRUST.md`,
-  every name a line gives after `proved:` is in an axiom gate by its full name, and every quoted
-  `TRUST.md` title after `rests on:` exists in `TRUST.md`.
+- `claims`: every axiom gate (`lanes_gate [...]` outside comments and before any `#exit`, in a file
+  named `Axioms.lean` or in a directory `Axioms`) lives in a file that is a root or under a glob of
+  its package's lakefile, and gate files use `lanes_gate [...]` rather than `#print axioms` or
+  `#guard_msgs`. Where there is a `TRUST.md`, every name a line gives after `proved:` is in an axiom
+  gate by its full name, and every quoted `TRUST.md` title after `rests on:` exists in `TRUST.md`.
 - `seams`: no arm and no `catch` that takes every case in a seam, which is a file in a directory
   `IO`.
 - `block-discarded`: no `.block` is made a `toBaseIO` or a `toIO'`, or sits in a `try` whose
@@ -1064,51 +1063,74 @@ def checkLinks (root : System.FilePath) (files : Array System.FilePath) : IO (Li
 
 /-! ## The claims -/
 
-def standardAxioms : List String :=
-  ["propext", "Classical.choice", "Quot.sound"]
+/-- The gates of a file, `lanes_gate [thm₁, thm₂, ...]` in its code before any `#exit`: each
+gated theorem name with its 1-indexed line number. -/
+def gates (text : String) : List (String × Nat) := Id.run do
+  let live := ((splitComments text).1.splitOn "#exit").headD ""
+  let chars := live.toList.toArray
+  let n := chars.size
+  let kw := "lanes_gate".toList.toArray
+  let kwLen := kw.size
+  let mut out : Array (String × Nat) := #[]
+  let mut i := 0
+  let mut line := 1
+  while i < n do
+    if chars[i]! == '\n' then
+      line := line + 1
+      i := i + 1
+    else
+      let prevOk := i == 0 || !isWordChar chars[i - 1]!
+      let mut kwMatch := prevOk && i + kwLen ≤ n
+      if kwMatch then
+        for j in [0:kwLen] do
+          if chars[i + j]! != kw[j]! then kwMatch := false
+      let afterIdx := i + kwLen
+      let nextOk := afterIdx ≥ n || !isWordChar chars[afterIdx]!
+      if kwMatch && nextOk then
+        let mut p := afterIdx
+        let mut pLine := line
+        while p < n && chars[p]!.isWhitespace do
+          if chars[p]! == '\n' then pLine := pLine + 1
+          p := p + 1
+        if p < n && chars[p]! == '[' then
+          p := p + 1
+          let mut cur : Array Char := #[]
+          let mut curLine := pLine
+          while p < n && chars[p]! != ']' do
+            let c := chars[p]!
+            if c == ',' then
+              let name := (String.ofList cur.toList).trimAscii.toString
+              if !name.isEmpty then out := out.push (name, curLine)
+              cur := #[]
+              p := p + 1
+            else
+              if c == '\n' then pLine := pLine + 1
+              if cur.isEmpty then
+                if !c.isWhitespace then
+                  curLine := pLine
+                  cur := cur.push c
+              else
+                cur := cur.push c
+              p := p + 1
+          if p < n && chars[p]! == ']' then
+            let name := (String.ofList cur.toList).trimAscii.toString
+            if !name.isEmpty then out := out.push (name, curLine)
+            i := p + 1
+            line := pLine
+          else
+            i := p
+            line := pLine
+        else
+          i := p
+          line := pLine
+      else
+        i := i + 1
+  return out.toList
 
-/-- The docstring that ends just before a command on line `k` of `lines`, with `before` on its
-line before it; its white space is made single spaces. -/
-def docstringBefore (lines : Array String) (k : Nat) (before : String) : Option String := Id.run do
-  let mut text := before
-  for back in [0:k + 1] do
-    unless text.trimAsciiEnd.toString.endsWith "-/" || text.trimAscii.isEmpty do return none
-    match text.splitOn "/--" with
-    | outside :: doc :: more =>
-      unless more.isEmpty && outside.trimAscii.isEmpty && (doc.splitOn "-/").length == 2 do
-        return none
-      let words := (doc.split Char.isWhitespace).toList.map (·.toString) |>.filter (· != "")
-      return some (" ".intercalate words)
-    | _ => text := lines[k - back - 1]! ++ "\n" ++ text
-  return none
-
-/-- The gates of a file, `#guard_msgs in #print axioms X` in its code before any `#exit`: each
-name with the axioms beyond the standard three that its docstring expects, or with `none` when
-the docstring is not Lean's answer about that name. -/
-def gates (text : String) : List (String × Option (List String)) :=
-  let raw := (text.splitOn "\n").toArray
-  let live := (((splitComments text).1.splitOn "#exit").headD "").splitOn "\n"
-  live.zipIdx.flatMap fun (code, k) =>
-    match code.splitOn "#guard_msgs in #print axioms " with
-    | [before, rest] =>
-      let name := String.ofList (rest.toList.takeWhile fun c => !c.isWhitespace)
-      let doc := (docstringBefore raw k (raw[k]!.take before.length).toString).getD ""
-      let expects := s!"info: '{name}' depends on axioms: ["
-      let answer :=
-        if doc.startsWith s!"info: '{name}' does not depend on any axioms" then some []
-        else if doc.startsWith expects then
-          let axioms := ((doc.drop expects.length).toString.splitOn "]").headD ""
-          some ((axioms.splitOn ",").map (·.trimAscii.toString) |>.filter
-            (!standardAxioms.contains ·))
-        else none
-      [(name, answer)]
-    | _ => []
-
-/-- The lines, from 1, whose code prints axioms or guards a message in another form than a gate. -/
+/-- The lines, from 1, whose code uses legacy `#print` or `#guard_msgs` in a gate file. -/
 def otherForms (text : String) : List Nat :=
   ((splitComments text).1.splitOn "\n").zipIdx.filterMap fun (code, k) =>
-    if (occurs code "#print" || occurs code "#guard_msgs")
-        && !code.startsWith "#guard_msgs in #print axioms " then some (k + 1) else none
+    if occurs code "#print" || occurs code "#guard_msgs" then some (k + 1) else none
 
 /-- Strip Lean `--` line comments and nested `/- ... -/` block comments while keeping string and
 character literals intact (so quoted module and glob names in lakefiles remain visible). -/
@@ -1366,10 +1388,9 @@ def trustedRefs (line : String) : List String :=
         (((cut.splitOn "`").zipIdx.filter fun (_, k) => k % 2 == 0).map (·.1))
       ((outsideCode.splitOn "\"").zipIdx.filter fun (_, k) => k % 2 == 1).map (·.1)
 
-/-- `claims`: every gate in `Axioms.lean` or `Axioms/` expects Lean's answer with only the three
-standard axioms and is built by its package's lakefile; where `TRUST.md` exists, every
-theorem it gives as proved is in an axiom gate by its full name, and every quoted `TRUST.md`
-entry after `rests on:` exists in `TRUST.md`. -/
+/-- `claims`: every gate in `Axioms.lean` or `Axioms/` uses `lanes_gate [...]` and is built by its
+package's lakefile; where `TRUST.md` exists, every theorem it gives as proved is in an axiom gate
+by its full name, and every quoted `TRUST.md` entry after `rests on:` exists in `TRUST.md`. -/
 def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (List Finding) := do
   let mut gated : Array String := #[]
   let mut findings : List Finding := []
@@ -1378,21 +1399,10 @@ def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (L
     if relative.endsWith "Axioms.lean" || (relative.splitOn "/").contains "Axioms" then
       let text ← IO.FS.readFile file
       let found := gates text
-      let mut answered := #[]
-      for (name, answer) in found do
-        match answer with
-        | none =>
-          findings := ⟨relative, 1, "claims",
-            s!"the gate of `{name}` expects no answer about its axioms, so it gates nothing"⟩
-            :: findings
-        | some others =>
-          answered := answered.push name
-          unless others.isEmpty do
-            findings := ⟨relative, 1, "claims",
-              s!"the gate of `{name}` expects {", ".intercalate others}"⟩ :: findings
+      let answered := found.toArray.map (·.1)
       for line in otherForms text do
         findings := ⟨relative, line, "claims",
-          "a gate is the one line `#guard_msgs in #print axioms X`"⟩ :: findings
+          "use `lanes_gate [...]` instead of `#print axioms` or `#guard_msgs`"⟩ :: findings
       if answered.isEmpty then continue
       match ← packageOf root relative with
       | some (lakefile, module, isToml) =>

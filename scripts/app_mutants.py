@@ -764,10 +764,17 @@ def app_of(path):
 
 def declaration(lines, number):
     """The declaration or command that holds line `number` (from 1) of `lines`: `theorem
-    say_visible`, or `gate Chat.say_visible` for a `#print axioms` of the axiom gate."""
+    say_visible`, or `gate Chat.say_visible` for a `lanes_gate` of the axiom gate."""
+    cur = lines[number - 1] if 1 <= number <= len(lines) else ""
     for text in reversed(lines[:number]):
-        if m := re.search(r"#print axioms (\S+)", text):
-            return f"gate {m.group(1)}"
+        if m := re.search(r"\blanes_gate\s*\[(.*)", text):
+            # If the error is on a theorem line inside a multi-line `lanes_gate [...]`, name it.
+            if text != cur:
+                if item := re.match(r"\s*([^\s,\[\]]+)", cur.split("--", 1)[0]):
+                    return f"gate {item.group(1)}"
+            body = m.group(1).split("]", 1)[0]
+            first = next((p.strip() for p in body.split(",") if p.strip()), "")
+            return f"gate {first}" if first else "gate"
         if m := mutants.DECLARATION.match(text):
             name = re.match(r"\s*([^\s:({\[]+)", text[m.end():])
             return f"{m.group(1)} {name.group(1)}" if name else m.group(1)

@@ -64,7 +64,7 @@ application imports no `Proofs` or `Tests` module; and that only proofs and test
 so the binary links none of it.
 
 `Proofs/` holds the theorems, a file per subject, and `Proofs/Axioms.lean`, which gates each
-headline theorem with `#guard_msgs in #print axioms`. Predicates that several proof files state
+headline theorem with `lanes_gate [...]`. Predicates that several proof files state
 and no code needs go in `Proofs/Invariants.lean`; ones the tests check too stay in `Domain`.
 
 `Tests/` imports no proof, so `lake test` builds none and runs while a proof is broken. What

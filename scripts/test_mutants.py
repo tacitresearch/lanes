@@ -47,7 +47,7 @@ FILES = {
         """,
     "LanesTests/Axioms/A.lean": """\
         -- A
-        #guard_msgs in #print axioms step_pos
+        lanes_gate [step_pos]
         """,
 }
 
@@ -270,7 +270,7 @@ class AxiomHeaders(unittest.TestCase):
 
     def test_malformed_header_raises(self):
         files = {
-            "LanesTests/Axioms/Bad.lean": "-- Lanes.Db.SequencedSound (Phase 6a)\n#guard_msgs in #print axioms x\n",
+            "LanesTests/Axioms/Bad.lean": "-- Lanes.Db.SequencedSound (Phase 6a)\nlanes_gate [x]\n",
             "TRUST.md": "",
         }
         with directory(files):
@@ -300,8 +300,8 @@ class TrustedEntries(unittest.TestCase):
 
     FILES = {
         "LanesTests/Axioms/Db.lean":
-            "-- Lanes.Db.LeaseSound\n#guard_msgs in #print axioms Lanes.Db.Lease.oneLease\n"
-            "-- Lanes.Web.RunSound\n#guard_msgs in #print axioms Lanes.Web.run_ok\n",
+            "-- Lanes.Db.LeaseSound\nlanes_gate [\n  Lanes.Db.Lease.oneLease\n]\n"
+            "-- Lanes.Web.RunSound\nlanes_gate [Lanes.Web.run_ok]\n",
         "Lanes/Db/Lease.lean": "", "Lanes/Db/LeaseSound.lean": "",
         "Lanes/Web/Run.lean": "", "Lanes/Web/RunSound.lean": "",
         "TRUST.md":

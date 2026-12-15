@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Check
+import Lanes.Proof.Gate
 import Lanes.Testing
 import LanesTests.Live
 import LanesTests.Tls
@@ -108,14 +109,11 @@ def manyChunks (count : Nat) : ByteArray :=
 def manyChunksBody (count : Nat) : ByteArray :=
   ⟨(Array.range count).map fun n => (97 + n % 26).toUInt8⟩
 
-/-- info: 'Lanes.Http.Request.fields_framing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Request.fields_framing
-
-/-- info: 'Lanes.Http.Request.head_plain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Request.head_plain
-
-/-- info: 'Lanes.Http.Response.read_ended' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Response.read_ended
+lanes_gate [
+  Request.fields_framing,
+  Request.head_plain,
+  Response.read_ended
+]
 
 def requestTests : List (String × Bool) :=
   [ ("http wire: a request is written with its path and query escaped and no smuggled header",

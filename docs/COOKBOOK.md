@@ -433,7 +433,7 @@ theorem migration_0002_keeps : migration0002.Keeps ValidV1Sql ValidV2Sql := by
   sorry
 ```
 
-- Gate headline theorems in `Proofs/Axioms.lean` with `#print axioms ...` (no `sorry`, no custom
+- Gate headline theorems in `Proofs/Axioms.lean` with `lanes_gate [...]` (no `sorry`, no custom
   axioms).
 - **Do not unfold library internals** in `Proofs/` — use `db_wp` and library simp/soundness lemmas
   (`lanes lint` rejects unfolding internal library definitions).
