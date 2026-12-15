@@ -486,7 +486,8 @@ theorem GrantState.toText_of_ofText? {s : String} {st : GrantState} (h : ofText?
   unfold ofText? at h
   split at h <;> cases h <;> rfl
 
-/-- Outcome of a compare-and-swap update (`OAuthTokens.rotate`, `OAuthTokens.revoke`). -/
+/-- Outcome of a compare-and-swap update (`OAuthTokens.rotate`, `OAuthTokens.revoke`,
+`OAuthTokens.releaseRefreshLease`). -/
 inductive CasResult where
   /-- The row matched `expectedVersion` and was `.active`, so the update was applied. -/
   | applied
@@ -502,7 +503,9 @@ inductive CasResult where
 /-- Per-(provider, subject) OAuth grant row. `refreshTokenEnc` and `accessTokenEnc` hold AEAD
 ciphertexts produced by `OAuth.TokenCipher.encrypt` / `encryptWithNonce` (bound via AAD to
 `(provider, subject, kind)`), never plaintext tokens. `version` increments monotonically on every
-`store`, `rotate`, and `revoke` for compare-and-swap concurrency control. -/
+`store`, `claimRefresh`, `releaseRefreshLease`, `rotate`, and `revoke` for compare-and-swap
+concurrency control. `refreshLeaseUntil_s` holds the exclusive Unix-second expiry of an in-flight
+refresh lease (`0` when no refresh is in flight). -/
 structure OAuthTokenRow where
   provider : String
   subject : String
@@ -513,6 +516,22 @@ structure OAuthTokenRow where
   state : GrantState := .active
   updatedAt_s : Int64 := 0
   version : Int64 := 0
+  refreshLeaseUntil_s : Int64 := 0
+  deriving DecidableEq, Repr, Hashable
+
+/-- Outcome of `OAuthTokens.claimRefresh`: acquiring a bounded durable lease before calling the
+provider's token endpoint so only one caller/replica exchanges a rotating refresh token at a time. -/
+inductive ClaimRefreshResult where
+  /-- The lease was acquired (`refreshLeaseUntil_s := now_s + lease_s`, `version` incremented).
+  The returned `row` carries the new `version` for the subsequent `rotate`, `revoke`, or
+  `releaseRefreshLease` CAS. -/
+  | claimed (row : OAuthTokenRow)
+  /-- Another caller/replica currently holds an active refresh lease until `until_s`. -/
+  | inFlight (until_s : Int64)
+  /-- No grant row exists for `(provider, subject)`. -/
+  | absent
+  /-- The grant row is already `.revoked`. -/
+  | revoked
   deriving DecidableEq, Repr, Hashable
 
 namespace OAuthTokens
@@ -533,7 +552,8 @@ def table (cfg : Config := {}) : TableCodec (String × String) OAuthTokenRow whe
       { name := "scope", ty := .text, nullable := true },
       { name := "state", ty := .text },
       { name := "updated_at_s", ty := .int },
-      { name := "version", ty := .int }
+      { name := "version", ty := .int },
+      { name := "refresh_lease_until_s", ty := .int }
     ]
   }
   toRow r := [
@@ -545,32 +565,34 @@ def table (cfg : Config := {}) : TableCodec (String × String) OAuthTokenRow whe
     r.scope.elim .null .text,
     .text r.state.toText,
     .int r.updatedAt_s,
-    .int r.version
+    .int r.version,
+    .int r.refreshLeaseUntil_s
   ]
   ofRow
     | [.text provider, .text subject, .text refreshTokenEnc, accessVal,
-       .int expiresAt_s, scopeVal, .text stateText, .int updatedAt_s, .int version] =>
+       .int expiresAt_s, scopeVal, .text stateText, .int updatedAt_s, .int version,
+       .int refreshLeaseUntil_s] =>
       match accessVal, scopeVal, GrantState.ofText? stateText with
       | .null, .null, some state =>
         some { provider, subject, refreshTokenEnc, accessTokenEnc := none,
-               expiresAt_s, scope := none, state, updatedAt_s, version }
+               expiresAt_s, scope := none, state, updatedAt_s, version, refreshLeaseUntil_s }
       | .null, .text scope, some state =>
         some { provider, subject, refreshTokenEnc, accessTokenEnc := none,
-               expiresAt_s, scope := some scope, state, updatedAt_s, version }
+               expiresAt_s, scope := some scope, state, updatedAt_s, version, refreshLeaseUntil_s }
       | .text access, .null, some state =>
         some { provider, subject, refreshTokenEnc, accessTokenEnc := some access,
-               expiresAt_s, scope := none, state, updatedAt_s, version }
+               expiresAt_s, scope := none, state, updatedAt_s, version, refreshLeaseUntil_s }
       | .text access, .text scope, some state =>
         some { provider, subject, refreshTokenEnc, accessTokenEnc := some access,
-               expiresAt_s, scope := some scope, state, updatedAt_s, version }
+               expiresAt_s, scope := some scope, state, updatedAt_s, version, refreshLeaseUntil_s }
       | _, _, _ => none
     | _ => none
   ofRow_toRow r := by
-    rcases r with ⟨_, _, _, a, _, sc, st, _, _⟩
+    rcases r with ⟨_, _, _, a, _, sc, st, _, _, _⟩
     cases a <;> cases sc <;> cases st <;> rfl
   toRow_of_ofRow {r row} h := by
     split at h
-    · rename_i p sub ref acc exp sc st upd ver
+    · rename_i p sub ref acc exp sc st upd ver lease
       cases acc <;> cases sc <;> cases hst : GrantState.ofText? st <;> simp only [hst] at h
       all_goals cases h <;> simp [GrantState.toText_of_ofText? hst]
     · cases h
@@ -599,7 +621,8 @@ def store {Db E : Type} [DbState Db] (ref : TableRef Db (String × String) OAuth
     | none => 0
   discard <| ref.upsert {
     provider, subject, refreshTokenEnc, accessTokenEnc, expiresAt_s, scope,
-    state := .active, updatedAt_s := now_s, version := nextVersion
+    state := .active, updatedAt_s := now_s, version := nextVersion,
+    refreshLeaseUntil_s := 0
   }
 
 /-- Read the stored OAuth grant row for `(provider, subject)`. Works in both `QueryM` and `TxnM`. -/
@@ -616,10 +639,58 @@ def getActive {Db E : Type} [DbState Db] {eff : Effect}
   | some r => return if r.state == .active then some r else none
   | none => return none
 
+/-- Atomically claim a bounded refresh lease (`lease_s` seconds from `now_s`) on an active grant
+for `(provider, subject)`. When the row is `.active` and no active lease is held
+(`r.refreshLeaseUntil_s ≤ now_s`), sets `refreshLeaseUntil_s := now_s + lease_s` and increments
+`version`, returning `.claimed next` so the caller uses `next.version` for `rotate`, `revoke`, or
+`releaseRefreshLease`. When an active lease is already held (`now_s < r.refreshLeaseUntil_s`),
+returns `.inFlight r.refreshLeaseUntil_s` without modifying the row. -/
+def claimRefresh {Db E : Type} [DbState Db] (ref : TableRef Db (String × String) OAuthTokenRow)
+    (provider subject : String) (now_s lease_s : Int64) : TxnM Db E ClaimRefreshResult := do
+  match ← ref.get (provider, subject) with
+  | none => return .absent
+  | some r =>
+    if r.state != .active then
+      return .revoked
+    else if now_s < r.refreshLeaseUntil_s then
+      return .inFlight r.refreshLeaseUntil_s
+    else
+      let next : OAuthTokenRow := {
+        r with
+        refreshLeaseUntil_s := now_s + lease_s
+        version := r.version + 1
+      }
+      discard <| ref.replace next
+      return .claimed next
+
+/-- Compare-and-swap release of a refresh lease after a transient or rejected refresh failure: clears
+`refreshLeaseUntil_s := 0` (leaving tokens and `state` intact) and increments `version` only when
+the row is `.active` and `r.version == expectedVersion`. Returns `.stale` if another transaction
+already updated the row. -/
+def releaseRefreshLease {Db E : Type} [DbState Db]
+    (ref : TableRef Db (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64) : TxnM Db E CasResult := do
+  match ← ref.get (provider, subject) with
+  | none => return .absent
+  | some r =>
+    if r.state != .active then
+      return .revoked
+    else if r.version != expectedVersion then
+      return .stale
+    else
+      let next : OAuthTokenRow := {
+        r with
+        refreshLeaseUntil_s := 0
+        version := r.version + 1
+      }
+      discard <| ref.replace next
+      return .applied
+
 /-- Compare-and-swap update of an active grant after a successful token refresh: applies only when
-the row is `.active` and `r.version == expectedVersion`, incrementing `version`. Returns `.applied`
-on success, `.absent` if missing, `.revoked` if already revoked (never resurrects), or `.stale` if
-a concurrent transaction already updated the grant (leaving it untouched). -/
+the row is `.active` and `r.version == expectedVersion`, clearing `refreshLeaseUntil_s := 0` and
+incrementing `version`. Returns `.applied` on success, `.absent` if missing, `.revoked` if already
+revoked (never resurrects), or `.stale` if a concurrent transaction already updated the grant
+(leaving it untouched). -/
 def rotate {Db E : Type} [DbState Db] (ref : TableRef Db (String × String) OAuthTokenRow)
     (provider subject : String) (expectedVersion : Int64)
     (newAccessTokenEnc : String) (newExpiresAt_s : Int64)
@@ -641,15 +712,16 @@ def rotate {Db E : Type} [DbState Db] (ref : TableRef Db (String × String) OAut
         scope := newScope.orElse (fun _ => r.scope)
         updatedAt_s := now_s
         version := r.version + 1
+        refreshLeaseUntil_s := 0
       }
       discard <| ref.replace next
       return .applied
 
 /-- Compare-and-swap revocation of an active grant: applies only when the row is `.active` and
 `r.version == expectedVersion`, wiping its encrypted tokens (`refreshTokenEnc := ""`,
-`accessTokenEnc := none`, `expiresAt_s := 0`), setting `state := .revoked`, and incrementing
-`version`. Returns `.stale` (leaving a concurrently rotated grant intact!) if
-`r.version ≠ expectedVersion`. -/
+`accessTokenEnc := none`, `expiresAt_s := 0`), clearing `refreshLeaseUntil_s := 0`, setting
+`state := .revoked`, and incrementing `version`. Returns `.stale` (leaving a concurrently rotated
+grant intact!) if `r.version ≠ expectedVersion`. -/
 def revoke {Db E : Type} [DbState Db] (ref : TableRef Db (String × String) OAuthTokenRow)
     (provider subject : String) (expectedVersion : Int64) (now_s : Int64) : TxnM Db E CasResult := do
   match ← ref.get (provider, subject) with
@@ -668,6 +740,7 @@ def revoke {Db E : Type} [DbState Db] (ref : TableRef Db (String × String) OAut
         state := .revoked
         updatedAt_s := now_s
         version := r.version + 1
+        refreshLeaseUntil_s := 0
       }
       discard <| ref.replace next
       return .applied
