@@ -486,9 +486,23 @@ theorem GrantState.toText_of_ofText? {s : String} {st : GrantState} (h : ofText?
   unfold ofText? at h
   split at h <;> cases h <;> rfl
 
+/-- Outcome of a compare-and-swap update (`OAuthTokens.rotate`, `OAuthTokens.revoke`). -/
+inductive CasResult where
+  /-- The row matched `expectedVersion` and was `.active`, so the update was applied. -/
+  | applied
+  /-- No grant row exists for `(provider, subject)`. -/
+  | absent
+  /-- The grant row is already `.revoked` (never resurrected or re-revoked). -/
+  | revoked
+  /-- A concurrent transaction already updated the row (`r.version ≠ expectedVersion`), so this
+  stale update left the row untouched. -/
+  | stale
+  deriving DecidableEq, Repr, Hashable
+
 /-- Per-(provider, subject) OAuth grant row. `refreshTokenEnc` and `accessTokenEnc` hold AEAD
 ciphertexts produced by `OAuth.TokenCipher.encrypt` / `encryptWithNonce` (bound via AAD to
-`(provider, subject, kind)`), never plaintext tokens. -/
+`(provider, subject, kind)`), never plaintext tokens. `version` increments monotonically on every
+`store`, `rotate`, and `revoke` for compare-and-swap concurrency control. -/
 structure OAuthTokenRow where
   provider : String
   subject : String
@@ -498,6 +512,7 @@ structure OAuthTokenRow where
   scope : Option String := none
   state : GrantState := .active
   updatedAt_s : Int64 := 0
+  version : Int64 := 0
   deriving DecidableEq, Repr, Hashable
 
 namespace OAuthTokens
@@ -517,7 +532,8 @@ def table (cfg : Config := {}) : TableCodec (String × String) OAuthTokenRow whe
       { name := "expires_at_s", ty := .int },
       { name := "scope", ty := .text, nullable := true },
       { name := "state", ty := .text },
-      { name := "updated_at_s", ty := .int }
+      { name := "updated_at_s", ty := .int },
+      { name := "version", ty := .int }
     ]
   }
   toRow r := [
@@ -528,32 +544,33 @@ def table (cfg : Config := {}) : TableCodec (String × String) OAuthTokenRow whe
     .int r.expiresAt_s,
     r.scope.elim .null .text,
     .text r.state.toText,
-    .int r.updatedAt_s
+    .int r.updatedAt_s,
+    .int r.version
   ]
   ofRow
     | [.text provider, .text subject, .text refreshTokenEnc, accessVal,
-       .int expiresAt_s, scopeVal, .text stateText, .int updatedAt_s] =>
+       .int expiresAt_s, scopeVal, .text stateText, .int updatedAt_s, .int version] =>
       match accessVal, scopeVal, GrantState.ofText? stateText with
       | .null, .null, some state =>
         some { provider, subject, refreshTokenEnc, accessTokenEnc := none,
-               expiresAt_s, scope := none, state, updatedAt_s }
+               expiresAt_s, scope := none, state, updatedAt_s, version }
       | .null, .text scope, some state =>
         some { provider, subject, refreshTokenEnc, accessTokenEnc := none,
-               expiresAt_s, scope := some scope, state, updatedAt_s }
+               expiresAt_s, scope := some scope, state, updatedAt_s, version }
       | .text access, .null, some state =>
         some { provider, subject, refreshTokenEnc, accessTokenEnc := some access,
-               expiresAt_s, scope := none, state, updatedAt_s }
+               expiresAt_s, scope := none, state, updatedAt_s, version }
       | .text access, .text scope, some state =>
         some { provider, subject, refreshTokenEnc, accessTokenEnc := some access,
-               expiresAt_s, scope := some scope, state, updatedAt_s }
+               expiresAt_s, scope := some scope, state, updatedAt_s, version }
       | _, _, _ => none
     | _ => none
   ofRow_toRow r := by
-    rcases r with ⟨_, _, _, a, _, sc, st, _⟩
+    rcases r with ⟨_, _, _, a, _, sc, st, _, _⟩
     cases a <;> cases sc <;> cases st <;> rfl
   toRow_of_ofRow {r row} h := by
     split at h
-    · rename_i p sub ref acc exp sc st upd
+    · rename_i p sub ref acc exp sc st upd ver
       cases acc <;> cases sc <;> cases hst : GrantState.ofText? st <;> simp only [hst] at h
       all_goals cases h <;> simp [GrantState.toText_of_ofText? hst]
     · cases h
@@ -571,14 +588,18 @@ def table (cfg : Config := {}) : TableCodec (String × String) OAuthTokenRow whe
 
 abbrev tableCodec (cfg : Config := {}) : TableCodec (String × String) OAuthTokenRow := table cfg
 
-/-- Persist (insert or replace) an active OAuth grant row with encrypted tokens. -/
+/-- Persist (insert or replace) an active OAuth grant row with encrypted tokens, advancing
+`version` past any previous row so in-flight refreshes/revocations of an older grant become stale. -/
 def store {Db E : Type} [DbState Db] (ref : TableRef Db (String × String) OAuthTokenRow)
     (provider subject refreshTokenEnc : String)
     (accessTokenEnc : Option String) (expiresAt_s : Int64)
-    (scope : Option String) (now_s : Int64) : TxnM Db E Unit :=
+    (scope : Option String) (now_s : Int64) : TxnM Db E Unit := do
+  let nextVersion := match ← ref.get (provider, subject) with
+    | some prev => prev.version + 1
+    | none => 0
   discard <| ref.upsert {
     provider, subject, refreshTokenEnc, accessTokenEnc, expiresAt_s, scope,
-    state := .active, updatedAt_s := now_s
+    state := .active, updatedAt_s := now_s, version := nextVersion
   }
 
 /-- Read the stored OAuth grant row for `(provider, subject)`. Works in both `QueryM` and `TxnM`. -/
@@ -595,20 +616,22 @@ def getActive {Db E : Type} [DbState Db] {eff : Effect}
   | some r => return if r.state == .active then some r else none
   | none => return none
 
-/-- Update an active grant after a successful token refresh: stores the new encrypted access token
-and expiry, replaces `refreshTokenEnc` when the provider rotated it, and updates `scope` when
-supplied. Returns `true` if an active grant was updated, `false` if the grant is absent or
-already revoked (never resurrects a revoked grant). -/
+/-- Compare-and-swap update of an active grant after a successful token refresh: applies only when
+the row is `.active` and `r.version == expectedVersion`, incrementing `version`. Returns `.applied`
+on success, `.absent` if missing, `.revoked` if already revoked (never resurrects), or `.stale` if
+a concurrent transaction already updated the grant (leaving it untouched). -/
 def rotate {Db E : Type} [DbState Db] (ref : TableRef Db (String × String) OAuthTokenRow)
-    (provider subject : String)
+    (provider subject : String) (expectedVersion : Int64)
     (newAccessTokenEnc : String) (newExpiresAt_s : Int64)
     (rotatedRefreshTokenEnc : Option String) (newScope : Option String)
-    (now_s : Int64) : TxnM Db E Bool := do
+    (now_s : Int64) : TxnM Db E CasResult := do
   match ← ref.get (provider, subject) with
-  | none => return false
+  | none => return .absent
   | some r =>
     if r.state != .active then
-      return false
+      return .revoked
+    else if r.version != expectedVersion then
+      return .stale
     else
       let next : OAuthTokenRow := {
         r with
@@ -617,27 +640,37 @@ def rotate {Db E : Type} [DbState Db] (ref : TableRef Db (String × String) OAut
         expiresAt_s := newExpiresAt_s
         scope := newScope.orElse (fun _ => r.scope)
         updatedAt_s := now_s
+        version := r.version + 1
       }
       discard <| ref.replace next
-      return true
+      return .applied
 
-/-- Mark a stored grant as `.revoked` and wipe its encrypted tokens (`refreshTokenEnc := ""`,
-`accessTokenEnc := none`, `expiresAt_s := 0`). Returns `true` if a row existed, `false` if absent. -/
+/-- Compare-and-swap revocation of an active grant: applies only when the row is `.active` and
+`r.version == expectedVersion`, wiping its encrypted tokens (`refreshTokenEnc := ""`,
+`accessTokenEnc := none`, `expiresAt_s := 0`), setting `state := .revoked`, and incrementing
+`version`. Returns `.stale` (leaving a concurrently rotated grant intact!) if
+`r.version ≠ expectedVersion`. -/
 def revoke {Db E : Type} [DbState Db] (ref : TableRef Db (String × String) OAuthTokenRow)
-    (provider subject : String) (now_s : Int64) : TxnM Db E Bool := do
+    (provider subject : String) (expectedVersion : Int64) (now_s : Int64) : TxnM Db E CasResult := do
   match ← ref.get (provider, subject) with
-  | none => return false
+  | none => return .absent
   | some r =>
-    let next : OAuthTokenRow := {
-      r with
-      refreshTokenEnc := ""
-      accessTokenEnc := none
-      expiresAt_s := 0
-      state := .revoked
-      updatedAt_s := now_s
-    }
-    discard <| ref.replace next
-    return true
+    if r.state != .active then
+      return .revoked
+    else if r.version != expectedVersion then
+      return .stale
+    else
+      let next : OAuthTokenRow := {
+        r with
+        refreshTokenEnc := ""
+        accessTokenEnc := none
+        expiresAt_s := 0
+        state := .revoked
+        updatedAt_s := now_s
+        version := r.version + 1
+      }
+      discard <| ref.replace next
+      return .applied
 
 /-- Delete the stored OAuth grant row for `(provider, subject)`. -/
 def delete {Db E : Type} [DbState Db] (ref : TableRef Db (String × String) OAuthTokenRow)

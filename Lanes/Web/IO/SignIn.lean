@@ -280,10 +280,26 @@ def storeTokens {S E : Type} [Db.DbState S] (apiCfg : ApiClient.Config)
       expiresAt_s tokens.scope now_s)).block
   return storeOutcome out
 
+/-- Re-read the active grant once after a concurrent writer won the CAS race (`CasResult.stale`),
+decrypting its updated access token if present. -/
+private def readConcurrentAccess {S E : Type} [Db.DbState S] (apiCfg : ApiClient.Config)
+    (store : Db.Store S E) (ref : Db.TableRef S (String × String) Auth.Rows.OAuthTokenRow)
+    (provider subject : String) (fallbackErr : ApiCallError) : IO (Except ApiCallError Secret) := do
+  let (moment, _) ← momentNow
+  let grantOut ← (store.query "oauth.get_token_after_stale" moment
+    (Auth.Rows.OAuthTokens.getActive ref provider subject)).block
+  match storeOutcome grantOut with
+  | .error e => return .error e
+  | .ok none => return .error fallbackErr
+  | .ok (some row) =>
+    match row.accessTokenEnc.bind (TokenCipher.decrypt? apiCfg.tokenKeys provider subject .access) with
+    | some tok => return .ok tok
+    | none => return .error .decryptFailed
+
 private def refreshAndPersist {S E : Type} [Db.DbState S] (s : SignIn)
     (apiCfg : ApiClient.Config) (store : Db.Store S E)
     (ref : Db.TableRef S (String × String) Auth.Rows.OAuthTokenRow)
-    (p : Provider) (c : Client) (subject : String) (refreshTok : Secret) :
+    (p : Provider) (c : Client) (subject : String) (expectedVersion : Int64) (refreshTok : Secret) :
     IO (Except ApiCallError Secret) := do
   let res ← s.refresh p c refreshTok
   let (moment, now_s) ← momentNow
@@ -295,16 +311,27 @@ private def refreshAndPersist {S E : Type} [Db.DbState S] (s : SignIn)
       | none => pure none
     let newExp := Refresh.expiresAt now_s expiresIn_s apiCfg.defaultAccessTtl_s
     let out ← (store.txn "oauth.rotate_token" moment
-      (Auth.Rows.OAuthTokens.rotate ref p.name subject newAccessEnc newExp
+      (Auth.Rows.OAuthTokens.rotate ref p.name subject expectedVersion newAccessEnc newExp
         rotatedEnc newScope now_s)).block
     match storeOutcome out with
     | .error e => return .error e
-    | .ok false => return .error (.grantRevoked "grant no longer active")
-    | .ok true => return .ok newAccess
+    | .ok .applied => return .ok newAccess
+    | .ok .absent => return .error .noGrant
+    | .ok .revoked => return .error (.grantRevoked "grant no longer active")
+    | .ok .stale =>
+      -- A concurrent request already updated the grant: adopt its fresh access token once.
+      readConcurrentAccess apiCfg store ref p.name subject (.grantRevoked "grant no longer active")
   | .revoked err =>
-    discard <| (store.txn "oauth.revoke_token" moment
-      (Auth.Rows.OAuthTokens.revoke ref p.name subject now_s)).block
-    return .error (.grantRevoked err)
+    let out ← (store.txn "oauth.revoke_token" moment
+      (Auth.Rows.OAuthTokens.revoke ref p.name subject expectedVersion now_s)).block
+    match storeOutcome out with
+    | .error e => return .error e
+    | .ok .applied | .ok .revoked => return .error (.grantRevoked err)
+    | .ok .absent => return .error .noGrant
+    | .ok .stale =>
+      -- A concurrent request rotated the refresh token before this stale `invalid_grant` arrived:
+      -- do NOT revoke the newer grant; re-read its active access token once.
+      readConcurrentAccess apiCfg store ref p.name subject (.grantRevoked err)
   | .transient reason =>
     -- Transient failure (5xx, 429, network error): do NOT revoke the stored grant.
     return .error (.refreshTransient reason)
@@ -313,10 +340,11 @@ private def refreshAndPersist {S E : Type} [Db.DbState S] (s : SignIn)
 
 /-- Call a provider's API at `url` on behalf of `(provider, subject)`:
 reads the active encrypted grant from `store`, decrypts tokens, refreshes if the access token is
-missing or within `apiCfg.refreshSkew_s` of expiry (persisting rotated refresh + new access tokens,
-or marking the grant `.revoked` and clearing tokens on `invalid_grant`), and sends the HTTP request
-with `Authorization: Bearer <access_token>`. When `apiCfg.retryOn401` is `true` and the cached
-token was used without a prior refresh, performs at most one refresh-and-retry on HTTP 401. -/
+missing or within `apiCfg.refreshSkew_s` of expiry (persisting rotated refresh + new access tokens
+under compare-and-swap on `row.version`, or marking the grant `.revoked` and clearing tokens on
+`invalid_grant` only if no concurrent refresh already rotated it), and sends the HTTP request with
+`Authorization: Bearer <access_token>`. When `apiCfg.retryOn401` is `true` and the cached token was
+used without a prior refresh, performs at most one refresh-and-retry on HTTP 401. -/
 def callAsUser {S E : Type} [Db.DbState S] (s : SignIn) (apiCfg : ApiClient.Config)
     (store : Db.Store S E) (ref : Db.TableRef S (String × String) Auth.Rows.OAuthTokenRow)
     (provider subject url : String) (method : Http.Method := .get)
@@ -341,7 +369,7 @@ def callAsUser {S E : Type} [Db.DbState S] (s : SignIn) (apiCfg : ApiClient.Conf
   let (accessTok, refreshedAlready) ← match cachedAccess, expired with
     | some tok, false => pure (tok, false)
     | none, false | some _, true | none, true =>
-      match ← refreshAndPersist s apiCfg store ref p c subject refreshTok with
+      match ← refreshAndPersist s apiCfg store ref p c subject row.version refreshTok with
       | .ok fresh => pure (fresh, true)
       | .error e => return .error e
   let sendWith (tok : Secret) : IO (Except ApiCallError Response) := do
@@ -353,7 +381,7 @@ def callAsUser {S E : Type} [Db.DbState S] (s : SignIn) (apiCfg : ApiClient.Conf
   | .error e => return .error e
   | .ok resp =>
     if resp.status == 401 && apiCfg.retryOn401 && !refreshedAlready then
-      match ← refreshAndPersist s apiCfg store ref p c subject refreshTok with
+      match ← refreshAndPersist s apiCfg store ref p c subject row.version refreshTok with
       | .ok fresh => sendWith fresh
       | .error e => return .error e
     else

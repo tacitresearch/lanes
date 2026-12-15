@@ -244,11 +244,7 @@ def Fake.take (f : Fake) (code : String) : IO (Option Code) :=
 def Fake.user? (f : Fake) (r : Request) : IO (Option User) := do
   let some auth := r.header? "authorization" | return none
   let [_, tok] := auth.splitOn "Bearer " | return none
-  if let some u := (← f.accessTokens.get).lookup tok then
-    return some u
-  if let [_, code] := tok.splitOn "at-" then
-    return ((← f.codes.get).lookup code).map (·.user)
-  return none
+  return (← f.accessTokens.get).lookup tok
 
 /-- Invalidate a specific access token so protected API endpoints return 401 for it. -/
 def Fake.expireAccess (f : Fake) (token : String) : IO Unit :=

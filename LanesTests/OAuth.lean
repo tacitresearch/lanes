@@ -947,13 +947,17 @@ def refreshTests : List (String × Bool) :=
   let encRt2 := TokenCipher.encrypt keys0 "hub" "alice" .refresh ⟨"rt-rotated"⟩
   let encAt2 := TokenCipher.encrypt keys0 "hub" "alice" .access ⟨"at-rotated"⟩
   let rotRes := runStateTxn db1 (Auth.Rows.OAuthTokens.rotate OAuthDummyDb.oauthTokensRef
-    "hub" "alice" encAt2 5000 (some encRt2) none 2000)
+    "hub" "alice" 0 encAt2 5000 (some encRt2) none 2000)
   let db2 := (rotRes.map (·.2)).getD db1
+  let staleRot := runStateTxn db2 (Auth.Rows.OAuthTokens.rotate OAuthDummyDb.oauthTokensRef
+    "hub" "alice" 0 encAt 9999 (some encRt) none 2500)
+  let staleRev := runStateTxn db2 (Auth.Rows.OAuthTokens.revoke OAuthDummyDb.oauthTokensRef
+    "hub" "alice" 0 2500)
   let revRes := runStateTxn db2 (Auth.Rows.OAuthTokens.revoke OAuthDummyDb.oauthTokensRef
-    "hub" "alice" 3000)
+    "hub" "alice" 1 3000)
   let db3 := (revRes.map (·.2)).getD db2
   let rotAfterRev := runStateTxn db3 (Auth.Rows.OAuthTokens.rotate OAuthDummyDb.oauthTokensRef
-    "hub" "alice" encAt2 9000 (some encRt2) none 4000)
+    "hub" "alice" 2 encAt2 9000 (some encRt2) none 4000)
   [ ("oauth refresh: TokenCipher encrypt/decrypt round-trip, key rotation, and AAD user/provider/kind binding",
       TokenCipher.decrypt? keys0 "hub" "alice" .refresh encRt == some rt
         && TokenCipher.decrypt? keysRot "hub" "alice" .refresh encRt == some rt
@@ -990,15 +994,17 @@ def refreshTests : List (String × Bool) :=
       !Refresh.needsRefresh 1000 1061 60
         && Refresh.needsRefresh 1000 1060 60
         && Refresh.needsRefresh 1000 1059 60),
-    ("oauth refresh: OAuthTokens store, rotate, revoke clears tokens, and rotate never resurrects revoked grant",
-      (rotRes.map (·.1)) == some true
+    ("oauth refresh: OAuthTokens CAS rotate/revoke preserves newer grant on stale version and never resurrects revoked grant",
+      (rotRes.map (·.1)) == some .applied
         && (db2.oauthTokens.get ("hub", "alice")).any (fun r =>
-          r.state == .active && r.refreshTokenEnc == encRt2 && r.accessTokenEnc == some encAt2
-            && r.expiresAt_s == 5000 && r.scope == some "read:user")
-        && (revRes.map (·.1)) == some true
+          r.state == .active && r.version == 1 && r.refreshTokenEnc == encRt2
+            && r.accessTokenEnc == some encAt2 && r.expiresAt_s == 5000 && r.scope == some "read:user")
+        && (staleRot.map (·.1)) == some .stale && (staleRot.map (·.2)) == some db2
+        && (staleRev.map (·.1)) == some .stale && (staleRev.map (·.2)) == some db2
+        && (revRes.map (·.1)) == some .applied
         && (db3.oauthTokens.get ("hub", "alice")).any (fun r =>
-          r.state == .revoked && r.refreshTokenEnc == "" && r.accessTokenEnc == none)
-        && (rotAfterRev.map (·.1)) == some false
+          r.state == .revoked && r.version == 2 && r.refreshTokenEnc == "" && r.accessTokenEnc == none)
+        && (rotAfterRev.map (·.1)) == some .revoked
         && (rotAfterRev.map (·.2)) == some db3) ]
 
 set_option compiler.extract_closed false in
@@ -1325,11 +1331,38 @@ def live : Async (List (String × Bool)) := do
         let rotationOk :=
           (rotatedRt.any fun rt => toks.refresh.any fun oldRt => rt != oldRt)
             && (rotatedAt.any fun at' => at' != toks.access)
-        -- 3. Invalidate access token on server while DB says unexpired -> 401 triggers 1 bounded refresh + retry
+        -- 3. Invalidate access token on server while DB says unexpired -> /api/user & /api/emails return 401,
+        --    and callAsUser triggers 1 bounded refresh + retry
         if let some at' := rotatedAt then p.expireAccess at'.reveal
+        let expiredUserResp ← match rotatedAt with
+          | some at' => Testing.S3.follow (p.at "api/user") .get (headers := [("authorization", s!"Bearer {at'.reveal}")])
+          | none => pure none
+        let expiredEmailsResp ← match rotatedAt with
+          | some at' => Testing.S3.follow (p.at "api/emails") .get (headers := [("authorization", s!"Bearer {at'.reveal}")])
+          | none => pure none
         p.setRefreshMode .normal
         let call3 ← signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl
         let callsAfter3 ← p.refreshCalls.get
+        -- 3b. Concurrent refresh-token rotation race: two callers race on an expired grant while
+        --     the provider rotates refresh tokens; CAS prevents the loser from revoking the winner's grant
+        let rowBeforeRace := match ← (store.query "test.get_race" m0
+            (Auth.Rows.OAuthTokens.get OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+          | .ok r => r
+          | _ => none
+        let _ ← match rowBeforeRace with
+          | some r => (store.txn "test.expire_race" m0
+              (Auth.Rows.OAuthTokens.store OAuthDummyDb.oauthTokensRef
+                r.provider r.subject r.refreshTokenEnc r.accessTokenEnc 0 r.scope 0)).block
+          | none => pure (.ok ())
+        p.setRefreshMode .rotate
+        let tRace1 ← IO.asTask (signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl)
+        let tRace2 ← IO.asTask (signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl)
+        let race1 ← IO.ofExcept tRace1.get
+        let race2 ← IO.ofExcept tRace2.get
+        let rowAfterRace := match ← (store.query "test.after_race" m0
+            (Auth.Rows.OAuthTokens.getActive OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+          | .ok r => r
+          | _ => none
         -- 4. Transient 503 on refresh must NOT revoke the stored grant
         let rowBefore503 := match ← (store.query "test.get_503" m0
             (Auth.Rows.OAuthTokens.get OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
@@ -1365,8 +1398,14 @@ def live : Async (List (String × Bool)) := do
           ("oauth live: callAsUser auto-refreshes expired token and persists rotated refresh token",
             (match call2 with | .ok r => r.status == 200 && ((String.fromUTF8? r.body).getD "").contains "at-refreshed-" | _ => false)
               && callsAfter2 == 1 && rotationOk),
+          ("oauth live: Fake.expireAccess rejects expired access tokens on /api/user and /api/emails",
+            status expiredUserResp == 401 && status expiredEmailsResp == 401),
           ("oauth live: callAsUser retries once on 401 after refreshing an invalidated access token",
             (match call3 with | .ok r => r.status == 200 | _ => false) && callsAfter3 == 2),
+          ("oauth live: concurrent refresh rotation race keeps grant active via CAS and both callers succeed",
+            (match race1 with | .ok r => r.status == 200 | _ => false)
+              && (match race2 with | .ok r => r.status == 200 | _ => false)
+              && rowAfterRace.any (fun r => r.state == .active && !r.refreshTokenEnc.isEmpty)),
           ("oauth live: transient 503 during refresh returns refreshTransient and does NOT revoke stored grant",
             (call503 matches .error (.refreshTransient _))
               && rowAfter503.any (fun r => r.state == .active && !r.refreshTokenEnc.isEmpty)),

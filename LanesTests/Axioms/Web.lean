@@ -120,6 +120,8 @@ lanes_gate [
   Lanes.Auth.Rows.OAuthTokens.wp_revoke,
   Lanes.Auth.Rows.OAuthTokens.wp_delete,
   Lanes.Auth.Rows.OAuthTokens.rotate_preserves_revoked,
+  Lanes.Auth.Rows.OAuthTokens.rotate_stale_preserves,
+  Lanes.Auth.Rows.OAuthTokens.revoke_stale_preserves,
   Lanes.Auth.Rows.OAuthTokens.revoke_clears_tokens,
   Lanes.Auth.Rows.OAuthTokens.store_writesOnly,
   Lanes.Auth.Rows.OAuthTokens.rotate_writesOnly,
