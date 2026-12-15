@@ -122,18 +122,21 @@ def checked : Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer Nat St
         [.upload file1 ⟨12, by decide⟩, .request (post Routes.uploaded file1 () alice)]
       else [] }
 
-/-- A focused scenario with an outside bucket delete and all store/call faults: alice begins an
-upload, her browser posts it (`granted`), alice lists it, and an outside client deletes the object
-in the bucket (`deleteObject`). -/
+/-- A focused scenario with an outside `put`, an outside bucket `delete`, and all store/call faults:
+alice begins an upload, an object is put and settles (`put` + `.stored`), alice lists it, and an
+outside client deletes the object in the bucket (`deleteObject` + `.deleted`). Because the `put`
+settles before the `delete`, `s.outside.possible (objectKey file1)` reaches `[none]` (deterministically
+absent) while `file1` stays listed with a size. -/
 def withBucketDelete :
     Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer Nat StoreState Empty :=
-  service config settings noSignIn
-    [.request (post Routes.begin () () alice),
-     .upload file1 ⟨12, by decide⟩,
-     .request (post Routes.uploaded file1 () alice),
-     .deleteObject file1]
-    [.head (.stored ⟨12, by decide⟩), .head .missing, .deleted, .refused]
-    { crashes := 1, storeFails := 1, storeUnknowns := 1, callUnknowns := 1 }
+  { service config settings noSignIn
+      [.request (post Routes.begin () () alice),
+       .put file1 ⟨12, by decide⟩,
+       .request (post Routes.uploaded file1 () alice),
+       .deleteObject file1]
+      [.head (.stored ⟨12, by decide⟩), .head .missing, .stored, .deleted]
+      { crashes := 1, storeFails := 1, storeUnknowns := 1, callUnknowns := 1 } with
+    keep := fun _ => false }
 
 /-- The model check of `app` against `properties` and the two members' own. -/
 def search (app : Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer Nat StoreState Empty) :=
@@ -152,8 +155,8 @@ def modelCheck : IO Testing.Result := do
     report (report.render (fun _ => "") reprStr)
 
 /-- The model check of `withBucketDelete`: `storedHeldSent` holds across crashes, store faults,
-call unknowns, and an outside bucket delete, while a listed file can remain listed after its
-bucket object is deleted. -/
+call unknowns, and an outside bucket delete, while a listed file can remain listed even when the
+object is deterministically absent (`possible == [none]`) after a delete. -/
 def bucketDeleteCheck : IO Testing.Result := do
   let report := Check.search (Service.model withBucketDelete)
     [ (shelfInv config).always (·.db),
@@ -161,10 +164,10 @@ def bucketDeleteCheck : IO Testing.Result := do
         storedHeldSent,
       .sometimes "an upload is listed when put and head succeed" fun s =>
         s.db.uploads.rows.any (·.state matches .stored _),
-      .sometimes "a listed upload stays listed even after an outside delete removes it from the bucket"
+      .sometimes "a listed upload stays listed even after an outside delete leaves it absent in the bucket"
         fun s =>
-          s.db.uploads.rows.any (·.state matches .stored _)
-            && (s.outside.settled.lookup (objectKey file1)).any (·.contains none) ]
+          s.db.uploads.rows.any (fun u => u.id == file1 && (u.state matches .stored _))
+            && s.outside.possible (objectKey file1) == [none] ]
     { states_max := 250000 } Check.Service.Label.kind
   return .check "shelf with Outside.ObjectStore: listed uploads were answered present by a head \
     across crashes, store/call faults and an outside delete"
