@@ -189,6 +189,8 @@ def flowTests : List (String × Bool) :=
         \"userinfo_endpoint\":\"https://id.example/u\",\
         \"id_token_signing_alg_values_supported\":[\"RS256\",\"ES256\"],\
         \"code_challenge_methods_supported\":[\"S256\"]}"
+      let docNoUi := "{\"issuer\":\"https://id.example\",\"authorization_endpoint\":\"https://id.example/a\",\
+        \"token_endpoint\":\"https://id.example/t\",\"jwks_uri\":\"https://id.example/k\"}"
       let doc9207 := doc.replace "}" ",\"authorization_response_iss_parameter_supported\":true}"
       let docHttp := doc.replace "https://id.example/u" "http://id.example/u"
       Discovery.url "https://id.example" == "https://id.example/.well-known/openid-configuration"
@@ -197,22 +199,40 @@ def flowTests : List (String × Bool) :=
         && (match Discovery.read doc with
           | some d =>
             let p := d.provider "id"
-            let pUi := d.provider "id" (fetchUserInfo := true)
             d.algs == ["RS256", "ES256"] && d.challenges == ["S256"] && !d.issuerParamSupported
               && d.userinfo == some "https://id.example/u"
               && p.authorize == "https://id.example/a" && p.token == "https://id.example/t"
-              && p.userinfo == none && pUi.userinfo == some "https://id.example/u"
-              && pUi.called == ["https://id.example/t", "https://id.example/k", "https://id.example/u"]
+              && p.userinfo == none
+              && (match d.toProvider "id" (userInfo := .ignore) with
+                | .ok pIgn => pIgn.userinfo == none
+                | .error _ => false)
+              && (match d.toProvider "id" (userInfo := .ifAdvertised) with
+                | .ok pAdv => pAdv.userinfo == some "https://id.example/u"
+                | .error _ => false)
+              && (match d.toProvider "id" (userInfo := .required) with
+                | .ok pUi => pUi.userinfo == some "https://id.example/u"
+                    && pUi.called == ["https://id.example/t", "https://id.example/k", "https://id.example/u"]
+                | .error _ => false)
               && p.issuerCheck == .ifPresent ["https://id.example"]
               && (match p.source with
                 | .idToken issuers jwks => issuers == ["https://id.example"] && jwks == "https://id.example/k"
                 | .userApi .. => false)
               && (Discovery.read "{\"issuer\":\"i\"}").isNone
           | none => false)
+        && (match Discovery.read docNoUi with
+          | some dNoUi =>
+            (dNoUi.toProvider "id" (userInfo := .required) matches .error .missingUserInfoEndpoint)
+              && (match dNoUi.toProvider "id" (userInfo := .ifAdvertised) with
+                | .ok pAdv => pAdv.userinfo == none
+                | .error _ => false)
+          | none => false)
         && (match Discovery.read doc9207 with
           | some d => d.issuerParamSupported && (d.provider "id").issuerCheck == .required ["https://id.example"]
           | none => false)
-        && (Discovery.verify "https://id.example" doc true).toOption.isSome
+        && (Discovery.verify "https://id.example" doc true .required).toOption.isSome
+        && (Discovery.verify "https://id.example" docNoUi true .required
+          matches .error .missingUserInfoEndpoint)
+        && (Discovery.verify "https://id.example" docNoUi true .ifAdvertised).toOption.isSome
         && (Discovery.verify "https://other.example" doc true
           matches .error (.issuerMismatch "https://other.example" "https://id.example"))
         && (Discovery.verify "https://id.example" docHttp true
@@ -1107,7 +1127,7 @@ def live : Async (List (String × Bool)) := do
           let discHttps ← SignIn.discover pDisc.issuer (http := { timeout_ms := 5000 })
             (requireHttps := true)
           let provRes ← Provider.discover "disc" pDisc.issuer
-            (scopes := ["openid", "email", "profile"]) (fetchUserInfo := true)
+            (scopes := ["openid", "email", "profile"]) (userInfo := .required)
             (http := { timeout_ms := 5000 }) (requireHttps := false)
           match provRes with
           | .error why =>

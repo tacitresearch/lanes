@@ -451,14 +451,25 @@ def Discovery.read (text : String) : Option Discovery := do
            challenges := strings "code_challenge_methods_supported",
            issuerParamSupported }
 
-/-- The OpenID Connect provider a discovery document describes. When the document advertises
+/-- How discovery-configured providers handle the optional OpenID Connect `userinfo_endpoint`
+(OIDC Discovery 1.0 §3, OIDC Core §5.3). -/
+inductive UserInfoPolicy where
+  /-- Do not call the UserInfo endpoint, even if the discovery document advertises one. -/
+  | ignore
+  /-- Call `userinfo_endpoint` when advertised in the discovery document; proceed without it if absent. -/
+  | ifAdvertised
+  /-- Require `userinfo_endpoint` in the discovery document; fail closed with
+  `Discovery.Refusal.missingUserInfoEndpoint` if absent. -/
+  | required
+  deriving DecidableEq, Repr
+
+/-- The OpenID Connect provider a discovery document describes (without calling UserInfo; use
+`Discovery.toProvider` when configuring a `UserInfoPolicy`). When the document advertises
 `authorization_response_iss_parameter_supported: true` (RFC 9207 §3), the callback requires
-`iss == d.issuer`; otherwise it checks `iss` when present. When `fetchUserInfo` is `true`, the
-provider's `userinfo` endpoint is populated from `d.userinfo`. -/
-def Discovery.provider (d : Discovery) (name : String) (scopes : List String := ["openid", "email"])
-    (fetchUserInfo : Bool := false) : Provider :=
+`iss == d.issuer`; otherwise it checks `iss` when present. -/
+def Discovery.provider (d : Discovery) (name : String) (scopes : List String := ["openid", "email"]) :
+    Provider :=
   { name, authorize := d.authorize, token := d.token, scopes, source := .idToken [d.issuer] d.jwks,
-    userinfo := if fetchUserInfo then d.userinfo else none,
     issuerCheck := if d.issuerParamSupported then .required [d.issuer] else .ifPresent [d.issuer] }
 
 /-- A sign-in begun now under the random bytes `state`: the URL to send the browser to, and the
@@ -791,6 +802,8 @@ inductive Refusal where
   | issuerMismatch (expected actual : String)
   /-- The discovery URL or an endpoint URL in the document is invalid or not HTTPS when required. -/
   | invalidUrl (url : String)
+  /-- `UserInfoPolicy.required` was requested, and the discovery document omitted `userinfo_endpoint`. -/
+  | missingUserInfoEndpoint
   deriving DecidableEq, Repr
 
 def Refusal.describe : Refusal → String
@@ -799,13 +812,41 @@ def Refusal.describe : Refusal → String
   | .malformed => "malformed discovery document"
   | .issuerMismatch expected actual => s!"issuer mismatch: expected {expected}, got {actual}"
   | .invalidUrl url => s!"invalid endpoint URL: {url}"
+  | .missingUserInfoEndpoint => "discovery document omits userinfo_endpoint"
+
+/-- Build a `Provider` from a `Discovery` document under an explicit `UserInfoPolicy`.
+Fails closed with `.missingUserInfoEndpoint` when `userInfo = .required` and `d.userinfo = none`. -/
+def toProvider (d : Discovery) (name : String) (scopes : List String := ["openid", "email"])
+    (userInfo : UserInfoPolicy := .ignore) : Except Refusal Provider :=
+  let base := d.provider name scopes
+  match userInfo, d.userinfo with
+  | .ignore, _ => .ok base
+  | .ifAdvertised, u => .ok { base with userinfo := u }
+  | .required, some u => .ok { base with userinfo := some u }
+  | .required, none => .error .missingUserInfoEndpoint
+
+theorem toProvider_ok_iff {d : Discovery} {name : String} {scopes : List String}
+    {userInfo : UserInfoPolicy} {p : Provider} :
+    d.toProvider name scopes userInfo = .ok p ↔
+      match userInfo with
+      | .ignore => p = d.provider name scopes
+      | .ifAdvertised => p = { d.provider name scopes with userinfo := d.userinfo }
+      | .required => ∃ u, d.userinfo = some u ∧ p = { d.provider name scopes with userinfo := some u } := by
+  unfold toProvider
+  cases userInfo with
+  | ignore => simp [eq_comm]
+  | ifAdvertised => simp [eq_comm]
+  | required =>
+    cases hu : d.userinfo with
+    | none => simp
+    | some u => simp [eq_comm]
 
 /-- Parse a discovery document and validate it per OpenID Connect Discovery 1.0 §4.3:
-`doc.issuer == expectedIssuer` (exact string match, preventing mix-up attacks), and every endpoint
+`doc.issuer == expectedIssuer` (exact string match, preventing mix-up attacks), every endpoint
 URL (`authorize`, `token`, `jwks`, and optional `userinfo`) parses under `Endpoint.parse` with
-`requireHttps`. -/
-def verify (expectedIssuer text : String) (requireHttps : Bool := true) :
-    Except Refusal Discovery :=
+`requireHttps`, and when `userInfo = .required`, `userinfo_endpoint` must be present. -/
+def verify (expectedIssuer text : String) (requireHttps : Bool := true)
+    (userInfo : UserInfoPolicy := .ignore) : Except Refusal Discovery :=
   match Discovery.read text with
   | none => .error .malformed
   | some d =>
@@ -817,16 +858,20 @@ def verify (expectedIssuer text : String) (requireHttps : Bool := true) :
       | some u =>
         if (Endpoint.parse u requireHttps).isNone then .error (.invalidUrl u)
         else .ok d
-      | none => .ok d
+      | none =>
+        if userInfo == .required then .error .missingUserInfoEndpoint
+        else .ok d
 
-theorem verify_ok_iff {expectedIssuer text : String} {requireHttps : Bool} {d : Discovery} :
-    verify expectedIssuer text requireHttps = .ok d ↔
+theorem verify_ok_iff {expectedIssuer text : String} {requireHttps : Bool}
+    {userInfo : UserInfoPolicy} {d : Discovery} :
+    verify expectedIssuer text requireHttps userInfo = .ok d ↔
       Discovery.read text = some d
         ∧ d.issuer = expectedIssuer
         ∧ (Endpoint.parse d.authorize requireHttps).isSome = true
         ∧ (Endpoint.parse d.token requireHttps).isSome = true
         ∧ (Endpoint.parse d.jwks requireHttps).isSome = true
-        ∧ (∀ u, d.userinfo = some u → (Endpoint.parse u requireHttps).isSome = true) := by
+        ∧ (∀ u, d.userinfo = some u → (Endpoint.parse u requireHttps).isSome = true)
+        ∧ (userInfo = .required → d.userinfo.isSome = true) := by
   constructor
   · intro h
     unfold verify at h
@@ -848,8 +893,15 @@ theorem verify_ok_iff {expectedIssuer text : String} {requireHttps : Bool} {d : 
           cases heq : Endpoint.parse d'.jwks requireHttps <;> simp [heq] at hj ⊢
         cases hu : d'.userinfo with
         | none =>
-          rw [hu] at h; cases h
-          exact ⟨rfl, hiss, ha', ht', hj', fun _ h' => by simp [hu] at h'⟩
+          rw [hu] at h
+          cases userInfo with
+          | required => simp at h
+          | ignore =>
+            cases h
+            exact ⟨rfl, hiss, ha', ht', hj', fun _ h' => by simp [hu] at h', fun hreq => by cases hreq⟩
+          | ifAdvertised =>
+            cases h
+            exact ⟨rfl, hiss, ha', ht', hj', fun _ h' => by simp [hu] at h', fun hreq => by cases hreq⟩
         | some u =>
           rw [hu] at h
           by_cases hue : (Endpoint.parse u requireHttps).isNone = true
@@ -859,9 +911,10 @@ theorem verify_ok_iff {expectedIssuer text : String} {requireHttps : Bool} {d : 
             have hue' : (Endpoint.parse u requireHttps).isSome = true := by
               cases heq : Endpoint.parse u requireHttps <;> simp [heq] at hue ⊢
             exact ⟨rfl, hiss, ha', ht', hj',
-              fun u' h' => by rw [hu] at h'; cases h'; exact hue'⟩
+              fun u' h' => by rw [hu] at h'; cases h'; exact hue',
+              fun _ => by simp [hu]⟩
       · simp [hiss] at h
-  · rintro ⟨hr, hiss, ha, ht, hj, hu⟩
+  · rintro ⟨hr, hiss, ha, ht, hj, hu, hreq⟩
     unfold verify
     rw [hr]
     have ha' : (Endpoint.parse d.authorize requireHttps).isNone = false := by simp [ha]
@@ -869,30 +922,36 @@ theorem verify_ok_iff {expectedIssuer text : String} {requireHttps : Bool} {d : 
     have hj' : (Endpoint.parse d.jwks requireHttps).isNone = false := by simp [hj]
     simp only [hiss, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, ha', ht', hj']
     cases hdu : d.userinfo with
-    | none => rfl
+    | none =>
+      cases userInfo with
+      | ignore => rfl
+      | ifAdvertised => rfl
+      | required => have := hreq rfl; simp [hdu] at this
     | some u =>
       have hue : (Endpoint.parse u requireHttps).isNone = false := by simp [hu u hdu]
       simp [hue]
 
-/-- Validate an HTTP response from the discovery endpoint against `expectedIssuer`. -/
-def answer (expectedIssuer : String) (requireHttps : Bool := true) :
+/-- Validate an HTTP response from the discovery endpoint against `expectedIssuer` and `userInfo`. -/
+def answer (expectedIssuer : String) (requireHttps : Bool := true)
+    (userInfo : UserInfoPolicy := .ignore) :
     Except Client.Failure Response → Except Refusal Discovery
   | .error why => .error (.http s!"{why}")
   | .ok r =>
     if r.status != 200 then .error (.status r.status)
     else match String.fromUTF8? r.body with
       | none => .error .malformed
-      | some text => verify expectedIssuer text requireHttps
+      | some text => verify expectedIssuer text requireHttps userInfo
 
-theorem answer_ok {expectedIssuer : String} {requireHttps : Bool}
+theorem answer_ok {expectedIssuer : String} {requireHttps : Bool} {userInfo : UserInfoPolicy}
     {resp : Except Client.Failure Response} {d : Discovery}
-    (h : answer expectedIssuer requireHttps resp = .ok d) :
+    (h : answer expectedIssuer requireHttps userInfo resp = .ok d) :
     ∃ r text, resp = .ok r ∧ r.status = 200 ∧ String.fromUTF8? r.body = some text
       ∧ Discovery.read text = some d ∧ d.issuer = expectedIssuer
       ∧ (Endpoint.parse d.authorize requireHttps).isSome = true
       ∧ (Endpoint.parse d.token requireHttps).isSome = true
       ∧ (Endpoint.parse d.jwks requireHttps).isSome = true
-      ∧ (∀ u, d.userinfo = some u → (Endpoint.parse u requireHttps).isSome = true) := by
+      ∧ (∀ u, d.userinfo = some u → (Endpoint.parse u requireHttps).isSome = true)
+      ∧ (userInfo = .required → d.userinfo.isSome = true) := by
   cases resp with
   | error why => simp [answer] at h
   | ok r =>
@@ -903,8 +962,8 @@ theorem answer_ok {expectedIssuer : String} {requireHttps : Bool}
       | none => simp [hutf] at h
       | some text =>
         rw [hutf] at h
-        obtain ⟨hread, hiss, ha, ht, hj, hu⟩ := verify_ok_iff.mp h
-        exact ⟨r, text, rfl, hst, hutf, hread, hiss, ha, ht, hj, hu⟩
+        obtain ⟨hread, hiss, ha, ht, hj, hu, hreq⟩ := verify_ok_iff.mp h
+        exact ⟨r, text, rfl, hst, hutf, hread, hiss, ha, ht, hj, hu, hreq⟩
     · simp [hst] at h
 
 end Discovery

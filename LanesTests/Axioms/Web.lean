@@ -59,6 +59,7 @@ lanes_gate [
   Lanes.OAuth.same_iff,
   Lanes.OAuth.check_ok,
   Lanes.OAuth.checkIssuer_ok_iff,
+  Lanes.OAuth.Discovery.toProvider_ok_iff,
   Lanes.OAuth.Discovery.verify_ok_iff,
   Lanes.OAuth.Discovery.answer_ok,
   Lanes.OAuth.UserInfo.verify_ok_iff,

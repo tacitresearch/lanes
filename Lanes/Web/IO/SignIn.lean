@@ -52,20 +52,23 @@ private def call (config : Client.Config) (requireHttps : Bool) (url : String) (
   callEndpoint config e method headers body
 
 /-- Fetch and validate an OpenID Connect Discovery document from `discoveryUrl`, enforcing
-`doc.issuer == expectedIssuer` (OIDC Discovery 1.0 §4.3) and `Endpoint.parse _ requireHttps` on
-every endpoint URL, bounded by `http.timeout_ms` and `http.maxResponseBytes`. -/
+`doc.issuer == expectedIssuer` (OIDC Discovery 1.0 §4.3), `Endpoint.parse _ requireHttps` on
+every endpoint URL, and `userInfo` (failing closed with `.missingUserInfoEndpoint` when
+`userInfo = .required` and `userinfo_endpoint` is absent), bounded by `http.timeout_ms` and
+`http.maxResponseBytes`. -/
 def discoverAt (expectedIssuer discoveryUrl : String) (http : Http.Client.Config := {})
-    (requireHttps : Bool := true) : IO (Except Discovery.Refusal Discovery) := do
+    (requireHttps : Bool := true) (userInfo : UserInfoPolicy := .ignore) :
+    IO (Except Discovery.Refusal Discovery) := do
   let some e := Endpoint.parse discoveryUrl requireHttps
     | return .error (.invalidUrl discoveryUrl)
   let answered ← callEndpoint http e .get []
-  return Discovery.answer expectedIssuer requireHttps answered
+  return Discovery.answer expectedIssuer requireHttps userInfo answered
 
 /-- Fetch and validate `<issuer>/.well-known/openid-configuration` (OIDC Discovery 1.0 §4.1, §4.3),
 bounded by `http.timeout_ms` and `http.maxResponseBytes`. -/
-def discover (issuer : String) (http : Http.Client.Config := {}) (requireHttps : Bool := true) :
-    IO (Except Discovery.Refusal Discovery) :=
-  discoverAt issuer (Discovery.url issuer) http requireHttps
+def discover (issuer : String) (http : Http.Client.Config := {}) (requireHttps : Bool := true)
+    (userInfo : UserInfoPolicy := .ignore) : IO (Except Discovery.Refusal Discovery) :=
+  discoverAt issuer (Discovery.url issuer) http requireHttps userInfo
 
 private inductive JwksAction where
   | use (keys : List Jose.Jwk)
@@ -180,12 +183,14 @@ def performCall (s : SignIn) (req : OAuth.Call) (deadline_ms : Nat) :
 end SignIn
 
 /-- Discover an OpenID Connect provider at run time from `<issuer>/.well-known/openid-configuration`,
-validating issuer match (OIDC Discovery 1.0 §4.3) and endpoint URLs. -/
+validating issuer match (OIDC Discovery 1.0 §4.3), endpoint URLs, and `userInfo` policy (failing
+closed with `Discovery.Refusal.missingUserInfoEndpoint` when `userInfo = .required` and the
+discovery document omits `userinfo_endpoint`). -/
 def Provider.discover (name issuer : String) (scopes : List String := ["openid", "email"])
-    (fetchUserInfo : Bool := false) (http : Http.Client.Config := {})
+    (userInfo : UserInfoPolicy := .ignore) (http : Http.Client.Config := {})
     (requireHttps : Bool := true) : IO (Except Discovery.Refusal Provider) := do
-  match ← SignIn.discover issuer http requireHttps with
+  match ← SignIn.discover issuer http requireHttps userInfo with
   | .error why => return .error why
-  | .ok d => return .ok (d.provider name scopes fetchUserInfo)
+  | .ok d => return d.toProvider name scopes userInfo
 
 end Lanes.OAuth
