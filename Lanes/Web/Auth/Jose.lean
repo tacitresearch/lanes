@@ -26,18 +26,28 @@ namespace Lanes.Jose
 inductive Alg where
   | rs256
   | es256
+  | ps256
+  | eddsa
   deriving DecidableEq, Repr, Hashable
 
 def Alg.name : Alg → String
   | .rs256 => "RS256"
   | .es256 => "ES256"
+  | .ps256 => "PS256"
+  | .eddsa => "EdDSA"
 
 /-- The allow-list. -/
 def Alg.parse? (s : String) : Option Alg :=
-  if s = "RS256" then some .rs256 else if s = "ES256" then some .es256 else none
+  if s = "RS256" then some .rs256
+  else if s = "ES256" then some .es256
+  else if s = "PS256" then some .ps256
+  else if s = "EdDSA" then some .eddsa
+  else none
 
 theorem Alg.parse?_eq_some {s : String} {a : Alg} : parse? s = some a ↔ s = a.name := by
-  cases a <;> by_cases h1 : s = "RS256" <;> by_cases h2 : s = "ES256" <;> simp_all [parse?, name]
+  cases a <;> by_cases h1 : s = "RS256" <;> by_cases h2 : s = "ES256"
+    <;> by_cases h3 : s = "PS256" <;> by_cases h4 : s = "EdDSA"
+    <;> simp_all [parse?, name]
 
 /-- Why a token is refused. -/
 inductive Refusal where
@@ -58,13 +68,22 @@ structure Jwk where
   alg : Option Alg := none
   key : PublicKey
 
-/-- Whether the key may check a signature made with `alg`: RS256 by an RSA key, ES256 by a P-256
-key, and either only if the set names no other algorithm for it. -/
+/-- Whether the key may check a signature made with `alg`: RS256 and PS256 by an RSA key, ES256
+by a P-256 key, EdDSA by an Ed25519 key, and each only if the set names no other algorithm for
+it. -/
 def Jwk.fits (k : Jwk) (alg : Alg) : Bool :=
   k.alg.all (· == alg) && match alg, k.key with
     | .rs256, .rsa .. => true
+    | .ps256, .rsa .. => true
     | .es256, .p256 .. => true
+    | .eddsa, .ed25519 .. => true
     | _, _ => false
+
+/-- Whether `k` verifies `sig` over `msg` under `alg`. -/
+def Jwk.verifies (k : Jwk) (alg : Alg) (msg sig : ByteArray) : Bool :=
+  match alg with
+  | .ps256 => k.key.verifiesPss msg sig
+  | .rs256 | .es256 | .eddsa => k.key.verifies msg sig
 
 def str? (j : Json) (name : String) : Option String :=
   match j.getObjVal? name with
@@ -80,8 +99,9 @@ private def bytesBounded? (j : Json) (name : String) (maxEncodedBytes : Nat) : O
 def bytes? (j : Json) (name : String) : Option ByteArray :=
   (str? j name).bind (Base64.decode .rawUrl)
 
-/-- A key for signatures: RSA with `n` and `e`, or EC on P-256 with `x` and `y`, valid
-(`PublicKey.valid`). Any other key is not read, since a set also holds keys for other uses. -/
+/-- A key for signatures: RSA with `n` and `e`, EC on P-256 with `x` and `y`, or OKP on Ed25519
+with `x`, valid (`PublicKey.valid`). Any other key is not read, since a set also holds keys for
+other uses. -/
 @[no_expose] def Jwk.read? (j : Json) : Option Jwk := do
   match j.getObjVal? "use" with
   | .error _ => pure ()
@@ -110,6 +130,10 @@ def bytes? (j : Json) (name : String) : Option ByteArray :=
     | some "EC" =>
       if str? j "crv" == some "P-256" then
         (bytesBounded? j "x" 44).bind fun x => (bytesBounded? j "y" 44).map (PublicKey.p256 x)
+      else none
+    | some "OKP" =>
+      if str? j "crv" == some "Ed25519" then
+        (bytesBounded? j "x" 44).map PublicKey.ed25519
       else none
     | _ => none
   if key.valid then return { kid, alg, key } else none
@@ -187,12 +211,12 @@ private def candidates (keys : List Jwk) (c : Compact) : List Jwk :=
 
 @[no_expose] def Compact.verify (c : Compact) (keys : List Jwk) : Except Refusal Unit :=
   if (candidates keys c).isEmpty then .error .unknownKey
-  else if (candidates keys c).any fun k => k.key.verifies c.signed c.signature then .ok ()
+  else if (candidates keys c).any fun k => k.verifies c.alg c.signed c.signature then .ok ()
   else .error .signature
 
 theorem Compact.verify_ok {keys : List Jwk} {c : Compact} (h : c.verify keys = .ok ()) :
     ∃ k ∈ keys, k.fits c.alg ∧ (c.kid = none ∨ k.kid = c.kid)
-      ∧ k.key.verifies c.signed c.signature := by
+      ∧ k.verifies c.alg c.signed c.signature := by
   unfold Compact.verify at h
   split at h
   · cases h
@@ -217,7 +241,7 @@ theorem verify_ok {keys : List Jwk} {token : String} {c : Compact}
     (h : verify keys token = .ok c) :
     Compact.read token = .ok c ∧ c.header.getObjVal? "alg" = .ok (.str c.alg.name)
       ∧ ∃ k ∈ keys, k.fits c.alg ∧ (c.kid = none ∨ k.kid = c.kid)
-        ∧ k.key.verifies c.signed c.signature := by
+        ∧ k.verifies c.alg c.signed c.signature := by
   unfold verify at h
   split at h
   · cases h

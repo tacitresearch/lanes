@@ -85,10 +85,11 @@ private def keysFor (s : SignIn) (p : Provider) (jwks : String) (kid : Option St
 
 private def identify (s : SignIn) (p : Provider) (c : Client) (t : Ticket) (now : Nat) :
     Callback.Ask → IO (Except Refusal Identity)
-  | .keys issuers jwks token => do
+  | .keys issuers jwks token access => do
     let keys ← keysFor s p jwks token.kid now
     let checkAt ← Clock.wallMs
     return Callback.known s.config.settings c s.key t checkAt issuers keys token
+      (some access) p.maxAge_s p.allowedAcrs
   | .users urls read access => do
     let mut answers := []
     for _ in urls do

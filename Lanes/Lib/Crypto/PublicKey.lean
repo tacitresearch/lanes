@@ -42,6 +42,8 @@ inductive PublicKey where
   | rsa (n e : ByteArray)
   /-- ECDSA on P-256: the point's coordinates, big-endian. -/
   | p256 (x y : ByteArray)
+  /-- EdDSA on Ed25519: the 32-byte compressed public key (RFC 8032, RFC 8037). -/
+  | ed25519 (x : ByteArray)
 
 namespace PublicKey
 
@@ -66,8 +68,9 @@ private def p256B : Nat :=
 private def p256Order : Nat :=
   0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
 
-/-- An RSA modulus of 2048 to 8192 bits and an odd exponent above one; or a point on NIST P-256
-given as two 32-byte big-endian coordinates satisfying `y² ≡ x³ - 3x + b (mod p)`. -/
+/-- An RSA modulus of 2048 to 8192 bits and an odd exponent above one; a point on NIST P-256
+given as two 32-byte big-endian coordinates satisfying `y² ≡ x³ - 3x + b (mod p)`; or a 32-byte
+Ed25519 public key. -/
 @[no_expose] def valid : PublicKey → Bool
   | .rsa n e =>
     n.size ≤ maxRsaModulusBytes && e.size ≤ maxRsaExponentBytes
@@ -80,6 +83,7 @@ given as two 32-byte big-endian coordinates satisfying `y² ≡ x³ - 3x + b (mo
       xn < p256Prime && yn < p256Prime
         && (yn * yn) % p256Prime == (xn * xn % p256Prime * xn + (p256Prime - 3) * xn + p256B) % p256Prime
     else false
+  | .ed25519 x => x.size == 32
 
 /-- `rsaEncryption`, 1.2.840.113549.1.1.1, with its NULL parameters. -/
 private def rsaAlgorithm : Der := .sequence [.oid [1, 2, 840, 113549, 1, 1, 1], .null]
@@ -88,14 +92,19 @@ private def rsaAlgorithm : Der := .sequence [.oid [1, 2, 840, 113549, 1, 1, 1], 
 private def p256Algorithm : Der :=
   .sequence [.oid [1, 2, 840, 10045, 2, 1], .oid [1, 2, 840, 10045, 3, 1, 7]]
 
+/-- `id-Ed25519`, 1.3.101.112, with no parameters (RFC 8410 §3). -/
+private def ed25519Algorithm : Der := .sequence [.oid [1, 3, 101, 112]]
+
 @[no_expose] def spki : PublicKey → ByteArray
   | .rsa n e => (Der.sequence [rsaAlgorithm, .bits { bytes :=
       (Der.sequence [.int (Bytes.toNat n), .int (Bytes.toNat e)]).write }]).encode
   | .p256 x y => (Der.sequence [p256Algorithm,
       .bits { bytes := 0x04 :: x.data.toList ++ y.data.toList }]).encode
+  | .ed25519 x => (Der.sequence [ed25519Algorithm, .bits { bytes := x.data.toList }]).encode
 
 /-- The signature as OpenSSL reads it, if it has the size the key's signatures have: under RSA
-as it is, under P-256 its two halves as a DER sequence of two integers in `(0, n)`. -/
+as it is, under P-256 its two halves as a DER sequence of two integers in `(0, n)`, and under
+Ed25519 its raw 64 bytes. -/
 @[no_expose] def derSignature (key : PublicKey) (sig : ByteArray) : Option ByteArray :=
   match key with
   | .rsa n _ => if n.size ≤ maxRsaModulusBytes && sig.size == rsaSize n then some sig else none
@@ -107,6 +116,7 @@ as it is, under P-256 its two halves as a DER sequence of two integers in `(0, n
         some (Der.sequence [.int r, .int s]).encode
       else none
     else none
+  | .ed25519 _ => if sig.size == 64 then some sig else none
 
 end PublicKey
 

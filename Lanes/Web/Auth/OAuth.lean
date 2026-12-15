@@ -49,6 +49,18 @@ inductive Source where
   identity of their JSON answers, in that order. -/
   | userApi (urls : List String) (read : List Json → Except String Identity)
 
+/-- How RFC 9207's `iss` authorization-response parameter is checked on a callback. -/
+inductive IssuerCheck where
+  /-- Do not check `iss` on the callback (e.g. an OAuth 2.0 provider without an issuer). -/
+  | ignore
+  /-- If `iss` is present on the callback, it must be in `issuers` (exact string match,
+  RFC 9207 §2.4). -/
+  | ifPresent (issuers : List String)
+  /-- `iss` must be present on the callback and in `issuers` (RFC 9207 §2.4, when the
+  authorization server advertises `authorization_response_iss_parameter_supported: true`). -/
+  | required (issuers : List String)
+  deriving DecidableEq, Repr
+
 structure Provider where
   /-- The name in its routes: `/sign-in/<name>` and `/sign-in/<name>/callback`. -/
   name : String
@@ -60,6 +72,25 @@ structure Provider where
   source : Source
   /-- Parameters the authorization request also carries. -/
   extra : List (String × String) := []
+  /-- RFC 9207 `iss` callback parameter check (defaults via `effectiveIssuerCheck` to
+  `.ifPresent issuers` for `.idToken` providers and `.ignore` for `.userApi` providers). -/
+  issuerCheck : IssuerCheck := .ignore
+  /-- If `some maxAge`, send `max_age=<maxAge>` on the authorization request and require
+  `auth_time` within `maxAge + skew_s` in the ID token (OpenID Connect Core §3.1.2.1, §3.1.3.7). -/
+  maxAge_s : Option Nat := none
+  /-- If non-empty, send `acr_values` on the authorization request and require `acr` in the ID
+  token to be one of these values (OpenID Connect Core §3.1.2.1, §2). -/
+  allowedAcrs : List String := []
+
+/-- The effective RFC 9207 `iss` check for `p`: an explicit `issuerCheck`, or `.ifPresent issuers`
+for OpenID Connect `.idToken` providers so mix-up attacks are rejected whenever the provider sends
+`iss` on the callback. -/
+def Provider.effectiveIssuerCheck (p : Provider) : IssuerCheck :=
+  match p.issuerCheck with
+  | .ignore => match p.source with
+    | .idToken issuers _ => .ifPresent issuers
+    | .userApi .. => .ignore
+  | other => other
 
 def Provider.called (p : Provider) : List String :=
   p.token :: match p.source with
@@ -122,8 +153,12 @@ inductive Refusal where
   | used
   /-- The provider's answer is an error, such as the user's refusal. -/
   | denied (error : String)
-  /-- The callback has no code or no state. -/
+  /-- The callback has no code or no state, or duplicate `iss` parameters. -/
   | malformed
+  /-- The callback's `iss` parameter did not match the provider's expected issuer (RFC 9207). -/
+  | issuerMismatch
+  /-- The provider requires RFC 9207's `iss` parameter on the callback, and none was sent. -/
+  | missingIssuer
   /-- The token endpoint gave no token: its error code, or why its answer is none. -/
   | token (why : String)
   | idToken (why : IdToken.Refusal)
@@ -203,14 +238,19 @@ private def authorizeUrl (provider : Provider) (client : Client) (state : String
   let nonce := match provider.source with
     | .idToken .. => [("nonce", g.nonce)]
     | .userApi .. => []
+  let maxAge := match provider.maxAge_s with
+    | some m => [("max_age", toString m)]
+    | none => []
+  let acrs := if provider.allowedAcrs.isEmpty then []
+    else [("acr_values", " ".intercalate provider.allowedAcrs)]
   let params := [("response_type", "code"), ("client_id", client.id),
     ("redirect_uri", client.redirect), ("scope", " ".intercalate provider.scopes),
     ("state", state), ("code_challenge", challenge g.verifier.reveal),
-    ("code_challenge_method", "S256")] ++ nonce ++ provider.extra
+    ("code_challenge_method", "S256")] ++ nonce ++ maxAge ++ acrs ++ provider.extra
   provider.authorize ++ (if provider.authorize.contains '?' then "&" else "?") ++ encodeForm params
 
-/-- What a provider's discovery document (OpenID Connect Discovery 1.0 §3) says that sign-in
-uses. Read from a copy kept with the deployment: none is fetched. -/
+/-- What a provider's discovery document (OpenID Connect Discovery 1.0 §3, RFC 9207 §3) says that
+sign-in uses. Read from a copy kept with the deployment: none is fetched. -/
 structure Discovery where
   issuer : String
   authorize : String
@@ -220,6 +260,8 @@ structure Discovery where
   algs : List String
   /-- `code_challenge_methods_supported`. -/
   challenges : List String
+  /-- `authorization_response_iss_parameter_supported` (RFC 9207 §3). -/
+  issuerParamSupported : Bool := false
   deriving DecidableEq, Repr
 
 def Discovery.read (text : String) : Option Discovery := do
@@ -227,15 +269,22 @@ def Discovery.read (text : String) : Option Discovery := do
   let strings (name : String) : List String := match j.getObjVal? name with
     | .ok (.arr xs) => xs.toList.filterMap IdToken.string?
     | _ => []
+  let issuerParamSupported := match j.getObjVal? "authorization_response_iss_parameter_supported" with
+    | .ok (.bool b) => b
+    | _ => false
   return { issuer := ← Jose.str? j "issuer", authorize := ← Jose.str? j "authorization_endpoint",
            token := ← Jose.str? j "token_endpoint", jwks := ← Jose.str? j "jwks_uri",
            algs := strings "id_token_signing_alg_values_supported",
-           challenges := strings "code_challenge_methods_supported" }
+           challenges := strings "code_challenge_methods_supported",
+           issuerParamSupported }
 
-/-- The OpenID Connect provider a discovery document describes. -/
+/-- The OpenID Connect provider a discovery document describes. When the document advertises
+`authorization_response_iss_parameter_supported: true` (RFC 9207 §3), the callback requires
+`iss == d.issuer`; otherwise it checks `iss` when present. -/
 def Discovery.provider (d : Discovery) (name : String) (scopes : List String := ["openid", "email"]) :
     Provider :=
-  { name, authorize := d.authorize, token := d.token, scopes, source := .idToken [d.issuer] d.jwks }
+  { name, authorize := d.authorize, token := d.token, scopes, source := .idToken [d.issuer] d.jwks,
+    issuerCheck := if d.issuerParamSupported then .required [d.issuer] else .ifPresent [d.issuer] }
 
 /-- A sign-in begun now under the random bytes `state`: the URL to send the browser to, and the
 value of the cookie that binds it to the browser; `none` when that cookie would pass
@@ -257,23 +306,62 @@ theorem Identity.under_cons {first : String} {rest : List String} {id : Identity
     (h : id.issuer ∈ first :: rest) : Identity.under (first :: rest) id = { id with issuer := first } := by
   simp only [under, h, ite_true]
 
-/-- What the provider sent the browser back with (RFC 6749 §4.1.2, §4.1.2.1). -/
+/-- What the provider sent the browser back with (RFC 6749 §4.1.2, §4.1.2.1, RFC 9207 §2). -/
 inductive Answer where
-  | code (code : Secret) (state : String)
-  | error (error : String) (state : Option String)
+  | code (code : Secret) (state : String) (iss : Option String := none)
+  | error (error : String) (state : Option String) (iss : Option String := none)
   | malformed
 
 def Answer.state : Answer → Option String
-  | .code _ state => some state
-  | .error _ state => state
+  | .code _ state _ => some state
+  | .error _ state _ => state
+  | .malformed => none
+
+def Answer.iss : Answer → Option String
+  | .code _ _ iss => iss
+  | .error _ _ iss => iss
   | .malformed => none
 
 def Answer.read (query : List (String × String)) : Answer :=
   let get (name : String) := (query.find? (·.1 == name)).map (·.2)
-  match get "error", get "code", get "state" with
-  | some e, _, state => .error e state
-  | none, some c, some state => .code ⟨c⟩ state
-  | none, _, _ => .malformed
+  let issValues := query.filterMap fun (k, v) => if k == "iss" then some v else none
+  match issValues with
+  | _ :: _ :: _ => .malformed
+  | _ =>
+    let iss := issValues.head?
+    match get "error", get "code", get "state" with
+    | some e, _, state => .error e state iss
+    | none, some c, some state => .code ⟨c⟩ state iss
+    | none, _, _ => .malformed
+
+/-- Specification of RFC 9207 §2.4 `iss` callback parameter validation. -/
+def IssuerAccepted (policy : IssuerCheck) (iss : Option String) : Prop :=
+  match policy with
+  | .ignore => True
+  | .ifPresent issuers => ∀ i, iss = some i → i ∈ issuers
+  | .required issuers => ∃ i, iss = some i ∧ i ∈ issuers
+
+/-- Check the callback's `iss` parameter against `policy` (RFC 9207 §2.4). -/
+def checkIssuer (policy : IssuerCheck) (iss : Option String) : Except Refusal Unit :=
+  match policy, iss with
+  | .ignore, _ => .ok ()
+  | .ifPresent _, none => .ok ()
+  | .ifPresent issuers, some i => if i ∈ issuers then .ok () else .error .issuerMismatch
+  | .required _, none => .error .missingIssuer
+  | .required issuers, some i => if i ∈ issuers then .ok () else .error .issuerMismatch
+
+theorem checkIssuer_ok_iff {policy : IssuerCheck} {iss : Option String} :
+    checkIssuer policy iss = .ok () ↔ IssuerAccepted policy iss := by
+  cases policy with
+  | ignore => simp [checkIssuer, IssuerAccepted]
+  | ifPresent issuers =>
+    cases iss with
+    | none => simp [checkIssuer, IssuerAccepted]
+    | some i => by_cases h : i ∈ issuers <;> simp [checkIssuer, IssuerAccepted, h]
+  | required issuers =>
+    cases iss with
+    | none => simp [checkIssuer, IssuerAccepted]
+    | some i => by_cases h : i ∈ issuers <;> simp [checkIssuer, IssuerAccepted, h]
 
 /-- The form posted to the token endpoint (RFC 6749 §4.1.3, RFC 7636 §4.5), the client
 authenticated by its secret in the body (`client_secret_post`). -/
@@ -473,6 +561,8 @@ def Refusal.describe : Refusal → String
   | .expired => "the sign-in took too long"
   | .denied error => s!"the provider said {error}"
   | .malformed => "the provider's answer has no code"
+  | .issuerMismatch => "the callback's issuer did not match the provider"
+  | .missingIssuer => "the callback did not name the provider's issuer"
   | .token why => s!"no token: {why}"
   | .idToken why => s!"the ID token is refused: {repr why}"
   | .userApi why => s!"the provider's user API: {why}"
