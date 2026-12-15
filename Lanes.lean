@@ -87,6 +87,7 @@ public import Lanes.Web.Html.Htmx
 public import Lanes.Web.Html.Syntax
 public import Lanes.Web.Http.Basic
 public import Lanes.Web.Http.Client
+public import Lanes.Web.Http.ClientPool
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.Http.Cookie
 public import Lanes.Web.Http.Cors

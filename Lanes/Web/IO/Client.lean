@@ -8,6 +8,7 @@ public import Std.Async
 public import Lanes.Runtime.IO.Log
 public import Lanes.Runtime.IO.Environment
 public import Lanes.Web.Http.Client
+public import Lanes.Web.Http.ClientPool
 public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Pool
 public import Lanes.Lib.Net.IO.Resolve
@@ -19,8 +20,9 @@ The HTTP/1.1 client and bounded keep-alive connection pool (`Http.Client` and `H
 
 Runs plain TCP, direct TLS, and HTTPS tunneled via HTTP `CONNECT` proxy over IPv4 or IPv6 directly
 on `Std.Async` using `Net.Transport`, cancellable `Deadline.Slot`, and `IO.Ref Response.Reader`
-(no per-request dedicated OS threads). Pure request/response wire framing lives in
-`Lanes/Web/Http/Wire.lean`, `Lanes/Web/Http/Proxy.lean`, and `Lanes/Web/Http/Client.lean`.
+(no per-request dedicated OS threads). Pure request/response wire framing and pool policy live in
+`Lanes/Web/Http/Wire.lean`, `Lanes/Web/Http/Proxy.lean`, `Lanes/Web/Http/Client.lean`, and
+`Lanes/Web/Http/ClientPool.lean`.
 
 Use it where an application's `call` adapter or a test performs a `Call` (`Http.Client.exchange`,
 `Http.Client.Pool.exchange`; `Http.Client.fetch` in a test). Instead of: a socket or an HTTP client
@@ -188,9 +190,7 @@ private structure PooledConn where
 structure Pool where
   private mk ::
   config : PoolConfig
-  private runners : IO.Ref (Std.HashMap EndpointKey (Lanes.Pool.Shell PooledConn))
-  private order : IO.Ref (List EndpointKey)
-  private closed : IO.Ref Bool
+  private origins : IO.Ref (ClientPool.Origins.State EndpointKey (Lanes.Pool.Shell PooledConn))
   private trusted : IO.Ref (Option Tls.Trusted)
 
 namespace Pool
@@ -203,7 +203,7 @@ private def isConnReusable (idle_ms : Nat) (c : PooledConn) : BaseIO Bool := do
   unless ← c.reusable.get do return false
   let now ← IO.monoMsNow
   let last ← c.lastUsed_ms.get
-  return now - last ≤ idle_ms
+  return !ClientPool.Attempt.isIdleExpired idle_ms last now
 
 private def loadTrusted (pool : Pool) : Async Tls.Trusted := do
   if let some t ← pool.trusted.get then return t
@@ -250,52 +250,41 @@ private def openConn (pool : Pool) (key : EndpointKey) : Async (Option PooledCon
 
 private def runnerFor (pool : Pool) (key : EndpointKey) :
     Async (Option (Lanes.Pool.Shell PooledConn)) := do
-  if ← pool.closed.get then return none
-  if let some r := (← pool.runners.get)[key]? then
-    return some r
   let maxHosts := max 1 pool.config.hosts_max
-  let runner ← Lanes.Pool.Shell.new
-    pool.config.perHost
-    (openConn pool key)
-    (isConnReusable pool.config.idle_ms)
-    closeConn
-  let (chosen, inserted) ← pool.runners.modifyGet fun m =>
-    match m[key]? with
-    | some existing => ((existing, false), m)
-    | none => ((runner, true), m.insert key runner)
-  if !inserted then
-    background runner.close
-  else
-    let drop ← pool.order.modifyGet fun ord =>
-      let ord := ord ++ [key]
-      if ord.length > maxHosts then
-        match ord with
-        | oldest :: rest => (some oldest, rest)
-        | [] => (none, [])
-      else (none, ord)
-    if let some oldKey := drop then
-      if let some oldRunner ← pool.runners.modifyGet fun m => (m[oldKey]?, m.erase oldKey) then
+  let first ← pool.origins.modifyGet fun st =>
+    let (st', act) := ClientPool.Origins.step maxHosts st (.touch key)
+    (act, st')
+  match first with
+  | .use runner _ _ => return some runner
+  | .rejected _ | .closedAll _ => return none
+  | .miss =>
+    let fresh ← Lanes.Pool.Shell.new
+      pool.config.perHost
+      (openConn pool key)
+      (isConnReusable pool.config.idle_ms)
+      closeConn
+    let second ← pool.origins.modifyGet fun st =>
+      let (st', act) := ClientPool.Origins.step maxHosts st (.acquire key fresh)
+      (act, st')
+    match second with
+    | .use runner evicted unused =>
+      for (_, oldRunner) in evicted do
         background oldRunner.close
-  if ← pool.closed.get then
-    pool.runners.modify (·.erase key)
-    background chosen.close
-    return none
-  return some chosen
-
-private inductive ExchangeOutcome where
-  | ok (response : Response)
-  | expiredIdle
-  | stale
-  | err (why : Failure)
+      if let some dup := unused then
+        background dup.close
+      return some runner
+    | .rejected unused =>
+      if let some dup := unused then
+        background dup.close
+      return none
+    | .miss | .closedAll _ =>
+      background fresh.close
+      return none
 
 private def exchangeOn (cfg : Config) (remaining_ms : Nat) (conn : PooledConn)
-    (wireBytes : ByteArray) (body : Bool) : Async ExchangeOutcome := do
+    (wireBytes : ByteArray) (body : Bool) :
+    Async (ClientPool.Attempt.ExchangeOutcome × Option Response) := do
   let reused := (← conn.uses.get) > 0
-  let reusable ← conn.reusable.get
-  if reused && !reusable then
-    return .expiredIdle
-  if remaining_ms == 0 then
-    return .err .timedOut
   let timedOut ← IO.mkRef false
   let deadline ← Deadline.Slot.new
   let onTimeout : BaseIO Unit := do
@@ -304,7 +293,7 @@ private def exchangeOn (cfg : Config) (remaining_ms : Nat) (conn : PooledConn)
   if !(← deadline.arm remaining_ms onTimeout) then
     conn.reusable.set false
     conn.transport.closeSocket
-    return .err .timedOut
+    return (.err .timedOut, none)
   let res ← observing do
     conn.transport.send wireBytes
     readResponseKeepAlive conn.transport body cfg.maxResponseBytes
@@ -318,63 +307,99 @@ private def exchangeOn (cfg : Config) (remaining_ms : Nat) (conn : PooledConn)
     conn.uses.modify (· + 1)
     if !keep || expired then
       conn.reusable.set false
-    return .ok resp
+    return (.ok, some resp)
   | .ok (none, gotAny) =>
     conn.reusable.set false
-    if expired then return .err .timedOut
-    if reused && !gotAny then return .stale
-    return .err .incomplete
+    if expired then return (.err .timedOut, none)
+    if reused && !gotAny then return (.stale, none)
+    return (.err .incomplete, none)
   | .error e =>
     conn.reusable.set false
-    if expired then return .err .timedOut
-    if reused then return .stale
-    return .err (.broken (toString e))
+    if expired then return (.err .timedOut, none)
+    if reused then return (.stale, none)
+    return (.err (.broken (toString e)), none)
 
 /-- Create a new bounded per-origin keep-alive HTTP/1.1 connection pool. -/
 def new (config : PoolConfig := {}) : BaseIO Pool := do
   return {
     config
-    runners := ← IO.mkRef {}
-    order := ← IO.mkRef []
-    closed := ← IO.mkRef false
+    origins := ← IO.mkRef {}
     trusted := ← IO.mkRef none }
 
 /-- Close all origin pools and their idle connections; in-flight connections close on check-in. -/
 def close (pool : Pool) : Async Unit := do
-  pool.closed.set true
-  let all ← pool.runners.modifyGet fun m => (m.toList, {})
-  pool.order.set []
-  for (_, r) in all do
-    r.close
+  let maxHosts := max 1 pool.config.hosts_max
+  let act ← pool.origins.modifyGet fun st =>
+    let (st', act) := ClientPool.Origins.step maxHosts st .close
+    (act, st')
+  match act with
+  | .closedAll evicted =>
+    for (_, r) in evicted do
+      r.close
+  | .rejected _ | .miss | .use _ _ _ => pure ()
 
-private def runOnce (pool : Pool) (runner : Lanes.Pool.Shell PooledConn)
-    (remaining : BaseIO Nat) (wireBytes : ByteArray) (body : Bool) : Async ExchangeOutcome := do
-  let left ← remaining
-  if left == 0 then return .err .timedOut
-  match ← runner.withSession left fun conn => do
-      let now ← IO.monoMsNow
-      -- Counted from its opening for a connection never used: one opened for a waiter that was
-      -- served meanwhile waits idle like any other.
-      if now - (← conn.lastUsed_ms.get) > pool.config.idle_ms then
-        conn.reusable.set false
-        return ExchangeOutcome.expiredIdle
-      let leftNow ← remaining
-      exchangeOn pool.config.client leftNow conn wireBytes body with
-  | .ok outcome => return outcome
-  | .error .full => return .err .poolFull
-  | .error .timeout => return .err .timedOut
-  | .error .unavailable => return .err .noConnection
-
-private def runFresh (pool : Pool) (runner : Lanes.Pool.Shell PooledConn)
-    (remaining : BaseIO Nat) (wireBytes : ByteArray) (body : Bool) : Async ExchangeOutcome := do
-  let maxIdleSkips := max 1 pool.config.perHost.max
-  let mut outcome := ExchangeOutcome.expiredIdle
-  for _ in [0:maxIdleSkips + 1] do
-    outcome ← runOnce pool runner remaining wireBytes body
-    match outcome with
-    | .expiredIdle => pure ()
-    | .ok _ | .stale | .err _ => break
-  return outcome
+private def exchangeWithAttempt (pool : Pool) (runner : Lanes.Pool.Shell PooledConn)
+    (wireBytes : ByteArray) (body : Bool) (initState : ClientPool.Attempt.State) :
+    Async (Except Failure Response) := do
+  let mut st := initState
+  let now0 ← IO.monoMsNow
+  let (st0, act0) := ClientPool.Attempt.step st (.begin now0)
+  st := st0
+  let firstLeft ← match act0 with
+    | .checkout left => pure left
+    | .fail why => return .error why
+    | .discardAndCheckout _ | .discardAndFail _ | .send _ | .succeed | .noop =>
+      return .error .noConnection
+  let mut nextCheckout? : Option Nat := some firstLeft
+  -- At most `2 * (st.skip_max + 1)` iterations; `ClientPool.Attempt.step` bounds both
+  -- idle skips (`≤ skip_max`) and stale retries (`≤ 1`).
+  for _ in [0:2 * (st.skip_max + 1)] do
+    let some checkoutLeft := nextCheckout? | break
+    nextCheckout? := none
+    match ← runner.withSession checkoutLeft fun conn => do
+        let now ← IO.monoMsNow
+        let reusable ← conn.reusable.get
+        let lastUsed ← conn.lastUsed_ms.get
+        let (st1, act1) := ClientPool.Attempt.step st (.checkedOut reusable lastUsed now)
+        match act1 with
+        | .discardAndCheckout left =>
+          conn.reusable.set false
+          return (st1, Sum.inl (some left))
+        | .discardAndFail why =>
+          conn.reusable.set false
+          return (st1, Sum.inr (Except.error why))
+        | .fail why =>
+          return (st1, Sum.inr (Except.error why))
+        | .send left =>
+          let (outcome, resp?) ← exchangeOn pool.config.client left conn wireBytes body
+          let afterNow ← IO.monoMsNow
+          let (st2, act2) := ClientPool.Attempt.step st1 (.exchangeResult outcome afterNow)
+          match act2 with
+          | .succeed =>
+            match resp? with
+            | some resp => return (st2, Sum.inr (Except.ok resp))
+            | none => return (st2, Sum.inr (Except.error .incomplete))
+          | .checkout left' =>
+            return (st2, Sum.inl (some left'))
+          | .fail why =>
+            return (st2, Sum.inr (Except.error why))
+          | .discardAndCheckout _ | .discardAndFail _ | .send _ | .noop =>
+            return (st2, Sum.inr (Except.error .noConnection))
+        | .checkout _ | .succeed | .noop =>
+          return (st1, Sum.inr (Except.error .noConnection)) with
+    | .ok (st', .inl nextLeft) =>
+      st := st'
+      nextCheckout? := nextLeft
+    | .ok (_, .inr res) =>
+      return res
+    | .error refusal =>
+      let (st', act) := ClientPool.Attempt.step st (.poolRefused refusal)
+      st := st'
+      match act with
+      | .fail why => return .error why
+      | .checkout _ | .discardAndCheckout _ | .discardAndFail _ | .send _ | .succeed | .noop =>
+        return .error .noConnection
+  return .error .noConnection
 
 /-- Send one HTTP/1.1 call using a pooled keep-alive connection within one total deadline budget
 (`timeout_ms`, defaulting to `pool.config.client.timeout_ms`). Expired idle connections are
@@ -384,9 +409,6 @@ def exchange (pool : Pool) (call : Call) (timeout_ms : Option Nat := none) :
     Async (Except Failure Response) := do
   let budget_ms := timeout_ms.getD pool.config.client.timeout_ms
   let start_ms ← IO.monoMsNow
-  let remaining : BaseIO Nat := do
-    let elapsed := (← IO.monoMsNow) - start_ms
-    return budget_ms - elapsed
   let isHead := call.headOnly || call.request.method == .head
   let wire := if isHead then call.request.wireHeadKeepAlive else call.request.wireKeepAlive
   let some wireBytes := wire call.authority | return .error .unwritable
@@ -400,19 +422,9 @@ def exchange (pool : Pool) (call : Call) (timeout_ms : Option Nat := none) :
     port := call.port
     proxy := activeProxy }
   let some runner ← runnerFor pool key | return .error .poolClosed
-  match ← runFresh pool runner remaining wireBytes (!isHead) with
-  | .ok resp => return .ok resp
-  | .err why => return .error why
-  | .expiredIdle => return .error .noConnection
-  | .stale =>
-    if isSafeToRetry call then
-      match ← runFresh pool runner remaining wireBytes (!isHead) with
-      | .ok resp => return .ok resp
-      | .err why => return .error why
-      | .expiredIdle => return .error .noConnection
-      | .stale => return .error .incomplete
-    else
-      return .error .incomplete
+  let initState := ClientPool.Attempt.init
+    (isSafeToRetry call) start_ms budget_ms (max 1 pool.config.idle_ms) pool.config.perHost.max
+  exchangeWithAttempt pool runner wireBytes (!isHead) initState
 
 end Pool
 
