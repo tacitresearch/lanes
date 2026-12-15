@@ -221,12 +221,16 @@ def run_suite(
     cfg_dir = tmp_root / "config"
     cfg_dir.mkdir(parents=True, exist_ok=True)
 
+    out_dir = tmp_root / "reports"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    target_report_dir: Path | None = None
     if report_dir is not None:
-        out_dir = report_dir.resolve()
-        out_dir.mkdir(parents=True, exist_ok=True)
-    else:
-        out_dir = tmp_root / "reports"
-        out_dir.mkdir(parents=True, exist_ok=True)
+        target_report_dir = report_dir.resolve()
+        target_report_dir.mkdir(parents=True, exist_ok=True)
+        stale_index = target_report_dir / "index.json"
+        if stale_index.exists():
+            stale_index.unlink()
 
     cfg = build_fuzzingclient_config(
         url=f"ws://{connect_host}:{actual_port}/",
@@ -270,6 +274,14 @@ def run_suite(
             stderr=None if verbose else subprocess.PIPE,
             text=True,
         )
+        if target_report_dir is not None:
+            for item in out_dir.iterdir():
+                dest = target_report_dir / item.name
+                if item.is_dir():
+                    shutil.copytree(item, dest, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(item, dest)
+
         if result.returncode != 0:
             print(f"error: docker wstest exited with code {result.returncode}", file=sys.stderr)
             if not verbose:

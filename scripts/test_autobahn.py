@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import autobahn
 
@@ -80,6 +85,47 @@ class AutobahnTests(unittest.TestCase):
         self.assertEqual(cfg["servers"], [{"agent": "Lanes", "url": "ws://127.0.0.1:9001/"}])
         self.assertEqual(cfg["cases"], ["*"])
         self.assertEqual(cfg["exclude-cases"], ["12.*", "13.*"])
+
+    def test_run_suite_rejects_stale_index_json_in_report_dir(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lanes-autobahn-test-") as td:
+            root = Path(td)
+            fake_bin = root / "lanesAutobahnEcho"
+            fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            report_dir = root / "reports"
+            report_dir.mkdir()
+            stale = report_dir / "index.json"
+            stale.write_text(
+                json.dumps(
+                    {
+                        "Lanes": {
+                            f"1.1.{i}": {"behavior": "OK", "behaviorClose": "OK", "reportfile": ""}
+                            for i in range(autobahn.DEFAULT_EXPECTED_CASE_COUNT)
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            fake_proc = mock.MagicMock()
+            fake_completed = subprocess.CompletedProcess(args=["docker"], returncode=0, stdout="", stderr="")
+            with (
+                mock.patch.object(autobahn.shutil, "which", return_value="/usr/bin/docker"),
+                mock.patch.object(autobahn.subprocess, "Popen", return_value=fake_proc),
+                mock.patch.object(autobahn, "wait_for_tcp", return_value=None),
+                mock.patch.object(autobahn.subprocess, "run", return_value=fake_completed),
+            ):
+                rc = autobahn.run_suite(
+                    binary=fake_bin,
+                    image=autobahn.DEFAULT_IMAGE,
+                    port=0,
+                    cases=["*"],
+                    exclude_cases=list(autobahn.DEFAULT_EXCLUDE_CASES),
+                    report_dir=report_dir,
+                    verbose=False,
+                )
+
+            self.assertEqual(rc, 1)
+            self.assertFalse(stale.exists())
 
 
 if __name__ == "__main__":
