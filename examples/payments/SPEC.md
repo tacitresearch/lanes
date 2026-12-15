@@ -311,33 +311,31 @@ Commands (the top-level write transactions):
                       db'.charges = db.charges ∧ db'.placed = db.placed)
                 m db
   ```
-- `Shop.placeOrder_places`: **An order placed is stored with its charge and its key.** Under a key not used yet, for an order not placed yet whose charge the outbox can take (no row at its id or under its key, and the row fits), `placeOrder` commits, answers `placed`, and stores the order, its pending charge and the key's entry, leaving every other row of the three tables as it was.
+- `Shop.placeOrder_places`: **An order placed is stored with its charge and its key.** Under a key not used yet, for an order not placed yet whose charge the outbox can take (no row at its id or under its key), `placeOrder` commits, answers `placed`, and stores the order, its pending charge and the key's entry, leaving every other row of the three tables as it was.
   ```lean
   ∀ (key : Lanes.Db.IdempotencyKeys.Key) (order : Shop.OrderId) (amount : Shop.Amount)
     {m : Lanes.Moment} {db : Shop.ShopDb},
     db.placed.get key.val = none →
       db.orders.get order = none →
         db.charges.get order.val = none →
-          Shop.charges.fitsHeadroom (Shop.placedCharge (Int64.ofNat m.now_ms) order amount) = true →
-            Shop.ShopDb.chargesRef.clashes db.charges
-                  (Shop.charges.encodeJobRow
-                    (Shop.placedCharge (Int64.ofNat m.now_ms) order amount)) =
-                false →
-              Lanes.Db.DbM.wpTotal (Shop.placeOrder key order amount)
-                (fun r db' ↦
-                  r = Shop.Placed.placed ∧
-                    db'.orders.get order =
-                        some { id := order, amount := amount, status := Shop.Status.placed } ∧
-                      (∀ (k : Shop.OrderId), k ≠ order → db'.orders.get k = db.orders.get k) ∧
-                        db'.charges.get order.val =
-                            some
-                              (Shop.charges.encodeJobRow
-                                (Shop.placedCharge (Int64.ofNat m.now_ms) order amount)) ∧
-                          (∀ (k : Int64), k ≠ order.val → db'.charges.get k = db.charges.get k) ∧
-                            db'.placed.get key.val =
-                                some (Shop.placedEntry key order amount (Int64.ofNat m.now_ms)) ∧
-                              ∀ (k : String), k ≠ key.val → db'.placed.get k = db.placed.get k)
-                m db
+          Shop.ShopDb.chargesRef.clashes db.charges
+                (Shop.charges.encodeJobRow (Shop.placedCharge (Int64.ofNat m.now_ms) order amount)) =
+              false →
+            Lanes.Db.DbM.wpTotal (Shop.placeOrder key order amount)
+              (fun r db' ↦
+                r = Shop.Placed.placed ∧
+                  db'.orders.get order =
+                      some { id := order, amount := amount, status := Shop.Status.placed } ∧
+                    (∀ (k : Shop.OrderId), k ≠ order → db'.orders.get k = db.orders.get k) ∧
+                      db'.charges.get order.val =
+                          some
+                            (Shop.charges.encodeJobRow
+                              (Shop.placedCharge (Int64.ofNat m.now_ms) order amount)) ∧
+                        (∀ (k : Int64), k ≠ order.val → db'.charges.get k = db.charges.get k) ∧
+                          db'.placed.get key.val =
+                              some (Shop.placedEntry key order amount (Int64.ofNat m.now_ms)) ∧
+                            ∀ (k : String), k ≠ key.val → db'.placed.get k = db.placed.get k)
+              m db
   ```
 - `Shop.Expiry.charged_at_most_once`: **An order is charged at most once beside a Stripe whose keys expire.** While `key_ms` and twice the skew of the clocks are within the lifetime of Stripe's keys, in every state the worker's attempts reach beside Stripe, whichever steps are offered: Stripe has made at most one payment for each order, whenever its clock moves, whatever the shop's clocks read within `skew` of it, and whichever keys it forgets after their lifetime.
   ```lean

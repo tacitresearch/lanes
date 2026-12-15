@@ -278,6 +278,12 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Json.compress_printable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Json.compress_printable
 
+/-- info: 'Lanes.Json.utf8ByteSize_toString_int64' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Json.utf8ByteSize_toString_int64
+
+/-- info: 'Lanes.Json.utf8ByteSize_compress_mkObj_filter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Json.utf8ByteSize_compress_mkObj_filter
+
 -- Lanes.Lib.LogSound
 /-- info: 'Lanes.Log.render_printable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Log.render_printable
