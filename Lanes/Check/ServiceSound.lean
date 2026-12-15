@@ -39,6 +39,54 @@ theorem Preserves.rest {I : S → Prop} : ∀ (seen : List (Seen S A)) {t : Work
           | exact Preserves.rest seen (h _)
           | exact Preserves.rest seen (h.2 _)
 
+/-- Every transaction the `Program` can come to, whatever it is answered and whatever
+`RandomOp.bytes` draws, preserves `I`. -/
+def PreservesProgram (I : S → Prop) : Program S E Q A R → Prop
+  | .done _ => True
+  | .query _ k => ∀ o, PreservesProgram I (k o)
+  | .txn c k => c.Preserves I ∧ ∀ o, PreservesProgram I (k o)
+  | .watch _ k => ∀ o, PreservesProgram I (k o)
+  | .call _ _ k => ∀ reply, PreservesProgram I (k reply)
+  | .offload (.bytes _) k => ∀ b, PreservesProgram I (k b)
+
+theorem PreservesProgram.ofWorkflow {I : S → Prop} :
+    ∀ {t : Workflow S E Q A R}, Preserves I t → PreservesProgram I (Program.ofWorkflow t)
+  | .done _, _ => trivial
+  | .query _ _, h => fun o => ofWorkflow (h o)
+  | .txn _ _, h => ⟨h.1, fun o => ofWorkflow (h.2 o)⟩
+  | .watch _ _, h => fun o => ofWorkflow (h o)
+  | .call _ _ _, h => fun reply => ofWorkflow (h reply)
+  | .offload op _, _ => nomatch op
+
+theorem PreservesProgram.restProgram {I : S → Prop} : ∀ (seen : List (Seen S A)) {t : Program S E Q A R},
+    PreservesProgram I t → PreservesProgram I (Service.restProgram seen t)
+  | [], _, h => h
+  | saw :: seen, t, h => by
+    cases t with
+    | offload op k =>
+      cases op with
+      | bytes n =>
+        cases saw <;> simp only [Service.restProgram]
+        all_goals first
+          | exact h
+          | exact PreservesProgram.restProgram seen (h _)
+    | _ =>
+      cases saw <;> simp only [Service.restProgram] <;>
+        first
+          | exact h
+          | exact PreservesProgram.restProgram seen (h _)
+          | exact PreservesProgram.restProgram seen (h.2 _)
+
+theorem restProgram_ofWorkflow : ∀ (seen : List (Seen S A)) (t : Workflow S E Q A R),
+    restProgram seen (Program.ofWorkflow t) = Program.ofWorkflow (rest seen t)
+  | [], _ => rfl
+  | saw :: seen, t => by
+    cases t with
+    | offload op => exact nomatch op
+    | _ =>
+      cases saw <;> simp only [Program.ofWorkflow, restProgram, rest]
+      all_goals first | rfl | exact restProgram_ofWorkflow seen _
+
 /-- A program that calls nothing outside, each of whose transactions `Txn` admits. -/
 def NoCalls (Txn : ∀ {β : Type}, TxnM S E β → Prop) : Workflow S E Q A R → Prop
   | .done _ => True
@@ -75,10 +123,11 @@ theorem storeFaults_db {s s' : State X S A R D} {i : Nat} {r : Running X S A}
   · obtain ⟨-, rfl⟩ := h; rfl
   · obtain ⟨-, rfl⟩ := h; simp [Setup.put, hlose]
 
-theorem stepTask_db (hpres : ∀ t x, Preserves I (app.runTask t x)) {s s' : State X S A R D}
+theorem stepTask_db (hpres : ∀ t x, PreservesProgram I (app.runProgram t x)) {s s' : State X S A R D}
     {i : Nat} {r : Running X S A} {l : Label X A OE} (hs : I s.db)
     (h : (l, s') ∈ app.stepTask s i r) : I s'.db := by
-  have hleft : Preserves I (app.left r) := Preserves.rest r.seen (hpres r.started_ms r.start)
+  have hleft : PreservesProgram I (app.left r) :=
+    PreservesProgram.restProgram r.seen (hpres r.started_ms r.start)
   unfold Setup.stepTask at h
   split at h
   · simp only [List.mem_singleton, Prod.mk.injEq] at h
@@ -107,11 +156,13 @@ theorem stepTask_db (hpres : ∀ t x, Preserves I (app.runTask t x)) {s s' : Sta
       · exact hs
       · split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
         obtain ⟨-, rfl⟩ := h; exact hs
+  · simp only [List.mem_map, Prod.mk.injEq] at h
+    obtain ⟨_, -, -, rfl⟩ := h; exact hs
 
 variable [BEq X]
 
 /-- A step of the model keeps what every transaction of every task preserves. -/
-theorem next_db (hpres : ∀ t x, Preserves I (app.runTask t x)) {s s' : State X S A R D}
+theorem next_db (hpres : ∀ t x, PreservesProgram I (app.runProgram t x)) {s s' : State X S A R D}
     {l : Label X A OE} (hs : I s.db) (h : (l, s') ∈ app.next s)
     (hcrash : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h) : I s'.db := by
   simp only [Setup.next, List.mem_append] at h
@@ -129,7 +180,8 @@ theorem next_db (hpres : ∀ t x, Preserves I (app.runTask t x)) {s s' : State X
     obtain ⟨_, -, -, rfl⟩ := h; exact hs
   · simp only [Setup.lateSteps, List.mem_map] at h
     obtain ⟨⟨r, i⟩, -, h⟩ := h
-    have hleft : Preserves I (app.left r) := Preserves.rest r.seen (hpres r.started_ms r.start)
+    have hleft : PreservesProgram I (app.left r) :=
+      PreservesProgram.restProgram r.seen (hpres r.started_ms r.start)
     split at h
     · next c k heq =>
       rw [heq] at hleft
@@ -151,10 +203,9 @@ theorem next_db (hpres : ∀ t x, Preserves I (app.runTask t x)) {s s' : State X
     split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
     obtain ⟨-, rfl⟩ := h; exact hcrash s.db hs
 
-/-- **Per-transaction invariants hold of clock-aware services.** If the database starts in `I`,
-every transaction `app.runTask t x` can issue preserves `I` (`DbM.Preserves`), and `I` survives
-`DbState.clearUnlogged`, `I` holds of the database in every reachable state of `Service.model`. -/
-theorem invariantAt (hinit : I app.db) (hpres : ∀ t x, Preserves I (app.runTask t x))
+/-- **Per-transaction invariants hold of `Program` services (including nondeterministic
+`randomBytes` branching).** -/
+theorem invariantProgram (hinit : I app.db) (hpres : ∀ t x, PreservesProgram I (app.runProgram t x))
     (hcrash : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h) :
     (model app).toSpec.Invariant fun s => I s.db := by
   refine Lanes.Model.Spec.Invariant.of_inductive ?_ ?_
@@ -164,6 +215,14 @@ theorem invariantAt (hinit : I app.db) (hpres : ∀ t x, Preserves I (app.runTas
   · intro s l s' hs htr
     exact next_db app hpres hs htr hcrash
 
+/-- **Per-transaction invariants hold of clock-aware services.** If the database starts in `I`,
+every transaction `app.runProgram t x` can issue preserves `I` (`DbM.Preserves`), and `I` survives
+`DbState.clearUnlogged`, `I` holds of the database in every reachable state of `Service.model`. -/
+theorem invariantAt (hinit : I app.db) (hpres : ∀ t x, PreservesProgram I (app.runProgram t x))
+    (hcrash : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h) :
+    (model app).toSpec.Invariant fun s => I s.db :=
+  invariantProgram app hinit hpres hcrash
+
 /-- **Per-transaction invariants hold of the service.** If the database starts in `I` and every
 transaction a task can issue preserves `I` (`DbM.Preserves`), `I` holds of the database in every
 reachable state of `Service.model`: under every interleaving of the tasks' steps, crash, restart,
@@ -172,7 +231,9 @@ theorem invariant (hinit : I app.db) (hpres : ∀ x, Preserves I (app.task x))
     (htaskAt : app.taskAt = none := by rfl)
     (hcrash : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h) :
     (model app).toSpec.Invariant fun s => I s.db :=
-  invariantAt app hinit (fun _ x => by simp [Setup.runTask, htaskAt]; exact hpres x) hcrash
+  invariantProgram app hinit
+    (fun _ x => by simp [Setup.runProgram, htaskAt]; exact PreservesProgram.ofWorkflow (hpres x))
+    hcrash
 
 /-! ## The bounds of a run: tasks in flight, and faults -/
 
@@ -244,6 +305,8 @@ theorem stepTask_sized {s s' : State X S A R D} {i : Nat} {r : Running X S A} {l
       · exact ⟨rfl, .inl (by simp [Setup.put])⟩
       · split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
         obtain ⟨-, rfl⟩ := h; exact ⟨rfl, .inl (by simp [Setup.put])⟩
+  · simp only [List.mem_map, Prod.mk.injEq] at h
+    obtain ⟨_, -, -, rfl⟩ := h; exact ⟨rfl, .inl (by simp [Setup.put])⟩
 
 /-- A step keeps the tasks within their bound, where a finished task starts at most one. -/
 theorem next_within [LawfulBEq X] (hfollow : ∀ x r, (app.follow x r).length ≤ 1) {s s' : State X S A R D}
@@ -379,6 +442,9 @@ theorem stepTask_owed {s s' : State X S A R D} {i : Nat} {r : Running X S A} {l 
         obtain ⟨-, rfl⟩ := h
         simp only [owed, Setup.put]
         omega
+  · simp only [List.mem_map, Prod.mk.injEq] at h
+    obtain ⟨_, -, rfl, rfl⟩ := h
+    simp [owed, Setup.put, Label.role]
 
 /-- **The faults of a run are spent.** No step of the model adds to what its faults can still
 take (`owed`), and each fault step, a late commit among them, takes from it: a run has at most
@@ -712,6 +778,72 @@ theorem Routes.serving_mint {Cmd : Type → Type v} {OQ OA C A : Type}
     (now_s : Nat) (request : Request) :
     (rt.serving opts keys now_s request).mint = Live.Shell.mint opts keys now_s request := rfl
 
+private theorem PreservesProgram.map {OQ OA R R' : Type} (f : R → R') :
+    ∀ {p : Program S E OQ OA R}, PreservesProgram I p → PreservesProgram I (p.map f)
+  | .done _, _ => trivial
+  | .query _ _, h => fun o => PreservesProgram.map f (h o)
+  | .txn _ _, h => ⟨h.1, fun o => PreservesProgram.map f (h.2 o)⟩
+  | .watch _ _, h => fun o => PreservesProgram.map f (h o)
+  | .call _ _ _, h => fun reply => PreservesProgram.map f (h reply)
+  | .offload (.bytes _) _, h => fun b => PreservesProgram.map f (h b)
+
+/-- A route program satisfying `Handler.Preserves` folds to a `Service.Program` that preserves `I`
+for every `RandomOp.bytes` draw. -/
+theorem Routes.foldProgram_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
+    (rt : Routes S E Cmd OQ OA C A)
+    (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) {α : Type w}
+    (finish : α → Program S E OQ OA R)
+    (hfinish : ∀ a, PreservesProgram I (finish a)) :
+    ∀ p : RouteM.Of S E Cmd C A α, PreservesProgram I (rt.foldProgram finish p) := by
+  intro p
+  have hp : Handler.Preserves rt.cmd I p := Handler.preserves_of_cmd hcmd p
+  induction p with
+  | done a => exact hfinish a
+  | query _ _ ih => exact fun o => ih o (hp o)
+  | watch _ _ ih => exact fun o => ih o (hp o)
+  | txn _ _ ih => exact ⟨hp.1, fun o => ih o (hp.2 o)⟩
+  | call _ _ _ ih => exact fun reply => ih _ (hp (rt.projectReply reply))
+  | offload op _ ih =>
+    cases op with
+    | liveToken route v spans => exact ih _ (hp (rt.mint route v spans))
+    | randomBytes n => exact fun b => ih b (hp b)
+    | compute f => exact ih (f ()) hp
+
+private theorem Routes.runWsProgram_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
+    (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
+    (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I)
+    (prog : WsProgram S E Cmd C A) :
+    ∀ (msgs : List WebSocket.Message) (st : prog.State),
+      PreservesProgram I (rt.runWsProgram observe prog msgs st)
+  | [], _ => trivial
+  | msg :: rest, st =>
+    rt.foldProgram_preserves hcmd _
+      (fun step => by
+        cases step with
+        | reply st' _ => exact rt.runWsProgram_preserves observe hcmd prog rest st'
+        | close _ _ _ => trivial)
+      (prog.onMessage st msg)
+
+private theorem Routes.finishResultProgram_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
+    (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
+    (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
+    ∀ res : RouteResult S E Cmd C A, PreservesProgram I (rt.finishResultProgram observe res)
+  | .response _ => trivial
+  | .stream .. => trivial
+  | .streamPull status headers src =>
+    rt.foldProgram_preserves hcmd (fun body => .done (observe { status, headers, body }))
+      (fun _ => trivial) (src.drainRouteM (S := S) (E := E) (Cmd := Cmd) rt.streamChunks_max)
+  | .ws prog => rt.runWsProgram_preserves observe hcmd prog rt.wsMessages prog.init
+
+/-- A route's `Service.Program` preserves what every command of the application preserves, across
+all `randomBytes` draws (streamed or nondeterministically branched), WebSocket frames, and modelled
+`.call` replies. -/
+theorem Routes.program_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
+    (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
+    (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
+    ∀ e : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A), PreservesProgram I (rt.program observe e) :=
+  fun e => rt.foldProgram_preserves hcmd _ (rt.finishResultProgram_preserves observe hcmd) e
+
 private theorem leaseRecord_preserves (w : App.Worker S E) (hw : w.Preserves I)
     (job : Jobs.Job w.W) (verdict : Jobs.Verdict) (answer : Option w.A) :
     ∀ tries : Nat,
@@ -736,8 +868,9 @@ private theorem workerProgram_preserves (w : App.Worker S E) (hw : w.Preserves I
 From `writes.Preserves I`, `I initDb`, and `I` surviving `DbState.clearUnlogged`, `I` holds in every
 database state `Service.model` reaches running `ofApp writes router initDb requests observe ...`
 across all interleaved HTTP request steps (with live `s.now_ms`), background `writes.workers`
-claim/attempt/finish rounds, `writes.prunes` passes, arbitrary `randomBytes` draws, outside `.call`
-replies, crashes, whole-process restarts, database crashes, store failures, and late `COMMIT`s. -/
+claim/attempt/finish rounds, `writes.prunes` passes, arbitrary `randomBytes` draws (streamed or
+branched), outside `.call` replies, crashes, whole-process restarts, database crashes, store
+failures, and late `COMMIT`s. -/
 theorem ofApp_invariant {Cmd : Type → Type} {C : Type}
     (writes : App.Writes S E Cmd) (router : Router S E Cmd C A)
     (initDb : S) (requests : List Request) (observe : Response → R)
@@ -749,19 +882,20 @@ theorem ofApp_invariant {Cmd : Type → Type} {C : Type}
     (hcrash : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h) :
     (model (ofApp writes router initDb requests observe scenario outside answers)).toSpec.Invariant
       (fun s => I s.db) := by
-  refine invariantAt _ hinit (fun t x => ?_) hcrash
+  refine invariantProgram _ hinit (fun t x => ?_) hcrash
   cases x with
   | request req =>
-    dsimp only [ofApp, Setup.runTask, ofAppTaskAt]
-    exact Preserves.map (AppResult.response (writes := writes))
-      (Routes.task_preserves _ observe (fun c => hpres.commands c) _)
+    dsimp only [ofApp, Setup.runProgram, ofAppProgramAt]
+    exact PreservesProgram.map (AppResult.response (writes := writes))
+      (Routes.program_preserves _ observe (fun c => hpres.commands c) _)
   | worker i wid start =>
-    dsimp only [ofApp, Setup.runTask, ofAppTaskAt]
-    exact Preserves.map (AppResult.worker (writes := writes) (R := R) i)
-      (Preserves.mapCall _ _
-        (workerProgram_preserves writes.workers[i] (hpres.workers _ (List.getElem_mem i.isLt)) start))
+    dsimp only [ofApp, Setup.runProgram, ofAppProgramAt]
+    exact PreservesProgram.ofWorkflow <|
+      Preserves.map (AppResult.worker (writes := writes) (R := R) i)
+        (Preserves.mapCall _ _
+          (workerProgram_preserves writes.workers[i] (hpres.workers _ (List.getElem_mem i.isLt)) start))
   | prune i cutoff_ms =>
-    dsimp only [ofApp, Setup.runTask, ofAppTaskAt]
+    dsimp only [ofApp, Setup.runProgram, ofAppProgramAt]
     exact ⟨hpres.prunes _ (List.getElem_mem i.isLt) cutoff_ms, fun o => by cases o <;> trivial⟩
 
 end Routes

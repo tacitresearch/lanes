@@ -381,7 +381,7 @@ def tasks : Service.Tasks (theApp) where
       · cases tries <;> cases hshape
       · cases hshape
   event := by
-    intro db d n e xs d' _ hworld hmem hevent
+    intro db d n e xs d' hworld hmem hevent
     obtain ⟨⟨e', fs⟩, -, heq⟩ := List.mem_map.mp hmem
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
     obtain ⟨hworld', hlater⟩ := P.event hworld hevent

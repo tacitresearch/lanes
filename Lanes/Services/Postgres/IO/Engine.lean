@@ -178,7 +178,7 @@ def shutSocket (close : UInt32 → BaseIO Unit) (line : Line) : BaseIO Line := d
   close line.socket
   return markClosed line
 
-def writeRaw (line : Line) (bytes : ByteArray) : BaseIO (Option Line) := do
+private def writeRaw (line : Line) (bytes : ByteArray) : BaseIO (Option Line) := do
   if line.closed || bytes.isEmpty then return some line
   let out := line.out
   let line := { line with out := .empty }
@@ -187,14 +187,14 @@ def writeRaw (line : Line) (bytes : ByteArray) : BaseIO (Option Line) := do
   | some (out, sent) => return some { line with out, sent }
   | none => return none
 
-def write (line : Line) (bytes : ByteArray) : BaseIO (Option Line) := do
+private def write (line : Line) (bytes : ByteArray) : BaseIO (Option Line) := do
   match line.phase with
   | .up =>
     let some sealed ← Channel.encrypt line.session bytes | return none
     writeRaw line sealed
   | .clear | .shaking | .failed => writeRaw line bytes
 
-def startTlsSession (clientCfg : Client.Config) (trusted : Option Tls.Trusted) (targetHost : String) :
+private def startTlsSession (clientCfg : Client.Config) (trusted : Option Tls.Trusted) (targetHost : String) :
     BaseIO (Except String Tls.Session) := do
   let some trust := trusted | return .error "no certificates to trust were read"
   let name := clientCfg.serverName.getD targetHost
@@ -205,7 +205,7 @@ def startTlsSession (clientCfg : Client.Config) (trusted : Option Tls.Trusted) (
   | .ok s => return .ok s
   | .error e => return .error (toString e)
 
-def shake (line : Line) (session : Tls.Session) : BaseIO (Line × Option Conn.Event) := do
+private def shake (line : Line) (session : Tls.Session) : BaseIO (Line × Option Conn.Event) := do
   let step ← session.handshake.toBaseIO
   let some line ← writeRaw line (← Channel.pending (some session))
     | return ({ line with phase := .failed }, some (.insecure "the server closed the connection"))

@@ -53,7 +53,7 @@ def gives (recorded : Nat → Option (Outcome E A)) (r : Service.Running (Call Q
   | some outcome =>
     match app.left r with
     | .done ended => same ended outcome
-    | .query .. | .txn .. | .watch .. | .call .. => true
+    | .query .. | .txn .. | .watch .. | .call .. | .offload .. => true
 
 /-- The steps no event of a run shows: a transaction runs, fails or is lost, or commits late.
 A step that ends a task otherwise than its recorded reply is left out: no run gives that reply
@@ -62,7 +62,7 @@ def unseen (recorded : Nat → Option (Outcome E A)) (s : St S E Q A) : List (St
   (s.tasks.zipIdx.flatMap fun (r, i) =>
     match app.left r with
     | .done _ => []
-    | .query .. | .txn .. | .watch .. | .call .. =>
+    | .query .. | .txn .. | .watch .. | .call .. | .offload .. =>
       (app.stepTask s i r).filterMap fun (_, s') =>
         if (s'.tasks[i]?).all (gives app recorded) then some s' else none)
   ++ (app.lateSteps s).map (·.2)
@@ -75,7 +75,7 @@ def replied (reply : Reply E A) (s : St S E Q A) : List (St S E Q A) :=
     if r.start.id = reply.id then
       match app.left r with
       | .done outcome => if same outcome reply.outcome then (app.stepTask s i r).map (·.2) else []
-      | .query .. | .txn .. | .watch .. | .call .. => []
+      | .query .. | .txn .. | .watch .. | .call .. | .offload .. => []
     else []
 
 /-- The model beside a run: a state with how many of the run's events it has given. Before a

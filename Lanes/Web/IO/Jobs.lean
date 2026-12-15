@@ -43,7 +43,7 @@ open Std Std.Async Lanes.Db.Jobs
 /-- What a task's program asks, answered: its transactions and queries on `store`, each at the
 moment `moment` reads and counted under `kind`, and each outside call by `call`, under its
 deadline. A step that throws is answered `unknown`. -/
-def Worker.answer {S E Q A γ : Type} [DbState S] (store : Store S E) (moment : IO Moment)
+private def Worker.answer {S E Q A γ : Type} [DbState S] (store : Store S E) (moment : IO Moment)
     (call : Q → Nat → Async (Rpc.Reply A)) (kind : String) :
     Workflow.Ask (QueryM S E) (TxnM S E) NoOp E Q A γ → Async γ
   | .query q => do
