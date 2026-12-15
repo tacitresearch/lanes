@@ -52,6 +52,8 @@ inductive Begun where
   | form (file : FileId)
   /-- The shelf holds as many uploads as it may (`Config.maxFiles`). -/
   | full
+  /-- The member holds as many pending uploads as they may (`Config.pendingMax`). -/
+  | tooManyPending
   deriving DecidableEq, Repr, Hashable
 
 /-- What the store said when asked whether it holds a file. -/
@@ -87,16 +89,29 @@ def onShelf {E : Type} : QueryM ShelfDb E (List Upload) :=
 def count : QueryM ShelfDb Empty Nat :=
   ShelfDb.uploadsRef.countWhere .true_
 
+/-- `state IS NULL`: the uploads still pending. -/
+def pending : WhereClause uploads := uploads.col.state.isNullBy UploadState.bytes?
+
+/-- `owner = who AND state IS NULL`: `who`'s uploads still pending. -/
+def pendingOf (who : Member) : WhereClause uploads :=
+  (uploads.col.owner.eq who).and pending
+
+/-- How many pending uploads `who` holds. -/
+def pendingCount (who : Member) : QueryM ShelfDb Empty Nat :=
+  ShelfDb.uploadsRef.countWhere (pendingOf who)
+
 /-- The shelf `who` sees: every member's uploads whose file the store said it holds, and `who`'s
 own still pending, which `who` may take off. -/
 def listed (who : Member) : QueryM ShelfDb Empty (List Upload) := do
   return (← onShelf).filter fun u => (u.state matches .stored _) || u.owner == who
 
-/-- Begin an upload, pending until the store holds its file: refused with `full` past `maxFiles`.
-Its id is drawn by `DbM.freshId`, and a `begin` that draws an id any upload holds, of whichever
-member, aborts: the id names the file in the store (`Web.objectKey`), which all members share. -/
-def begin (maxFiles : MaxFiles) (who : Member) : TxnM ShelfDb ShelfError Begun := do
+/-- Begin an upload, pending until the store holds its file: refused with `full` past `maxFiles`,
+or `tooManyPending` when `who` already holds `pendingMax` pending uploads. Its id is drawn by
+`DbM.freshId`, and a `begin` that draws an id any upload holds, of whichever member, aborts: the
+id names the file in the store (`Web.objectKey`), which all members share. -/
+def begin (maxFiles pendingMax : MaxFiles) (who : Member) : TxnM ShelfDb ShelfError Begun := do
   if maxFiles ≤ (← count) then return .full
+  if pendingMax ≤ (← pendingCount who) then return .tooManyPending
   let id := ⟨← DbM.freshId⟩
   if ← ShelfDb.uploadsRef.existsWhere (uploads.col.id.eq id) then DbM.abort .idTaken
   ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending, begun_ms := ← DbM.nowMs }
@@ -117,9 +132,6 @@ def delete (who : Member) (file : FileId) : TxnM ShelfDb ShelfError Deleted := d
   if ← ShelfDb.uploadsRef.delete (who, file) then return .deleted
   else return .refused
 
-/-- `state IS NULL`: the uploads still pending. -/
-def pending : WhereClause uploads := uploads.col.state.isNullBy UploadState.bytes?
-
 /-- Take off the shelf every upload still pending that was begun before `cutoff_ms`: its form
 has expired, so its file never reaches the store. -/
 def prunePending (cutoff_ms : Int64) : TxnM ShelfDb ShelfError Nat :=
@@ -136,7 +148,7 @@ lanes_data inductive ShelfCmd : Type → Type where
 /-- Each command as the transaction the store runs; the sign-in's claim is the library's. -/
 def cmdHandler (config : Config) : CmdHandler ShelfDb ShelfError ShelfCmd where
   run
-    | .begin who => begin config.maxFiles who
+    | .begin who => begin config.maxFiles config.pendingMax who
     | .seen who file head => seen who file head
     | .delete who file => delete who file
     | .claimOAuthState state expires_ms =>
@@ -152,14 +164,20 @@ def OneOwner (db : ShelfDb) : Prop :=
 def Bounded (config : Config) (db : ShelfDb) : Prop := db.uploads.size ≤ config.maxFiles.val
   deriving Decidable
 
-/-- What every write of the shelf keeps: an id is one member's, and the shelf holds at most
-`maxFiles` uploads. -/
-def ShelfInv (config : Config) (db : ShelfDb) : Prop := OneOwner db ∧ Bounded config db
+/-- **Each member holds at most `pendingMax` pending uploads.** -/
+def PendingBounded (config : Config) (db : ShelfDb) : Prop :=
+  db.uploads.Every fun u => db.uploads.countWhere (pendingOf u.owner).eval ≤ config.pendingMax.val
+  deriving Decidable
+
+/-- What every write of the shelf keeps: an id is one member's, the shelf holds at most
+`maxFiles` uploads, and each member holds at most `pendingMax` pending uploads. -/
+def ShelfInv (config : Config) (db : ShelfDb) : Prop :=
+  OneOwner db ∧ Bounded config db ∧ PendingBounded config db
   deriving Decidable
 
 /-- `ShelfInv`, for the checks. -/
 def shelfInv (config : Config) : Invariant ShelfDb :=
-  { name := "an id is one member's, and the shelf holds at most maxFiles uploads"
+  { name := "an id is one member's, the shelf holds at most maxFiles uploads, and each member holds at most pendingMax pending uploads"
     holds := ShelfInv config }
 
 /-- How long a pending upload is kept after it was begun: its form's life and the grace after

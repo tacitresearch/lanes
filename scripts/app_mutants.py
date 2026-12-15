@@ -157,6 +157,8 @@ MUTANTS = [
     # `listed`, the routes' members, the session, the CSRF check, the page and the routes.
     ("shelf begin: a full shelf takes another upload", "examples/shelf/Shelf/Domain.lean",
      "  if maxFiles ≤ (← count) then return .full\n", ""),
+    ("shelf begin: a member past pendingMax begins another upload", "examples/shelf/Shelf/Domain.lean",
+     "  if pendingMax ≤ (← pendingCount who) then return .tooManyPending\n", ""),
     ("shelf begin: the upload is stored under another member", "examples/shelf/Shelf/Domain.lean",
      "  ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending, begun_ms := ← DbM.nowMs }",
      "  ShelfDb.uploadsRef.upsert_ { owner := ⟨\"\", \"\"⟩, id, state := .pending, begun_ms := ← DbM.nowMs }"),

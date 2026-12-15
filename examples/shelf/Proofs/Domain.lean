@@ -24,9 +24,9 @@ theorem commands_isolated (config : Config) {R : Type} (cmd : ShelfCmd R) (m : M
       m db := by
     cases cmd
     case begin who =>
-      unfold cmdHandler begin count
+      unfold cmdHandler begin count pendingCount
       db_wp
-      intro _ id _
+      intro _ _ id _
       have hne : k ≠ (who, ⟨id⟩) := fun heq => other (by simp [heq, ShelfCmd.MadeAs])
       simp [beq_eq_false_iff_ne.mpr hne]
     case seen who file head =>
@@ -54,32 +54,46 @@ theorem commands_isolated (config : Config) {R : Type} (cmd : ShelfCmd R) (m : M
 
 /-- **A full shelf takes no upload.** With `maxFiles` uploads on the shelf, a `begin` commits,
 answers `full`, and leaves the database as it was. -/
-theorem begin_full (maxFiles : MaxFiles) (who : Member) {m : Moment} {db : ShelfDb}
+theorem begin_full (maxFiles pendingMax : MaxFiles) (who : Member) {m : Moment} {db : ShelfDb}
     (hfull : maxFiles ≤ db.uploads.size) :
-    (begin maxFiles who).wpTotal (fun a db' => a = .full ∧ db' = db) m db := by
-  unfold begin count
+    (begin maxFiles pendingMax who).wpTotal (fun a db' => a = .full ∧ db' = db) m db := by
+  unfold begin count pendingCount
   db_wp
   exact fun h => absurd (by simpa [WhereClause.true__eval_fun, TableMap.countWhere_true] using hfull) h
 
-/-- **An upload begun is stored pending, under an id no upload holds.** Below `maxFiles`, a
-`begin` either commits, answers the form of the id drawn, which no upload of any member had, so
-that the file it names in the store (`Web.objectKey`) is no other upload's, and stores that
-upload pending, leaving every other upload and the sign-in states as they were; or it aborts
-because the id drawn is taken. -/
-theorem begin_stores (maxFiles : MaxFiles) (who : Member) {m : Moment} {db : ShelfDb}
-    (hroom : db.uploads.size < maxFiles) :
-    (begin maxFiles who).wpResult (fun a db' =>
+/-- **A member at `pendingMax` pending uploads cannot begin another.** With room on the shelf and
+at least `pendingMax` pending uploads of `who`, a `begin` commits, answers `tooManyPending`, and
+leaves the database as it was. -/
+theorem begin_tooManyPending (maxFiles pendingMax : MaxFiles) (who : Member) {m : Moment}
+    {db : ShelfDb} (hroom : db.uploads.size < maxFiles)
+    (hpending : pendingMax ≤ db.uploads.countWhere (pendingOf who).eval) :
+    (begin maxFiles pendingMax who).wpTotal (fun a db' => a = .tooManyPending ∧ db' = db) m db := by
+  unfold begin count pendingCount
+  db_wp
+  refine ⟨fun h => absurd hroom
+      (Nat.not_lt.mpr (by simpa [WhereClause.true__eval_fun, TableMap.countWhere_true] using h)),
+    fun _ h => absurd hpending h⟩
+
+/-- **An upload begun is stored pending, under an id no upload holds.** Below `maxFiles` and below
+`pendingMax` pending uploads of `who`, a `begin` either commits, answers the form of the id drawn,
+which no upload of any member had, so that the file it names in the store (`Web.objectKey`) is no
+other upload's, and stores that upload pending, leaving every other upload and the sign-in states as
+they were; or it aborts because the id drawn is taken. -/
+theorem begin_stores (maxFiles pendingMax : MaxFiles) (who : Member) {m : Moment} {db : ShelfDb}
+    (hroom : db.uploads.size < maxFiles)
+    (hpending : db.uploads.countWhere (pendingOf who).eval < pendingMax) :
+    (begin maxFiles pendingMax who).wpResult (fun a db' =>
       ∃ id, a = .form id ∧ (∀ k u, db.uploads.get k = some u → u.id ≠ id) ∧
         db'.uploads.get (who, id) =
           some { owner := who, id, state := .pending, begun_ms := Int64.ofNat m.now_ms } ∧
         (∀ k, k ≠ (who, id) → db'.uploads.get k = db.uploads.get k) ∧
         db'.oauthStates = db.oauthStates)
       (fun e => e = .idTaken) m db := by
-  unfold begin count
+  unfold begin count pendingCount
   db_wp
   refine ⟨fun h => absurd hroom
       (Nat.not_lt.mpr (by simpa [WhereClause.true__eval_fun, TableMap.countWhere_true] using h)),
-    fun _ id => ?_⟩
+    fun _ => ⟨fun h => absurd hpending (Nat.not_lt.mpr h), fun _ id => ?_⟩⟩
   by_cases hx : db.uploads.existsWhere (uploads.col.id.eq ⟨id⟩).eval = true
   · simp [hx]
   · have hfree : ∀ k u, db.uploads.get k = some u → u.id ≠ ⟨id⟩ := fun k u hk hid =>
@@ -214,7 +228,7 @@ theorem admits_nil (who : OAuth.Identity) : admits [] who = false := by
   unfold admits
   cases who.email <;> simp
 
-/-! ## An id is one member's, and the shelf holds at most `maxFiles` -/
+/-! ## An id is one member's, the shelf holds at most `maxFiles`, and each member at most `pendingMax` pending -/
 
 private theorem oneOwner_sub {db : ShelfDb} (h : OneOwner db) (m : TableMap (Member × FileId) Upload)
     (hsub : ∀ kv ∈ m.entries, kv ∈ db.uploads.entries) : OneOwner { db with uploads := m } :=
@@ -244,15 +258,42 @@ private theorem size_filter_le (m : TableMap (Member × FileId) Upload) (p : _ �
     (⟨m.entries.filter p, h⟩ : TableMap (Member × FileId) Upload).size ≤ m.size :=
   List.length_filter_le _ _
 
-/-- **Every command keeps an id one member's, and the shelf at most `maxFiles` uploads.** -/
+/-- **Every member holds at most `pendingMax` pending uploads**: `PendingBounded` says it for
+every upload's owner, which covers every member since one with no upload holds `0`. -/
+theorem PendingBounded.of_member {config : Config} {db : ShelfDb}
+    (h : PendingBounded config db) (m : Member) :
+    db.uploads.countWhere (pendingOf m).eval ≤ config.pendingMax.val := by
+  cases hc : db.uploads.countWhere (pendingOf m).eval with
+  | zero => exact Nat.zero_le _
+  | succ n =>
+    have hpos : 0 < (db.uploads.filter (pendingOf m).eval).length := by
+      rw [← TableMap.countWhere_eq_length_filter, hc]
+      exact Nat.succ_pos n
+    obtain ⟨u, hmem⟩ := List.exists_mem_of_ne_nil _ (List.ne_nil_of_length_pos hpos)
+    obtain ⟨⟨k, hget⟩, hpred⟩ := TableMap.mem_filter.mp hmem
+    have howner : u.owner = m := by
+      have hp := (Bool.and_eq_true _ _).mp (by simpa [pendingOf, WhereClause.and_eval] using hpred)
+      exact beq_iff_eq.mp hp.1
+    rw [← hc, ← howner]
+    exact h (k, u) ((TableMap.get_some_iff_mem _ _ _).mp hget)
+
+private theorem pendingBounded_le {config : Config} {db : ShelfDb} (h : PendingBounded config db)
+    (t : TableMap (Member × FileId) Upload)
+    (hle : ∀ m, t.countWhere (pendingOf m).eval ≤ db.uploads.countWhere (pendingOf m).eval) :
+    PendingBounded config { db with uploads := t } :=
+  fun kv _ => Nat.le_trans (hle kv.2.owner) (h.of_member kv.2.owner)
+
+/-- **Every command keeps an id one member's, the shelf at most `maxFiles` uploads, and each
+member at most `pendingMax` pending uploads.** -/
 theorem cmd_preserves (config : Config) :
     CmdPreserves (cmdHandler config).run (ShelfInv config) := by
-  intro _ cmd m db ⟨hone, hbound⟩
+  intro _ cmd m db ⟨hone, hbound, hpend⟩
   cases cmd
   case begin who =>
-    unfold cmdHandler begin count
+    unfold cmdHandler begin count pendingCount
     db_wp
-    refine ⟨fun _ => ⟨hone, hbound⟩, fun hroom id hfree => ⟨?_, ?_⟩⟩
+    refine ⟨fun _ => ⟨hone, hbound, hpend⟩, fun hroom => ⟨fun _ => ⟨hone, hbound, hpend⟩,
+      fun hpendRoom id hfree => ⟨?_, ?_, ?_⟩⟩⟩
     · refine oneOwner_upsert hone _ _ fun kv hkv hid => absurd ?_ hfree
       exact (TableMap.existsWhere_iff _ _).mpr ⟨kv.1, kv.2,
         (TableMap.get_some_iff_mem _ _ _).mpr hkv, by show (kv.2.id == ⟨id⟩) = true; simp [hid]⟩
@@ -262,14 +303,30 @@ theorem cmd_preserves (config : Config) :
       have hlt : db.uploads.size < config.maxFiles := by
         simpa [WhereClause.true__eval_fun, TableMap.countWhere_true] using Nat.lt_of_not_le hroom
       exact Nat.le_trans hup hlt
+    · intro kv _
+      let r : Upload :=
+        { owner := who, id := ⟨id⟩, state := .pending, begun_ms := Int64.ofNat m.now_ms }
+      have hup := TableMap.countWhere_upsert_le db.uploads (who, ⟨id⟩) r (pendingOf kv.2.owner).eval
+      by_cases heq : kv.2.owner = who
+      · rw [heq] at hup ⊢
+        have hlt : db.uploads.countWhere (pendingOf who).eval < config.pendingMax.val :=
+          Nat.lt_of_not_le hpendRoom
+        dsimp only [r] at hup ⊢
+        split at hup <;> omega
+      · have hne : (pendingOf kv.2.owner).eval r = false := by
+          have : (who == kv.2.owner) = false := beq_eq_false_iff_ne.mpr (Ne.symm heq)
+          show ((who == kv.2.owner) && pending.eval r) = false
+          simp [this]
+        simp only [hne, Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at hup
+        exact Nat.le_trans hup (hpend.of_member kv.2.owner)
   case seen who file head =>
     cases head with
-    | missing => unfold cmdHandler seen; db_wp; exact ⟨hone, hbound⟩
+    | missing => unfold cmdHandler seen; db_wp; exact ⟨hone, hbound, hpend⟩
     | stored bytes =>
       unfold cmdHandler seen
       db_wp
       split
-      · exact ⟨nofun, fun _ => ⟨hone, hbound⟩⟩
+      · exact ⟨nofun, fun _ => ⟨hone, hbound, hpend⟩⟩
       · rename_i v hv
         split
         · have hle := TableMap.countWhere_update_le db.uploads (who, file)
@@ -277,27 +334,37 @@ theorem cmd_preserves (config : Config) :
           simp only [TableMap.update_of_get_some hv, TableMap.countWhere_true] at hle ⊢
           have h := oneOwner_upsert hone (who, file) { v with state := .stored bytes } fun kv hkv hid =>
             hone ((who, file), v) ((TableMap.get_some_iff_mem _ _ _).mp hv) kv hkv hid
-          exact ⟨fun _ => ⟨h, bounded_le hbound _ hle⟩, fun _ => ⟨h, bounded_le hbound _ hle⟩⟩
-        · exact ⟨nofun, fun _ => ⟨hone, hbound⟩⟩
+          have hple : ∀ mm, (db.uploads.upsert (who, file) { v with state := .stored bytes }).countWhere
+              (pendingOf mm).eval ≤ db.uploads.countWhere (pendingOf mm).eval := fun mm => by
+            have hu := TableMap.countWhere_update_le db.uploads (who, file)
+              (fun _ => { v with state := .stored bytes }) (pendingOf mm).eval fun _ hp => by
+                have : ((v.owner == mm) && (UploadState.bytes? (.stored bytes)).isNone) = true := hp
+                simp [UploadState.bytes?] at this
+            simpa [TableMap.update_of_get_some hv] using hu
+          exact ⟨fun _ => ⟨h, bounded_le hbound _ hle, pendingBounded_le hpend _ hple⟩,
+            fun _ => ⟨h, bounded_le hbound _ hle, pendingBounded_le hpend _ hple⟩⟩
+        · exact ⟨nofun, fun _ => ⟨hone, hbound, hpend⟩⟩
   case delete who file =>
     unfold cmdHandler delete
     db_wp
     have h : ShelfInv config { db with uploads := db.uploads.delete (who, file) } :=
       ⟨oneOwner_sub hone _ fun _ hz => (List.mem_filter.mp hz).1,
-        bounded_le hbound _ (size_filter_le _ _ _)⟩
+        bounded_le hbound _ (size_filter_le _ _ _),
+        pendingBounded_le hpend _ fun mm => TableMap.countWhere_delete_le _ _ _⟩
     exact ⟨fun _ => h, fun _ => h⟩
   -- Every other command, the sign-in's claim among them, writes no upload.
-  all_goals unfold cmdHandler; db_wp; exact ⟨hone, hbound⟩
+  all_goals unfold cmdHandler; db_wp; exact ⟨hone, hbound, hpend⟩
 
-/-- **The prune keeps an id one member's, and the shelf at most `maxFiles` uploads**: it only
-takes uploads off. -/
+/-- **The prune keeps an id one member's, the shelf at most `maxFiles` uploads, and each member at
+most `pendingMax` pending uploads**: it only takes uploads off. -/
 theorem prunePending_preserves (config : Config) (cutoff_ms : Int64) :
     (prunePending cutoff_ms).Preserves (ShelfInv config) := by
-  intro m db ⟨hone, hbound⟩
+  intro m db ⟨hone, hbound, hpend⟩
   unfold prunePending
   db_wp
   exact ⟨oneOwner_sub hone _ fun _ hz => (List.mem_filter.mp hz).1,
-    bounded_le hbound _ (size_filter_le _ _ _)⟩
+    bounded_le hbound _ (size_filter_le _ _ _),
+    pendingBounded_le hpend _ fun mm => TableMap.countWhere_deleteWhere_le _ _ _⟩
 
 /-- **The prune takes off exactly the pending uploads begun before its cutoff**: an upload stays
 when its file is stored, or when it was begun at the cutoff or after; the sign-in states stay. -/
@@ -354,12 +421,13 @@ theorem pendingPrune_spares (config : Config) {k : Member × FileId} {u : Upload
 
 /-- The empty database, which the shelf starts from, has no upload. -/
 theorem first_keeps (config : Config) : ShelfInv config ShelfDb.empty :=
-  ⟨(fun _ h => nomatch h), Nat.zero_le _⟩
+  ⟨(fun _ h => nomatch h), Nat.zero_le _, (fun _ h => nomatch h)⟩
 
-/-- **An id is one member's, and the shelf holds at most `maxFiles` uploads, in SQL.** Every raw
-database the store reaches, running as SQL any transaction the shelf writes (`writes`: its
-commands and the prunes of sign-in states and of pending uploads), stores a `ShelfDb` in which an
-id is one member's and at most `maxFiles` uploads are. -/
+/-- **An id is one member's, the shelf holds at most `maxFiles` uploads, and each member at most
+`pendingMax` pending uploads, in SQL.** Every raw database the store reaches, running as SQL any
+transaction the shelf writes (`writes`: its commands and the prunes of sign-in states and of
+pending uploads), stores a `ShelfDb` in which an id is one member's, at most `maxFiles` uploads
+are, and each member holds at most `pendingMax` pending uploads. -/
 theorem shelfInv_always (config : Config) : (writes config).Always (ShelfInv config) := by
   refine App.Writes.always ShelfDb.stores_empty (first_keeps config)
     { commands := cmd_preserves config, workers := fun _ hw => (by cases hw), prunes := fun p hp => ?_ }
@@ -372,12 +440,12 @@ theorem shelfInv_always (config : Config) : (writes config).Always (ShelfInv con
         DbM.preserves_of_writesOnly_one (Auth.Rows.OAuthStates.pruneBefore_writesOnly _ cutoff)
           (fun _ _ hinv => hinv)
 
-/-- **An id is one member's, and the shelf holds at most `maxFiles` uploads, through the
-router.** In every state `Check.Service.model` reaches of any setup from the empty database whose
-every task is a request through `Web.router` (`route`), the prune of pending uploads, or an
-outside call (such as a browser's `granted` upload or an outside `put` or `delete`): under every
-interleaving of their steps, with crashes, store calls failed or not answered that commit late or
-never, and any answer of the outside or none. -/
+/-- **An id is one member's, the shelf holds at most `maxFiles` uploads, and each member at most
+`pendingMax` pending uploads, through the router.** In every state `Check.Service.model` reaches of
+any setup from the empty database whose every task is a request through `Web.router` (`route`), the
+prune of pending uploads, or an outside call (such as a browser's `granted` upload or an outside
+`put` or `delete`): under every interleaving of their steps, with crashes, store calls failed or
+not answered that commit late or never, and any answer of the outside or none. -/
 theorem shelfInv_served {X R D OE : Type} [BEq X] (config : Config) (s : Web.Settings)
     (signIn : OAuth.SignIn.Config)
     (app : Service.Setup X ShelfDb ShelfError StoreCall StoreAnswer R D OE)
