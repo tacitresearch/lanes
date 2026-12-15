@@ -863,7 +863,7 @@ Commands (the top-level write transactions):
                   (lb.db Empty Empty).members.get raw.user.name = some mem ∧
                     mem.token = some raw.user.generation
   ```
-- `Rookery.Web.browser_commands_as_session_member`: **A browser commands as its cookie's session alone (`Rookery.Web.browser_commands_as_session_member`).** For any request outside `/api`, `/signup`, and `/login` — covering all browser cookie-session form mutations (`POST /post`, `POST /delete`, `POST /follow`, `POST /unfollow`, `POST /logout`, `POST /token`) as well as all read and static routes — every command `(Web.router s).decide req` can reach, past every answer a store may give a read, names the member the request's session cookie names (never one named in the form body) and carries that cookie's session id, which `browserAuth` (`Auth.Rows.Sessions.holder`) and the command's transaction (`underSession`) verify is open and live for that member.
+- `Rookery.Web.browser_commands_as_session_member`: **A browser commands as its cookie's session alone (`Rookery.Web.browser_commands_as_session_member`).** For any request outside `/api`, `/signup`, and `/login` — covering all browser cookie-session form mutations (`POST /post`, `POST /delete`, `POST /follow`, `POST /unfollow`, `POST /logout`, `POST /token`) as well as all read and static routes — every command `(Web.router s).decide req` can reach, past every answer a store may give a read, names the member extracted from the request's session cookie (`browserAuth.extract`, never one named in the form body) and carries that cookie's session id (`Op.session?`).
   ```lean
   ∀ (s : Rookery.Web.Settings) (req : Lanes.Http.Request),
     Lanes.Http.Endpoint.stripPrefix Rookery.Web.Routes.apiPrefix req.path = none →
