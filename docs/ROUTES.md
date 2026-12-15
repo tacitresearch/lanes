@@ -77,6 +77,7 @@ be one.
 
 ## Query parameters and mounting
 
-`(Route.get p).params q` adds query parameters (`Query.optInt64 "after"`, `Query.both`,
+`Route.get p q` (and the other method constructors, including `Route.catchAllGet p q`) takes an
+optional `Query` argument for typed query parameters (`Query.optInt64 "after"`, `Query.both`,
 `Query.map`). `Route.under segs r` moves a route under a sub-router's prefix and keeps its links
 (`Http.Route.under_link`). `Route.catchAllGet p` captures every remaining segment.
