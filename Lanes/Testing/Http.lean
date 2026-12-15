@@ -66,6 +66,43 @@ def serve (handler : Request.Incoming → IO (Option Response)) (limits : Reques
     catch _ => pure ()
   return (server, port)
 
+/-- Like `serve`, over TLS using the certificate chain `cert` and private key `key`. -/
+def serveTls (cert key : System.FilePath) (handler : Request.Incoming → IO (Option Response))
+    (limits : Request.Limits := {}) (hold_ms : Nat := 5000) (backlog : UInt32 := 128) :
+    Async (TCP.Socket.Server × UInt16) := do
+  let identity ← Tls.Identity.load cert key
+  let server ← TCP.Socket.Server.mk
+  server.bind (.v4 ⟨.ofParts 127 0 0 1, 0⟩)
+  server.listen backlog
+  let port := (← server.getSockName).port
+  background do
+    try
+      repeat
+        let client ← server.accept
+        background do
+          let base ← Net.Transport.ofPlain client
+          let transportRef ← IO.mkRef base
+          try
+            let session ← Tls.Session.accept identity
+            let transport ← base.upgrade session
+            transportRef.set transport
+            let mut got := ByteArray.empty
+            repeat
+              let some bytes ← transport.recv? 65536 | break
+              got := got ++ bytes
+              match Request.read limits got 0 with
+              | .done incoming _ =>
+                match ← handler incoming with
+                | some r => transport.send (Conn.encode incoming.headOnly true r)
+                | none => Async.sleep (.ofNat hold_ms)
+                break
+              | .more => pure ()
+              | .refuse _ => break
+          catch _ => pure ()
+          (← transportRef.get).close
+    catch _ => pure ()
+  return (server, port)
+
 /-- `serve` with an answer to every request. -/
 def listen (handler : Request → IO Response) : Async (TCP.Socket.Server × UInt16) :=
   serve fun incoming => some <$> handler incoming.request

@@ -130,6 +130,130 @@ theorem range_last (p : Plan) : (p.range 0).1 = 0 ∧ (p.range (p.count - 1)).2 
 
 end Plan
 
+/-- The most parts uploaded in parallel at once. -/
+def concurrency_max : Nat := 16
+
+/-- Bounded concurrency for parallel multipart uploads: 1 to `concurrency_max` (16). -/
+abbrev Concurrency := {n : Nat // 1 ≤ n ∧ n ≤ concurrency_max}
+
+def Concurrency.of? (n : Nat) : Option Concurrency :=
+  if h : 1 ≤ n ∧ n ≤ concurrency_max then some ⟨n, h⟩ else none
+
+def Concurrency.default : Concurrency := ⟨4, by decide⟩
+
+/-- Configuration for running a multipart upload: bounded concurrency and retry backoff. -/
+structure UploadConfig where
+  concurrency : Concurrency := Concurrency.default
+  backoff_ms : Nat := 100
+  backoff_max_ms : Nat := 2000
+  deriving DecidableEq, Repr
+
+/-- A planned part: 1-indexed `PartNumber` and byte slice `[first, stop)`. -/
+structure PartSpec where
+  number : PartNumber
+  first : Nat
+  stop : Nat
+  deriving DecidableEq, Repr, Hashable
+
+/-- Splits `xs` into contiguous non-empty waves of at most `n` elements. -/
+def chunksOf {α : Type} (n : Nat) (hn : 0 < n) : List α → List (List α)
+  | [] => []
+  | x :: rest => (x :: rest).take n :: chunksOf n hn ((x :: rest).drop n)
+termination_by xs => xs.length
+decreasing_by
+  simp only [List.length_drop, List.length_cons]
+  omega
+
+theorem chunksOf_flatten {α : Type} (n : Nat) (hn : 0 < n) :
+    ∀ xs : List α, (chunksOf n hn xs).flatten = xs
+  | [] => by simp [chunksOf]
+  | x :: rest => by
+    rw [chunksOf, List.flatten_cons, chunksOf_flatten n hn ((x :: rest).drop n)]
+    exact List.take_append_drop n (x :: rest)
+termination_by xs => xs.length
+decreasing_by
+  simp only [List.length_drop, List.length_cons]
+  omega
+
+theorem chunksOf_bounds {α : Type} (n : Nat) (hn : 0 < n) :
+    ∀ xs : List α, ∀ b ∈ chunksOf n hn xs, 1 ≤ b.length ∧ b.length ≤ n
+  | [], _, hb => by simp [chunksOf] at hb
+  | x :: rest, b, hb => by
+    rw [chunksOf, List.mem_cons] at hb
+    rcases hb with rfl | hb'
+    · simp only [List.length_take, List.length_cons]
+      omega
+    · exact chunksOf_bounds n hn ((x :: rest).drop n) b hb'
+termination_by xs => xs.length
+decreasing_by
+  simp only [List.length_drop, List.length_cons]
+  omega
+
+namespace Plan
+
+/-- Every part of the plan, 1-indexed in ascending order, with its byte slice `[first, stop)`. -/
+def parts (p : Plan) : List PartSpec :=
+  (List.finRange p.count).map fun i =>
+    let (first, stop) := p.range i.val
+    let num : PartNumber := ⟨i.val + 1, by
+      have hlt := i.isLt
+      have hle := p.count_le
+      simp only [maxParts] at hle
+      omega⟩
+    { number := num, first, stop }
+
+theorem parts_length (p : Plan) : p.parts.length = p.count := by
+  simp [parts]
+
+theorem parts_nonempty (p : Plan) : p.parts ≠ [] := by
+  intro h
+  have hlen := congrArg List.length h
+  rw [parts_length] at hlen
+  simp only [count, List.length_nil] at hlen
+  omega
+
+theorem parts_le_maxParts (p : Plan) : p.parts.length ≤ maxParts := by
+  rw [parts_length]
+  exact p.count_le
+
+theorem parts_numbers (p : Plan) :
+    p.parts.map (·.number.val) = (List.range p.count).map (· + 1) := by
+  refine List.ext_getElem (by simp [parts]) fun i h1 h2 => ?_
+  simp [parts]
+
+theorem parts_ascending (p : Plan) : (p.parts.map (·.number.val)).Pairwise (· < ·) := by
+  rw [parts_numbers, List.pairwise_map]
+  exact List.pairwise_lt_range.imp fun h => Nat.add_lt_add_right h 1
+
+/-- Partitions `p.parts` into bounded parallel waves of size at most `c.val`. -/
+def batches (p : Plan) (c : Concurrency) : List (List PartSpec) :=
+  chunksOf c.val (Nat.lt_of_lt_of_le (by decide) c.property.1) p.parts
+
+/-- Every planned part appears in `batches` once, in ascending 1-indexed order. -/
+theorem batches_flatten (p : Plan) (c : Concurrency) : (p.batches c).flatten = p.parts :=
+  chunksOf_flatten c.val _ p.parts
+
+/-- Every wave in `batches` is non-empty and bounded by both `c.val` and `concurrency_max`. -/
+theorem batches_bound (p : Plan) (c : Concurrency) :
+    ∀ b ∈ p.batches c, 1 ≤ b.length ∧ b.length ≤ c.val ∧ b.length ≤ concurrency_max := by
+  intro b hb
+  obtain ⟨h1, h2⟩ := chunksOf_bounds c.val _ p.parts b hb
+  exact ⟨h1, h2, Nat.le_trans h2 c.property.2⟩
+
+/-- The flattened waves carry strictly ascending 1-indexed part numbers. -/
+theorem batches_numbers (p : Plan) (c : Concurrency) :
+    ((p.batches c).flatten.map (·.number.val)).Pairwise (· < ·) := by
+  rw [batches_flatten]
+  exact p.parts_ascending
+
+/-- The total number of parts across all waves never exceeds `maxParts`. -/
+theorem batches_count_le (p : Plan) (c : Concurrency) :
+    (p.batches c).flatten.length ≤ maxParts := by
+  rw [batches_flatten]
+  exact p.parts_le_maxParts
+
+end Plan
+
 -- Stores differ in whether an ETag is quoted and in the case of its hex.
 private def bareEtag (etag : String) : String := (etag.replace "\"" "").toLower
 

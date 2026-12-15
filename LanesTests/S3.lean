@@ -9,6 +9,7 @@ import Lanes.Testing
 import Lanes.Services.S3
 import Lanes.Services.S3.Model
 import Lanes.Services.S3.Testing
+import LanesTests.Tls
 
 /-!
 The S3 client: the XML reader on ListObjectsV2 and error documents as S3 writes them, and on
@@ -467,7 +468,78 @@ def deadlines : Async (List (String × Bool)) := do
     ("s3 client: a client's timeout shorter than the call's deadline holds",
       byTimeout == some .unknown && tookTimeout < 800) ]
 
+/-- S3 client end-to-end over real HTTPS/TLS (`put`, `get`, `head`, `delete`, parallel multipart
+`upload`, streamed `uploadFile` + `downloadToFile`, and untrusted CA refusal). Skipped when
+`openssl` is absent. -/
+def tlsTests : Async (List (String × Bool)) := do
+  unless ← LanesTests.Tls.hasOpenssl do
+    return ← Lanes.Testing.skip "s3 tls: S3 client over HTTPS" .openssl
+  let dir : System.FilePath := s!"/tmp/lanes-s3-tls-{← IO.monoNanosNow}"
+  IO.FS.createDirAll dir
+  try
+    IO.FS.writeFile (dir / "ca.cnf") LanesTests.Tls.config
+    LanesTests.Tls.authority dir "ca"
+    LanesTests.Tls.authority dir "other"
+    LanesTests.Tls.leaf dir "good" "ca" "DNS:localhost,IP:127.0.0.1"
+    let store ← Fake.startTls creds (dir / "good.pem") (dir / "good.key") "videos"
+    try
+      let b := store.bucket
+      let tlsCfg : Client.Config := {
+        timeout_ms := 5000
+        trust := .file (dir / "ca.pem")
+        maxResponseBytes := 16 * 1024 * 1024 }
+      let untrustedCfg : Client.Config := {
+        timeout_ms := 5000
+        trust := .file (dir / "other.pem") }
+      let k := key "tls/hello.txt"
+      let payload := bytes "hello over https"
+      let put ← exchange b creds (.put k payload (some "text/plain")) tlsCfg
+      let got ← exchange b creds (.get k) tlsCfg
+      let head ← exchange b creds (.head k) tlsCfg
+      let del ← exchange b creds (.delete k) tlsCfg
+      let gone ← exchange b creds (.get k) tlsCfg
+      -- Untrusted CA must fail the TLS handshake.
+      let untrusted ← exchange b creds (.head k) untrustedCfg
+      -- Parallel multipart upload over TLS.
+      let mib := 1024 ^ 2
+      let mpBody := ByteArray.mk (Array.replicate (5 * mib) 84) ++ bytes "tls-end"
+      let mpPlan := Multipart.Plan.auto (5 * mib + 7) (by decide)
+      let kMp := key "tls/multipart.bin"
+      let mpPhase ← S3.upload b creds (Multipart.Flow.start kMp mpPlan (some "application/octet-stream"))
+        mpBody tlsCfg (backoff_ms := 0) (concurrency := ⟨2, by decide⟩)
+      let mpGot ← exchange b creds (.get kMp) tlsCfg
+      -- Streamed uploadFile + downloadToFile over TLS (with small maxResponseBytes).
+      let srcPath := dir / "tls-src.bin"
+      let dstPath := dir / "tls-dst.bin"
+      IO.FS.writeBinFile srcPath mpBody
+      let kStream := key "tls/streamed.bin"
+      let upFilePhase ← S3.uploadFile b creds kStream srcPath (some "application/octet-stream")
+        tlsCfg (backoff_ms := 0) (concurrency := ⟨2, by decide⟩)
+      let streamCfg : Client.Config := { tlsCfg with maxResponseBytes := 65536 }
+      let dlOutcome ← S3.downloadToFile b creds kStream dstPath none streamCfg
+      let dstBody ← IO.FS.readBinFile dstPath
+      return [
+        ("s3 tls: put, get, head, and delete succeed over HTTPS with SigV4",
+          b.endpoint.scheme == .https
+            && put.any (· matches .stored (some _))
+            && (match got with | some (.object info body) => body == payload && info.contentType == some "text/plain" | _ => false)
+            && (match head with | some (.found info) => info.size == payload.size | _ => false)
+            && del == some .deleted && gone == some .missing),
+        ("s3 tls: an untrusted CA is refused by the TLS handshake",
+          untrusted.isNone),
+        ("s3 tls: parallel multipart upload completes over HTTPS with matching object bytes",
+          (mpPhase matches .done (some _))
+            && (match mpGot with | some (.object _ body) => body == mpBody | _ => false)),
+        ("s3 tls: uploadFile and downloadToFile stream a multi-part object over HTTPS",
+          (upFilePhase matches .done (some _))
+            && (match dlOutcome with | .answered (.found info) => info.size == mpBody.size | _ => false)
+            && dstBody == mpBody) ]
+    finally
+      store.stop
+  finally
+    discard (IO.FS.removeDirAll dir).toBaseIO
+
 def live : Async (List (String × Bool)) := do
-  return (← endToEnd) ++ (← conformance) ++ (← deadlines)
+  return (← endToEnd) ++ (← conformance) ++ (← deadlines) ++ (← tlsTests)
 
 end LanesTests.S3

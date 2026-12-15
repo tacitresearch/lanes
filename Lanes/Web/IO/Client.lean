@@ -133,8 +133,9 @@ private def readResponseKeepAlive (transport : Net.Transport) (body : Bool) (lim
     Async (Option (Response × Bool) × Bool) :=
   readLoop transport limit (Response.Reader.receiveKeepAlive body limit)
 
-/-- Make one call on a fresh connection: its response, or why there is none by the deadline. -/
-def exchange (call : Call) (config : Config) : Async (Except Failure Response) := do
+private def withFreshTransport (call : Call) (config : Config)
+    (body : Net.Transport → ByteArray → Bool → ExceptT Failure Async Response) :
+    Async (Except Failure Response) := do
   let isHead := call.headOnly || call.request.method == .head
   let wire := if isHead then call.request.wireHead else call.request.wire
   let some request := wire call.authority | return .error .unwritable
@@ -160,10 +161,7 @@ def exchange (call : Call) (config : Config) : Async (Except Failure Response) :
       (min config.maxResponseBytes Proxy.connectMaxHeadBytes) config.timeout_ms
       (baseTransport.upgradeTrust config.trust call.host ·)
     transportRef.set transport
-    attempt .broken (transport.send request)
-    let some answer ← attempt .broken (readResponse transport (!isHead) config.maxResponseBytes)
-      | throw .incomplete
-    return answer
+    body transport request isHead
   let late ← deadline.finish
   let finalTransport ← transportRef.get
   let timedOut ← timedOut.get
@@ -177,6 +175,182 @@ def exchange (call : Call) (config : Config) : Async (Except Failure Response) :
   | .error why, false =>
     finalTransport.closeSocket
     return .error why
+
+/-- Make one call on a fresh connection: its response, or why there is none by the deadline. -/
+def exchange (call : Call) (config : Config) : Async (Except Failure Response) :=
+  withFreshTransport call config fun transport request isHead => do
+    attempt .broken (transport.send request)
+    let some answer ← attempt .broken (readResponse transport (!isHead) config.maxResponseBytes)
+      | throw .incomplete
+    return answer
+
+private def streamHeadMax : Nat := 65536
+
+/-- Read the final non-1xx HTTP response head from `transport` (skipping any 1xx interim heads),
+bounding cumulative head bytes (including interim 1xx heads) by `headLimit` and discarding
+consumed interim heads from the buffer. Returns `(status, headers, leftoverBytes)`. -/
+private def readResponseHead (transport : Net.Transport) (headLimit : Nat) :
+    Async (Option (Nat × List (String × String) × ByteArray)) := do
+  let mut buf : ByteArray := .empty
+  let mut consumed : Nat := 0
+  let mut scanned : Nat := 0
+  repeat
+    match headEnd buf scanned with
+    | some bodyStart =>
+      if consumed + bodyStart > headLimit then return none
+      let headBytes := buf.extract 0 (bodyStart - 4)
+      match (String.fromUTF8? headBytes).bind (head? ·.toList) with
+      | none => return none
+      | some (status, headers) =>
+        if status < 200 then
+          consumed := consumed + bodyStart
+          buf := buf.extract bodyStart buf.size
+          scanned := 0
+        else
+          return some (status, headers, buf.extract bodyStart buf.size)
+    | none =>
+      if consumed + buf.size > headLimit then return none
+      scanned := max scanned (buf.size - 3)
+      let arrived ← transport.recv? 65536
+      let tlsClosed ← transport.isTlsClosed
+      match arrived with
+      | some piece =>
+        if piece.isEmpty then
+          if tlsClosed then return none
+        else
+          buf := buf ++ piece
+      | none => return none
+  return none
+
+/-- Stream an HTTP response body framed by `framing?` into `onChunk`, enforcing
+`maxBodyBytes` without buffering the whole body in memory. -/
+private def readResponseBodyStream (transport : Net.Transport) (status : Nat)
+    (headers : List (String × String)) (leftover : ByteArray) (maxBodyBytes : Nat)
+    (headLimit : Nat) (onChunk : ByteArray → Async Unit) : Async Bool := do
+  match framing? status headers with
+  | none => return false
+  | some (.length total) =>
+    if total > maxBodyBytes then return false
+    let mut written : Nat := 0
+    if !leftover.isEmpty && written < total then
+      let take := min leftover.size (total - written)
+      onChunk (leftover.extract 0 take)
+      written := written + take
+    while written < total do
+      let some piece ← transport.recv? (min 65536 (total - written)) | return false
+      if piece.isEmpty then return false
+      let take := min piece.size (total - written)
+      onChunk (piece.extract 0 take)
+      written := written + take
+    return true
+  | some .chunked =>
+    let mut buf := leftover
+    let mut written : Nat := 0
+    repeat
+      let mut size : Nat := 0
+      let mut dataStart : Nat := 0
+      repeat
+        match chunkHead buf 0 with
+        | .done (some (s, start)) =>
+          size := s
+          dataStart := start
+          break
+        | .done none => return false
+        | .more =>
+          if buf.size > headLimit then return false
+          let some piece ← transport.recv? 65536 | return false
+          if piece.isEmpty then return false
+          buf := buf ++ piece
+      buf := buf.extract dataStart buf.size
+      if size == 0 then
+        repeat
+          match crlf buf 0 with
+          | .done (some _) => return true
+          | .done none =>
+            -- Trailers present: consume through `\r\n\r\n`.
+            repeat
+              match headEnd buf 0 with
+              | some _ => return true
+              | none =>
+                if buf.size > headLimit then return false
+                let some piece ← transport.recv? 65536 | return false
+                if piece.isEmpty then return false
+                buf := buf ++ piece
+          | .more =>
+            if buf.size > headLimit then return false
+            let some piece ← transport.recv? 65536 | return false
+            if piece.isEmpty then return false
+            buf := buf ++ piece
+      else
+        if written + size > maxBodyBytes then return false
+        let mut rem := size
+        while rem > 0 do
+          if buf.isEmpty then
+            let some piece ← transport.recv? 65536 | return false
+            if piece.isEmpty then return false
+            buf := piece
+          let take := min buf.size rem
+          onChunk (buf.extract 0 take)
+          written := written + take
+          rem := rem - take
+          buf := buf.extract take buf.size
+        repeat
+          match crlf buf 0 with
+          | .done (some next) =>
+            buf := buf.extract next buf.size
+            break
+          | .done none => return false
+          | .more =>
+            let some piece ← transport.recv? 65536 | return false
+            if piece.isEmpty then return false
+            buf := buf ++ piece
+    return false
+  | some .toEnd =>
+    let mut written : Nat := 0
+    if !leftover.isEmpty then
+      if leftover.size > maxBodyBytes then return false
+      onChunk leftover
+      written := leftover.size
+    repeat
+      let arrived ← transport.recv? 65536
+      let tlsClosed ← transport.isTlsClosed
+      match arrived with
+      | none => return true
+      | some piece =>
+        unless piece.isEmpty do
+          if written + piece.size > maxBodyBytes then return false
+          onChunk piece
+          written := written + piece.size
+        if tlsClosed then return true
+    return true
+
+/-- Make one call on a fresh connection, streaming its response body chunk by chunk to `onChunk`
+when `onHead status headers` returns `true` (bounded by `maxBodyBytes`), or buffering up to
+`min config.maxResponseBytes 65536` bytes into `Response.body` when `onHead` returns `false`
+(e.g. for error responses). When streamed, the returned `Response.body` is empty. -/
+def exchangeStream (call : Call) (config : Config) (maxBodyBytes : Nat)
+    (onHead : Nat → List (String × String) → Async Bool)
+    (onChunk : ByteArray → Async Unit) : Async (Except Failure Response) :=
+  withFreshTransport call config fun transport request isHead => do
+    let headLimit := min config.maxResponseBytes streamHeadMax
+    attempt .broken (transport.send request)
+    let some (status, headers, leftover) ← attempt .broken (readResponseHead transport headLimit)
+      | throw .incomplete
+    if isHead then
+      return { status, headers, body := .empty }
+    let stream ← attempt .broken (onHead status headers)
+    if stream then
+      let ok ← attempt .broken
+        (readResponseBodyStream transport status headers leftover maxBodyBytes headLimit onChunk)
+      unless ok do throw .incomplete
+      return { status, headers, body := .empty }
+    else
+      let errBuf ← IO.mkRef ByteArray.empty
+      let ok ← attempt .broken
+        (readResponseBodyStream transport status headers leftover headLimit headLimit
+          fun chunk => errBuf.modify (· ++ chunk))
+      unless ok do throw .incomplete
+      return { status, headers, body := ← errBuf.get }
 
 /-! ## Bounded per-origin HTTP/1.1 keep-alive connection pool -/
 

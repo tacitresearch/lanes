@@ -184,7 +184,8 @@ def range? (header : String) (size : Nat) : Option (Nat × Nat) :=
       | "GET", some (body, type, e, _) =>
         match (r.headers.lookup "range").map (range? · body.size) with
         | some (some (first, stop)) =>
-          (answer 206 [("Content-Type", type)] (body.extract first stop), objects)
+          let contentRange := s!"bytes {first}-{stop - 1}/{body.size}"
+          (answer 206 [("Content-Type", type), ("Content-Range", contentRange)] (body.extract first stop), objects)
         | some none => (failure 416 "InvalidRange", objects)
         | none => (answer 200 [("Content-Type", type), ("ETag", e)] body, objects)
       | "HEAD", some (body, type, e, sum) =>
@@ -442,6 +443,17 @@ private def body_max : Nat := 64 * 1024 * 1024
   return { server, state, bucket := {
     name := bucket, region,
     endpoint := { host := "127.0.0.1", port := tcpPort, scheme := .http, addressing := .path } } }
+
+/-- A fake S3 over HTTPS on a local port using `cert` and `key`, on `Testing.serveTls`. -/
+@[no_expose] def Fake.startTls (creds : SigV4.Credentials) (cert key : System.FilePath)
+    (bucket : String := "test") (region : String := "us-east-1") : Async Fake := do
+  let state ← IO.mkRef ({} : State)
+  let (server, tcpPort) ← Lanes.Testing.serveTls cert key (limits := { body_max }) fun i => do
+    let now_s := (← S3.now).toUnix
+    return some (← state.modifyGet fun st => serveAll creds bucket region now_s st i)
+  return { server, state, bucket := {
+    name := bucket, region,
+    endpoint := { host := "127.0.0.1", port := tcpPort, scheme := .https, addressing := .path } } }
 
 /-- The body and the content type the fake holds under `key`. -/
 def Fake.object? (f : Fake) (key : String) : IO (Option (ByteArray × String)) :=
