@@ -394,13 +394,14 @@ private def sqlOpSql (o : Sql.Op) (trackLive : Bool := false) : Build String :=
   | .countBy s col order => do
     let parts ← richWhereParts s.table "" s.where_ s.keyset
     let c := colName s.table col
+    let grp := if s.table.columns[col]?.any (·.ty == .text) then s!"{c} COLLATE BINARY" else c
     let ord := match order with
-      | .keyAsc => s!"{c} ASC NULLS FIRST"
-      | .keyDesc => s!"{c} DESC NULLS LAST"
-      | .countDesc => s!"COUNT(*) DESC, {c} ASC NULLS FIRST"
-      | .countAsc => s!"COUNT(*) ASC, {c} ASC NULLS FIRST"
+      | .keyAsc => s!"{grp} ASC NULLS FIRST"
+      | .keyDesc => s!"{grp} DESC NULLS LAST"
+      | .countDesc => s!"COUNT(*) DESC, {grp} ASC NULLS FIRST"
+      | .countAsc => s!"COUNT(*) ASC, {grp} ASC NULLS FIRST"
     let lim ← argNat s.limit
-    return s!"SELECT {c}, COUNT(*) FROM {quote s.table.name}{whereClause parts} GROUP BY {c} ORDER BY {ord} LIMIT {lim}"
+    return s!"SELECT {c}, COUNT(*) FROM {quote s.table.name}{whereClause parts} GROUP BY {grp} ORDER BY {ord} LIMIT {lim}"
   | .insert t r => do
     let vals ← values r
     let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"

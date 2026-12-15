@@ -323,7 +323,41 @@ def sqlOpAndFkChecks : IO (List (String × Bool)) := do
     ("sqlite Sql.Op: variable-arity anyOf disables statement caching while plain get keeps caching",
       !anyStmt.prepare && getStmt.prepare) ]
 
+def countByCollationCheck : IO (List (String × Bool)) := do
+  -- Unindexed TEXT column with COLLATE NOCASE (allowed by TRUST.md for migrated columns):
+  -- countBy must still group & order with COLLATE BINARY so "A" and "a" stay distinct.
+  let s ← Session.open ":memory:" 0
+  let tbl : Table :=
+    { name := "nocase_tbl", key := 1,
+      columns := [{ name := "id", ty := .int }, { name := "label", ty := .text, nullable := true }] }
+  discard <| s.ask (.statement
+    { sql := "CREATE TABLE \"nocase_tbl\" (\"id\" INTEGER NOT NULL PRIMARY KEY, \"label\" TEXT COLLATE NOCASE) STRICT" })
+  let rows : List Row :=
+    [ [.int 1, .text "a"],
+      [.int 2, .text "A"],
+      [.int 3, .text "a"],
+      [.int 4, .null] ]
+  for r in rows do
+    discard <| s.ask (.statement (Sql.sqlOpStatement (.insert tbl r)))
+  let db := (Sql.State.empty [tbl]).setRows tbl.name rows
+  let orders : List GroupOrder := [.keyAsc, .keyDesc, .countDesc, .countAsc]
+  let mut allMatch := true
+  for ord in orders do
+    let op : Sql.Op := .countBy { table := tbl, limit := 10 } 1 ord
+    let got ← match ← s.ask (.statement (Sql.sqlOpStatement op)) with
+      | .rows rs => pure ((Sql.decodeSqlOp op false rs).map (·.1))
+      | .error _ _ => pure none
+    let expected := (op.exec db).toOption.map (·.1)
+    allMatch := allMatch && (got == expected)
+  let textSql := (Sql.sqlOpStatement (.countBy { table := tbl, limit := 10 } 1 .keyAsc)).sql
+  let intSql := (Sql.sqlOpStatement (.countBy { table := tbl, limit := 10 } 0 .keyAsc)).sql
+  return [
+    ("sqlite Sql.Op.countBy: explicit COLLATE BINARY preserves case-sensitive grouping and ordering on unindexed COLLATE NOCASE text columns",
+      allMatch && textSql.contains "GROUP BY \"label\" COLLATE BINARY"
+        && textSql.contains "ORDER BY \"label\" COLLATE BINARY ASC NULLS FIRST"
+        && !intSql.contains "COLLATE BINARY") ]
+
 def live : IO (List (String × Bool)) :=
-  return hygiene ++ (← overflow) ++ (← foreignKeysAndMigrations) ++ (← sqlOpAndFkChecks) ++ (← generated) ++ (← tied) ++ (← busy)
+  return hygiene ++ (← overflow) ++ (← foreignKeysAndMigrations) ++ (← sqlOpAndFkChecks) ++ (← countByCollationCheck) ++ (← generated) ++ (← tied) ++ (← busy)
 
 end LanesTests.Sqlite.Sql

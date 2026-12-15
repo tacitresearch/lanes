@@ -958,7 +958,7 @@ the store `main` chooses.
 ### SQL compilation
 
 `Lanes/Services/Postgres/Sql.lean`, 880 lines\
-`Lanes/Services/Sqlite/Sql.lean`, 573 lines
+`Lanes/Services/Sqlite/Sql.lean`, 574 lines
 
 - **Does:** Compiles typed `Db.Sql.Op` table operations, `WhereClause` predicates, `SetClause`
   assignments, DDL, and `Db.MigrationOp` schema migrations into backend SQL text and positional
