@@ -454,8 +454,9 @@ answered "not posted": `watch` sends the row if it did. Each socket is sent each
   avoiding duplicates or missed rows across MVCC snapshot skew.
 - **Bounds (`Http.WsTopic.Config`, on `Http.RouterOptions.wsTopics`):** each core keeps at most
   `topics_max` (1,024) active topics; a new topic past the cap closes the joining socket with
-  `1013 "topics full"`. Each topic retains at most `ring_max` (256) batches and `ringBytes_max`
-  (4 MiB) of payload bytes, accepting at most `batch_max` (1,024) batches per poll. Evicting old
+  `1013 "topics full"`. Each topic retains at most `ring_max` (256) batches, `ringBytes_max`
+  (4 MiB) of payload bytes, and `ringFrames_max` (4,096) total frames (including empty frames),
+  accepting at most `batch_max` (1,024) batches per poll. Evicting old
   batches advances `floorCursor`; any subscriber whose cursor falls behind `floorCursor` is closed
   with `1012 "lagged"` so it reconnects from `onConnect` rather than silently missing rows.
 

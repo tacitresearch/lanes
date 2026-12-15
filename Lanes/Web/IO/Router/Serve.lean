@@ -313,7 +313,8 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
               let qs' := qs ++ [b]
               (qs', qs')
             if q.length > sh.opts.wsTopics.ring_max ||
-                WsTopic.ringBytes q > sh.opts.wsTopics.ringBytes_max then
+                WsTopic.ringBytes q > sh.opts.wsTopics.ringBytes_max ||
+                WsTopic.ringFrames q > sh.opts.wsTopics.ringFrames_max then
               onClosed
               sh.ws.modify (·.erase id)
               sh.cancelWs id

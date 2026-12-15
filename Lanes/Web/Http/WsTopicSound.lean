@@ -107,9 +107,11 @@ theorem StrictlyBetween.getLast_ge {lo hi : Int64} {bs : List WsTopicBatch}
 
 namespace Topic
 
-/-- Ring bounds invariant for a `Topic`. -/
+/-- Ring bounds invariant for a `Topic`: retained batch count, payload bytes, and total frame count. -/
 def RingBounded (cfg : Config) (t : Topic) : Prop :=
-  t.ring.length ≤ cfg.ring_max ∧ ringBytes t.ring ≤ cfg.ringBytes_max
+  t.ring.length ≤ cfg.ring_max ∧
+    ringBytes t.ring ≤ cfg.ringBytes_max ∧
+    ringFrames t.ring ≤ cfg.ringFrames_max
 
 /-- Ring sorting invariant for a `Topic`: strictly ascending cursors in `(floorCursor, headCursor]`. -/
 def RingSorted (t : Topic) : Prop :=
@@ -134,7 +136,9 @@ theorem acceptBatches_spec (head : Int64) (raw : List WsTopicBatch) :
 
 theorem evict_bounded (cfg : Config) (floor : Int64) (bs : List WsTopicBatch) :
     let (_, ring') := evict cfg floor bs
-    ring'.length ≤ cfg.ring_max ∧ ringBytes ring' ≤ cfg.ringBytes_max := by
+    ring'.length ≤ cfg.ring_max ∧
+      ringBytes ring' ≤ cfg.ringBytes_max ∧
+      ringFrames ring' ≤ cfg.ringFrames_max := by
   induction bs generalizing floor with
   | nil => simp [evict]
   | cons b rest ih =>
@@ -142,7 +146,7 @@ theorem evict_bounded (cfg : Config) (floor : Int64) (bs : List WsTopicBatch) :
     split
     · rename_i h
       simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-      exact h
+      exact ⟨h.1.1, h.1.2, h.2⟩
     · exact ih b.cursor
 
 theorem evict_sorted (cfg : Config) {floor hi : Int64} {bs : List WsTopicBatch}

@@ -51,12 +51,23 @@ def batchBytes (b : WsTopicBatch) : Nat :=
 def ringBytes (ring : List WsTopicBatch) : Nat :=
   (ring.map batchBytes).sum
 
+/-- Total frame count across all batches in a ring (bounds empty-frame fan-out/storage). -/
+def ringFrames (ring : List WsTopicBatch) : Nat :=
+  (ring.map fun b => b.frames.length).sum
+
 @[simp] theorem ringBytes_nil : ringBytes [] = 0 := rfl
 @[simp] theorem ringBytes_cons (b : WsTopicBatch) (bs : List WsTopicBatch) :
     ringBytes (b :: bs) = batchBytes b + ringBytes bs := rfl
 @[simp] theorem ringBytes_append (a b : List WsTopicBatch) :
     ringBytes (a ++ b) = ringBytes a + ringBytes b := by
   simp [ringBytes, List.map_append, List.sum_append]
+
+@[simp] theorem ringFrames_nil : ringFrames [] = 0 := rfl
+@[simp] theorem ringFrames_cons (b : WsTopicBatch) (bs : List WsTopicBatch) :
+    ringFrames (b :: bs) = b.frames.length + ringFrames bs := rfl
+@[simp] theorem ringFrames_append (a b : List WsTopicBatch) :
+    ringFrames (a ++ b) = ringFrames a + ringFrames b := by
+  simp [ringFrames, List.map_append, List.sum_append]
 
 /-- Explicit Tiger Style bounds for per-core WebSocket topic coalescing (`RouterOptions.wsTopics`). -/
 structure Config where
@@ -68,6 +79,8 @@ structure Config where
   batch_max : Nat := 1024
   /-- Maximum total payload bytes retained in one topic ring. -/
   ringBytes_max : Nat := 4 * 1024 * 1024
+  /-- Maximum total WebSocket frames (including empty frames) retained in one topic ring. -/
+  ringFrames_max : Nat := 4096
   deriving DecidableEq, Repr
 
 /-- Namespaced topic key `(endpointName, topicName)` per core. -/
@@ -156,12 +169,15 @@ def acceptBatches (head : Int64) : List WsTopicBatch → Int64 × List WsTopicBa
     else
       acceptBatches head rest
 
-/-- Evict oldest batches from the front of `ring` until both `ring.length ≤ cfg.ring_max` and
-`ringBytes ring ≤ cfg.ringBytes_max`, advancing `floor` to each evicted batch's cursor. -/
+/-- Evict oldest batches from the front of `ring` until `ring.length ≤ cfg.ring_max`,
+`ringBytes ring ≤ cfg.ringBytes_max`, and `ringFrames ring ≤ cfg.ringFrames_max`, advancing
+`floor` to each evicted batch's cursor. -/
 def evict (cfg : Config) (floor : Int64) : List WsTopicBatch → Int64 × List WsTopicBatch
   | [] => (floor, [])
   | b :: rest =>
-    if (b :: rest).length ≤ cfg.ring_max && ringBytes (b :: rest) ≤ cfg.ringBytes_max then
+    if (b :: rest).length ≤ cfg.ring_max &&
+        ringBytes (b :: rest) ≤ cfg.ringBytes_max &&
+        ringFrames (b :: rest) ≤ cfg.ringFrames_max then
       (floor, b :: rest)
     else
       evict cfg b.cursor rest

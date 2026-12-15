@@ -383,7 +383,18 @@ def wsTopicUnitTests : List (String × Bool) :=
   let (tb1, ab1) := tb0.applyPoll cfgBytes [b 1 "1234", b 2 "5678"]
   let bytesOk := ringBytes tb1.ring ≤ 6 && tb1.ring.length == 1 && tb1.floorCursor == 1
     && ab1 == [.lagged 20]
-  -- 5. Hub topics_max (1013) & last-subscriber cleanup:
+  -- 5. Ring frame count eviction (empty frames at & one past `ringFrames_max`):
+  let cfgFrames : Config := { topics_max := 2, ring_max := 10, batch_max := 16, ringBytes_max := 1000, ringFrames_max := 3 }
+  let emptyBatch (c : Int64) (n : Nat) : Http.WsTopicBatch :=
+    { cursor := c, frames := List.replicate n (.text "") }
+  let tf0 := Topic.init 30 0
+  let (tf1, af1) := tf0.applyPoll cfgFrames [emptyBatch 1 2, emptyBatch 2 1]
+  let (tf2, af2) := tf1.applyPoll cfgFrames [emptyBatch 3 1]
+  let (tf3, af3) := tf0.applyPoll cfgFrames [emptyBatch 1 2, emptyBatch 2 2]
+  let framesOk := ringFrames tf1.ring == 3 && tf1.floorCursor == 0 && af1.length == 2
+    && ringFrames tf2.ring == 2 && tf2.floorCursor == 1 && af2 == [.push 30 3 [.text ""]]
+    && ringFrames tf3.ring == 2 && tf3.floorCursor == 1 && af3 == [.lagged 30]
+  -- 6. Hub topics_max (1013) & last-subscriber cleanup:
   let h0 := Hub.empty
   let (h1, hj1) := h0.join { cfg with topics_max := 1 } keyA 1 0
   let (h2, hj2) := h1.join { cfg with topics_max := 1 } keyB 2 0
@@ -395,6 +406,7 @@ def wsTopicUnitTests : List (String × Bool) :=
     ("ws topic: MVCC snapshot skew replays only > initCursor and skips already-seen cursors", skewOk),
     ("ws topic: ring_max eviction advances floorCursor and emits lagged (1012)", lagCountOk),
     ("ws topic: ringBytes_max eviction bounds payload bytes and emits lagged", bytesOk),
+    ("ws topic: ringFrames_max bounds empty-frame count at and one past bound", framesOk),
     ("ws topic: Hub enforces topics_max (1013) and erases topic when last subscriber leaves", hubOk) ]
 
 /-- Multi-room topic-watched feed router: `GET /topic/:room` subscribes to `room` using
@@ -444,7 +456,8 @@ def topicFeedRouter : Http.Router FeedDb String FeedCmd :=
     ] }
   Http.Router.of [sub.mount]
 
-/-- Pure `Loopback.pollTopic` tests: 10 sockets → 1 DB query; 2 topics → isolated; `onMessage` dedup. -/
+/-- Pure `Loopback.pollTopic` tests: 10 sockets → 1 DB query; 2 topics → isolated; `onMessage` dedup;
+removing/reordering connections between `pollTopic` calls preserves stable `WsConn.id` identity. -/
 def loopbackTopicTests : List (String × Bool) :=
   let wsReq (room : String) : Http.Request :=
     { method := .get, path := ["topic", room]
@@ -498,8 +511,31 @@ def loopbackTopicTests : List (String × Bool) :=
     && ((frames2.take 10).all fun fs => fs.isEmpty)
     -- Beta socket 0 already got row 2 from onMessage; beta socket 1 gets it from poll
     && ((frames2.drop 10).map texts == [[], ["2:beta:world"]])
+  -- Regression: removing connection 0 between `pollTopic` calls must NOT cause connection 1
+  -- (now at index 0) to inherit connection 0's advanced cursor or miss frames.
+  let lbR0 := Http.Loopback.ofSchema topicFeedRouter feedHandler.run FeedDb.empty
+  let (lbR1, rConns) := (List.range 3).foldl (fun (lb, acc) _ =>
+    match lb.connectWs (wsReq "gamma") with
+    | (lb', .ok (c, _)) => (lb', acc ++ [c])
+    | (lb', .error _) => (lb', acc)) (lbR0, [])
+  let (hubR0, rConns, _, _) := lbR1.pollTopic {} Http.WsTopic.Hub.empty rConns
+  let (lbR2, rRest) := match rConns with
+    | c0 :: rest =>
+      -- c0 posts row 1 (advancing c0's cursor to 1), then c0 disconnects (removed from list!)
+      let (lb', _, _) := c0.send lbR1 (.text "after-drop")
+      (lb', rest.reverse)
+    | [] => (lbR1, [])
+  let (hubR1, _, rFrames, rQ) := lbR2.pollTopic {} hubR0 rRest
+  -- Dropping all remaining connections reconciles them out and erases the topic from `hub`
+  let (hubR2, _, _, rQEmpty) := lbR2.pollTopic {} hubR1 []
+  let removeOk := rQ == 1
+    && rFrames.map texts == [["1:gamma:after-drop"], ["1:gamma:after-drop"]]
+    && (hubR1.topic? ("topicFeed", "gamma")).map (·.subs.length) == some 2
+    && rQEmpty == 0
+    && (hubR2.topic? ("topicFeed", "gamma")).isNone
   [ ("ws loopback pollTopic: 10 sockets on 1 topic run 1 DB query and dedup sender's onMessage", fanOutOk),
-    ("ws loopback pollTopic: 2 topics run 2 isolated DB queries with no cross-topic leakage", isoOk) ]
+    ("ws loopback pollTopic: 2 topics run 2 isolated DB queries with no cross-topic leakage", isoOk),
+    ("ws loopback pollTopic: removing/reordering connections preserves stable WsConn.id and cleans up hub", removeOk) ]
 
 def feedWsTests : List (String × Bool) :=
   let wsReq : Http.Request :=
