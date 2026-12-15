@@ -132,21 +132,31 @@ def tests : List (String × Bool) :=
       ("mail: Transport.httpJson? rejects invalid endpoint", badEndpoint),
       ("mail: Transport.httpJson? builds POST with key, bearer, and JSON body", callChecks),
       ("mail: Transport.httpJson? omits Authorization when bearerToken is none", noAuthChecks),
-      ("mail: httpVerdict 200 is ok", verdictIsOk (Transport.httpVerdict (.ok (mkResp 200)))),
-      ("mail: httpVerdict 202 is ok", verdictIsOk (Transport.httpVerdict (.ok (mkResp 202)))),
-      ("mail: httpVerdict 408 is retry", verdictIsRetry (Transport.httpVerdict (.ok (mkResp 408)))),
-      ("mail: httpVerdict 429 is retry", verdictIsRetry (Transport.httpVerdict (.ok (mkResp 429)))),
-      ("mail: httpVerdict 500 is retry", verdictIsRetry (Transport.httpVerdict (.ok (mkResp 500)))),
-      ("mail: httpVerdict 503 is retry", verdictIsRetry (Transport.httpVerdict (.ok (mkResp 503)))),
-      ("mail: httpVerdict 400 is fatal", verdictIsFatal (Transport.httpVerdict (.ok (mkResp 400)))),
-      ("mail: httpVerdict 401 is fatal", verdictIsFatal (Transport.httpVerdict (.ok (mkResp 401)))),
-      ("mail: httpVerdict 422 is fatal", verdictIsFatal (Transport.httpVerdict (.ok (mkResp 422)))),
-      ("mail: httpVerdict transport failure is retry",
-        verdictIsRetry (Transport.httpVerdict (.error .timedOut)))
+      ("mail: httpVerdict 200 is ok", verdictIsOk (Transport.httpVerdict (mkResp 200))),
+      ("mail: httpVerdict 202 is ok", verdictIsOk (Transport.httpVerdict (mkResp 202))),
+      ("mail: httpVerdict 408 is retry", verdictIsRetry (Transport.httpVerdict (mkResp 408))),
+      ("mail: httpVerdict 429 is retry", verdictIsRetry (Transport.httpVerdict (mkResp 429))),
+      ("mail: httpVerdict 500 is retry", verdictIsRetry (Transport.httpVerdict (mkResp 500))),
+      ("mail: httpVerdict 503 is retry", verdictIsRetry (Transport.httpVerdict (mkResp 503))),
+      ("mail: httpVerdict 400 is fatal", verdictIsFatal (Transport.httpVerdict (mkResp 400))),
+      ("mail: httpVerdict 401 is fatal", verdictIsFatal (Transport.httpVerdict (mkResp 401))),
+      ("mail: httpVerdict 422 is fatal", verdictIsFatal (Transport.httpVerdict (mkResp 422)))
     ]
   -- Outside.Mail model checks
   let srv := Outside.Mail.server Nat String
   let boundedSrv := Outside.Mail.serverWithRepeats 2 Nat String
+  let retryAfterTransientOk := match srv.run [
+    .call ⟨0, 1000, ⟨some 5, "reset"⟩⟩,
+    .reply 0 (.answer .retryable),
+    .call ⟨1, 1000, ⟨some 5, "reset"⟩⟩,
+    .reply 1 (.answer .accepted),
+    .event (.deliver 0 "reset")
+  ] with
+    | some st =>
+      st.server.slots.length == 1
+      && st.server.queued == [(0, "reset")]
+      && st.server.delivered == [(0, "reset")]
+    | none => false
   let retryDedupRun := srv.run [
     .call ⟨0, 1000, ⟨some 7, "welcome"⟩⟩,
     .reply 0 .unknown,
@@ -155,8 +165,25 @@ def tests : List (String × Bool) :=
     .event (.deliver 0 "welcome")
   ]
   let retryDedupOk := match retryDedupRun with
-    | some st => st.server.slots.length == 1 && st.server.inner.delivered == [(0, "welcome")]
+    | some st =>
+      st.server.slots.length == 1
+      && st.server.queued == [(0, "welcome")]
+      && st.server.delivered == [(0, "welcome")]
     | none => false
+  let deliverThenRejectBlocked := (srv.run [
+    .call ⟨0, 1000, ⟨some 8, "silent"⟩⟩,
+    .reply 0 .unknown,
+    .event (.deliver 0 "silent"),
+    .call ⟨1, 1000, ⟨some 8, "silent"⟩⟩,
+    .reply 1 (.answer .rejected)
+  ]).isNone
+  let deliverThenAcceptAllowed := (srv.run [
+    .call ⟨0, 1000, ⟨some 8, "silent"⟩⟩,
+    .reply 0 .unknown,
+    .event (.deliver 0 "silent"),
+    .call ⟨1, 1000, ⟨some 8, "silent"⟩⟩,
+    .reply 1 (.answer .accepted)
+  ]).isSome
   let rejectedNoDeliver := (srv.run [
     .call ⟨0, 1000, ⟨some 9, "bad"⟩⟩,
     .reply 0 (.answer .rejected),
@@ -181,12 +208,19 @@ def tests : List (String × Bool) :=
       .event (.deliver 0 "hi")
     ]).isNone
   let outsideTests : List (String × Bool) := [
+    ("mail: Outside.Mail retryable is nonterminal and retry can accept", retryAfterTransientOk),
     ("mail: Outside.Mail deduplicates retry after unknown reply", retryDedupOk),
+    ("mail: Outside.Mail blocks permanent rejection after silent delivery", deliverThenRejectBlocked),
+    ("mail: Outside.Mail allows accepted replay after silent delivery", deliverThenAcceptAllowed),
     ("mail: Outside.Mail blocks delivery after permanent rejection", rejectedNoDeliver),
     ("mail: Outside.Mail blocks delivery of unsent message", unsentNoDeliver),
     ("mail: Outside.Mail serverWithRepeats bounds repeated deliveries", repeatsOk)
   ]
   addrTests ++ subjTests ++ jsonTests ++ transportTests ++ outsideTests
+
+private def verdictOfResult : Except Http.Client.Failure Http.Response → Option Jobs.Verdict
+  | .ok resp => some (Transport.httpVerdict resp)
+  | .error _ => none
 
 def fakeTests : IO (List (String × Bool)) := do
   let fake ← Lanes.Testing.Mail.Fake.new
@@ -202,11 +236,12 @@ def fakeTests : IO (List (String × Bool)) := do
   let sentAfterClear ← fake.sent
   let deliveredAfterClear ← fake.delivered
   return [
-    ("mail fake: 503 maps to retry", verdictIsRetry (Transport.httpVerdict r1)),
-    ("mail fake: 429 maps to retry", verdictIsRetry (Transport.httpVerdict r2)),
-    ("mail fake: networkFailure maps to retry", verdictIsRetry (Transport.httpVerdict r3)),
-    ("mail fake: 400 maps to fatal", verdictIsFatal (Transport.httpVerdict r4)),
-    ("mail fake: accept maps to ok", verdictIsOk (Transport.httpVerdict r5)),
+    ("mail fake: 503 maps to retry", (verdictOfResult r1).map verdictIsRetry == some true),
+    ("mail fake: 429 maps to retry", (verdictOfResult r2).map verdictIsRetry == some true),
+    ("mail fake: networkFailure maps to Rpc.Reply.unknown",
+      Http.Client.Failure.toReply r3 == .unknown),
+    ("mail fake: 400 maps to fatal", (verdictOfResult r4).map verdictIsFatal == some true),
+    ("mail fake: accept maps to ok", (verdictOfResult r5).map verdictIsOk == some true),
     ("mail fake: records all 5 attempts in order",
       sent.length == 5 && sent.map (·.idempotencyKey) == ["k1", "k1", "k1", "k2", "k1"]),
     ("mail fake: records only the 1 accepted delivery",

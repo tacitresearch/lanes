@@ -176,26 +176,27 @@ lanes_data structure Message where
   deriving ToJson, FromJson, DecidableEq, Repr, Hashable
 
 /-- A pure HTTP email delivery transport: turns `(idempotencyKey, Message)` into an
-`Http.Client.Call`, and classifies the HTTP response or client failure into a `Jobs.Verdict`. -/
+`Http.Client.Call`, and classifies the HTTP response into a `Jobs.Verdict`. Network and
+client transport failures (`Http.Client.Failure`) are mapped to `Rpc.Reply.unknown` and
+retried automatically by `Jobs.http` and `Lease.workflow`. -/
 structure Transport where
   /-- Pure request builder carrying `idempotencyKey`. -/
   call : (idempotencyKey : String) → Message → Http.Client.Call
-  /-- Pure reply classifier: 2xx → `.ok`, 429/408/5xx/transport error → `.retry`,
+  /-- Pure HTTP response classifier: 2xx → `.ok`, 408/429/5xx → `.retry`,
   permanent 4xx → `.fatal`. -/
-  verdict : Except Http.Client.Failure Http.Response → Jobs.Verdict
+  verdict : Http.Response → Jobs.Verdict
 
 /-- Standard HTTP status classification for mail delivery:
 - 2xx → `.ok`
-- 408, 429, 5xx, or any transport failure → `.retry`
-- all other statuses (permanent 4xx) → `.fatal`. -/
-def Transport.httpVerdict : Except Http.Client.Failure Http.Response → Jobs.Verdict
-  | .error f => .retry (toString f)
-  | .ok resp =>
-    if 200 ≤ resp.status && resp.status < 300 then .ok
-    else if resp.status == 408 || resp.status == 429 || 500 ≤ resp.status then
-      .retry s!"HTTP {resp.status}"
-    else
-      .fatal s!"HTTP {resp.status}"
+- 408, 429, or 5xx → `.retry`
+- all other statuses (permanent 4xx) → `.fatal`.
+Transport/network failures (`Http.Client.Failure`) are always retried by `Jobs.http`. -/
+def Transport.httpVerdict (resp : Http.Response) : Jobs.Verdict :=
+  if 200 ≤ resp.status && resp.status < 300 then .ok
+  else if resp.status == 408 || resp.status == 429 || 500 ≤ resp.status then
+    .retry s!"HTTP {resp.status}"
+  else
+    .fatal s!"HTTP {resp.status}"
 
 /-- Configuration for the vendor-neutral HTTP JSON reference transport (`Transport.httpJson?`). -/
 structure HttpJsonConfig where
@@ -262,7 +263,7 @@ def worker {S E : Type} [DbState S]
     jobs := jobs
     attempt_ms := attempt_ms
     attempt_lt_lease := attempt_lt_lease
-    classify := fun resp => transport.verdict (.ok resp)
+    classify := transport.verdict
   }
   onEnd := onEnd
   onAnswer := onAnswer

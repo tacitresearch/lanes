@@ -1946,8 +1946,5 @@ info: 'Lanes.Http.ClientPool.Attempt.safe_retries_stale_once_and_succeeds' depen
 /-- info: 'Lanes.Mail.Transport.httpVerdict_4xx_permanent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Mail.Transport.httpVerdict_4xx_permanent
 
-/-- info: 'Lanes.Mail.Transport.httpVerdict_failure' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Mail.Transport.httpVerdict_failure
-
 /-- info: 'Lanes.Mail.Transport.httpJson?_carries_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Mail.Transport.httpJson?_carries_key

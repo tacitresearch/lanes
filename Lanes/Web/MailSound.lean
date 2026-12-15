@@ -92,28 +92,25 @@ theorem Message.payload_lawful : Jobs.Payload.Lawful (Jobs.Payload.json (W := Me
 
 theorem Transport.httpVerdict_2xx {resp : Http.Response}
     (hlo : 200 ≤ resp.status) (hhi : resp.status < 300) :
-    Transport.httpVerdict (.ok resp) = .ok := by
+    Transport.httpVerdict resp = .ok := by
   simp [Transport.httpVerdict, hlo, hhi]
 
 theorem Transport.httpVerdict_429 {resp : Http.Response} (h : resp.status = 429) :
-    Transport.httpVerdict (.ok resp) = .retry s!"HTTP {resp.status}" := by
+    Transport.httpVerdict resp = .retry s!"HTTP {resp.status}" := by
   simp [Transport.httpVerdict, h]
 
 theorem Transport.httpVerdict_5xx {resp : Http.Response} (h : 500 ≤ resp.status) :
-    Transport.httpVerdict (.ok resp) = .retry s!"HTTP {resp.status}" := by
+    Transport.httpVerdict resp = .retry s!"HTTP {resp.status}" := by
   have hnot : ¬ (200 ≤ resp.status ∧ resp.status < 300) := by omega
   simp [Transport.httpVerdict, hnot, h]
 
 theorem Transport.httpVerdict_4xx_permanent {resp : Http.Response}
     (hlo : 400 ≤ resp.status) (hhi : resp.status < 500)
     (h408 : resp.status ≠ 408) (h429 : resp.status ≠ 429) :
-    Transport.httpVerdict (.ok resp) = .fatal s!"HTTP {resp.status}" := by
+    Transport.httpVerdict resp = .fatal s!"HTTP {resp.status}" := by
   have hnot1 : ¬ (200 ≤ resp.status ∧ resp.status < 300) := by omega
   have hnot2 : ¬ (500 ≤ resp.status) := by omega
   simp [Transport.httpVerdict, hnot1, hnot2, h408, h429]
-
-theorem Transport.httpVerdict_failure (f : Http.Client.Failure) :
-    Transport.httpVerdict (.error f) = .retry (toString f) := rfl
 
 /-- Every call constructed by `Transport.httpJson?` carries `(cfg.idempotencyHeader, key)` in
 its request headers. -/
