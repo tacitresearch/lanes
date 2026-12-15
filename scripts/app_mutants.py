@@ -243,10 +243,21 @@ MUTANTS = [
      "    formatError := faultPage\n    endpoints := [",
      "    formatError := faultPage\n    defaultPolicy := some { csrf := false }\n    endpoints := ["),
     ("shelf session: a request without a session is someone's", "examples/shelf/Shelf/Web.lean",
-     "  verify now_s req := (s.session? now_s req).map fun who =>",
-     "  verify now_s req := (some ((s.session? now_s req).getD ⟨\"\", \"\"⟩)).map fun who =>"),
+     "  Auth.cookieScheme s.session s.keys s.origin Member.key (fun _ who => who) (.pure some)\n"
+     "    (onUnauthenticated := fun _ => .redirect (Routes.home.link ()))\n"
+     "    (onForbidden := fun _ => page (Message \"Refused\" \"This form is stale or from another site: reload the shelf.\") 403)",
+     "  { Auth.cookieScheme s.session s.keys s.origin Member.key (fun _ who => who) (.pure some)\n"
+     "      (onUnauthenticated := fun _ => .redirect (Routes.home.link ()))\n"
+     "      (onForbidden := fun _ => page (Message \"Refused\" \"This form is stale or from another site: reload the shelf.\") 403)\n"
+     "    with verify := fun now_s req => some { cred := (s.session.read s.keys now_s req).getD ⟨\"\", \"\"⟩, source := .cookie \"\" } }"),
     ("shelf session: a form token is checked against no key", "examples/shelf/Shelf/Web.lean",
-     "  keys := some s.keys\n", "  keys := none\n"),
+     "  Auth.cookieScheme s.session s.keys s.origin Member.key (fun _ who => who) (.pure some)\n"
+     "    (onUnauthenticated := fun _ => .redirect (Routes.home.link ()))\n"
+     "    (onForbidden := fun _ => page (Message \"Refused\" \"This form is stale or from another site: reload the shelf.\") 403)",
+     "  { Auth.cookieScheme s.session s.keys s.origin Member.key (fun _ who => who) (.pure some)\n"
+     "      (onUnauthenticated := fun _ => .redirect (Routes.home.link ()))\n"
+     "      (onForbidden := fun _ => page (Message \"Refused\" \"This form is stale or from another site: reload the shelf.\") 403)\n"
+     "    with keys := none }"),
     ("shelf session: signing out keeps the session's cookie", "examples/shelf/Shelf/Web.lean",
      "        return (Http.Response.redirectFor r.request Routes.home ()).setCookie s.session.clear,",
      "        return Http.Response.redirectFor r.request Routes.home (),"),
@@ -519,16 +530,29 @@ MUTANTS = [
     ("rookery api: another action under a number used is answered as the first", "examples/rookery/Rookery/Domain/Txns.lean",
      "  RookeryDb.apiKeysKeys.once (keyOf n seq) op.text (do", "  RookeryDb.apiKeysKeys.once (keyOf n seq) \"\" (do"),
     ("rookery browser: no session cookie lets anyone in", "examples/rookery/Rookery/Web/Auth.lean",
-     "    (s.session.read s.keys now_s req).map fun c =>",
-     "    ((none : Option SessionClaim)).map fun c =>"),
+     "  Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "    (fun now_s c =>\n"
+     "      let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }\n"
+     "      { user, at_s := Int64.ofNat now_s })\n"
+     "    (.db fun c _ => sessionUserQuery s.config c)\n"
+     "    (flash := some s.flash)\n"
+     "    (onUnauthenticated := fun req => sessionGone req s)",
+     "  { Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "      (fun now_s c =>\n"
+     "        let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }\n"
+     "        { user, at_s := Int64.ofNat now_s })\n"
+     "      (.db fun c _ => sessionUserQuery s.config c)\n"
+     "      (flash := some s.flash)\n"
+     "      (onUnauthenticated := fun req => sessionGone req s)\n"
+     "    with verify := fun _ _ => none }"),
     ("rookery browser: a session logged out still lets its cookie in",
      "examples/rookery/Rookery/Web/Auth.lean",
      "  (fun holder => if holder == some c.user.name.val then some c.user else none) <$>",
      "  (fun _ => some c.user) <$>"),
     ("rookery browser: a cookie is let in without its session's row",
      "examples/rookery/Rookery/Web/Auth.lean",
-     "  resolve := .db fun c _ => sessionUserQuery s.config c",
-     "  resolve := .db fun c _ => pure (some c.user)"),
+     "    (.db fun c _ => sessionUserQuery s.config c)",
+     "    (.db fun c _ => pure (some c.user))"),
     ("rookery browser: a session is read at another time than the request's",
      "examples/rookery/Rookery/Web/Auth.lean",
      "at_s := Int64.ofNat now_s }", "at_s := 0 }"),
@@ -552,8 +576,21 @@ MUTANTS = [
 
     ("rookery csrf: the browser's forms are let through whatever their origin and token",
      "examples/rookery/Rookery/Web/Auth.lean",
-     "  flash := some s.flash\n",
-     "  flash := some s.flash\n  customCheckCsrf := some fun _ _ => true\n"),
+     "  Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "    (fun now_s c =>\n"
+     "      let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }\n"
+     "      { user, at_s := Int64.ofNat now_s })\n"
+     "    (.db fun c _ => sessionUserQuery s.config c)\n"
+     "    (flash := some s.flash)\n"
+     "    (onUnauthenticated := fun req => sessionGone req s)",
+     "  { Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "      (fun now_s c =>\n"
+     "        let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }\n"
+     "        { user, at_s := Int64.ofNat now_s })\n"
+     "      (.db fun c _ => sessionUserQuery s.config c)\n"
+     "      (flash := some s.flash)\n"
+     "      (onUnauthenticated := fun req => sessionGone req s)\n"
+     "    with customCheckCsrf := some fun _ _ => true }"),
     ("rookery csrf: the browser's forms are not checked", "examples/rookery/Rookery/Web/Router.lean",
      "    defaultPolicy := some { body_max := some s.config.maxBody_bytes }",
      "    defaultPolicy := some { body_max := some s.config.maxBody_bytes, csrf := false }"),

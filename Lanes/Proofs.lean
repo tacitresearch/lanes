@@ -48,6 +48,7 @@ public import Lanes.Lib.Net.DialSound
 public import Lanes.Lib.Net.UrlSound
 public import Lanes.Web.Auth.RowsSound
 public import Lanes.Web.Auth.TokenSound
+public import Lanes.Web.Auth.TotpSound
 public import Lanes.Web.Auth.OAuthSound
 public import Lanes.Web.Http.SealedCookieSound
 public import Lanes.Web.Html.BasicSound

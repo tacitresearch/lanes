@@ -337,4 +337,124 @@ def pruneTask {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
 
 end OAuthStates
 
+/-! ## Single-use tokens with expiry -/
+
+/-- A single-use token stored as a row until it is claimed or expires (`SingleUseTokens`).
+Store a hash of the secret token (for example `Sha256.hexOf rawToken`) in `tokenHash` so a read of
+the table cannot forge a claim. `purpose` separates token classes (such as `"password-reset"` and
+`"email-verify"`), `subject` identifies the account or address, `payload` carries optional
+application data, and `expiresAt_s` is the exclusive expiry timestamp in Unix seconds. -/
+structure SingleUseTokenRow where
+  tokenHash : String
+  purpose : String
+  subject : String
+  payload : Option String := none
+  expiresAt_s : Int64
+  deriving DecidableEq, Repr, Hashable
+
+namespace SingleUseTokens
+
+structure Config where
+  name : String := "single_use_tokens"
+
+/-- Index on `expires_at_s` so `pruneBefore` can sweep expired rows without a full scan. -/
+def byExpires : Sql.Index := { name := "by_expires", columns := [4] }
+
+def table (cfg : Config := {}) : TableCodec String SingleUseTokenRow where
+  table := { name := cfg.name, key := 1,
+             columns := [{ name := "token_hash", ty := .text },
+                         { name := "purpose", ty := .text },
+                         { name := "subject", ty := .text },
+                         { name := "payload", ty := .text, nullable := true },
+                         { name := "expires_at_s", ty := .int }],
+             indexes := [byExpires] }
+  toRow r := [.text r.tokenHash, .text r.purpose, .text r.subject,
+              r.payload.elim .null .text, .int r.expiresAt_s]
+  ofRow
+    | [.text tokenHash, .text purpose, .text subject, .null, .int expiresAt_s] =>
+      some { tokenHash, purpose, subject, payload := none, expiresAt_s }
+    | [.text tokenHash, .text purpose, .text subject, .text payload, .int expiresAt_s] =>
+      some { tokenHash, purpose, subject, payload := some payload, expiresAt_s }
+    | _ => none
+  ofRow_toRow r := by rcases r with ⟨_, _, _, p, _⟩; cases p <;> rfl
+  toRow_of_ofRow {r s} h := by
+    split at h
+    · cases h; rfl
+    · cases h; rfl
+    · cases h
+  encodeKey k := [.text k]
+  decodeKey
+    | [.text k] => some k
+    | _ => none
+  keyOf r := r.tokenHash
+  decodeKey_encodeKey _ := rfl
+  encodeKey_decodeKey {r k} h := by cases r with | nil => cases h | cons v rs => cases v <;> cases rs <;> simp_all
+  encodeKey_keyOf _ := rfl
+
+abbrev tableCodec (cfg : Config := {}) : TableCodec String SingleUseTokenRow := table cfg
+
+def colExpires {K : Type} {t : TableCodec K SingleUseTokenRow}
+    (hget : ∀ r, (t.toRow r).getD 4 .null = .int r.expiresAt_s := by intro r; rfl)
+    (hset : ∀ r s, (t.toRow r).set 4 (.int s) = t.toRow { r with expiresAt_s := s } := by
+      intro r s; rfl)
+    (hvalid : 4 < t.table.columns.length := by decide) : Column t Int64 :=
+  Column.of t 4 "expires_at_s" (·.expiresAt_s) (fun r s => { r with expiresAt_s := s }) hget hset hvalid
+
+/-- Issue a single-use token under `tokenHash` with exclusive expiry `expiresAt_s`.
+Returns `true` if inserted, or `false` if a row with `tokenHash` already exists. -/
+def issue {Db E : Type} [DbState Db] (ref : TableRef Db String SingleUseTokenRow)
+    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : Option String := none) :
+    TxnM Db E Bool :=
+  ref.insert { tokenHash, purpose, subject, payload, expiresAt_s }
+
+/-- Atomically claim a single-use token matching `tokenHash` and `purpose` at `now_s`.
+If the row exists, matches `purpose`, and `now_s < r.expiresAt_s`, deletes the row and returns
+`some r`. If it matches `purpose` and has expired (`r.expiresAt_s ≤ now_s`), deletes the expired
+row and returns `none`. If absent or for another `purpose`, leaves the table untouched and returns
+`none`. -/
+def claim {Db E : Type} [DbState Db] (ref : TableRef Db String SingleUseTokenRow)
+    (tokenHash purpose : String) (now_s : Int64) : TxnM Db E (Option SingleUseTokenRow) := do
+  match ← ref.get tokenHash with
+  | none => return none
+  | some r =>
+    if r.purpose != purpose then
+      return none
+    else if now_s < r.expiresAt_s then
+      discard <| ref.delete tokenHash
+      return some r
+    else
+      discard <| ref.delete tokenHash
+      return none
+
+/-- Delete single-use token rows whose `expiresAt_s < cutoff_s`. -/
+def pruneBefore {Db E : Type} [DbState Db] (ref : TableRef Db String SingleUseTokenRow)
+    (cutoff_s : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 4 .null = .int r.expiresAt_s := by intro r; rfl)
+    (hset : ∀ r s, (ref.codec.toRow r).set 4 (.int s) =
+      ref.codec.toRow { r with expiresAt_s := s } := by intro r s; rfl)
+    (hvalid : 4 < ref.table.columns.length := by decide) : TxnM Db E Nat :=
+  ref.deleteWhereCount ((colExpires hget hset hvalid).lt cutoff_s)
+
+/-- Background pruner task (`App.Writes.prunes`) deleting expired single-use token rows.
+`PruneTask.run` receives `cutoff_ms` in milliseconds, converted to seconds via `cutoff_ms / 1000`. -/
+def pruneTask {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (name : String := "prune.single_use_tokens") (interval_ms : Nat := 60_000)
+    (retention_ms : Nat := 0)
+    (hget : ∀ r, (ref.codec.toRow r).getD 4 .null = .int r.expiresAt_s := by intro r; rfl)
+    (hset : ∀ r s, (ref.codec.toRow r).set 4 (.int s) =
+      ref.codec.toRow { r with expiresAt_s := s } := by intro r s; rfl)
+    (hvalid : 4 < ref.table.columns.length := by decide) : PruneTask S E where
+  name := name
+  interval_ms := interval_ms
+  retention_ms := retention_ms
+  run := fun cutoff_ms => pruneBefore ref (cutoff_ms / 1000) hget hset hvalid
+
+/-- The prune runs `pruneBefore` at `cutoff_ms / 1000`. -/
+@[simp] theorem pruneTask_run {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (name : String) (interval_ms retention_ms : Nat) (hget hset hvalid) (cutoff_ms : Int64) :
+    (pruneTask (E := E) ref name interval_ms retention_ms hget hset hvalid).run cutoff_ms =
+      pruneBefore ref (cutoff_ms / 1000) hget hset hvalid := rfl
+
+end SingleUseTokens
+
 end Lanes.Auth.Rows

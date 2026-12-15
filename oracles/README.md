@@ -109,7 +109,9 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Auth/OAuth.lean` | | A flow, model-checked against an attacker's browser (`LanesTests/OAuth.lean`); the providers' documents are recorded (`oracles/google`) |
 | `Lanes/Web/Auth/Password.lean` | | PHC strings of Argon2id: read and written back as libsodium's `crypto_pwhash_str` wrote four (`LanesTests/Crypto.lean`), and proved to read back as written (`Auth.Phc.parse?_encode`); no reference is run on generated strings, since none is linked in CI's toolchain |
 | `Lanes/Web/Auth/Rows.lean` | | Not a format: rows of the typed store, whose SQL is the driver's (`LanesTests/Oracle/Service/Db.lean`) |
+| `Lanes/Web/Auth/Scheme.lean` | | Not a format: `Http.AuthScheme` builders over `Http.SealedCookie` and `Auth.Box` |
 | `Lanes/Web/Auth/Token.lean` | | Tokens only Lanes writes and reads; proved to accept exactly what it signs, before it expires (`Auth.verify_eq_some`) |
+| `Lanes/Web/Auth/Totp.lean` | | TOTP (RFC 6238): tested against all 18 RFC 6238 Appendix B vectors (SHA-1, SHA-256, SHA-512) in `LanesTests/Auth.lean`; window and replay bounds proved (`Auth.Totp.verify_in_window`, `Auth.Totp.verify_step_strictly_advances`) |
 | `Lanes/Web/Html/Basic.lean` | | Proved against a model of the HTML tokenizer (`Html.lex_render`); not yet compared with html5lib or a browser |
 | `Lanes/Web/Html/Entities.lean` | `oracles/go/html` | The table: every name is asked of Go's `html.UnescapeString` (`LanesTests/Oracle/Html.lean`, replayed in `lake test`). Known: Go leaves out `&nLt;` and `&nGt;` |
 | `Lanes/Web/Html/Form.lean` | | Pure form validation and the `Form` component over `Http.Basic`'s parsed fields, not a format of its own; proved (`Form.runData_ok_valid`) and tested (`LanesTests/Router.lean`) |

@@ -59,10 +59,8 @@ theorem router_routesDisjoint (s : Web.Settings) :
 /-- The browser's scheme reads its credentials only from the session cookie. -/
 private theorem browserAuth_cookie (s : Web.Settings) (now_s : Nat) (req : Http.Request)
     (v : Auth.Verified Web.SessionCred) (h : (Web.browserAuth s).verify now_s req = some v) :
-    v.source.isCookie = true := by
-  simp only [Web.browserAuth, Option.map_eq_some_iff] at h
-  obtain ⟨_, _, rfl⟩ := h
-  rfl
+    v.source.isCookie = true :=
+  Auth.cookieScheme_viaCookie h
 
 /-- **Every state-changing form needs its origin and its session's token
 (`Rookery.Web.router_enforces_csrf`).** A request of a mutating method to any of the browser's routes
@@ -266,7 +264,7 @@ private theorem browser_extract_at (s : Web.Settings) {req : Http.Request}
     {raw : AuthenticatedAs Web.SessionCred} (h : (Web.browserAuth s).extract req = some raw) :
     raw.user.at_s = Int64.ofNat (req.arrived_ms / 1000) := by
   obtain ⟨v, hv, hu, -⟩ := AuthScheme.extract_eq_some _ _ h
-  simp only [Web.browserAuth, Option.map_eq_some_iff] at hv
+  simp only [Web.browserAuth, Auth.cookieScheme_verify, Option.map_eq_some_iff] at hv
   obtain ⟨c, _, rfl⟩ := hv
   rw [hu]
 
@@ -697,7 +695,7 @@ private theorem api_scheme_alike (s : Web.Settings)
       lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source) =
         lb₂.runQuery lb₁.moment lb₂.db (q raw.user raw.source) := by
   intro q raw hq hraw
-  simp only [Web.apiAuth, AuthResolver.db.injEq] at hq
+  simp only [Web.apiAuth, Auth.bearerScheme_resolve, AuthResolver.db.injEq] at hq
   subst hq
   refine faults₁.runQuery_eq faults₂ _ _ ?_
   simp only [DbM.liftM_mapError, DbM.runQuery_mapError, Web.botUserQuery, bearerQuery, DbM.runQuery_map,

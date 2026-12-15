@@ -586,4 +586,255 @@ theorem pruneBefore_writesOnly {S E : Type} [DbState S] (ref : TableRef S String
 
 end OAuthStates
 
+namespace SingleUseTokens
+
+/-- A single-use token row is stored under its `tokenHash`. -/
+@[simp, db_wp_simps] theorem keyOf_tableCodec (cfg : Config) (r : SingleUseTokenRow) :
+    (tableCodec cfg).keyOf r = r.tokenHash := rfl
+
+theorem wp_issue {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : Option String := none)
+    (post : Bool → S → Prop) (m : Moment) (db : S) :
+    (issue (E := E) ref tokenHash purpose subject expiresAt_s payload).wp post m db ↔
+      let row : SingleUseTokenRow := { tokenHash, purpose, subject, payload, expiresAt_s }
+      if ref.clashes (ref.getMap db) row then post false db
+      else post ((ref.getMap db).insert (ref.codec.keyOf row) row).1
+        (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
+  TableRef.wp_insert _ _ _ _ _
+
+theorem wpTotal_issue {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : Option String := none)
+    (post : Bool → S → Prop) (m : Moment) (db : S) :
+    (issue (E := E) ref tokenHash purpose subject expiresAt_s payload).wpTotal post m db ↔
+      let row : SingleUseTokenRow := { tokenHash, purpose, subject, payload, expiresAt_s }
+      if ref.clashes (ref.getMap db) row then post false db
+      else post ((ref.getMap db).insert (ref.codec.keyOf row) row).1
+        (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
+  TableRef.wpTotal_insert _ _ _ _ _
+
+theorem wp_claim {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose : String) (now_s : Int64)
+    (post : Option SingleUseTokenRow → S → Prop) (m : Moment) (db : S) :
+    (claim (E := E) ref tokenHash purpose now_s).wp post m db ↔
+      match (ref.getMap db).get tokenHash with
+      | none => post none db
+      | some r =>
+        if r.purpose != purpose then post none db
+        else if now_s < r.expiresAt_s then
+          post (some r) (ref.setMap db ((ref.getMap db).deleteReturning tokenHash).2)
+        else
+          post none (ref.setMap db ((ref.getMap db).deleteReturning tokenHash).2) := by
+  unfold claim
+  rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_get]
+  cases (ref.getMap db).get tokenHash with
+  | none => rfl
+  | some r =>
+    dsimp only
+    split
+    · rfl
+    · split <;> db_wp
+
+theorem wpTotal_claim {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose : String) (now_s : Int64)
+    (post : Option SingleUseTokenRow → S → Prop) (m : Moment) (db : S) :
+    (claim (E := E) ref tokenHash purpose now_s).wpTotal post m db ↔
+      match (ref.getMap db).get tokenHash with
+      | none => post none db
+      | some r =>
+        if r.purpose != purpose then post none db
+        else if now_s < r.expiresAt_s then
+          post (some r) (ref.setMap db ((ref.getMap db).deleteReturning tokenHash).2)
+        else
+          post none (ref.setMap db ((ref.getMap db).deleteReturning tokenHash).2) := by
+  unfold claim
+  rw [DbM.bind_eq, DbM.wpTotal_bind, TableRef.wpTotal_get]
+  cases (ref.getMap db).get tokenHash with
+  | none => rfl
+  | some r =>
+    dsimp only
+    split
+    · rfl
+    · split <;> db_wp
+
+theorem wp_pruneBefore {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (cutoff_s : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 4 .null = .int r.expiresAt_s := by intro r; rfl)
+    (hset : ∀ r s, (ref.codec.toRow r).set 4 (.int s) =
+      ref.codec.toRow { r with expiresAt_s := s } := by intro r s; rfl)
+    (hvalid : 4 < ref.table.columns.length := by decide)
+    (post : Nat → S → Prop) (m : Moment) (db : S) :
+    (pruneBefore (E := E) ref cutoff_s hget hset hvalid).wp post m db ↔
+      post ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_s).eval).1.length
+        (ref.setMap db
+          ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_s).eval).2) :=
+  TableRef.wp_deleteWhereCount _ _ _ _ _
+
+theorem wpTotal_pruneBefore {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (cutoff_s : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 4 .null = .int r.expiresAt_s := by intro r; rfl)
+    (hset : ∀ r s, (ref.codec.toRow r).set 4 (.int s) =
+      ref.codec.toRow { r with expiresAt_s := s } := by intro r s; rfl)
+    (hvalid : 4 < ref.table.columns.length := by decide)
+    (post : Nat → S → Prop) (m : Moment) (db : S) :
+    (pruneBefore (E := E) ref cutoff_s hget hset hvalid).wpTotal post m db ↔
+      post ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_s).eval).1.length
+        (ref.setMap db
+          ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_s).eval).2) :=
+  TableRef.wpTotal_deleteWhereCount _ _ _ _ _
+
+instance {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : Option String) :
+    DbM.NoDraw (issue (E := E) ref tokenHash purpose subject expiresAt_s payload) :=
+  ⟨fun _ _ _ _ => by unfold issue; db_wp⟩
+
+instance {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose : String) (now_s : Int64) :
+    DbM.NoDraw (claim (E := E) ref tokenHash purpose now_s) :=
+  ⟨fun _ _ _ _ => by
+    unfold claim
+    db_wp
+    cases (ref.getMap _).get tokenHash with
+    | none => rfl
+    | some r =>
+      dsimp only
+      split
+      · rfl
+      · split <;> db_wp⟩
+
+instance {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (cutoff_s : Int64) (hget hset hvalid) :
+    DbM.NoDraw (pruneBefore (E := E) ref cutoff_s hget hset hvalid) :=
+  ⟨fun _ _ _ _ => by unfold pruneBefore; db_wp⟩
+
+attribute [db_wp_simps]
+  wp_issue wpTotal_issue wp_claim wpTotal_claim wp_pruneBefore wpTotal_pruneBefore
+
+/-- **Atomic single-use claim (`DbM`).** When `claim ref tokenHash purpose now_s` commits with
+`some r`, the row was present with matching `purpose` and `now_s < r.expiresAt_s`, the row is
+deleted in `db'`, and any subsequent `claim` for `tokenHash` (for any purpose and at any time)
+returns `none` without mutating `db'`. -/
+theorem claim_once {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose purpose' : String) (now_s now_s' : Int64)
+    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S} {r : SingleUseTokenRow}
+    (hclaim : (claim (E := E) ref tokenHash purpose now_s).run m ids i db = .ok (some r, db', i')) :
+    (ref.getMap db).get tokenHash = some r ∧
+    r.purpose = purpose ∧
+    now_s < r.expiresAt_s ∧
+    (ref.getMap db').get tokenHash = none ∧
+    (claim (E := E) ref tokenHash purpose' now_s').run m' ids' i₂ db' = .ok (none, db', i₂) := by
+  unfold claim at hclaim
+  rw [DbM.bind_eq, DbM.run_bind] at hclaim
+  simp only [TableRef.get, TableRef.getOp, DbM.run] at hclaim
+  cases hget : (ref.getMap db).get tokenHash with
+  | none =>
+    simp [hget, DbM.pure_eq, DbM.run] at hclaim
+  | some row =>
+    rw [hget] at hclaim
+    dsimp only at hclaim
+    by_cases hpurp : row.purpose = purpose
+    · simp only [hpurp, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hclaim
+      by_cases hlt : now_s < row.expiresAt_s
+      · simp only [hlt, ↓reduceIte] at hclaim
+        change (((ref.delete tokenHash).bind fun _ => DbM.pure ()).bind
+          fun _ => DbM.pure (some row)).run m ids i db = _ at hclaim
+        rw [DbM.run_bind, DbM.run_bind] at hclaim
+        simp only [TableRef.delete, TableRef.deleteOp, DbM.run, Except.ok.injEq,
+          Prod.mk.injEq, Option.some.injEq] at hclaim
+        obtain ⟨rfl, rfl, -⟩ := hclaim
+        have hgone :
+            (ref.getMap (ref.setMap db ((ref.getMap db).deleteReturning tokenHash).2)).get tokenHash =
+              none := by
+          simp [TableRef.get_set]
+        refine ⟨rfl, hpurp, hlt, hgone, ?_⟩
+        unfold claim
+        rw [DbM.bind_eq, DbM.run_bind]
+        simp [TableRef.get, TableRef.getOp, TableRef.get_set, DbM.pure_eq, DbM.run]
+      · simp only [hlt, ↓reduceIte] at hclaim
+        change (((ref.delete tokenHash).bind fun _ => DbM.pure ()).bind
+          fun _ => DbM.pure none).run m ids i db = _ at hclaim
+        rw [DbM.run_bind, DbM.run_bind] at hclaim
+        simp [TableRef.delete, TableRef.deleteOp, DbM.run] at hclaim
+    · simp [bne_iff_ne, hpurp, DbM.pure_eq, DbM.run] at hclaim
+
+/-- **Expired single-use tokens cannot be claimed (`DbM`).** When `tokenHash` is stored with
+`r.expiresAt_s ≤ now_s`, `claim` commits with `none`. -/
+theorem claim_expired {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose : String) (now_s : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db : S} {r : SingleUseTokenRow}
+    (hrow : (ref.getMap db).get tokenHash = some r)
+    (hexp : r.expiresAt_s ≤ now_s) :
+    ∃ db', (claim (E := E) ref tokenHash purpose now_s).run m ids i db = .ok (none, db', i) := by
+  unfold claim
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp only [TableRef.get, TableRef.getOp, DbM.run, hrow]
+  have hnotlt : ¬ (now_s < r.expiresAt_s) := Int64.not_lt.mpr hexp
+  by_cases hpurp : (r.purpose != purpose) = true
+  · refine ⟨db, ?_⟩
+    simp [hpurp, DbM.pure_eq, DbM.run]
+  · refine ⟨ref.setMap db ((ref.getMap db).deleteReturning tokenHash).2, ?_⟩
+    simp only [hpurp, hnotlt, ↓reduceIte]
+    change (((ref.delete tokenHash).bind fun _ => DbM.pure ()).bind
+      fun _ => DbM.pure none).run m ids i db = _
+    rw [DbM.run_bind, DbM.run_bind]
+    simp [TableRef.delete, TableRef.deleteOp, DbM.run]
+
+/-- **Unexpired single-use tokens survive pruning (`DbM`).** `pruneBefore ref cutoff_s` preserves
+every row with `cutoff_s ≤ row.expiresAt_s`. -/
+theorem pruneBefore_preserves_unexpired {S E : Type} [DbState S]
+    (ref : TableRef S String SingleUseTokenRow) (cutoff_s : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 4 .null = .int r.expiresAt_s := by intro r; rfl)
+    (hset : ∀ r s, (ref.codec.toRow r).set 4 (.int s) =
+      ref.codec.toRow { r with expiresAt_s := s } := by intro r s; rfl)
+    (hvalid : 4 < ref.table.columns.length := by decide)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S} {n : Nat} {i' : Nat}
+    {tokenHash : String} {row : SingleUseTokenRow}
+    (hrow : (ref.getMap db).get tokenHash = some row)
+    (hfresh : cutoff_s ≤ row.expiresAt_s)
+    (hrun : (pruneBefore (E := E) ref cutoff_s hget hset hvalid).run m ids i db =
+      .ok (n, db', i')) :
+    (ref.getMap db').get tokenHash = some row := by
+  simp only [pruneBefore, TableRef.deleteWhereCount, TableRef.deleteWhereCountOp,
+    DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+  obtain ⟨-, rfl, -⟩ := hrun
+  rw [TableRef.get_set, TableMap.get_deleteWhere_snd, hrow]
+  have hnotlt : ¬ (row.expiresAt_s < cutoff_s) := Int64.not_lt.mpr hfresh
+  simp [Column.lt, colExpires, Column.of, hnotlt]
+
+/-- `SingleUseTokens.issue` writes only through `ref`, leaving every disjoint table unchanged. -/
+theorem issue_writesOnly {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : Option String := none) :
+    (issue (E := E) ref tokenHash purpose subject expiresAt_s payload).WritesOnly [⟨ref⟩] :=
+  TableRef.writesOnly_insert ref { tokenHash, purpose, subject, payload, expiresAt_s }
+
+/-- `SingleUseTokens.claim` writes only through `ref`, leaving every disjoint table unchanged. -/
+theorem claim_writesOnly {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose : String) (now_s : Int64) :
+    (claim (E := E) ref tokenHash purpose now_s).WritesOnly [⟨ref⟩] := by
+  unfold claim
+  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  intro r
+  cases r with
+  | none => exact DbM.writesOnly_pure _ _
+  | some row =>
+    dsimp only
+    split
+    · exact DbM.writesOnly_pure _ _
+    · split
+      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
+        exact DbM.writesOnly_bind (TableRef.writesOnly_delete ref tokenHash) (fun _ => DbM.writesOnly_pure _ _)
+      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
+        exact DbM.writesOnly_bind (TableRef.writesOnly_delete ref tokenHash) (fun _ => DbM.writesOnly_pure _ _)
+
+/-- `SingleUseTokens.pruneBefore` writes only through `ref`, leaving every disjoint table unchanged. -/
+theorem pruneBefore_writesOnly {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (cutoff_s : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 4 .null = .int r.expiresAt_s := by intro r; rfl)
+    (hset : ∀ r s, (ref.codec.toRow r).set 4 (.int s) =
+      ref.codec.toRow { r with expiresAt_s := s } := by intro r s; rfl)
+    (hvalid : 4 < ref.table.columns.length := by decide) :
+    (pruneBefore (E := E) ref cutoff_s hget hset hvalid).WritesOnly [⟨ref⟩] :=
+  TableRef.writesOnly_deleteWhereCount ref _
+
+end SingleUseTokens
+
 end Lanes.Auth.Rows
