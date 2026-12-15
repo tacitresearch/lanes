@@ -203,11 +203,17 @@ lake exe lanesReach --app .
 
 `lanesReach --app .` checks that:
 
-- Every command has a gated commit witness (`DbM.wpTotal`, `DbM.wpTotalFresh`, or `DbM.commits`).
-- Every write goes through `App.Writes` with no bypass.
+- Every top-level reached write transaction (one not called by another write transaction) has a
+  gated commit witness (`DbM.wpTotal`, `DbM.wpTotalFresh`, or `DbM.commits`).
+- Application modules do not directly reference guarded store/SQL write declarations outside
+  `App.Writes`.
 - Every row-changing migration has a `Migration.Keeps` theorem.
 - `SPEC.md` matches the built routes, commands, migrations, and gated theorem statements.
 - `.env.example` matches `my-app --env-example`.
+
+These gates check that the theorems exist and are axiom-gated, not that their preconditions or
+postconditions say enough — reviewing the generated `SPEC.md` statements and any write paths
+outside the gate's coverage (see `TRUST.md`) remains a human review step.
 
 When you intentionally add a route, command, or theorem, `lanesReach` flags `stale-receipt`.
 Regenerate `SPEC.md` and review its diff in git:
