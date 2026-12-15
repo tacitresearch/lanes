@@ -698,14 +698,15 @@ private def sqlOpSql : Sql.Op → Build String
     return s!"SELECT {proj} FROM {quote s.table.name}{whereClause parts}"
   | .countBy s col order => do
     let parts ← richWhereParts s.table s.where_ s.keyset
-    let c := colName s.table col
+    let tbl := quote s.table.name
+    let c := s!"{tbl}.{colName s.table col}"
     let ord := match order with
       | .keyAsc => s!"{c} ASC NULLS FIRST"
       | .keyDesc => s!"{c} DESC NULLS LAST"
       | .countDesc => s!"COUNT(*) DESC, {c} ASC NULLS FIRST"
       | .countAsc => s!"COUNT(*) ASC, {c} ASC NULLS FIRST"
     let lim ← argNat s.limit
-    return s!"SELECT {c}, COUNT(*)::text FROM {quote s.table.name}{whereClause parts} GROUP BY {c} ORDER BY {ord} LIMIT {lim}"
+    return s!"SELECT {c}, COUNT(*)::text FROM {tbl}{whereClause parts} GROUP BY {c} ORDER BY {ord} LIMIT {lim}"
   | .insert t r => do
     let vals ← values t r
     let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"

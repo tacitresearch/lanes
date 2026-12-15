@@ -353,8 +353,8 @@ def countByCollationCheck : IO (List (String × Bool)) := do
   let intSql := (Sql.sqlOpStatement (.countBy { table := tbl, limit := 10 } 0 .keyAsc)).sql
   return [
     ("sqlite Sql.Op.countBy: explicit COLLATE BINARY preserves case-sensitive grouping and ordering on unindexed COLLATE NOCASE text columns",
-      allMatch && textSql.contains "GROUP BY \"label\" COLLATE BINARY"
-        && textSql.contains "ORDER BY \"label\" COLLATE BINARY ASC NULLS FIRST"
+      allMatch && textSql.contains "GROUP BY \"nocase_tbl\".\"label\" COLLATE BINARY"
+        && textSql.contains "ORDER BY \"nocase_tbl\".\"label\" COLLATE BINARY ASC NULLS FIRST"
         && !intSql.contains "COLLATE BINARY") ]
 
 def live : IO (List (String × Bool)) :=

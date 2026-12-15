@@ -708,13 +708,25 @@ def semiJoinParityLive : IO (List (String × Bool)) := do
       ("semi-join parity: PostgreSQL matches Memory across inSubquery, or, not, self-join, keyset, NULLs, empty, and >512 keys",
         pgTrace == memTrace) ]
 
+lanes_data structure CbCounter where
+  id : Int64
+  count : Int64
+  deriving DecidableEq, Repr
+  table cb_counters key id
+
+lanes_data schema CountByDb where
+  posts : sj_posts
+  counters : cb_counters
+
 /-- Cross-store parity for `TableRef.countBy`: all 4 `GroupOrder` variants (`keyAsc`, `keyDesc`,
 `countDesc`, `countAsc`), `WHERE` filter, `LIMIT`, empty table, tie-breaking on equal counts,
-and nullable `Option` column with `NULL`s (`NULLS FIRST` / `NULLS LAST` parity). -/
+nullable `Option` column with `NULL`s (`NULLS FIRST` / `NULLS LAST` parity), and grouping by a
+column literally named `"count"` (PostgreSQL `42702` ambiguity regression). -/
 def countByWorkload
-    (runQ : ∀ {α : Type}, QueryM SemiJoinDb String α → IO (Outcome String α))
-    (runT : ∀ {α : Type}, TxnM SemiJoinDb String α → IO (Outcome String α)) : IO (List String) := do
-  let postsRef := SemiJoinDb.postsRef
+    (runQ : ∀ {α : Type}, QueryM CountByDb String α → IO (Outcome String α))
+    (runT : ∀ {α : Type}, TxnM CountByDb String α → IO (Outcome String α)) : IO (List String) := do
+  let postsRef := CountByDb.postsRef
+  let countersRef := CountByDb.countersRef
   let recPush {α : Type} [Repr α] (label : String) (r : Outcome String α) (acc : List String) : List String :=
     acc ++ [s!"{label}:{reprStr r}"]
   let mut trace : List String := []
@@ -724,7 +736,7 @@ def countByWorkload
   -- 2. Seed rows with ties on counts and NULLs in nullable `tag` column
   -- authors: "ann" -> 2, "bob" -> 2, "carol" -> 1, "dave" -> 3
   -- tags: none -> 2, some "alpha" -> 2, some "beta" -> 1, some "gamma" -> 3
-  let seedTxn : TxnM SemiJoinDb String Unit := do
+  let seedTxn : TxnM CountByDb String Unit := do
     postsRef.insert_ { id := 1, author := "dave", score := 10, tag := some "gamma" }
     postsRef.insert_ { id := 2, author := "bob", score := 20, tag := none }
     postsRef.insert_ { id := 3, author := "ann", score := 30, tag := some "alpha" }
@@ -733,6 +745,12 @@ def countByWorkload
     postsRef.insert_ { id := 6, author := "ann", score := 60, tag := some "alpha" }
     postsRef.insert_ { id := 7, author := "bob", score := 70, tag := none }
     postsRef.insert_ { id := 8, author := "dave", score := 80, tag := some "gamma" }
+    -- Column literally named `count` (values: 10 -> 2, 20 -> 1, 5 -> 2)
+    countersRef.insert_ { id := 1, count := 10 }
+    countersRef.insert_ { id := 2, count := 20 }
+    countersRef.insert_ { id := 3, count := 10 }
+    countersRef.insert_ { id := 4, count := 5 }
+    countersRef.insert_ { id := 5, count := 5 }
   discard <| runT seedTxn
   -- 3. All 4 GroupOrders on non-null String column `author` (with tied counts 2 for ann & bob)
   trace := recPush "author_keyAsc" (← runQ (postsRef.countBy sj_posts.col.author .true_ .keyAsc)) trace
@@ -744,7 +762,12 @@ def countByWorkload
   trace := recPush "tag_keyDesc" (← runQ (postsRef.countBy sj_posts.col.tag .true_ .keyDesc)) trace
   trace := recPush "tag_countDesc" (← runQ (postsRef.countBy sj_posts.col.tag .true_ .countDesc)) trace
   trace := recPush "tag_countAsc" (← runQ (postsRef.countBy sj_posts.col.tag .true_ .countAsc)) trace
-  -- 5. WHERE clause + LIMIT (including limit := 2 and limit := 0)
+  -- 5. All 4 GroupOrders on column literally named `count` (must not trigger PG 42702 ambiguity!)
+  trace := recPush "countCol_keyAsc" (← runQ (countersRef.countBy cb_counters.col.count .true_ .keyAsc)) trace
+  trace := recPush "countCol_keyDesc" (← runQ (countersRef.countBy cb_counters.col.count .true_ .keyDesc)) trace
+  trace := recPush "countCol_countDesc" (← runQ (countersRef.countBy cb_counters.col.count .true_ .countDesc)) trace
+  trace := recPush "countCol_countAsc" (← runQ (countersRef.countBy cb_counters.col.count .true_ .countAsc)) trace
+  -- 6. WHERE clause + LIMIT (including limit := 2 and limit := 0)
   trace := recPush "where_countDesc_lim2"
     (← runQ (postsRef.countBy sj_posts.col.tag (sj_posts.col.score.ge 30) .countDesc 2)) trace
   trace := recPush "where_keyDesc_lim2"
@@ -755,40 +778,41 @@ def countByWorkload
 
 def countByParityLive : IO (List (String × Bool)) := do
   let memDb ← Memory.Database.new
-  let .ok () ← memDb.declareSchema SemiJoinDb.schema
+  let .ok () ← memDb.declareSchema CountByDb.schema
     | return [("countBy parity: memory starts", false)]
   let memTrace ← countByWorkload
     (fun q => do ((memDb.store _ _).query "query" (← Moment.read) q).block)
     (fun t => do ((memDb.store _ _).txn "txn" (← Moment.read) t).block)
 
   let sqMem ← Sqlite.Database.open ":memory:"
-  unless (← (sqMem.prepareSchema SemiJoinDb.schema).block).isEmpty do
+  unless (← (sqMem.prepareSchema CountByDb.schema).block).isEmpty do
     return [("countBy parity: sqlite starts", false)]
   let sqTrace ← countByWorkload
     (fun q => do ((sqMem.store _ _).query "query" (← Moment.read) q).block)
     (fun t => do ((sqMem.store _ _).txn "txn" (← Moment.read) t).block)
 
   let base : List (String × Bool) := [
-    ("countBy parity: SQLite :memory: matches Memory across all 4 GroupOrders, WHERE, LIMIT, empty table, ties, and NULLs",
+    ("countBy parity: SQLite :memory: matches Memory across all 4 GroupOrders, WHERE, LIMIT, empty table, ties, NULLs, and column named count",
       sqTrace == memTrace
         && memTrace.contains "empty_tag:Lanes.Db.Outcome.ok []"
-        && memTrace.contains "tag_countDesc:Lanes.Db.Outcome.ok [(some \"gamma\", 3), (none, 2), (some \"alpha\", 2), (some \"beta\", 1)]") ]
+        && memTrace.contains "tag_countDesc:Lanes.Db.Outcome.ok [(some \"gamma\", 3), (none, 2), (some \"alpha\", 2), (some \"beta\", 1)]"
+        && memTrace.contains "countCol_countDesc:Lanes.Db.Outcome.ok [(5, 2), (10, 2), (20, 1)]") ]
 
   match ← LanesTests.PostgresLive.server with
   | none => return base
   | some pg =>
     let seq : Lanes.Postgres.Sql.Sequence := { name := "cb_ids", block := 64 }
-    let migSql := postgresMigration sj_posts.table ++ postgresMigration sj_follows.table ++ seq.create.sql ++ ";\n"
+    let migSql := postgresMigration sj_posts.table ++ postgresMigration cb_counters.table ++ seq.create.sql ++ ";\n"
     let mig : String × String := ("0001_count_by.sql", migSql)
     let errs ← (Lanes.Postgres.Database.once pg
-      (Lanes.Postgres.reset [sj_posts.table, sj_follows.table] [mig.1] [seq])).block
+      (Lanes.Postgres.reset [sj_posts.table, cb_counters.table] [mig.1] [seq])).block
     unless errs.isEmpty do
       return base ++ [("countBy parity: PostgreSQL reset", false)]
     let pgDb ← Lanes.Postgres.Database.open {
       pool := ← Lanes.Postgres.Pool.new pg { max := 2 }
       migrations := [mig]
       source := some (⟨seq⟩ : Lanes.Postgres.Source) }
-    unless (← (pgDb.prepareSchema SemiJoinDb.schema).block).isEmpty do
+    unless (← (pgDb.prepareSchema CountByDb.schema).block).isEmpty do
       pgDb.close.block
       return base ++ [("countBy parity: PostgreSQL starts", false)]
     let pgTrace ← countByWorkload
@@ -796,7 +820,7 @@ def countByParityLive : IO (List (String × Bool)) := do
       (fun t => do ((pgDb.store _ _).txn "txn" (← Moment.read) t).block)
     pgDb.close.block
     return base ++ [
-      ("countBy parity: PostgreSQL matches Memory across all 4 GroupOrders, WHERE, LIMIT, empty table, ties, and NULLs",
+      ("countBy parity: PostgreSQL matches Memory across all 4 GroupOrders, WHERE, LIMIT, empty table, ties, NULLs, and column named count",
         pgTrace == memTrace) ]
 
 def live : IO (List (String × Bool)) := do
