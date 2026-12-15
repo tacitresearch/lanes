@@ -16,11 +16,11 @@ and workers.
 Commands (the top-level write transactions):
 - `Shelf.begin`: commits by `Shelf.begin_full`, `Shelf.begin_tooManyPending`
 - `Shelf.closeSession`: commits by `Shelf.closeSession_commits`
-- `Shelf.delete`: commits by `Shelf.delete_removes`, `Shelf.delete_refused`
+- `Shelf.delete`: commits by `Shelf.delete_refused`
 - `Shelf.openSession`: commits by `Shelf.openSession_stores`
 - `Shelf.prunePending`: commits by `Shelf.prunePending_takes`
 - `Shelf.pruneSessions`: commits by `Shelf.pruneSessions_takes`
-- `Shelf.seen`: commits by `Shelf.seen_lists`, `Shelf.seen_missing`, `Shelf.seen_unknown`
+- `Shelf.seen`: commits by `Shelf.seen_lists`, `Shelf.seen_refuses_already_stored`, `Shelf.seen_missing`, `Shelf.seen_unknown`
 
 ## 2. Migrations that change rows (run at start, outside `App.Writes`)
 - No reached definition changes or drops rows in a migration.
@@ -70,7 +70,7 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Shelf.Config), Shelf.ShelfInv config Shelf.ShelfDb.empty
   ```
-- `Shelf.shelfInv_always`: **An id is one member's, the shelf holds at most `maxFiles` uploads, and each member at most `pendingMax` pending uploads, in SQL.** Every raw database the store reaches, running as SQL any transaction the shelf writes (`writes`: its commands and the prunes of sign-in states, pending uploads, and expired sessions), stores a `ShelfDb` in which an id is one member's, at most `maxFiles` uploads are, and each member holds at most `pendingMax` pending uploads.
+- `Shelf.shelfInv_always`: **An id is one member's, the shelf holds at most `maxFiles` uploads, and each member at most `pendingMax` pending uploads, in SQL.** Every raw database the store reaches, running as SQL any transaction the shelf writes (`writes`: its commands, its S3 delete worker, and the prunes of sign-in states, pending uploads, and expired sessions), stores a `ShelfDb` in which an id is one member's, at most `maxFiles` uploads are, and each member holds at most `pendingMax` pending uploads.
   ```lean
   ∀ (config : Shelf.Config), (Shelf.writes config).Always (Shelf.ShelfInv config)
   ```
@@ -148,23 +148,33 @@ Commands (the top-level write transactions):
                       db'.oauthStates = db.oauthStates)
           (fun e ↦ e = Shelf.ShelfError.idTaken) m db
   ```
-- `Shelf.seen_lists`: **A file the store holds is listed with its size.** When the member's upload is stored under its own key, a `seen` with the size the store gave commits, answers `listed`, and stores that size on the upload, leaving every other upload and the sign-in states as they were.
+- `Shelf.seen_lists`: **A file the store holds is listed with its size.** When the member's pending upload is stored under its own key, a `seen` with the size the store gave commits, answers `listed`, and stores that size on the upload, leaving every other upload, the sign-in states, and the delete outbox as they were.
   ```lean
   ∀ (who : Shelf.Member) (file : Shelf.FileId) (bytes : Shelf.Bytes) {m : Lanes.Moment}
     {db : Shelf.ShelfDb} {u : Shelf.Upload},
     db.uploads.get (who, file) = some u →
       (u.owner, u.id) = (who, file) →
-        Lanes.Db.DbM.wpTotal (Shelf.seen who file (Shelf.Head.stored bytes))
-          (fun a db' ↦
-            a = Shelf.Seen.listed ∧
-              db'.uploads.get (who, file) =
-                  some
-                    { owner := u.owner, id := u.id, state := Shelf.UploadState.stored bytes,
-                      begun_ms := u.begun_ms } ∧
-                (∀ (k : Shelf.Member × Shelf.FileId),
-                    k ≠ (who, file) → db'.uploads.get k = db.uploads.get k) ∧
-                  db'.oauthStates = db.oauthStates)
-          m db
+        u.state = Shelf.UploadState.pending →
+          Lanes.Db.DbM.wpTotal (Shelf.seen who file (Shelf.Head.stored bytes))
+            (fun a db' ↦
+              a = Shelf.Seen.listed ∧
+                db'.uploads.get (who, file) =
+                    some
+                      { owner := u.owner, id := u.id, state := Shelf.UploadState.stored bytes,
+                        begun_ms := u.begun_ms } ∧
+                  (∀ (k : Shelf.Member × Shelf.FileId),
+                      k ≠ (who, file) → db'.uploads.get k = db.uploads.get k) ∧
+                    db'.oauthStates = db.oauthStates ∧ db'.deletes = db.deletes)
+            m db
+  ```
+- `Shelf.seen_refuses_already_stored`: **An upload already stored is refused by `seen`.** Once an upload has been recorded with a size, a later `seen` commits, answers `notSeen`, and leaves the database as it was, so a member cannot overwrite size metadata after `seen`.
+  ```lean
+  ∀ (who : Shelf.Member) (file : Shelf.FileId) (prev : Shelf.Bytes) (head : Shelf.Head)
+    {m : Lanes.Moment} {db : Shelf.ShelfDb} {u : Shelf.Upload},
+    db.uploads.get (who, file) = some u →
+      u.state = Shelf.UploadState.stored prev →
+        Lanes.Db.DbM.wpTotal (Shelf.seen who file head)
+          (fun a db' ↦ a = Shelf.Seen.notSeen ∧ db' = db) m db
   ```
 - `Shelf.seen_missing`: **A file the store does not hold is not listed.** A `seen` the store answered `missing` commits, answers `notSeen`, and leaves the database as it was.
   ```lean
@@ -180,29 +190,89 @@ Commands (the top-level write transactions):
       Lanes.Db.DbM.wpTotal (Shelf.seen who file head)
         (fun a db' ↦ a = Shelf.Seen.notSeen ∧ db' = db) m db
   ```
-- `Shelf.delete_removes`: **A member's upload is taken off the shelf.** A `delete` of an upload the member has commits, answers `deleted`, and removes it, leaving every other upload and the sign-in states as they were.
+- `Shelf.delete_removes`: **A member's upload is taken off the shelf.** A `delete` of an upload the member has either commits, answers `deleted`, and removes it (leaving every other upload and the sign-in states as they were), or aborts if the delete queue already holds another job under the same id.
   ```lean
-  ∀ (who : Shelf.Member) (file : Shelf.FileId) {m : Lanes.Moment} {db : Shelf.ShelfDb}
-    {u : Shelf.Upload},
+  ∀ (config : Shelf.Config) (who : Shelf.Member) (file : Shelf.FileId) {m : Lanes.Moment}
+    {db : Shelf.ShelfDb} {u : Shelf.Upload},
     db.uploads.get (who, file) = some u →
-      Lanes.Db.DbM.wpTotal (Shelf.delete who file)
+      Lanes.Db.DbM.wpResult (Shelf.delete config who file)
         (fun a db' ↦
           a = Shelf.Deleted.deleted ∧
             db'.uploads.get (who, file) = none ∧
               (∀ (k : Shelf.Member × Shelf.FileId),
                   k ≠ (who, file) → db'.uploads.get k = db.uploads.get k) ∧
                 db'.oauthStates = db.oauthStates)
-        m db
+        (fun e ↦ e = Shelf.ShelfError.idTaken) m db
   ```
-- `Shelf.delete_refused`: **An upload that is not the member's is refused.** A `delete` of an id the member has no upload under commits and answers `refused`, with every upload as it was.
+- `Shelf.delete_queues_object_delete`: **Deleting an upload atomically enqueues a pending S3 `DELETE` job decoding to `DeleteJob.mk file` scheduled after form expiry + grace.** When a member deletes their upload, the same transaction removes the upload row and either inserts a pending job at `file.val` that decodes to `DeleteJob.mk file` with `key = deleteKey file` and `due_ms = deleteDueMs config u.begun_ms now_ms`, or finds a job already queued under `deleteKey file` (or aborts with `.idTaken` on a colliding job id).
   ```lean
-  ∀ (who : Shelf.Member) (file : Shelf.FileId) {m : Lanes.Moment} {db : Shelf.ShelfDb},
+  ∀ (config : Shelf.Config) (who : Shelf.Member) (file : Shelf.FileId) {m : Lanes.Moment}
+    {db : Shelf.ShelfDb} {u : Shelf.Upload},
+    db.uploads.get (who, file) = some u →
+      Lanes.Db.DbM.wpResult (Shelf.delete config who file)
+        (fun a db' ↦
+          a = Shelf.Deleted.deleted ∧
+            db'.uploads.get (who, file) = none ∧
+              ((∃ row j,
+                  db'.deletes.get file.val = some row ∧
+                    Shelf.ShelfDb.deletesQueue.decodeJobRow row = some j ∧
+                      j = Shelf.deleteJob config u.begun_ms (Int64.ofNat m.now_ms) file ∧
+                        j.work = { file := file } ∧
+                          j.status = Lanes.Db.Jobs.Status.pending ∧
+                            j.key = Shelf.deleteKey file ∧
+                              j.due_ms =
+                                Shelf.deleteDueMs config u.begun_ms (Int64.ofNat m.now_ms)) ∨
+                ∃ id row,
+                  db.deletes.get id = some row ∧
+                    row.key = Shelf.deleteKey file ∧ db'.deletes = db.deletes))
+        (fun e ↦ e = Shelf.ShelfError.idTaken) m db
+  ```
+- `Shelf.delete_queues_fresh`: **When no delete job is yet queued for `file`, `delete` cannot abort (`fun _ => False`) and atomically enqueues a fresh pending `DeleteJob.mk file` scheduled at `deleteDueMs`.**
+  ```lean
+  ∀ (config : Shelf.Config) (who : Shelf.Member) (file : Shelf.FileId) {m : Lanes.Moment}
+    {db : Shelf.ShelfDb} {u : Shelf.Upload},
+    db.uploads.get (who, file) = some u →
+      db.deletes.get file.val = none →
+        (∀ (id : Shelf.ShelfDb.deletesCodec.KeyType)
+            (row : Shelf.ShelfDb.deletesCodec.RowType),
+            db.deletes.get id = some row → row.key ≠ Shelf.deleteKey file) →
+          Lanes.Db.DbM.wpResult (Shelf.delete config who file)
+            (fun a db' ↦
+              a = Shelf.Deleted.deleted ∧
+                db'.uploads.get (who, file) = none ∧
+                  ∃ row j,
+                    db'.deletes.get file.val = some row ∧
+                      Shelf.ShelfDb.deletesQueue.decodeJobRow row = some j ∧
+                        j.work = { file := file } ∧
+                          j.status = Lanes.Db.Jobs.Status.pending ∧
+                            j.key = Shelf.deleteKey file ∧
+                              j.due_ms = Shelf.deleteDueMs config u.begun_ms (Int64.ofNat m.now_ms))
+            (fun x ↦ False) m db
+  ```
+- `Shelf.delete_refused`: **An upload that is not the member's is refused.** A `delete` of an id the member has no upload under commits and answers `refused`, with every upload and the delete outbox as they were.
+  ```lean
+  ∀ (config : Shelf.Config) (who : Shelf.Member) (file : Shelf.FileId) {m : Lanes.Moment}
+    {db : Shelf.ShelfDb},
     db.uploads.get (who, file) = none →
-      Lanes.Db.DbM.wpTotal (Shelf.delete who file)
+      Lanes.Db.DbM.wpTotal (Shelf.delete config who file)
         (fun a db' ↦
           a = Shelf.Deleted.refused ∧
-            ∀ (k : Shelf.ShelfDb.uploadsCodec.KeyType), db'.uploads.get k = db.uploads.get k)
+            (∀ (k : Shelf.ShelfDb.uploadsCodec.KeyType), db'.uploads.get k = db.uploads.get k) ∧
+              db'.deletes = db.deletes)
         m db
+  ```
+- `Shelf.cmd_deletes_grew`: **Every web command only grows `ShelfDb.deletesQueue`.** No command of the shelf's router ever drops, rewrites, or tampers with existing jobs or leases in the S3 delete outbox: `delete` only enqueues, and every other command leaves `deletes` unchanged.
+  ```lean
+  ∀ (config : Shelf.Config) {R : Type} (cmd : Shelf.ShelfCmd R) (m : Lanes.Moment)
+    (db : Shelf.ShelfDb),
+    Lanes.Db.DbM.wp ((Shelf.cmdHandler config).run cmd)
+      (fun x db' ↦ Shelf.ShelfDb.deletesQueue.Grew db db') m db
+  ```
+- `Shelf.deleteWorker_preserves`: **Every transaction of `deleteWorker` keeps `ShelfInv`**: the delete worker only writes the `deletes` outbox table, leaving `uploads` untouched.
+  ```lean
+  ∀ (config : Shelf.Config),
+    Lanes.Db.DbM.CmdPreserves (fun {R} ↦ (Shelf.deleteWorker config).handler.run)
+      (Shelf.ShelfInv config)
   ```
 - `Shelf.listed_stored`: **The shelf lists only files the store holds, and the member's own.** Every upload on the shelf a member sees is stored, or is the member's.
   ```lean
@@ -571,6 +641,13 @@ Commands (the top-level write transactions):
     Lanes.Db.TableMap.Every
       (fun u ↦ db.uploads.countWhere (Shelf.pendingOf u.owner).eval ≤ config.pendingMax.val)
       db.uploads
+  ```
+- `Shelf.deleteJob`: The outbox job `delete` enqueues for `file` begun at `begun_ms` and deleted at `now_ms`.
+  ```lean
+  fun config begun_ms now_ms file ↦
+    { id := file.val, key := Shelf.deleteKey file, work := { file := file },
+      due_ms := Shelf.deleteDueMs config begun_ms now_ms, status := Lanes.Db.Jobs.Status.pending,
+      attempts := 0, lease := 0, created_at_ms := now_ms }
   ```
 - `Shelf.OneOwner`: **An id is one member's.** Two uploads of one id are of one member: the id names a file in the store all members share, so no member's upload names another's file.
   ```lean

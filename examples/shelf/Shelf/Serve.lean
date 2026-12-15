@@ -10,7 +10,7 @@ make, performed (`performCall`): the store's `HEAD` and the sign-in's token exch
 
 namespace Shelf
 
-open Lanes Lanes.Http Web
+open Lanes Lanes.Http Std.Async Web
 
 /-- The routes' settings at `origin`. -/
 def Setup.settings (s : Setup) (origin : String) : Settings :=
@@ -50,13 +50,30 @@ def performCall (s : Setup) (signIn : OAuth.SignIn)
 works out the public origin of it, so the two cannot differ. -/
 def Serve.server : ServerConfig := App.serverConfig
 
+/-- Perform one S3 `DELETE` attempt for `call.work.file` within `deadline_ms`. -/
+def deletePerform (s : Setup) :
+    Db.Lease.Call DeleteJob → Nat → Async (Rpc.Reply S3.Answer) :=
+  fun call deadline_ms => do
+    match ← S3.exchange s.bucket s.creds (.delete (objectKey call.work.file))
+        { timeout_ms := deadline_ms } with
+    | some a => return .answer a
+    | none => return .unknown
+
+/-- The workers of `Shelf.writes`, each with how it calls out: `deleteWorker` sends S3 `DELETE`
+for `files/<id>`. `App.Config` and `App.start` check by `rfl` that these are `writes`'s
+workers. -/
+def Serve.workers (s : Setup) : List (App.BoundWorker ShelfDb ShelfError) :=
+  [{ worker := deleteWorker s.config, call := deletePerform s }]
+
 /-- The shelf as `App.run` serves it on `Serve.server`, its sign-in started (`signIn`), with no
-database driver (`Main` adds them): one `Config`, the setup's, for its writes and its router. -/
+database driver (`Main` adds them): one `Config`, the setup's, for its writes, its delete worker
+and its router. -/
 def Serve.app (s : Setup) (signIn : OAuth.SignIn) :
     App.Config ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply :=
   { name := "shelf"
     migrations
     writes := writes s.config
+    workers := Serve.workers s
     router := fun origin => router s.config (s.settings origin) signIn.config
     call := performCall s signIn
     server := Serve.server

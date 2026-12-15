@@ -83,6 +83,14 @@ structure Config where
   head_ms : HeadDeadline := ⟨5000, by decide⟩
   /-- How long a session lasts before expiring. -/
   session_s : SessionLife := ⟨7 * 24 * 3600, by decide⟩
+  /-- How the outbox of S3 object deletes is worked: attempts, lease and backoff. -/
+  jobs : Db.Jobs.Config := { attempts_max := 5, lease_ms := 30000, backoff_ms := 1000 }
+  /-- How long a delete attempt waits for S3: under the lease, so that it has ended before another
+  worker may claim its job. -/
+  attempt_ms : Nat := 10000
+  attempt_lt_lease : attempt_ms < jobs.lease_ms := by decide
+  /-- How long the delete worker waits between rounds that find nothing due. -/
+  poll_ms : Nat := 1000
 
 /-- The sessions table's lifetime configuration: both idle and absolute lifetime are
 `Config.session_s`, matching the sealed cookie's expiry. -/
