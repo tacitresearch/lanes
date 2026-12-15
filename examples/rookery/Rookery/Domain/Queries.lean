@@ -10,8 +10,9 @@ open Lanes Lanes.Db Lanes.Db.DbM
 variable (config : Config)
 
 /-- The order feeds show posts in: newest first, then by number. -/
-def postOrder : OrderBy posts :=
-  posts.col.posted_s.desc ++ posts.col.id.desc
+def postOrder : KeysetOrder posts TimelineCursor :=
+  KeysetOrder.of2 posts.col.posted_s posts.col.id .desc
+    (·.before_s) (·.before_id) TimelineCursor.mk
 
 /-- The password hash stored for `n`, if `n` has an account. -/
 def storedHashQuery (n : Name) : QueryM RookeryDb Empty (Option PasswordHash) := do
@@ -21,14 +22,10 @@ def storedHashQuery (n : Name) : QueryM RookeryDb Empty (Option PasswordHash) :=
 def bearerQuery {E : Type} (n : Name) (token : Generation) : QueryM RookeryDb E (Option Member) := do
   return (← RookeryDb.membersRef.get n).filter (·.token == some token)
 
-/-- The keyset a feed's page after `c` starts below, in `postOrder`. -/
-def TimelineCursor.keyset (c : TimelineCursor) : KeysetCursor posts :=
-  KeysetCursor.of2 posts.col.posted_s c.before_s posts.col.id c.before_id .desc
-
 /-- A page of `n`'s posts, newest first, after `cursor?`. -/
 def postsOf (n : Name) (cursor? : Option TimelineCursor := none) :
     QueryM RookeryDb Empty (List Post) :=
-  RookeryDb.postsRef.scanKeyset (posts.col.author.eq n) postOrder (cursor?.map (·.keyset))
+  RookeryDb.postsRef.scanKeyset (posts.col.author.eq n) postOrder (.ofAfter? cursor?)
     config.timelineMax
 
 /-- A page of `n`'s timeline, newest first, after `cursor?`: the posts of `n` and of whom `n`
@@ -37,7 +34,7 @@ def timelineQuery (n : Name) (cursor? : Option TimelineCursor := none) :
     QueryM RookeryDb Empty (List Post) := do
   let following ← RookeryDb.followsRef.scanWhere (follows.col.follower.eq n) .pk maxFollowed
   let authors := n :: following.map (·.followee)
-  RookeryDb.postsRef.scanKeyset (posts.col.author.anyOf authors) postOrder (cursor?.map (·.keyset))
+  RookeryDb.postsRef.scanKeyset (posts.col.author.anyOf authors) postOrder (.ofAfter? cursor?)
     config.timelineMax
 
 /-- What `n`'s profile shows: whether `n` has an account, and its posts. Of the member's row it

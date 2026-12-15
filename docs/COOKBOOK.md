@@ -132,18 +132,21 @@ Common `TableRef` operations (`Lanes.Db.DbM`):
 
 ## 3. Filter, order, and paginate queries
 
-Use `Column` combinators (`Column.eq`, `Column.lt`, `Column.anyOf`, `OrderBy`, `KeysetCursor`)
+Use `Column` combinators (`Column.eq`, `Column.lt`, `Column.anyOf`, `OrderBy`, `KeysetOrder`, `KeysetPage`)
 instead of scanning a table and filtering in Lean:
 
 ```lean
-def postOrder : OrderBy posts :=
-  posts.col.posted_s.desc ++ posts.col.id.desc
+structure PostCursor where
+  before_s : Int64
+  before_id : Int64
 
-def postsOf (author : String) (cursor? : Option (Int64 × Int64) := none) :
+def postOrder : KeysetOrder posts PostCursor :=
+  KeysetOrder.of2 posts.col.posted_s posts.col.id .desc
+    (·.before_s) (·.before_id) PostCursor.mk
+
+def postsOf (author : String) (cursor? : Option PostCursor := none) :
     QueryM AppDb Empty (List Post) :=
-  let keyset := cursor?.map fun (s, id) =>
-    KeysetCursor.of2 posts.col.posted_s s posts.col.id id .desc
-  AppDb.postsRef.scanKeyset (posts.col.author.eq author) postOrder keyset 20
+  AppDb.postsRef.scanKeyset (posts.col.author.eq author) postOrder (.ofAfter? cursor?) 20
 
 def profileQuery (name : String) : QueryM AppDb Empty (Bool × List Post) :=
   DbM.both (AppDb.membersRef.contains name) (postsOf name)
