@@ -244,22 +244,6 @@ theorem wp_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E �
       ihr h₁ fun b db₂ h₂ =>
         ihk (a, b) h₂ himpl
 
-theorem wp_and {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α} {P Q : α → Db → Prop}
-    {m : Moment} {db : Db} (hP : t.wp P m db) (hQ : t.wp Q m db) :
-    t.wp (fun a db' => P a db' ∧ Q a db') m db := by
-  induction t generalizing db with
-  | pure a => exact ⟨hP, hQ⟩
-  | abort _ => trivial
-  | moment k ih => exact ih m hP hQ
-  | freshIdK _ k ih => intro id; exact ih id (hP id) (hQ id)
-  | read op k ih => exact ih (op.eval db) hP hQ
-  | write _ op k ih => exact ih (op.eval db).1 hP hQ
-  | bothK l r k ihl ihr ihk =>
-    simp only [wp]
-    exact wp_mono (ihl hP hQ) fun a db₁ ⟨hP₁, hQ₁⟩ =>
-      wp_mono (ihr hP₁ hQ₁) fun b db₂ ⟨hP₂, hQ₂⟩ =>
-        ihk (a, b) hP₂ hQ₂
-
 theorem wpTotal_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α} {P Q : α → Db → Prop}
     {m : Moment} {db : Db} (h : t.wpTotal P m db) (himpl : ∀ a db', P a db' → Q a db') :
     t.wpTotal Q m db := by

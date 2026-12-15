@@ -171,8 +171,9 @@ def Charged (db : ShopDb) : Prop :=
     ∃ r ∈ db.charges.get id.val, ∃ j ∈ charges.decodeJobRow r, j.id = id.val ∧ j.work.order = id
   deriving Decidable
 
-/-- The shop's invariant: every charge row is keyed by its order and runs once, and every order
-has its charge. -/
+/-- The shop's invariant: every charge row is stored under its own id with any decoded job
+non-recurring (`every_ms = 0`) and keyed by its order (`AllKeyed`), and every order has a
+matching charge (`Charged`). -/
 def ShopInv (db : ShopDb) : Prop := AllKeyed db ∧ Charged db
   deriving Decidable
 

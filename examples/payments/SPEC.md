@@ -470,7 +470,7 @@ Commands (the top-level write transactions):
           (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
       fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
   ```
-- `Shop.ShopInv`: The shop's invariant: every charge row is keyed by its order and runs once, and every order has its charge.
+- `Shop.ShopInv`: The shop's invariant: every charge row is stored under its own id with any decoded job non-recurring (`every_ms = 0`) and keyed by its order (`AllKeyed`), and every order has a matching charge (`Charged`).
   ```lean
   fun db ↦ Shop.AllKeyed db ∧ Shop.Charged db
   ```
