@@ -427,13 +427,13 @@ private def FakePgServer.execStatement (srv : FakePgServer) (ep : PgEndpointConf
         ++ pgFrame (.dataRow [some (toString v).toUTF8])
         ++ pgFrame (.commandComplete "SELECT 1")
     return (conn, bytes, false)
-  -- Large synthetic query for partial-chunk / readRoundsMax > 16 testing
+  -- Large synthetic query for `readRoundsMax = 16` / `moreReadable` testing (60 rows × ~90B ≈ 5.5KB)
   if sql == "SELECT big_payload" then
-    let payload := String.ofList (List.replicate 400 'x')
+    let payload := String.ofList (List.replicate 80 'x')
     let mut bytes := pgFrame (.rowDescription [pgCol "p"])
-    for _ in [0:4] do
+    for _ in [0:60] do
       bytes := bytes ++ pgFrame (.dataRow [some payload.toUTF8])
-    bytes := bytes ++ pgFrame (.commandComplete "SELECT 4")
+    bytes := bytes ++ pgFrame (.commandComplete "SELECT 60")
     return (conn, bytes, false)
   -- Zero-parser Sql.Op.exec via StmtRegistry
   match stmtRegistry[sql]? with
@@ -1039,34 +1039,64 @@ private def testFreshIdFailures : IO Bool := do
   return partA && partB && partC
 
 /-- Test 8: Stale prepared statement (`26000`), partial frames (`maxChunkBytes := 7`, `maxWriteChunk := 11`),
-and >16 chunks triggering `readRoundsMax` / `moreReadable`. -/
+and single-turn >16-read burst explicitly triggering `readRoundsMax` / `moreReadable`. -/
 private def testStalePreparedAndChunkedMoreReadable : IO Bool := do
+  -- Part A: Stale prepared statement (`26000`) + 7-byte read chunks + 11-byte write chunks
   let cfg := mkClientCfg 5432 (timeout_ms := 10000)
   let simCfg : SimConfig := { seed := 801, defaultMaxWriteChunk := some 11 }
   let h ← SimHarness.start simCfg cfg { max := 1, waiting_max := 4 }
     [(loopbackAddr, 5432, { faults := { stalePreparedOnce := true, maxChunkBytes := some 7 } })]
-  -- Warm prepared statement
   let r1 ← IO.mkRef (none : Option (Outcome String (Option Int64)))
   h.drv.query 1 "read" { now_ms := 0 } (readBalance 1) fun o => r1.set (some o)
   let ok1 ← h.runUntil (return (← r1.get).isSome) 600 10 "chunk-1"
-  -- Second call hits `26000` stale prepared statement, driver recovers/retries cleanly
   let r2 ← IO.mkRef (none : Option (Outcome String (Option Int64)))
   h.drv.query 2 "read" { now_ms := 10 } (readBalance 1) fun o => r2.set (some o)
   let ok2 ← h.runUntil (return (← r2.get).isSome) 800 10 "chunk-2"
-  -- Large payload via `Script` with 7-byte chunks (>200 chunks, exercising `readRoundsMax = 16` + `moreReadable`!)
+  let clean1 ← h.stopAndCheckClean
+  let partA := ok1 && ok2 && clean1
+    && (match ← r1.get with | some (.ok (some 1000)) => true | _ => false)
+    && (match ← r2.get with | some (.ok (some 1000)) => true | _ => false)
+
+  -- Part B: Single-turn large payload (~5.5KB in one `clientSend`) with `message_max := 256`
+  -- so one `Wire.ready` call performs 16 full reads (`readRoundsMax`), sets `hitCap = true`,
+  -- queues into `core.moreReadable`, and finishes via `drv.tick` without any new readiness edge!
+  let baseCfg := mkClientCfg 5432 (timeout_ms := 10000)
+  let cfg2 : Client.Config := { baseCfg with conn := { baseCfg.conn with message_max := 256 } }
+  let h2 ← SimHarness.start { seed := 802 } cfg2 { max := 1, waiting_max := 4 }
+    [(loopbackAddr, 5432, { faults := { maxChunkBytes := none } })]
   let r3 ← IO.mkRef (none : Option (Outcome Empty (List (List (Option String)))))
   let bigScript : Script (Attempt Empty (List (List (Option String)))) :=
     .send (.statement { sql := "SELECT big_payload" }) fun reply =>
       match reply with
       | .rows rs => .done (.committed rs.rows)
       | _ => .done .dropped
-  h.core.script 3 (some "big") bigScript fun o => r3.set (some o)
-  let ok3 ← h.runUntil (return (← r3.get).isSome) 2000 10 "chunk-big"
-  let clean ← h.stopAndCheckClean
-  return ok1 && ok2 && ok3 && clean
-    && (match ← r1.get with | some (.ok (some 1000)) => true | _ => false)
-    && (match ← r2.get with | some (.ok (some 1000)) => true | _ => false)
-    && (match ← r3.get with | some (.ok rows) => rows.length == 4 | _ => false)
+  h2.core.script 3 (some "big") bigScript fun o => r3.set (some o)
+  -- Step until the single-shot server reply arrives and one `drv.ready` turn populates `moreReadable`
+  let mut sawMoreReadable := false
+  let mut sawImmediateWake := false
+  let mut incompleteAfterCap := false
+  for _ in [0:50] do
+    let _ ← h2.server.step
+    let events ← h2.net.wait h2.loopFd h2.evBuf 0
+    let count := events.size / 8
+    for i in [0:count] do
+      let word := h2.net.event events i.toUSize
+      h2.drv.ready (word >>> 8).toUInt32 (word &&& 7)
+    if !(← h2.core.moreReadable.get).isEmpty then
+      sawMoreReadable := true
+      let now ← SimWorld.now h2.world
+      sawImmediateWake := (← h2.drv.wakeAt) == some now
+      incompleteAfterCap := (← r3.get).isNone
+      break
+    h2.drv.tick
+  -- Now finish purely via `drv.tick` (replaying `moreReadable` with ZERO new `server.step` or `net.wait`!)
+  for _ in [0:20] do
+    if (← r3.get).isSome then break
+    h2.drv.tick
+  let clean2 ← h2.stopAndCheckClean
+  let partB := sawMoreReadable && sawImmediateWake && incompleteAfterCap && clean2
+    && (match ← r3.get with | some (.ok rows) => rows.length == 60 | _ => false)
+  return partA && partB
 
 /-! ## 30-Seed Concurrent Swarm Chaos -/
 
