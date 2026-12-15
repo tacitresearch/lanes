@@ -1332,12 +1332,67 @@ def testQueryFilter : Bool :=
   let boundOk := (repAnd 8).valid accounts.table && !(repAnd 9).valid accounts.table
   scanOk && keysetOk && countOk && existsOk && boundOk
 
+def testCountBy : Bool :=
+  let db : LedgerDb :=
+    { accounts := TableMap.empty
+        |>.upsert 1 { id := 1, name := "alice", balance := 100, tag := some "vip" }
+        |>.upsert 2 { id := 2, name := "bob", balance := 200, tag := some "std" }
+        |>.upsert 3 { id := 3, name := "carol", balance := 50, tag := none }
+        |>.upsert 4 { id := 4, name := "dave", balance := 300, tag := some "vip" }
+        |>.upsert 5 { id := 5, name := "eve", balance := 150, tag := none }
+        |>.upsert 6 { id := 6, name := "frank", balance := 10, tag := some "beta" },
+      entries := TableMap.empty }
+  let raw : Sql.State :=
+    ((Sql.State.empty LedgerDb.schema).setRows accounts.table.name
+      (db.accounts.entries.map fun kv => accounts.toRow kv.2)).setRows entries.table.name []
+  let m : Moment := { now_ms := 0, seed := 0 }
+  let a := LedgerDb.accountsRef
+  -- All 4 GroupOrders on nullable Option String column `tag`
+  -- Groups: none -> 2, some "beta" -> 1, some "std" -> 1, some "vip" -> 2
+  let qKeyAsc : QueryM LedgerDb String (List (Option String × Nat)) :=
+    a.countBy accounts.col.tag .true_ .keyAsc
+  let qKeyDesc : QueryM LedgerDb String (List (Option String × Nat)) :=
+    a.countBy accounts.col.tag .true_ .keyDesc
+  let qCountDesc : QueryM LedgerDb String (List (Option String × Nat)) :=
+    a.countBy accounts.col.tag .true_ .countDesc
+  let qCountAsc : QueryM LedgerDb String (List (Option String × Nat)) :=
+    a.countBy accounts.col.tag .true_ .countAsc
+  let qFilteredLim : QueryM LedgerDb String (List (Option String × Nat)) :=
+    a.countBy accounts.col.tag (accounts.col.balance.ge 50) .countDesc 2
+  let keyAscOk := (qKeyAsc.runQuery m db).toOption ==
+      some [(none, 2), (some "beta", 1), (some "std", 1), (some "vip", 2)]
+    && (qKeyAsc.runQueryViaSql m raw).toOption == (qKeyAsc.runQuery m db).toOption
+  let keyDescOk := (qKeyDesc.runQuery m db).toOption ==
+      some [(some "vip", 2), (some "std", 1), (some "beta", 1), (none, 2)]
+    && (qKeyDesc.runQueryViaSql m raw).toOption == (qKeyDesc.runQuery m db).toOption
+  let countDescOk := (qCountDesc.runQuery m db).toOption ==
+      some [(none, 2), (some "vip", 2), (some "beta", 1), (some "std", 1)]
+    && (qCountDesc.runQueryViaSql m raw).toOption == (qCountDesc.runQuery m db).toOption
+  let countAscOk := (qCountAsc.runQuery m db).toOption ==
+      some [(some "beta", 1), (some "std", 1), (none, 2), (some "vip", 2)]
+    && (qCountAsc.runQueryViaSql m raw).toOption == (qCountAsc.runQuery m db).toOption
+  let filtLimOk := (qFilteredLim.runQuery m db).toOption ==
+      some [(none, 2), (some "vip", 2)]
+    && (qFilteredLim.runQueryViaSql m raw).toOption == (qFilteredLim.runQuery m db).toOption
+  -- Empty table & validity guards (limit_max, keyset rejected, invalid col rejected)
+  let emptyDb : LedgerDb := { accounts := TableMap.empty, entries := TableMap.empty }
+  let emptyOk := (qKeyAsc.runQuery m emptyDb).toOption == some []
+  let validAtMax := (Sql.Op.countBy { table := accounts.table, limit := Sql.Scan.limit_max } 3 .keyAsc).valid
+  let invalidPastMax := !(Sql.Op.countBy { table := accounts.table, limit := Sql.Scan.limit_max + 1 } 3 .keyAsc).valid
+  let invalidCol := !(Sql.Op.countBy { table := accounts.table } 99 .keyAsc).valid
+  let invalidKeyset := !(Sql.Op.countBy
+    { table := accounts.table, keyset := some { columns := [0], values := [.int 1] } } 3 .keyAsc).valid
+  keyAscOk && keyDescOk && countDescOk && countAscOk && filtLimOk
+    && emptyOk && validAtMax && invalidPastMax && invalidCol && invalidKeyset
+
 def tests : List (String × Bool) :=
   [ ("TableMap: relational ops, predicates, aggregates, keyset, returning", testTableMap),
     ("KeysetOrder: afterRow strict/inclusive (asc/desc) and cursorOf scanKeyset paging",
       testKeysetOrderAfterRow),
     ("QueryFilter: semi-join combinators, scanFilter/scanKeysetFilter/countFilter/existsFilter SQL parity & subquery_max bound",
       testQueryFilter),
+    ("TableRef.countBy: GROUP BY count across all 4 GroupOrders, NULLs, WHERE, LIMIT, empty table, and validity bounds",
+      testCountBy),
     ("DbM & lanes_data schema: pipelined both, freshId, query & DDL", testDbMAndSchema),
     ("DbM.runViaSql parity: SQL-executable ReadOp/WriteOp matches TableMap semantics", testRunViaSqlParity),
     ("DbM.refused: SQL the schema does not admit is refused, at one past each bound and not at it, and not after an abort", testRefused),

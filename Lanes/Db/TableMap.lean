@@ -206,6 +206,20 @@ def avgWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Option (Int
   if xs.isEmpty then none
   else some (xs.foldl (fun acc v => acc + f v) 0, xs.length)
 
+/-- Increment the count for `g` in an association list of distinct keys, or append `(g, 1)`. -/
+def bumpGroupCount {G : Type} [BEq G] (g : G) : List (G × Nat) → List (G × Nat)
+  | [] => [(g, 1)]
+  | (k, n) :: rest => if k == g then (k, n + 1) :: rest else (k, n) :: bumpGroupCount g rest
+
+/-- Aggregate counts per distinct value in a list. -/
+def groupCountsOf {G : Type} [BEq G] (xs : List G) : List (G × Nat) :=
+  xs.foldl (fun acc x => bumpGroupCount x acc) []
+
+/-- `SELECT g, COUNT(*) FROM m WHERE p GROUP BY g ORDER BY cmp LIMIT limit`. -/
+def countBy {G : Type} [BEq G] (m : TableMap K V) (p : V → Bool) (f : V → G)
+    (cmp : (G × Nat) → (G × Nat) → Bool) (limit : Nat) : List (G × Nat) :=
+  ((groupCountsOf ((m.filter p).map f)).mergeSort cmp).take limit
+
 /-! ### `@[simp]` and relational lemmas for `TableMap` -/
 
 theorem find?_eq_some_iff_mem [BEq K] [LawfulBEq K] {l : List (K × V)}
@@ -868,6 +882,204 @@ theorem scanInOrder_ne_nil [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K} {r :
   rw [scanInOrder, List.length_take, List.length_nil] at hlen
   have := List.length_pos_of_mem hmem
   omega
+
+@[simp] theorem countBy_empty {G : Type} [BEq G] (p : V → Bool) (f : V → G)
+    (cmp : (G × Nat) → (G × Nat) → Bool) (limit : Nat) :
+    (TableMap.empty : TableMap K V).countBy p f cmp limit = [] := by
+  simp [countBy, TableMap.empty, TableMap.filter, groupCountsOf]
+
+private theorem bumpGroupCount_nodup_fst {G : Type} [BEq G] [LawfulBEq G] (g : G) :
+    ∀ {acc : List (G × Nat)}, (acc.map Prod.fst).Nodup → ((bumpGroupCount g acc).map Prod.fst).Nodup
+  | [], _ => by simp [bumpGroupCount]
+  | (k, n) :: rest, hnd => by
+    simp only [List.map_cons, List.nodup_cons] at hnd
+    simp only [bumpGroupCount]
+    by_cases hkg : k = g
+    · subst hkg
+      simp [hnd.1, hnd.2]
+    · have hne : (k == g) = false := beq_eq_false_iff_ne.mpr hkg
+      simp only [hne, Bool.false_eq_true, ↓reduceIte, List.map_cons, List.nodup_cons]
+      refine ⟨fun hmem => ?_, bumpGroupCount_nodup_fst g hnd.2⟩
+      have hsub : ∀ {l : List (G × Nat)} {x : G},
+          x ∈ (bumpGroupCount g l).map Prod.fst → x = g ∨ x ∈ l.map Prod.fst := by
+        intro l
+        induction l with
+        | nil => intro x hx; simp [bumpGroupCount] at hx; exact Or.inl hx
+        | cons p ps ih =>
+          intro x hx
+          rcases p with ⟨k', n'⟩
+          simp only [bumpGroupCount] at hx
+          split at hx
+          · simp only [List.map_cons, List.mem_cons] at hx ⊢
+            exact Or.inr hx
+          · simp only [List.map_cons, List.mem_cons] at hx ⊢
+            rcases hx with rfl | hx
+            · exact Or.inr (Or.inl rfl)
+            · rcases ih hx with rfl | hrest
+              · exact Or.inl rfl
+              · exact Or.inr (Or.inr hrest)
+      rcases hsub hmem with rfl | hrest
+      · exact hkg rfl
+      · exact hnd.1 hrest
+
+private theorem bumpGroupCount_mem_self {G : Type} [BEq G] [LawfulBEq G] (g : G) :
+    ∀ {acc : List (G × Nat)}, (acc.map Prod.fst).Nodup → ∀ (n : Nat),
+      (g, n) ∈ bumpGroupCount g acc ↔
+        (n = 1 ∧ g ∉ acc.map Prod.fst) ∨ (∃ m, n = m + 1 ∧ (g, m) ∈ acc)
+  | [], _, n => by simp [bumpGroupCount]
+  | (k', m') :: rest, hnd, n => by
+    simp only [List.map_cons, List.nodup_cons] at hnd
+    have ih := bumpGroupCount_mem_self g hnd.2 n
+    simp only [bumpGroupCount]
+    by_cases hk'g : k' = g
+    · subst hk'g
+      simp only [beq_self_eq_true, ↓reduceIte, List.mem_cons, Prod.mk.injEq, true_and,
+        List.map_cons, not_or, not_true_eq_false, false_and, and_false, false_or]
+      constructor
+      · rintro (rfl | hmem)
+        · exact ⟨m', rfl, Or.inl rfl⟩
+        · exfalso; exact hnd.1 (List.mem_map.mpr ⟨(k', n), hmem, rfl⟩)
+      · rintro ⟨m, rfl, hmem⟩
+        rcases hmem with rfl | hmem
+        · exact Or.inl rfl
+        · exfalso; exact hnd.1 (List.mem_map.mpr ⟨(k', m), hmem, rfl⟩)
+    · have hne : (k' == g) = false := beq_eq_false_iff_ne.mpr hk'g
+      have hgk' : g ≠ k' := Ne.symm hk'g
+      simp only [hne, Bool.false_eq_true, ↓reduceIte, List.mem_cons, Prod.mk.injEq, hgk',
+        false_and, false_or, List.map_cons]
+      rw [ih]
+
+private theorem bumpGroupCount_mem_ne {G : Type} [BEq G] [LawfulBEq G] {g k : G} (hne : k ≠ g) :
+    ∀ (acc : List (G × Nat)) (n : Nat),
+      (k, n) ∈ bumpGroupCount g acc ↔ (k, n) ∈ acc
+  | [], _ => by simp [bumpGroupCount, hne]
+  | (k', m') :: rest, n => by
+    simp only [bumpGroupCount]
+    by_cases hk'g : k' = g
+    · subst hk'g
+      simp [hne]
+    · have hne' : (k' == g) = false := beq_eq_false_iff_ne.mpr hk'g
+      simp [hne', bumpGroupCount_mem_ne hne rest n]
+
+private theorem foldl_bumpGroupCount_spec {G : Type} [BEq G] [LawfulBEq G] :
+    ∀ (xs : List G) (acc : List (G × Nat)),
+      (acc.map Prod.fst).Nodup →
+      ((xs.foldl (fun a x => bumpGroupCount x a) acc).map Prod.fst).Nodup ∧
+      (∀ k n, (k, n) ∈ xs.foldl (fun a x => bumpGroupCount x a) acc ↔
+        (∃ m, (k, m) ∈ acc ∧ n = m + xs.count k) ∨
+        (k ∉ acc.map Prod.fst ∧ k ∈ xs ∧ n = xs.count k))
+  | [], acc, hnd => by
+    refine ⟨hnd, fun k n => ?_⟩
+    simp only [List.foldl_nil, List.count_nil, Nat.add_zero, List.not_mem_nil, false_and, and_false,
+      or_false]
+    exact ⟨fun h => ⟨n, h, rfl⟩, fun ⟨m, hm, hnm⟩ => hnm ▸ hm⟩
+  | x :: xs, acc, hnd => by
+    have hnd' := bumpGroupCount_nodup_fst x hnd
+    obtain ⟨hnd_res, hspec⟩ := foldl_bumpGroupCount_spec xs (bumpGroupCount x acc) hnd'
+    refine ⟨hnd_res, fun k n => ?_⟩
+    simp only [List.foldl_cons]
+    rw [hspec k n]
+    have hcount_cons : (x :: xs).count k = (if x == k then 1 else 0) + xs.count k := by
+      rw [List.count_cons, Nat.add_comm]
+    by_cases hkx : k = x
+    · subst hkx
+      simp only [beq_self_eq_true, ↓reduceIte, List.mem_cons, true_or, true_and] at hcount_cons ⊢
+      have hmem_fst : k ∈ (bumpGroupCount k acc).map Prod.fst := by
+        by_cases hacc : k ∈ acc.map Prod.fst
+        · obtain ⟨⟨k', m'⟩, hm', rfl⟩ := List.mem_map.mp hacc
+          exact List.mem_map.mpr ⟨(k', m' + 1),
+            (bumpGroupCount_mem_self k' hnd (m' + 1)).mpr (Or.inr ⟨m', rfl, hm'⟩), rfl⟩
+        · exact List.mem_map.mpr ⟨(k, 1),
+            (bumpGroupCount_mem_self k hnd 1).mpr (Or.inl ⟨rfl, hacc⟩), rfl⟩
+      simp only [hmem_fst, not_true_eq_false, false_and, or_false, hcount_cons]
+      constructor
+      · rintro ⟨m, hm, rfl⟩
+        rw [bumpGroupCount_mem_self k hnd] at hm
+        rcases hm with ⟨rfl, hnot⟩ | ⟨m₀, rfl, hm₀⟩
+        · exact Or.inr ⟨hnot, by omega⟩
+        · exact Or.inl ⟨m₀, hm₀, by omega⟩
+      · rintro (⟨m₀, hm₀, rfl⟩ | ⟨hnot, rfl⟩)
+        · exact ⟨m₀ + 1, (bumpGroupCount_mem_self k hnd _).mpr (Or.inr ⟨m₀, rfl, hm₀⟩), by omega⟩
+        · exact ⟨1, (bumpGroupCount_mem_self k hnd _).mpr (Or.inl ⟨rfl, hnot⟩), by omega⟩
+    · have hxk_ne : (x == k) = false := beq_eq_false_iff_ne.mpr (Ne.symm hkx)
+      simp only [hxk_ne, Bool.false_eq_true, ↓reduceIte, Nat.zero_add, List.mem_cons, hkx,
+        false_or] at hcount_cons ⊢
+      have hmem_fst_iff : k ∈ (bumpGroupCount x acc).map Prod.fst ↔ k ∈ acc.map Prod.fst := by
+        constructor
+        · intro h
+          obtain ⟨⟨k', m'⟩, hm', hfst⟩ := List.mem_map.mp h
+          simp only at hfst; subst hfst
+          exact List.mem_map.mpr ⟨(k', m'), (bumpGroupCount_mem_ne hkx acc m').mp hm', rfl⟩
+        · intro h
+          obtain ⟨⟨k', m'⟩, hm', hfst⟩ := List.mem_map.mp h
+          simp only at hfst; subst hfst
+          exact List.mem_map.mpr ⟨(k', m'), (bumpGroupCount_mem_ne hkx acc m').mpr hm', rfl⟩
+      simp only [hmem_fst_iff, hcount_cons]
+      constructor
+      · rintro (⟨m, hm, rfl⟩ | h)
+        · exact Or.inl ⟨m, (bumpGroupCount_mem_ne hkx acc m).mp hm, rfl⟩
+        · exact Or.inr h
+      · rintro (⟨m, hm, rfl⟩ | h)
+        · exact Or.inl ⟨m, (bumpGroupCount_mem_ne hkx acc m).mpr hm, rfl⟩
+        · exact Or.inr h
+
+/-- The group keys in `groupCountsOf xs` are distinct. -/
+theorem groupCountsOf_nodup_fst {G : Type} [BEq G] [LawfulBEq G] (xs : List G) :
+    ((groupCountsOf xs).map Prod.fst).Nodup :=
+  (foldl_bumpGroupCount_spec xs [] List.nodup_nil).1
+
+/-- `(k, n)` appears in `groupCountsOf xs` iff `k ∈ xs` and `n = xs.count k`. -/
+theorem mem_groupCountsOf_iff {G : Type} [BEq G] [LawfulBEq G] (xs : List G) (k : G) (n : Nat) :
+    (k, n) ∈ groupCountsOf xs ↔ k ∈ xs ∧ n = xs.count k := by
+  have h := (foldl_bumpGroupCount_spec xs [] List.nodup_nil).2 k n
+  simpa [groupCountsOf] using h
+
+private theorem nodup_of_map {α β : Type} (f : α → β) :
+    ∀ {l : List α}, (l.map f).Nodup → l.Nodup
+  | [], _ => List.nodup_nil
+  | x :: xs, h => by
+    simp only [List.map_cons, List.nodup_cons] at h
+    exact List.nodup_cons.mpr ⟨fun hx => h.1 (List.mem_map.mpr ⟨x, hx, rfl⟩), nodup_of_map f h.2⟩
+
+/-- `groupCountsOf` is permutation-invariant up to permutation of the resulting `(key, count)` list. -/
+theorem groupCountsOf_perm {G : Type} [BEq G] [LawfulBEq G] {xs ys : List G} (h : xs.Perm ys) :
+    (groupCountsOf xs).Perm (groupCountsOf ys) := by
+  have hnd1 : (groupCountsOf xs).Nodup := nodup_of_map Prod.fst (groupCountsOf_nodup_fst xs)
+  have hnd2 : (groupCountsOf ys).Nodup := nodup_of_map Prod.fst (groupCountsOf_nodup_fst ys)
+  rw [List.perm_ext_iff_of_nodup hnd1 hnd2]
+  intro ⟨k, n⟩
+  rw [mem_groupCountsOf_iff, mem_groupCountsOf_iff, h.mem_iff, h.count_eq]
+
+private theorem bumpGroupCount_map_inj {G H : Type} [BEq G] [LawfulBEq G] [BEq H] [LawfulBEq H]
+    {f : G → H} (hinj : ∀ a b, f a = f b → a = b) (g : G) :
+    ∀ acc : List (G × Nat),
+      bumpGroupCount (f g) (acc.map fun p => (f p.1, p.2)) =
+        (bumpGroupCount g acc).map fun p => (f p.1, p.2)
+  | [] => rfl
+  | (k, n) :: rest => by
+    simp only [List.map_cons, bumpGroupCount]
+    by_cases hkg : k = g
+    · subst hkg; simp
+    · have hne1 : (k == g) = false := beq_eq_false_iff_ne.mpr hkg
+      have hne2 : (f k == f g) = false := beq_eq_false_iff_ne.mpr fun heq => hkg (hinj k g heq)
+      simp [hne1, hne2, bumpGroupCount_map_inj hinj g rest]
+
+/-- Mapping an injective function over the inputs commutes with `groupCountsOf`. -/
+theorem groupCountsOf_map_inj {G H : Type} [BEq G] [LawfulBEq G] [BEq H] [LawfulBEq H]
+    {f : G → H} (hinj : ∀ a b, f a = f b → a = b) (xs : List G) :
+    groupCountsOf (xs.map f) = (groupCountsOf xs).map fun p => (f p.1, p.2) := by
+  unfold groupCountsOf
+  rw [List.foldl_map]
+  suffices ∀ acc : List (G × Nat),
+      xs.foldl (fun a x => bumpGroupCount (f x) a) (acc.map fun p => (f p.1, p.2)) =
+        (xs.foldl (fun a x => bumpGroupCount x a) acc).map fun p => (f p.1, p.2) from
+    this []
+  induction xs with
+  | nil => intro acc; rfl
+  | cons x rest ih =>
+    intro acc
+    simp only [List.foldl_cons, bumpGroupCount_map_inj hinj x acc]
+    exact ih (bumpGroupCount x acc)
 
 end TableMap
 

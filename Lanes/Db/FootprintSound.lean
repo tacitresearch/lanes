@@ -475,4 +475,27 @@ theorem Sql.Op.exec_existsFilter_eq_of_disjoint {cs : List Change} {db db' : Sql
     Sql.Op.onState, (hc s.table.name).1, holds_extraTables_eq hc, hany]
   split <;> rfl
 
+/-- **Footprint soundness for `Sql.Op.countBy`**: if `db'` differs from `db` only by changes
+disjoint from `(Sql.Op.countBy s col order).spans`, `exec` returns the exact same result on `db'` and `db`. -/
+theorem Sql.Op.exec_countBy_eq_of_disjoint {cs : List Change} {db db' : Sql.State}
+    (hc : Sql.State.Changed cs db db') (s : Sql.Scan) (col : Nat) (order : Sql.GroupOrder)
+    (hd : Disjoint cs (Sql.Op.countBy s col order).spans) :
+    ((Sql.Op.countBy s col order).exec db').map Prod.fst =
+      ((Sql.Op.countBy s col order).exec db).map Prod.fst := by
+  have hfilt : (db'.rows s.table.name).filter s.matches = (db.rows s.table.name).filter s.matches := by
+    cases hks : s.keyset with
+    | some kb =>
+      have hspan : ∀ c ∈ cs, c.meets (.wholeTable s.table.name) = false :=
+        fun c hcm => hd c hcm _ (by simp [Sql.Op.spans, hks])
+      rw [hc.rows_eq_of_disjoint_wholeTable hspan]
+    | none =>
+      have hspan : ∀ c ∈ cs, c.meets (Sql.Where.spanFor s.table.name s.where_) = false :=
+        fun c hcm => hd c hcm _ (by simp [Sql.Op.spans, hks])
+      have hm : s.matches = s.where_.holds := by funext r; simp [Sql.Scan.matches, hks]
+      rw [hm]
+      exact hc.filter_where_eq_of_disjoint_spanFor hspan
+  simp only [Sql.Op.exec, Sql.Op.apply, Sql.Op.table, Sql.Op.extraTables, Sql.Op.writes,
+    Sql.Op.overflows, Sql.Op.onState, List.all_nil, (hc s.table.name).1, hfilt]
+  split <;> rfl
+
 end Lanes.Db

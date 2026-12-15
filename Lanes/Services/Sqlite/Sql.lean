@@ -351,7 +351,7 @@ private def sqlFilterHasAnyOf : Sql.Filter → Bool
   | .not f => sqlFilterHasAnyOf f
 
 private def sqlOpHasAnyOf : Sql.Op → Bool
-  | .scan s | .count s | .exists_ s | .aggregate s _ _ => sqlWhereHasAnyOf s.where_
+  | .scan s | .count s | .exists_ s | .aggregate s _ _ | .countBy s _ _ => sqlWhereHasAnyOf s.where_
   | .scanFilter s f | .countFilter s f | .existsFilter s f =>
     sqlWhereHasAnyOf s.where_ || sqlFilterHasAnyOf f
   | .updateWhere _ _ _ where_ | .deleteWhere _ _ where_ => sqlWhereHasAnyOf where_
@@ -391,6 +391,16 @@ private def sqlOpSql (o : Sql.Op) (trackLive : Bool := false) : Build String :=
       | .max => s!"MAX({colS})"
       | .avg => s!"{halves}, COUNT({colS})"
     return s!"SELECT {sel} FROM {quote s.table.name}{whereClause parts}"
+  | .countBy s col order => do
+    let parts ← richWhereParts s.table "" s.where_ s.keyset
+    let c := colName s.table col
+    let ord := match order with
+      | .keyAsc => s!"{c} ASC NULLS FIRST"
+      | .keyDesc => s!"{c} DESC NULLS LAST"
+      | .countDesc => s!"COUNT(*) DESC, {c} ASC NULLS FIRST"
+      | .countAsc => s!"COUNT(*) ASC, {c} ASC NULLS FIRST"
+    let lim ← argNat s.limit
+    return s!"SELECT {c}, COUNT(*) FROM {quote s.table.name}{whereClause parts} GROUP BY {c} ORDER BY {ord} LIMIT {lim}"
   | .insert t r => do
     let vals ← values r
     let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"
@@ -494,6 +504,19 @@ def exactSum (hi lo : Int64) : Option Int64 :=
         else none
       | _ => none
     | _, _ => none
+  | .countBy s col _ =>
+    if rows.size ≤ s.limit then
+      match s.table.columns[col]? with
+      | none => none
+      | some c =>
+        (rows.toList.mapM fun (row : Array Sqlite.Value) =>
+          match row.toList with
+          | [vRaw, .int i] =>
+            if 0 ≤ i.toInt then
+              (decode c vRaw).map fun v => (v, i.toInt.toNat)
+            else none
+          | _ => none).map fun gs => (.groupCounts gs, [])
+    else none
   | .insert .. | .upsert .. =>
     match rows.toList with
     | [] => some (.bool false, [])

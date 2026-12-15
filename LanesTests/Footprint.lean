@@ -161,9 +161,26 @@ def semiJoinTests : List (String × Bool) :=
         && touches follow10 outerRangeOp d0
         && !touches follow20 outerRangeOp d0) ]
 
+def countByTests : List (String × Bool) :=
+  let d0 : Sql.State := (Sql.State.empty [posts]).setRows posts.name [row 1 5 "a", row 2 6 "b"]
+  let wholeOp : Sql.Op := .countBy { table := posts, limit := 10 } 1 .countDesc
+  let rangeOp : Sql.Op :=
+    .countBy { table := posts, where_ := .atom 1 (.eq (.int 5)), limit := 10 } 2 .keyAsc
+  let orOp : Sql.Op :=
+    .countBy { table := posts, where_ := .or (.atom 1 (.eq (.int 5))) (.atom 1 (.eq (.int 7))), limit := 10 }
+      2 .keyDesc
+  let post5 : List Sql.Op := [.insert posts (row 3 5 "c")]
+  let post6 : List Sql.Op := [.insert posts (row 4 6 "d")]
+  [ ("footprint: countBy with conjunctive where_ uses range span, while unfiltered/OR falls back to wholeTable",
+      touches post5 wholeOp d0
+        && touches post6 wholeOp d0
+        && touches post5 rangeOp d0
+        && !touches post6 rangeOp d0
+        && touches post6 orOp d0) ]
+
 def tests : List (String × Bool) :=
   let (ok, changed, precise) := exhaustive
-  unitTests ++ semiJoinTests ++
+  unitTests ++ semiJoinTests ++ countByTests ++
     [(s!"footprint: on each of {dbs.length} databases, every Sql.Op write that touches none of a query's "
         ++ "spans leaves its answer unchanged, and some write changes one", ok && changed),
      (s!"footprint: on each of {dbs.length} databases, an insert touches no lookup of another author, and "

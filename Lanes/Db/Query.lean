@@ -311,6 +311,33 @@ inductive AggResult where
   | avg (v : Option (Int64 × Nat))
   deriving DecidableEq, Repr, Hashable
 
+/-- Deterministic ordering for `Op.countBy` (`GROUP BY` count) results.
+`countDesc` and `countAsc` tie-break by the group key ascending with `NULL`s first,
+matching `Value.compare` (where `.null` has rank 0). -/
+inductive GroupOrder where
+  | keyAsc
+  | keyDesc
+  | countDesc
+  | countAsc
+  deriving DecidableEq, Repr, Hashable
+
+namespace GroupOrder
+
+def compare (o : GroupOrder) (a b : Value × Nat) : Ordering :=
+  match o with
+  | .keyAsc => a.1.compare b.1
+  | .keyDesc => b.1.compare a.1
+  | .countDesc => (Ord.compare b.2 a.2).then (a.1.compare b.1)
+  | .countAsc => (Ord.compare a.2 b.2).then (a.1.compare b.1)
+
+def before (o : GroupOrder) (a b : Value × Nat) : Bool :=
+  o.compare a b != .gt
+
+def beforeOn {β : Type} (o : GroupOrder) (enc : β → Value) (a b : β × Nat) : Bool :=
+  o.before (enc a.1, a.2) (enc b.1, b.2)
+
+end GroupOrder
+
 /-- Untyped wire-level SQL response returned by PostgreSQL, SQLite, or the pure `Op.exec`
 evaluator, decoded by `ReadOp.decode` / `WriteOp.decode`. -/
 inductive Result where
@@ -319,10 +346,11 @@ inductive Result where
   | count (n : Nat)
   | bool (b : Bool)
   | agg (r : AggResult)
+  | groupCounts (gs : List (Value × Nat))
   deriving DecidableEq, Repr
 
 /-- SQL operation AST for direct compilation in PostgreSQL and SQLite,
-supporting `RETURNING`, `EXISTS`, aggregates, PK partial `patch`,
+supporting `RETURNING`, `EXISTS`, aggregates, `GROUP BY` counts, PK partial `patch`,
 and bulk `UPDATE`/`DELETE`. -/
 inductive Op where
   | get (table : Table) (key : Row)
@@ -333,6 +361,7 @@ inductive Op where
   | countFilter (s : Scan) (filter : Filter)
   | existsFilter (s : Scan) (filter : Filter)
   | aggregate (s : Scan) (fn : AggFn) (col : Nat)
+  | countBy (s : Scan) (col : Nat) (order : GroupOrder := .keyAsc)
   | insert (table : Table) (row : Row)
   | upsert (table : Table) (row : Row)
   | update (table : Table) (row : Row) (returning : Bool := false)
@@ -350,6 +379,7 @@ def Op.Ret : Op → Type
   | .count _ | .countFilter _ _ => Nat
   | .exists_ _ | .existsFilter _ _ => Bool
   | .aggregate .. => AggResult
+  | .countBy .. => List (Value × Nat)
   | .insert .. | .upsert .. => Bool
   | .update _ _ true | .patch _ _ _ true | .delete _ _ true => Option Row
   | .update _ _ false | .patch _ _ _ false | .delete _ _ false => Bool
@@ -360,7 +390,7 @@ def Op.table : Op → Table
   | .get t _ | .insert t _ | .upsert t _ | .update t _ _
   | .patch t _ _ _ | .updateWhere t _ _ _ | .delete t _ _ | .deleteWhere t _ _ => t
   | .scan s | .count s | .exists_ s | .scanFilter s _ | .countFilter s _ | .existsFilter s _
-  | .aggregate s _ _ => s.table
+  | .aggregate s _ _ | .countBy s _ _ => s.table
 
 def Op.extraTables : Op → List Table
   | .scanFilter _ f | .countFilter _ f | .existsFilter _ f => f.subTables
@@ -368,7 +398,7 @@ def Op.extraTables : Op → List Table
 
 def Op.writes : Op → Bool
   | .get .. | .scan _ | .count _ | .exists_ _
-  | .scanFilter _ _ | .countFilter _ _ | .existsFilter _ _ | .aggregate .. => false
+  | .scanFilter _ _ | .countFilter _ _ | .existsFilter _ _ | .aggregate .. | .countBy .. => false
   | _ => true
 
 def applySets (r : Row) (sets : List (Nat × Value)) : Row :=
@@ -379,6 +409,7 @@ def Op.valid : Op → Bool
   | .scan s | .count s | .exists_ s => s.valid
   | .scanFilter s f | .countFilter s f | .existsFilter s f => s.validWithFilter f
   | .aggregate s _ col => s.valid && s.table.columns[col]?.any (·.ty == .int)
+  | .countBy s col _ => s.valid && s.keyset.isNone && col < s.table.columns.length
   | .insert t r | .upsert t r | .update t r _ => t.valid && t.admits r
   | .patch t k sets _ =>
     t.valid && t.admitsKey k && !sets.isEmpty
@@ -419,6 +450,10 @@ def Op.onState : (o : Op) → State → o.Ret × List Row
           match acc with | none => some x | some c => some (if c < x then x else c)) none)
       | .avg => .avg (if vals.isEmpty then none else some (vals.foldl (· + ·) 0, vals.length))
     (res, rows)
+  | .countBy s col order, db =>
+    let rows := db.rows s.table.name
+    let keys := (rows.filter s.matches).map (·.getD col .null)
+    (((TableMap.groupCountsOf keys).mergeSort order.before).take s.limit, rows)
   | .insert t r, db =>
     let rows := db.rows t.name
     if rows.any (t.hasKey (t.keyOf r)) || t.clashes rows r then (false, rows)
@@ -482,6 +517,7 @@ def Op.toResult : (o : Op) → o.Ret → Result
   | .count _, n | .countFilter _ _, n => .count n
   | .exists_ _, b | .existsFilter _ _, b => .bool b
   | .aggregate .., a => .agg a
+  | .countBy .., gs => .groupCounts gs
   | .insert .., b | .upsert .., b => .bool b
   | .update _ _ true, r | .patch _ _ _ true, r | .delete _ _ true, r => .row r
   | .update _ _ false, b | .patch _ _ _ false, b | .delete _ _ false, b => .bool b

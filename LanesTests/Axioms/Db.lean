@@ -171,6 +171,9 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Sql.Op.exec_existsFilter_eq_of_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Sql.Op.exec_existsFilter_eq_of_disjoint
 
+/-- info: 'Lanes.Db.Sql.Op.exec_countBy_eq_of_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sql.Op.exec_countBy_eq_of_disjoint
+
 -- Lanes.Db.Jobs
 /-- info: 'Lanes.Db.Jobs.Run.key_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Run.key_inj
@@ -590,6 +593,12 @@ import Lanes.Lib.Encoding.Json.PlainSound
 
 /-- info: 'Lanes.Db.TableRef.avgWhere_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableRef.avgWhere_sql_sound
+
+/-- info: 'Lanes.Db.TableMap.groupCountsOf_perm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableMap.groupCountsOf_perm
+
+/-- info: 'Lanes.Db.TableRef.countBy_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.countBy_sql_sound
 
 /-- info: 'Lanes.Db.TableRef.replaceReturning_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableRef.replaceReturning_sql_sound
