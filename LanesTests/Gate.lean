@@ -100,4 +100,24 @@ error: lanes_gate: `LanesTests.Gate.usesMixed` depends on disallowed axiom(s): [
 #guard_msgs in
 lanes_gate [LanesTests.Gate.usesMixed]
 
+/--
+error: lanes_gate: `noAxioms` resolved to `LanesTests.Gate.noAxioms`; write the fully qualified declaration name `LanesTests.Gate.noAxioms`
+-/
+#guard_msgs (error) in
+lanes_gate [noAxioms]
+
+namespace Wrapper
+
+namespace Lanes
+private theorem shadowed : True := trivial
+end Lanes
+
+/--
+error: lanes_gate: `Lanes.shadowed` resolved to `LanesTests.Gate.Wrapper.Lanes.shadowed`; write the fully qualified declaration name `LanesTests.Gate.Wrapper.Lanes.shadowed`
+-/
+#guard_msgs (error) in
+lanes_gate [Lanes.shadowed]
+
+end Wrapper
+
 end LanesTests.Gate

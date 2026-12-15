@@ -110,9 +110,9 @@ def manyChunksBody (count : Nat) : ByteArray :=
   ⟨(Array.range count).map fun n => (97 + n % 26).toUInt8⟩
 
 lanes_gate [
-  Request.fields_framing,
-  Request.head_plain,
-  Response.read_ended
+  Lanes.Http.Request.fields_framing,
+  Lanes.Http.Request.head_plain,
+  Lanes.Http.Response.read_ended
 ]
 
 def requestTests : List (String × Bool) :=

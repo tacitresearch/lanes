@@ -199,36 +199,41 @@ def flowTests : List (String × Bool) :=
         && Discovery.url "https://id.example/tenant" == "https://id.example/tenant/.well-known/openid-configuration"
         && (match Discovery.read doc with
           | some d =>
-            let p := d.provider "id"
             d.algs == ["RS256", "ES256"] && d.challenges == ["S256"] && !d.issuerParamSupported
               && d.userinfo == some "https://id.example/u"
-              && p.authorize == "https://id.example/a" && p.token == "https://id.example/t"
-              && p.userinfo == none
-              && (match d.toProvider "id" (userInfo := .ignore) with
+              && (match d.provider "id" with
+                | .ok p =>
+                  p.authorize == "https://id.example/a" && p.token == "https://id.example/t"
+                    && p.userinfo == none
+                    && p.issuerCheck == .ifPresent ["https://id.example"]
+                    && (match p.source with
+                      | .idToken issuers jwks => issuers == ["https://id.example"] && jwks == "https://id.example/k"
+                      | .userApi .. => false)
+                | .error _ => false)
+              && (match d.provider "id" (userInfo := .ignore) with
                 | .ok pIgn => pIgn.userinfo == none
                 | .error _ => false)
-              && (match d.toProvider "id" (userInfo := .ifAdvertised) with
+              && (match d.provider "id" (userInfo := .ifAdvertised) with
                 | .ok pAdv => pAdv.userinfo == some "https://id.example/u"
                 | .error _ => false)
-              && (match d.toProvider "id" (userInfo := .required) with
+              && (match d.provider "id" (userInfo := .required) with
                 | .ok pUi => pUi.userinfo == some "https://id.example/u"
                     && pUi.called == ["https://id.example/t", "https://id.example/k", "https://id.example/u"]
                 | .error _ => false)
-              && p.issuerCheck == .ifPresent ["https://id.example"]
-              && (match p.source with
-                | .idToken issuers jwks => issuers == ["https://id.example"] && jwks == "https://id.example/k"
-                | .userApi .. => false)
               && (Discovery.read "{\"issuer\":\"i\"}").isNone
           | none => false)
         && (match Discovery.read docNoUi with
           | some dNoUi =>
-            (dNoUi.toProvider "id" (userInfo := .required) matches .error .missingUserInfoEndpoint)
-              && (match dNoUi.toProvider "id" (userInfo := .ifAdvertised) with
+            (dNoUi.provider "id" (userInfo := .required) matches .error .missingUserInfoEndpoint)
+              && (match dNoUi.provider "id" (userInfo := .ifAdvertised) with
                 | .ok pAdv => pAdv.userinfo == none
                 | .error _ => false)
           | none => false)
         && (match Discovery.read doc9207 with
-          | some d => d.issuerParamSupported && (d.provider "id").issuerCheck == .required ["https://id.example"]
+          | some d => d.issuerParamSupported
+              && (match d.provider "id" with
+                | .ok p => p.issuerCheck == .required ["https://id.example"]
+                | .error _ => false)
           | none => false)
         && (Discovery.verify "https://id.example" doc true .required).toOption.isSome
         && (Discovery.verify "https://id.example" docNoUi true .required
@@ -1124,7 +1129,8 @@ def live : Async (List (String × Bool)) := do
           ({ p.oidc "silent" with token := "http://127.0.0.1:1/token" }, p.client origin "silent"),
           ({ p.oidc "bare" with source := .idToken [p.issuer] (p.at "bare/jwks") },
             p.client origin "bare")]
-        ++ (discovered.map fun d => (d.provider "found", p.client origin "found")).toList
+        ++ (discovered.bind fun d => (d.provider "found").toOption.map fun prov =>
+            (prov, p.client origin "found")).toList
       key := testKey
       secure := false, http := { timeout_ms := 5000 } }
     let app ← serveOAuth signIn

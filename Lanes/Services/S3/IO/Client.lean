@@ -284,10 +284,11 @@ def uploadFile (b : Bucket) (creds : SigV4.Source) (key : Key) (path : System.Fi
   uploadWithReader b creds flow readWave config backoff_ms backoff_max_ms pool concurrency
 
 /-- Streams an object from `b` at `key` chunk by chunk into `onChunk` without buffering the full
-body in memory (bounded by `maxBytes`). Requires `200` for full downloads and `206` with a
-`Content-Range: bytes ...` header for ranged downloads; on match returns `.answered (.found info)`
-where `info.size` is the total bytes streamed, and on mismatch or error returns `.unreadable` or
-the interpreted S3 error without calling `onChunk`. -/
+body in memory (bounded by `maxBytes`). Requires `200` for full downloads and `206` with a single
+`Content-Range: bytes <first>-<last>/<total|*>` header matching `range` (with `first ≤ last` and,
+when `Content-Length` is present, matching `last - first + 1`) for ranged downloads, and verifies
+that the streamed byte count equals `last - first + 1` before returning `.answered (.found info)`;
+on mismatch, truncation, or error returns `.unreadable` or the interpreted S3 error. -/
 def downloadStream (b : Bucket) (creds : SigV4.Source) (key : Key)
     (onChunk : ByteArray → Async Unit) (range : Option Range := none)
     (config : Client.Config := {}) (maxBytes : Nat := Multipart.maxObject_bytes) :
@@ -297,33 +298,36 @@ def downloadStream (b : Bucket) (creds : SigV4.Source) (key : Key)
   | .ok c =>
     let op := Op.get key range
     let call := S3.call b c (← now) op .signed
-    let streamed ← IO.mkRef false
+    let headCheck ← IO.mkRef (none : Option (Option Nat))
     let written ← IO.mkRef 0
     let onHead (status : Nat) (headers : List (String × String)) : Async Bool := do
-      let ok := match range with
-        | none => status == 200
-        | some _ => status == 206
-            && (headers.lookup "content-range").any (·.startsWith "bytes ")
-      streamed.set ok
-      return ok
+      let checked := validateDownloadHead range status headers
+      headCheck.set checked
+      return checked.isSome
     let countChunk (chunk : ByteArray) : Async Unit := do
       unless chunk.isEmpty do
         written.modify (· + chunk.size)
         onChunk chunk
     let resp ← observing (Client.exchangeStream call config maxBytes onHead countChunk)
-    let didStream ← streamed.get
+    let headResult ← headCheck.get
     let total ← written.get
     let interpretStreamed (r : Response) : Answer :=
-      if didStream then
-        .found {
-          size := total
-          etag := r.headers.lookup "etag"
-          contentType := r.headers.lookup "content-type"
-          lastModified := r.headers.lookup "last-modified"
-          checksum := r.headers.lookup "x-amz-checksum-sha256" }
-      else if r.status == 200 || r.status == 206 then
-        .unreadable
-      else interpret op r
+      match headResult with
+      | some expected =>
+        let countOk := match expected with
+          | some n => total == n
+          | none => true
+        if countOk then
+          .found {
+            size := total
+            etag := r.headers.lookup "etag"
+            contentType := r.headers.lookup "content-type"
+            lastModified := r.headers.lookup "last-modified"
+            checksum := r.headers.lookup "x-amz-checksum-sha256" }
+        else .unreadable
+      | none =>
+        if r.status == 200 || r.status == 206 then .unreadable
+        else interpret op r
     return SigV4.Outcome.ofClient interpretStreamed resp
 
 private def openUniqueTemp (path : System.FilePath) : IO (System.FilePath × IO.FS.Handle) := do

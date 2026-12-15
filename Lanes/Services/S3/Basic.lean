@@ -86,6 +86,89 @@ def Range.header : Range → String
   | .starting first => "bytes=" ++ toString first ++ "-"
   | .final bytes => "bytes=-" ++ toString bytes
 
+/-- A parsed `Content-Range: bytes <first>-<last>/<total|*>` header value (RFC 9110 §14.4). -/
+structure ContentRange where
+  first : Nat
+  last : Nat
+  total : Option Nat
+  ordered : first ≤ last
+  within : ∀ t, total = some t → last < t
+  deriving DecidableEq, Repr
+
+/-- Number of bytes covered by `cr`: `last - first + 1`. -/
+def ContentRange.length (cr : ContentRange) : Nat :=
+  cr.last - cr.first + 1
+
+/-- Parses `Content-Range: bytes <first>-<last>/<total>` or `bytes <first>-<last>/*`
+(RFC 9110 §14.4), requiring `first ≤ last` and (when `<total>` is numeric) `last < total`. -/
+def ContentRange.parse? (raw : String) : Option ContentRange := do
+  let trimmed := raw.trimAscii.toString
+  guard (trimmed.startsWith "bytes ")
+  let rest := (trimmed.drop 6).toString
+  match rest.splitOn "/" with
+  | [spanPart, totalPart] =>
+    match spanPart.splitOn "-" with
+    | [firstPart, lastPart] =>
+      let first ← decimal? firstPart
+      let last ← decimal? lastPart
+      let total ←
+        if totalPart == "*" then some none
+        else (decimal? totalPart).map some
+      if hOrd : first ≤ last then
+        match total with
+        | none => some ⟨first, last, none, hOrd, by intro t ht; cases ht⟩
+        | some t =>
+          if hLt : last < t then
+            some ⟨first, last, some t, hOrd, by intro t' ht'; cases ht'; exact hLt⟩
+          else none
+      else none
+    | _ => none
+  | _ => none
+
+/-- Whether a `206` response's `ContentRange` matches the requested `Range`. -/
+def Range.matchesContentRange (r : Range) (cr : ContentRange) : Bool :=
+  match r with
+  | .span reqFirst reqLast _ =>
+    cr.first == reqFirst &&
+      match cr.total with
+      | some t => cr.last == min reqLast (t - 1)
+      | none => cr.last == reqLast
+  | .starting reqFirst =>
+    cr.first == reqFirst &&
+      match cr.total with
+      | some t => cr.last + 1 == t
+      | none => true
+  | .final reqBytes =>
+    match cr.total with
+    | some t => cr.last + 1 == t && cr.first == t - min reqBytes t
+    | none => cr.length ≤ reqBytes
+
+/-- Validates the response status and headers for a full (`range = none`) or ranged
+(`range = some reqRange`) download. Returns `some expectedBytes` when the response head is valid
+(`none` for a `200` full download, `some cr.length` for a `206` ranged download whose single
+`Content-Range` matches `reqRange` and agrees with `Content-Length` if present), or `none` when
+the head must be rejected. -/
+def validateDownloadHead (range : Option Range) (status : Nat)
+    (headers : List (String × String)) : Option (Option Nat) :=
+  match range with
+  | none => if status == 200 then some none else none
+  | some reqRange =>
+    if status != 206 then none
+    else
+      let contentRanges := headers.filterMap fun (k, v) =>
+        if k == "content-range" then some v else none
+      match contentRanges with
+      | [rawCr] =>
+        match ContentRange.parse? rawCr with
+        | some cr =>
+          let clOk := match headers.lookup "content-length" with
+            | none => true
+            | some cl => decimal? cl == some cr.length
+          if reqRange.matchesContentRange cr && clOk then some (some cr.length)
+          else none
+        | none => none
+      | _ => none
+
 /-- How many keys a page of a listing holds at most: S3 gives at most 1000. -/
 abbrev PageSize := {n : Nat // 0 < n ∧ n ≤ 1000}
 
