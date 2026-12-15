@@ -185,6 +185,28 @@ def noIdLeft : IO (List (String × Bool)) :=
       ("chat: a room with no id left answers an htmx line the form alone", formAlone htmx),
       ("chat: a room with no id left stores nothing", stored == 1) ]
 
+/-- An over-bound room (4 lines stored while `config.kept` is 2) shrinks back to `config.kept` on a
+single say. -/
+def overBoundRoom : ChatDb :=
+  { lines := TableMap.ofList
+      [ (lid 1, lineAt 1 "one"), (lid 2, lineAt 2 "two"),
+        (lid 3, lineAt 3 "three"), (lid 4, lineAt 4 "four") ] }
+
+open Http.Loopback (fetch peek) in
+def shrinkOverBound : IO (List (String × Bool)) :=
+  return (Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run overBoundRoom).session do
+    let r ← fetch (formPost [("line", "five")])
+    let db ← peek fun lb => lb.db
+    return [
+      ("chat: saying a line in an over-bound room succeeds (303)", r.status == 303),
+      ("chat: saying a line in an over-bound room shrinks it back to config.kept",
+        db.lines.size == config.kept.val
+          && (db.lines.get (lid 1)).isNone
+          && (db.lines.get (lid 2)).isNone
+          && (db.lines.get (lid 3)).isNone
+          && ((db.lines.get (lid 4)).map (·.body)) == some "four"
+          && ((db.lines.get (lid 5)).map (·.body)) == some "five") ]
+
 /-- Say `s` on the server at `port`, by a form without htmx. -/
 def say (port : UInt16) (s : String) : IO Http.Response :=
   Http.Client.fetch port (formPost [("line", s)])
@@ -331,7 +353,7 @@ def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args Chat.ServiceTests.searches then return ← find
   Lanes.Testing.run args
     [ .build "the proofs, their axiom gate, and the theorems applied to the runs checked" ["Proofs.Axioms"],
-      .tests [front, noIdLeft, servedInMemory, onSqlite, onPostgres, served],
+      .tests [front, noIdLeft, shrinkOverBound, servedInMemory, onSqlite, onPostgres, served],
       .checks [Chat.ServiceTests.modelCheck, Chat.ServiceTests.refused],
       .results Chat.ServiceTests.liveResults,
       .searches Chat.ServiceTests.searches ]

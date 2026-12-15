@@ -37,6 +37,17 @@ lanes_data structure Item where
 lanes_data schema ItemDb where
   items
 
+abbrev PosId := { i : Int64 // 0 < i }
+
+lanes_data structure PosItem where
+  id : PosId
+  label : String
+  deriving DecidableEq, Repr
+  table posItems key id
+
+lanes_data schema PosItemDb where
+  posItems
+
 def schema : Sql.Schema := ItemDb.schema
 
 def mkItem (id owner : Int64) (tag : String) (h : NonEmpty tag := by decide)
@@ -87,6 +98,22 @@ def pureTests : List (String × Bool) :=
         && s.ofValue (.int (-1)) == none
         && s.ofValue (.int 4) == none
         && s.ofValue .null == none),
+
+    ("typed-db: Column.lt/le/gt/ge work on refined Int64 subtype columns",
+      let txn : TxnM PosItemDb String (List PosItem) := do
+        PosItemDb.posItemsRef.upsert_ { id := ⟨1, by decide⟩, label := "a" }
+        PosItemDb.posItemsRef.upsert_ { id := ⟨2, by decide⟩, label := "b" }
+        PosItemDb.posItemsRef.upsert_ { id := ⟨3, by decide⟩, label := "c" }
+        discard <| PosItemDb.posItemsRef.deleteWhereCount (posItems.col.id.le 1)
+        PosItemDb.posItemsRef.scanWhere (posItems.col.id.gt 1) posItems.col.id.asc
+      match txn.run {} (fun _ => 0) 0 PosItemDb.empty with
+      | .ok (rs, db', _) =>
+        rs.map (·.id.val) == [2, 3]
+          && db'.posItems.size == 2
+          && (posItems.col.id.lt 2).eval { id := ⟨2, by decide⟩, label := "b" } == false
+          && (posItems.col.id.ge 2).eval { id := ⟨2, by decide⟩, label := "b" } == true
+          && (posItems.col.id.le 0).eval { id := ⟨1, by decide⟩, label := "a" } == false
+      | .error _ => false),
 
     ("typed-db: LiveWire.cond round-trips Sql.Cond.anyOf empty and non-empty",
       let c0 := Sql.Cond.anyOf []

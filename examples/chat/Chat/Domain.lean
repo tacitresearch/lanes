@@ -36,14 +36,13 @@ def nextLineId : Option ChatLine → Option LineId
         omega⟩
     else none
 
-/-- Say `line`: store it under the id after the latest line's, deleting the oldest line first when
-the room holds `config.kept`, and answer the row stored. Aborts with `full` when no id is left. -/
+/-- Say `line`: store it under the id after the latest line's, deleting every line whose id is at
+most `id - config.kept`, and answer the row stored. Aborts with `full` when no id is left. -/
 def sayLine (config : Config) (line : Line) : TxnM ChatDb ChatError ChatLine := do
   let latest ← ChatDb.linesRef.scanWhere .true_ lines.col.id.desc 1
   let some id := nextLineId latest.head? | DbM.abort .full
-  if config.kept ≤ (← ChatDb.linesRef.countWhere .true_) then
-    if let oldest :: _ ← ChatDb.linesRef.scanWhere .true_ lines.col.id.asc 1 then
-      ChatDb.linesRef.delete_ oldest.id
+  let cutoff : Int64 := id.val - Int64.ofNat config.kept.val
+  discard <| ChatDb.linesRef.deleteWhereCount (lines.col.id.le cutoff)
   let row : ChatLine := { id, body := line.val }
   ChatDb.linesRef.upsert_ row
   return row
