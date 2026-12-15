@@ -84,7 +84,7 @@ Assumed of every C file (`native/`):
 
 ### The C
 
-`native/ossl_abi.h`, 164 lines\
+`native/ossl_abi.h`, 167 lines\
 `native/lanes.c`, 109 lines\
 `Lanes/Lib/Crypto/Native.lean`, 99 lines\
 `Lanes/Lib/Crypto/Pbkdf2.lean`, 64 lines
@@ -151,19 +151,19 @@ Assumed of every C file (`native/`):
 
 ### The signature check
 
-`native/verify.c`, 33 lines\
-`Lanes/Lib/Crypto/Verify.lean`, 34 lines
+`native/verify.c`, 83 lines\
+`Lanes/Lib/Crypto/Verify.lean`, 56 lines
 
-- **Does:** The C says, with OpenSSL, whether a signature signs a message with SHA-256 under a
-  public key.
+- **Does:** The C says, with OpenSSL, whether a signature signs a message under a public key:
+  RSASSA-PKCS1-v1_5 with SHA-256, RSASSA-PSS with SHA-256 / MGF1-SHA256 / 32-byte salt (`PS256`),
+  ECDSA on P-256 with SHA-256 (`ES256`), or Ed25519 (`EdDSA`).
 - **Assumed:**
-  - OpenSSL's RSA, ECDSA and DER code. RSA is checked with PKCS #1 v1.5 padding, and ECDSA
-    with a DER signature.
+  - OpenSSL's RSA (PKCS #1 v1.5 and PSS), ECDSA, Ed25519 and DER code.
   - The key, a DER `SubjectPublicKeyInfo`, is refused unless read whole.
-  - OpenSSL refuses P-256 points off the curve.
+  - OpenSSL refuses P-256 points off the curve and invalid Ed25519 points.
   - It does no IO and chooses nothing.
-  - RSA has a Lean reference, `Rsa.verifyReference` (RFC 8017 §8.2.2), which the binding is
-    compared with. ECDSA has none.
+  - RSASSA-PKCS1-v1_5 has a Lean reference, `Rsa.verifyReference` (RFC 8017 §8.2.2), which the
+    binding is compared with. RSASSA-PSS, ECDSA and Ed25519 have none.
 - **Not tested:** The keys made by `openssl` are skipped where there is no `openssl` command.
 
 ### Authenticated encryption
@@ -512,7 +512,7 @@ Assumed of every C file (`native/`):
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 132 lines
+`Lanes/Web/IO/SignIn.lean`, 133 lines
 
 - **Assumed:**
   - It prints no secrets.
@@ -1201,12 +1201,12 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - limit: Row sessions (`Auth.Rows.Sessions`) extend `used_s` only in session-writing transactions (`Sessions.accepts`); read-only `Endpoint.read` routes verify sessions via `Sessions.holder` without writing, so a session that only browses read-only pages expires `Sessions.Config.idle_s` after its last write.
 - A row session's lifetimes are natural numbers of seconds compared with its times as integers, so none is negative and no sum wraps. tested: `LanesTests/Auth.lean`, at 0, at 2^63 - 1 and at 2^63
 - A sign-in's binding cookie, its ticket sealed with `Auth.Box`, gives the ticket back until an hour past its expiry; a callback is accepted only with its browser's ticket, for its state and its provider and not expired, and its state is claimed durably in the store (`Auth.Rows.OAuthStates.claim`) at most once, with pruning (`Auth.Rows.OAuthStates.pruneBefore`) preserving every unexpired state. proved: `Lanes.OAuth.Ticket.ofCookie_toCookie`, `Lanes.OAuth.check_ok`, `Lanes.Auth.Rows.OAuthStates.claim_refuses_of_contains`, `Lanes.Auth.Rows.OAuthStates.claim_once`, `Lanes.Auth.Rows.OAuthStates.pruneBefore_preserves_unexpired`. rests on: "The sign-in's IO"
-- A sign-in by an ID token is accepted only with the ticket of its browser's cookie, for the callback's state and provider, validated before claiming its state and exchanging the code (`Callback.validate`) and still unexpired when finished (`Callback.finish`), and with a token that one of the keys `known` is given signed and whose claims pass for the client, the issuers `known` is given and the ticket's nonce. The theorem is about the callback's stages (`Lanes/Web/Auth/Callback.lean`) given one ticket; that `OAuth.subRouter` and `SignIn.exchange` claim the state in the store before code exchange and pass each stage the ticket and the answers of the one before is trusted. proved: `Lanes.OAuth.Callback.validate_ok_iff`, `Lanes.OAuth.Callback.accepted_of_validate`, `Lanes.OAuth.Callback.known_ok_iff`. rests on: "The sign-in's IO"
-- A provider's error is told exactly when the callback names the ticket of its browser's cookie, for its provider and not expired. proved: `Lanes.OAuth.Callback.validate_denied`
+- A sign-in by an ID token is accepted only with the ticket of its browser's cookie, for the callback's state and provider, with an RFC 9207 `iss` parameter satisfying the provider's `IssuerCheck` policy, validated before claiming its state and exchanging the code (`Callback.validate`) and still unexpired when finished (`Callback.finish`), and with a token that one of the keys `known` is given signed and whose claims pass for the client, the issuers `known` is given, `iat`, `auth_time`/`max_age`, `acr`, `at_hash` and the ticket's nonce. The theorem is about the callback's stages (`Lanes/Web/Auth/Callback.lean`) given one ticket; that `OAuth.subRouter` and `SignIn.exchange` claim the state in the store before code exchange and pass each stage the ticket and the answers of the one before is trusted. proved: `Lanes.OAuth.checkIssuer_ok_iff`, `Lanes.OAuth.Callback.validate_ok_iff`, `Lanes.OAuth.Callback.accepted_of_validate`, `Lanes.OAuth.Callback.known_ok_iff`. rests on: "The sign-in's IO"
+- A provider's error is told exactly when the callback names the ticket of its browser's cookie, for its provider, not expired, and with an `iss` parameter satisfying `issuerCheck`. proved: `Lanes.OAuth.Callback.validate_denied`
 - The callback's stages accept no state more often than it was issued, and only from its browser, with two browsers, two callbacks of one state at the provider at once, a provider that does not answer or answers after the ticket expired, and a restart. model-checked: `LanesTests/OAuth.lean`
 - After a callback is told to fetch a provider's keys, none is told so within `minRefresh_ms`, whether or not the fetch has answered; a fetch that fails does not make the keys held new, and keys older than `maxAge_ms` check no token, however long the provider's keys cannot be fetched. proved: `Lanes.OAuth.Keys.claim_once`, `Lanes.OAuth.Keys.failed_fetch_again`, `Lanes.OAuth.Keys.lookup_use_fresh`, `Lanes.OAuth.Keys.put_failed_old`
 - A sign-in whose provider has a URL that cannot be called (or an `http://` URL when `secure = true`) does not start. tested: `LanesTests/OAuth.lean`
-- An ID token is accepted only when a key of the provider's set checks its RS256 or ES256 signature and every claim passes; `Jose.verify` agrees with jwcrypto 1.6.2 on generated tokens. proved: `Lanes.OAuth.IdToken.verify_accepted`. rests on: "The signature check", and that the provider's set holds only its keys ("Identity providers"). differentially tested: `LanesTests/Oracle/Jose.lean`
+- An ID token is accepted only when a key of the provider's set checks its RS256, ES256, PS256 or EdDSA signature and every claim (`iss`, `aud`, `azp`, `exp`, `nbf`, `iat`, `auth_time`/`max_age`, `acr`, `at_hash` in constant time, and `nonce`) passes; `Jose.verify` agrees with jwcrypto 1.6.2 on generated tokens. proved: `Lanes.OAuth.IdToken.verify_accepted`, `Lanes.OAuth.IdToken.check_ok_iff`. rests on: "The signature check", and that the provider's set holds only its keys ("Identity providers"). differentially tested: `LanesTests/Oracle/Jose.lean`
 - The template macro produces the element the template shows. rests on: "The template macro". tested: `LanesTests/Html.lean`
 - No code, token or client secret of a sign-in reaches the system. rests on: "The sign-in's IO". tested: `LanesTests/OAuth.lean`
 - limit: Failed attempts kept in memory (`Auth.Attempts`) are lost at a restart. What must survive one is kept as rows (`Lanes/Web/Auth/Rows.lean`).

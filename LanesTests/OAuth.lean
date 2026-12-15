@@ -173,28 +173,41 @@ def flowTests : List (String × Bool) :=
           let (ok, db') := claimStatePure db tk.state (Int64.ofNat tk.expires_ms)
           (db', if ok then acc ++ [tk.state] else acc)) (OAuthDummyDb.empty, [])).2
       runClaims [t, t, ticketOf 1 0, t] == [t.state, (ticketOf 1 0).state]),
-    ("oauth: the provider's answer is a code and the state, or an error",
+    ("oauth: the provider's answer is a code and the state, or an error, with optional RFC 9207 iss",
       (match Answer.read [("state", "s"), ("code", "c")] with
-        | .code c s => c == ⟨"c"⟩ && s == "s" | _ => false)
-      && (match Answer.read [("error", "access_denied"), ("state", "s")] with
-        | .error e s => e == "access_denied" && s == some "s" | _ => false)
+        | .code c s iss => c == ⟨"c"⟩ && s == "s" && iss == none | _ => false)
+      && (match Answer.read [("state", "s"), ("code", "c"), ("iss", "https://id.example")] with
+        | .code c s iss => c == ⟨"c"⟩ && s == "s" && iss == some "https://id.example" | _ => false)
+      && (match Answer.read [("error", "access_denied"), ("state", "s"), ("iss", "https://id.example")] with
+        | .error e s iss => e == "access_denied" && s == some "s" && iss == some "https://id.example" | _ => false)
+      && (Answer.read [("state", "s"), ("code", "c"), ("iss", "a"), ("iss", "b")] matches .malformed)
       && (Answer.read [("code", "c")] matches .malformed)
       && (Answer.read [] matches .malformed)),
-    ("oauth: a discovery document gives a provider of OpenID Connect",
+    ("oauth: a discovery document gives a provider of OpenID Connect, respecting RFC 9207 metadata",
       let doc := "{\"issuer\":\"https://id.example\",\"authorization_endpoint\":\"https://id.example/a\",\
         \"token_endpoint\":\"https://id.example/t\",\"jwks_uri\":\"https://id.example/k\",\
         \"id_token_signing_alg_values_supported\":[\"RS256\",\"ES256\"],\
         \"code_challenge_methods_supported\":[\"S256\"]}"
-      match Discovery.read doc with
+      let doc9207 := doc.replace "}" ",\"authorization_response_iss_parameter_supported\":true}"
+      (match Discovery.read doc with
       | some d =>
         let p := d.provider "id"
-        d.algs == ["RS256", "ES256"] && d.challenges == ["S256"] && p.authorize == "https://id.example/a"
-          && p.token == "https://id.example/t"
+        d.algs == ["RS256", "ES256"] && d.challenges == ["S256"] && !d.issuerParamSupported
+          && p.authorize == "https://id.example/a" && p.token == "https://id.example/t"
+          && p.issuerCheck == .ifPresent ["https://id.example"]
           && (match p.source with
             | .idToken issuers jwks => issuers == ["https://id.example"] && jwks == "https://id.example/k"
             | .userApi .. => false)
           && (Discovery.read "{\"issuer\":\"i\"}").isNone
-      | none => false),
+      | none => false)
+      && (match Discovery.read doc9207 with
+      | some d => d.issuerParamSupported && (d.provider "id").issuerCheck == .required ["https://id.example"]
+      | none => false)),
+    ("oauth: max_age and acr_values on Provider are sent on the authorization URL",
+      let p : Provider := { oidc with maxAge_s := some 300, allowedAcrs := ["urn:mfa", "urn:hw"] }
+      let (u, _) := (begin settings key p client 1000 (stateOf 0)).getD ("", "")
+      let q' := queryOf u
+      get q' "max_age" == some "300" && get q' "acr_values" == some "urn:mfa urn:hw"),
     ("oauth: the state of the provider's answer, an error's included",
       (Answer.read [("state", "s"), ("code", "c")]).state == some "s"
         && (Answer.read [("error", "e"), ("state", "s")]).state == some "s"
@@ -214,7 +227,8 @@ def flowTests : List (String × Bool) :=
       let r := refusedResponse (.denied "access_denied")
       r.status == 403 && String.fromUTF8? r.body == some "sign-in refused: the provider said access_denied\n"
         && [OAuth.Refusal.unknownProvider, .unknownState, .otherBrowser, .otherProvider, .expired,
-            .used, .malformed, .token "x", .idToken .nonce, .userApi "y", .unfinished].all (!·.describe.isEmpty)),
+            .used, .malformed, .issuerMismatch, .missingIssuer, .token "x", .idToken .nonce,
+            .userApi "y", .unfinished].all (!·.describe.isEmpty)),
     ("oauth: the code is exchanged with the verifier and the client's secret",
       tokenForm client ⟨"c"⟩ ⟨"v"⟩ == [("grant_type", "authorization_code"), ("code", "c"),
         ("redirect_uri", client.redirect), ("client_id", "app"), ("client_secret", "s3cret"),
@@ -254,7 +268,7 @@ def callbackTests : List (String × Bool) :=
   let hub : Source := .userApi ["u1", "u2"] fun _ => .ok id
   let asks (source : Source) (answered : Except Client.Failure Response) : String :=
     match Callback.exchanged source answered with
-    | .ok (.keys issuers jwks token) => s!"keys {issuers} {jwks} {token.kid}"
+    | .ok (.keys issuers jwks token _) => s!"keys {issuers} {jwks} {token.kid}"
     | .ok (.users urls _ access) => s!"users {urls} {access.reveal}"
     | .error why => why.describe
   let idToken (header : String) : Response :=
@@ -340,6 +354,26 @@ def callbackTests : List (String × Bool) :=
             && refusal (Callback.finish t.expires_ms x.ticket id) == some .expired
         | .error _ => false)
         && refusal replay == some .used),
+    ("oauth callback: RFC 9207 iss parameter is checked before code exchange",
+      let codeWithIss (i : String) := code ++ [("iss", i)]
+      let deniedWithIss (i : String) := denied ++ [("iss", i)]
+      let ifPres := IssuerCheck.ifPresent ["https://id.example"]
+      let req := IssuerCheck.required ["https://id.example"]
+      (Callback.validate key "id" client 2000 (some cookie) code ifPres).toOption.isSome
+        && (Callback.validate key "id" client 2000 (some cookie) (codeWithIss "https://id.example") ifPres).toOption.isSome
+        && refusal (Callback.validate key "id" client 2000 (some cookie) (codeWithIss "https://evil.example") ifPres)
+          == some .issuerMismatch
+        && refusal (Callback.validate key "id" client 2000 (some cookie) code req)
+          == some .missingIssuer
+        && (Callback.validate key "id" client 2000 (some cookie) (codeWithIss "https://id.example") req).toOption.isSome
+        && refusal (Callback.validate key "id" client 2000 (some cookie) (codeWithIss "https://evil.example") req)
+          == some .issuerMismatch
+        && refusal (Callback.validate key "id" client 2000 (some cookie) (deniedWithIss "https://evil.example") ifPres)
+          == some .issuerMismatch
+        && refusal (Callback.validate key "id" client 2000 (some cookie) denied req)
+          == some .missingIssuer
+        && refusal (Callback.validate key "id" client 2000 (some cookie) (deniedWithIss "https://id.example") req)
+          == some (.denied "access_denied")),
     ("oauth callback: the URLs a provider is called at",
       oidc.called == ["https://id.example/token", "https://id.example/jwks"]
         && { plain with source := hub }.called == ["https://id.example/token", "u1", "u2"]) ]
@@ -458,6 +492,53 @@ def claimTests : List (String × Bool) :=
         && named "\x01 " == none
         && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5}").any
           (·.identity.name.isNone)),
+    ("id token: iat in the future beyond skew is refused, within skew accepted, non-integer malformed",
+      checked { claims with iat := some 1000 } == none
+        && checked { claims with iat := some 1060 } == none
+        && checked { claims with iat := some 1061 } == some .issuedInFuture
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"iat\":10}").any
+          (·.iat == some 10)
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"iat\":\"10\"}").isNone
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"iat\":10.5}").isNone),
+    ("id token: auth_time is checked against maxAge_s + skew and rejected if in the future",
+      let xAge : IdToken.Expect := { expect with maxAge_s := some 300 }
+      checked { claims with authTime := some 1060 } == none
+        && checked { claims with authTime := some 1061 } == some .authTime
+        && checked claims xAge == some .authTime
+        && checked { claims with authTime := some 640 } xAge == none
+        && checked { claims with authTime := some 639 } xAge == some .authTime
+        && checked { claims with authTime := some 1061 } xAge == some .authTime
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"auth_time\":900}").any
+          (fun c => c.authTime == some 900 && c.identity.authTime == some 900)
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"auth_time\":\"900\"}").isNone),
+    ("id token: acr is checked against allowedAcrs when configured and exposed on Identity",
+      let xAcr : IdToken.Expect := { expect with allowedAcrs := ["urn:mfa", "urn:hw"] }
+      checked { claims with acr := some "urn:pw" } == none
+        && checked claims xAcr == some .acr
+        && checked { claims with acr := some "urn:pw" } xAcr == some .acr
+        && checked { claims with acr := some "urn:mfa" } xAcr == none
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"acr\":\"urn:mfa\"}").any
+          (fun c => c.acr == some "urn:mfa" && c.identity.acr == some "urn:mfa")
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"acr\":1}").isNone),
+    ("id token: at_hash matches OIDC Core §3.1.3.6 (SHA-256 for RS256/ES256/PS256, SHA-512 for EdDSA)",
+      let tok := "jHkWEdUXMU1BwAsC4vtUsZwnNvTIxEl0z9K3vx5KF0Y"
+      let h256 := IdToken.atHash .rs256 tok
+      let h512 := IdToken.atHash .eddsa tok
+      let xOpt : IdToken.Expect := { expect with atHash := .ifPresent tok }
+      let xReq : IdToken.Expect := { expect with atHash := .required tok }
+      -- OIDC Core §3.1.3.8 / RFC 7515: SHA-256 left-128-bit base64url of jHkWEd... is 77QmUPtjPfzWtF2AnpK9RQ
+      h256 == "77QmUPtjPfzWtF2AnpK9RQ"
+        && IdToken.atHash .es256 tok == h256 && IdToken.atHash .ps256 tok == h256
+        && h512 != h256 && h512.length == 43
+        && checked claims xOpt == none
+        && checked { claims with atHash := some h256 } xOpt == none
+        && checked { claims with atHash := some "wrong" } xOpt == some .atHash
+        && checked claims xReq == some .atHash
+        && checked { claims with atHash := some h256 } xReq == none
+        && checked { claims with atHash := some "wrong" } xReq == some .atHash
+        && (IdToken.check xReq { claims with atHash := some h512 } .eddsa).toOption.isSome
+        && (IdToken.check xReq { claims with atHash := some h256 } .eddsa matches .error .atHash)
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"at_hash\":1}").isNone),
     ("id token: a display name is of 1 to 64 allowed characters",
       (DisplayName.of? "Ada").isSome && (DisplayName.of? "").isNone
         && (DisplayName.of? "a\nb").isNone && (DisplayName.of? "a\u2066b").isNone
