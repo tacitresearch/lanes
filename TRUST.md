@@ -271,12 +271,12 @@ Assumed of every C file (`native/`):
 `Lanes/Web/CoresTypes.lean`, 146 lines\
 `Lanes/Web/IO/Cores.lean`, 258 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
-`Lanes/Web/IO/Cores/Offload.lean`, 181 lines\
+`Lanes/Web/IO/Cores/Offload.lean`, 214 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 96 lines\
-`Lanes/Web/IO/Cores/Acceptor.lean`, 117 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 1012 lines\
-`Lanes/Lib/Net/IO/Loop.lean`, 139 lines\
-`Lanes/Lib/Net/IO/Channel.lean`, 70 lines\
+`Lanes/Web/IO/Cores/Acceptor.lean`, 139 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 1033 lines\
+`Lanes/Lib/Net/IO/Loop.lean`, 180 lines\
+`Lanes/Lib/Net/IO/Channel.lean`, 72 lines\
 `native/loop.c`, 1283 lines
 
 - **Does:** `Http.serve` serves a `Site` on threads, each on a CPU of its own with a loop over its
@@ -365,10 +365,20 @@ Assumed of every C file (`native/`):
     still finds in its pipe. It ends once it has read the pipe's end and holds no connection.
   - *Start.* `Http.serve` listens once every core has started,
     and throws what a core that could not start threw, after the cores that did have ended.
-- **Not tested:** a client that does not take what is written (`write_ms`), the wait of
-  `linger_ms`, a socket still readable after 16 reads in a turn, an answer for an earlier use
-  of a socket's number, a process with no file left for a connection, and
-  that a core's count is published before, not after, its pipe has the connection.
+- **Tested:** live suites (`LanesTests/CoresLive.lean`, `LanesTests/CoresStream.lean`,
+  `LanesTests/CoresTls.lean`, `LanesTests/CoresOffload.lean`, `LanesTests/WebSocket.lean`) and
+  deterministic single-threaded simulation over `Loop.Ops` (`LanesTests/Sim/Loop.lean`,
+  `LanesTests/Sim/Serve.lean`): a stalled client hitting `write_ms` (including from monotonic
+  clock `0`) breaking and closing immediately without extra linger, `linger_ms` closing early on
+  trailing bytes + FIN and on timeout for a silent client, a socket still readable after 16 reads
+  in a turn re-queuing via `Core.again`, a delayed answer for an earlier generation of a recycled
+  descriptor dropped without leaking to the new connection, descriptor exhaustion (`EMFILE` /
+  `Loop.unaccepted`) backing off and recovering, full feed pipe refusal rolling back `dealt`, and
+  multi-core seeded swarm chaos checking connection-count bounds and zero descriptor leaks on
+  clean stop.
+- **Not tested:** `native/loop.c` and TLS are outside the deterministic simulation (tested via
+  live suites); real cross-thread hardware memory ordering of `dealt` publication before the OS
+  pipe write.
 
 ### Serving with a store
 
@@ -376,7 +386,7 @@ Assumed of every C file (`native/`):
 `Lanes/Db/IO/Backend.lean`, 188 lines\
 `Lanes/Runtime/IO/Runner.lean`, 229 lines\
 `Lanes/Db/IO/Prune.lean`, 76 lines\
-`Lanes/Runtime/IO/Socket.lean`, 36 lines\
+`Lanes/Runtime/IO/Socket.lean`, 39 lines\
 `Lanes/Web/IO/Router/Run.lean`, 65 lines\
 `Lanes/Web/IO/Router/Serve.lean`, 425 lines\
 `Lanes/Web/IO/App.lean`, 436 lines

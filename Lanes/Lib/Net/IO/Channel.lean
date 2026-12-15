@@ -26,8 +26,9 @@ def decrypt (s : Tls.Session) (max : USize) : BaseIO (Decrypted ByteArray) := do
   | .error _, _ | _, .error _ => return .failed
 
 /-- One read of the socket into the session. -/
-def refill (socket : UInt32) (s : Tls.Session) : BaseIO Fed := do
-  match ← Loop.read socket 65536 with
+def refill (socket : UInt32) (s : Tls.Session)
+    (readFn : UInt32 → USize → BaseIO Loop.Read := Loop.read) : BaseIO Fed := do
+  match ← readFn socket 65536 with
   | .bytes raw =>
     match ← (s.feed raw).toBaseIO with
     | .ok () => return .taken
@@ -39,16 +40,17 @@ def refill (socket : UInt32) (s : Tls.Session) : BaseIO Fed := do
 /-- Read at most `max` bytes: what the session can decrypt now, or else one read of the socket,
 whose bytes the session is fed and gives at the next call (`bytes` of none). What the session
 has to send is `pending`'s. -/
-def read (socket : UInt32) (tls : Option Tls.Session) (max : USize) : BaseIO Loop.Read := do
+def read (socket : UInt32) (tls : Option Tls.Session) (max : USize)
+    (readFn : UInt32 → USize → BaseIO Loop.Read := Loop.read) : BaseIO Loop.Read := do
   match tls with
-  | none => Loop.read socket max
+  | none => readFn socket max
   | some s =>
     match next (← decrypt s max) with
     | .give bytes => return .bytes bytes
     | .ended => return .ended
     | .broken => return .broken
     | .socket =>
-      match classify (← refill socket s) with
+      match classify (← refill socket s readFn) with
       | .retry => return .bytes .empty
       | .again => return .again
       | .broken => return .broken
