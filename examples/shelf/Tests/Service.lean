@@ -173,31 +173,45 @@ def withBucketDelete :
          .deleteObject file1]
       else [] }
 
+/-- Run a `Task` observing `(status, location)` on HTTP responses so model checks can distinguish
+a redirect home (`Location: /`) from a redirect to an upload page (`Location: /files/<id>`). -/
+def Task.runWithLocation (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config) :
+    Task → Workflow ShelfDb ShelfError StoreCall StoreAnswer (Nat × Option String)
+  | .request r => route config s signIn (fun resp => (resp.status, resp.header? "location")) r
+  | .prune cutoff_ms => .txn (prunePending cutoff_ms) fun o => .done (pruned o, none)
+  | .pruneSessions cutoff_ms => .txn (Shelf.pruneSessions cutoff_ms) fun o => .done (pruned o, none)
+  | .signIn who at_s => .txn (openSession who at_s) fun o =>
+      .done (match o with | .ok _ => 0 | _ => 503, none)
+  | .upload file bytes => .call (some (.granted (objectKey file) bytes)) 0 fun _ => .done (0, none)
+  | .put file bytes => .call (some (.put (objectKey file) bytes)) 0 fun _ => .done (0, none)
+  | .deleteObject file => .call (some (.delete (objectKey file))) 0 fun _ => .done (0, none)
+
 /-- A focused sign-in + upload + sign-out scenario from the empty database: alice opens a session
 (`Task.signIn`, drawing session id `1`), begins and uploads a file (id `2`), signs out
 (`POST /sign-out`, deleting session `1`), and tries to begin another upload with the revoked
-session cookie, which is rejected without creating an upload. -/
+session cookie, which redirects home (`303` to `/`) without creating a new upload. -/
 def withSignOut :
-    Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer Nat StoreState Empty :=
+    Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer (Nat × Option String) StoreState Empty :=
   let sid1 : SessionId := ⟨1⟩
   let file2 : FileId := ⟨2⟩
   let beginReq := post Routes.begin () () alice (sid := sid1)
   let signOutReq := post Routes.signOut () () alice (sid := sid1)
   let afterSignOutBegin := { beginReq with headers := ("x-after-signout", "1") :: beginReq.headers }
-  { service config settings noSignIn
-      [.signIn alice 0]
-      [.head (.stored ⟨12, by decide⟩), .head .missing]
-      { crashes := 1, callUnknowns := 1 }
-      (db := ShelfDb.empty) with
+  { task := Task.runWithLocation config settings noSignIn
+    db := ShelfDb.empty
+    todo := [.signIn alice 0]
+    outside := objectStore
+    answers _ _ := [.head (.stored ⟨12, by decide⟩), .head .missing]
+    faults := { crashes := 1, callUnknowns := 1 }
     keep := fun
       | .request r => r == signOutReq || r == afterSignOutBegin
       | _ => false
     follow := fun x r =>
-      if x == .signIn alice 0 && r == 0 then
+      if x == .signIn alice 0 && r == (0, none) then
         [.request beginReq, .request signOutReq]
-      else if x == .request beginReq && r == 303 then
+      else if x == .request beginReq && r == (303, some (Routes.upload.link file2)) then
         [.upload file2 ⟨12, by decide⟩, .request (post Routes.uploaded file2 () alice (sid := sid1))]
-      else if x == .request signOutReq && r == 303 then
+      else if x == .request signOutReq && r == (303, some (Routes.home.link ())) then
         [.request afterSignOutBegin]
       else [] }
 
@@ -237,27 +251,38 @@ def bucketDeleteCheck : IO Testing.Result := do
     report (report.render (fun _ => "") reprStr)
 
 /-- The model check of `withSignOut`: exercises sign-in (`openSession`), upload, `POST /sign-out`,
-and rejecting a revoked session cookie under crashes and unanswered calls. -/
+and rejecting a revoked session cookie (asserting `303` to `/` and no new upload created) under
+crashes and unanswered calls. -/
 def signOutCheck : IO Testing.Result := do
   let sid1 : SessionId := ⟨1⟩
+  let file2 : FileId := ⟨2⟩
+  let homeLoc := some (Routes.home.link ())
   let signOutReq := post Routes.signOut () () alice (sid := sid1)
   let beginReq := post Routes.begin () () alice (sid := sid1)
   let afterSignOutBegin := { beginReq with headers := ("x-after-signout", "1") :: beginReq.headers }
   let report := Check.search (Service.model withSignOut)
     [ (shelfInv config).always (·.db),
       .always "every listed upload was answered present by a head, so a put was sent under its key"
-        storedHeldSent,
-      .always "once sign-out commits (303), session 1 is deleted from the database" fun s =>
-        !s.results.contains (.request signOutReq, 303) || s.db.sessions.get sid1.val == none,
+        fun s => s.db.uploads.rows.all fun u =>
+          match u.state with
+          | .pending => true
+          | .stored _ =>
+            s.outside.held.contains (objectKey u.id) && s.outside.sent.any (·.1 == objectKey u.id),
+      .always "once sign-out commits (303 to /), session 1 is deleted from the database" fun s =>
+        !s.results.contains (.request signOutReq, (303, homeLoc)) || s.db.sessions.get sid1.val == none,
+      .always "revoked-cookie POST /files never redirects to an upload page and creates no new upload" fun s =>
+        (s.results.all fun (t, r) => t != .request afterSignOutBegin || r == (303, homeLoc))
+          && s.db.uploads.rows.all (fun u => u.id == file2),
       .sometimes "alice signs in and lists an upload" fun s =>
         s.db.uploads.rows.any (·.state matches .stored _),
-      .sometimes "alice signs out and a subsequent request with her revoked cookie is sent home (303)" fun s =>
-        s.results.contains (.request signOutReq, 303)
-          && s.results.contains (.request afterSignOutBegin, 303)
-          && s.db.sessions.get sid1.val == none ]
+      .sometimes "alice signs out and a subsequent POST /files with her revoked cookie redirects home (303 to /) with no new upload" fun s =>
+        s.results.contains (.request signOutReq, (303, homeLoc))
+          && s.results.contains (.request afterSignOutBegin, (303, homeLoc))
+          && s.db.sessions.get sid1.val == none
+          && s.db.uploads.rows.all (fun u => u.id == file2) ]
     { states_max := 250000 } Check.Service.Label.kind
   return .check "shelf sign-in + upload + sign-out in the service model: sign-out deletes the \
-    session row and rejects subsequent requests with that cookie"
+    session row and rejects subsequent requests with that cookie (303 to /, no new upload)"
     report (report.render (fun _ => "") reprStr)
 
 /-- The model check catches seeded bugs: (1) a delete that takes off whoever asks, and (2) an
