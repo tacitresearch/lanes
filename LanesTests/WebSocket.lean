@@ -805,8 +805,8 @@ def topicRaceLive : Async (List (String × Bool)) := do
       let (_, _, texts2) ← recvTexts sock (·.length ≥ 3) buf
       try sock.shutdown catch _ => pure ()
       pure (head.startsWith "HTTP/1.1 101"
-        && texts1 == ["1:from-topic", "seen:0"]
-        && texts2 == ["1:from-topic", "seen:0", "seen:1"])
+        && texts1 == ["seen:0", "1:from-topic"]
+        && texts2 == ["seen:0", "1:from-topic", "seen:1"])
     finally
       server.stop
       mem.close
@@ -911,10 +911,94 @@ def topicRaceLive : Async (List (String × Bool)) := do
     finally
       server.stop
       mem.close
+  -- Case 4: in-flight `onMessage` commits a row and echoes it while a concurrent topic poll sees
+  -- that same row BEFORE `onMessage` finishes: deferred batch must be deduplicated so the client
+  -- receives the row EXACTLY ONCE!
+  let echoDedupOk ← do
+    let mem ← Db.Memory.Database.new
+    let .ok () ← mem.declareSchema FeedDb.schema | mem.close; pure false
+    let store := mem.store FeedDb String [lanes_ws_feed.table.name]
+    let echoRouter : Http.Router FeedDb String FeedCmd :=
+      let sub : Http.SubRouter FeedDb String FeedCmd := {
+        name := "echoSub"
+        auth := { origin := some "http://ws.test" }
+        endpoints := [
+          .ws "topicEcho" (.get (Http.Path.pre "echo" Http.Path.slug)) .anon
+            (onConnect := fun _ => return .accept (0 : Int64) [])
+            (onMessage := fun _ cursor msg => do
+              match msg with
+              | .text "ping" => return .reply cursor [.text s!"seen:{cursor}"]
+              | .text body =>
+                match ← Http.RouteM.runCmd (FeedCmd.post body) with
+                | .ok row =>
+                  -- Post-commit read kept in flight while topic poll runs!
+                  let _ ← Http.RouteM.runQuery (feedAfter cursor)
+                  return .reply row.id [.text s!"{row.id}:{row.body}"]
+                | .aborted _ | .failed _ | .unknown _ => return .reply cursor []
+              | .binary _ => return .close 1003 "text frames only")
+            (watch := .topic
+              (subscribe := fun r cursor => (r.captures.text, cursor))
+              (poll := fun _ _ cursor => do
+                let rows ← feedAfter cursor
+                return rows.map fun row =>
+                  { cursor := row.id, frames := [.text s!"{row.id}:{row.body}"] })
+              (advance := fun _ c => c)
+              (cursorOf := fun c => some c))
+        ] }
+      Http.Router.of [sub.mount]
+    let heldPostRead ← IO.mkRef (none : Option (BaseIO Unit))
+    let holdNextPostRead ← IO.mkRef true
+    let baseBackend := store.backend.mapCmd fun c => (Lanes.CmdKind.cmdKind c, feedHandler.run c)
+    let dedupBackend : Db.Backend FeedDb String FeedCmd := {
+      State := baseBackend.State
+      openCore := baseBackend.openCore
+      driver := fun h =>
+        let d := baseBackend.driver h
+        { d with
+          query := fun id kind m q k => do
+            if kind == "topicEcho.ws" then
+              if ← holdNextPostRead.modifyGet fun b => (b, false) then
+                d.query id kind m q fun out => do
+                  heldPostRead.set (some (k out))
+              else
+                d.query id kind m q k
+            else if kind == "topicEcho.watch" then
+              d.query id kind m q fun out => do
+                k out
+                -- Release held `onMessage` AFTER topic poll saw row 1 and deferred it
+                if let some resume ← heldPostRead.modifyGet fun r => (r, none) then
+                  resume
+            else
+              d.query id kind m q k } }
+    let server ← Http.serve
+      (Http.Site.serveBackend echoRouter dedupBackend
+        (opts := { announcements := some mem.announcements }))
+      { port := 0, cores := 1, tick_ms := 20 }
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["echo", "r4"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", "http://ws.test")]
+    try
+      let sock ← TCP.Socket.Client.mk
+      sock.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+      sock.send reqWire
+      let (buf, head, _) ← recvTexts sock (fun _ => true)
+      Async.sleep 40
+      sock.send (masked .text "once".toUTF8)
+      let (buf, _, texts1) ← recvTexts sock (·.length ≥ 1) buf
+      Async.sleep 60
+      sock.send (masked .text "ping".toUTF8)
+      let (_, _, texts2) ← recvTexts sock (·.length ≥ 2) buf
+      try sock.shutdown catch _ => pure ()
+      pure (head.startsWith "HTTP/1.1 101"
+        && texts1 == ["1:once"]
+        && texts2 == ["1:once", "seen:1"])
+    finally
+      server.stop
+      mem.close
   return [
     ("websocket live topic race: topic advance during in-flight onMessage is merged into stateRef", order1Ok),
     ("websocket live topic race: onMessage completing before topic poll deduplicates echo", order2Ok),
-    ("websocket live topic race: lagged eviction (1012) cancels in-flight driver query for socket", lagCancelOk) ]
+    ("websocket live topic race: lagged eviction (1012) cancels in-flight driver query for socket", lagCancelOk),
+    ("websocket live topic race: concurrent topic poll during in-flight onMessage echo delivers row once", echoDedupOk) ]
 
 def live : Std.Async.Async (List (String × Bool)) :=
   return (← echoLive) ++ (← feedLive) ++ (← topicFanOutLive) ++ (← topicRaceLive)

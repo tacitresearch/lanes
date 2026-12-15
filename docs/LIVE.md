@@ -430,11 +430,13 @@ answered "not posted": `watch` sends the row if it did. Each socket is sent each
 (for example a chat room or collaborative canvas), use `Http.WsWatch.topic`:
 
 - `subscribe : In U Env α β access → σ → String × Int64` chooses the topic name and initial cursor
-  from the upgrade request and `onConnect` state. Topics are namespaced per `(endpointName, topic)`
-  on each core.
+  from the authenticated upgrade request and `onConnect` state. Topics are namespaced per
+  `(endpointName, topic)` on each core. Applications must authorize topic membership in `Access` /
+  `onConnect` and choose tenant-scoped topic keys whenever data is tenant-private.
 - `poll : Env → String → Int64 → QueryM S E (List WsTopicBatch)` reads cursor-stamped batches after
   the topic's `headCursor`. By type it receives only `(env, topic, cursor)` and never `r.me` or
-  `r.request`, enforcing cross-tenant poll independence (`Http.Endpoint.ws_topic_poll_independent`).
+  `r.request`, so for a fixed `(env, topic, cursor)` the shared poll query is independent of which
+  caller triggered it (`Http.Endpoint.ws_topic_poll_independent`).
 - `advance : σ → Int64 → σ` (optional) keeps the socket's `onMessage` state in sync with topic
   pushes; `cursorOf : σ → Option Int64` (optional) advances the subscriber's topic cursor after
   `onMessage` directly sends rows, preventing duplicate echoes.
