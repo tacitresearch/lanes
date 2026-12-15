@@ -12,16 +12,32 @@ class Gates(unittest.TestCase):
         doc = "/-- info: 'A.x' depends on axioms: [propext] -/\n"
         self.assertEqual(gates(f"{doc}{GATE}A.x\n\n{doc}{GATE}A.x'\n"), {"A.x", "A.x'"})
 
+    def test_lanes_gate_single_and_multiline(self):
+        text = (
+            "lanes_gate [A.x]\n"
+            "lanes_gate [\n"
+            "  A.x',\n"
+            "  -- comment inside\n"
+            "  B.y,\n"
+            "]\n"
+        )
+        self.assertEqual(gates(text), {"A.x", "A.x'", "B.y"})
+
     def test_inert(self):
         for text in (f"/-\n{GATE}A.x\n-/\n", f"-- {GATE}A.x\n", f"#exit\n{GATE}A.x\n",
                      f"/- /- -/\n{GATE}A.x\n-/\n", f'def s := "\n{GATE}A.x\n"\n',
-                     f"/-\n{GATE}A.x\n", "#print axioms A.x\n"):
+                     f"/-\n{GATE}A.x\n", "#print axioms A.x\n",
+                     "-- lanes_gate [A.x]\n", "/- lanes_gate [A.x] -/\n",
+                     "#exit\nlanes_gate [A.x]\n", 'def s := "lanes_gate [A.x]"\n',
+                     "my_lanes_gate [A.x]\n",
+                     "/-- error: bad -/\n#guard_msgs in\nlanes_gate [A.bad]\n"):
             self.assertEqual(gates(text), set(), text)
 
     def test_after_a_comment(self):
         for before in ("/- a /- b -/ c -/\n", "-- /-\n", 'def s := "/-"\n', "/- \" -/\n",
                        "def q := '\"'\n", "def q := '\\\"'\n"):
             self.assertEqual(gates(f"{before}{GATE}A.x\n{before}"), {"A.x"}, before)
+            self.assertEqual(gates(f"{before}lanes_gate [A.x]\n{before}"), {"A.x"}, before)
 
 
 class Dropped(unittest.TestCase):
