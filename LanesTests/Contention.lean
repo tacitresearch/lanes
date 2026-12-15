@@ -171,11 +171,25 @@ def postgresSkipLockedEdgeCases : IO (Option (List (String × Bool))) := do
   let poisonOk := poisonClaimEmpty && match poisonAfter, poisonWitness with
     | .ok (some j), .ok (some w) => j.status == .failed && w.work == "dl"
     | _, _ => false
+  -- 3. Max-lease row (`lease = Int64.maxValue`) alongside a normal due row:
+  --    - Neither overflows PostgreSQL `bigint` (`22003`) nor starves the normal sibling row.
+  --    - The max-lease row routes to `SERIALIZABLE` `Lease.claimEach`, wraps via Lean `Int64`,
+  --      and is appended to the returned claimed batch (not dropped).
+  let _ ← (store.txn "enq" { now_ms := 4000 } (queue.enqueue "maxlease-1" "w-max" 10 (onErr := reprStr))).block
+  let _ ← (store.txn "enq" { now_ms := 4000 } (queue.enqueue "normal-after-max" "w-norm" 20 (onErr := reprStr))).block
+  let _ ← (db.exec { sql := s!"UPDATE {Sql.quote queue.name} SET \"lease\" = 9223372036854775807 WHERE \"key\" = 'maxlease-1'" }).block
+  let batchClaim ← (store.claimDue "claim" { now_ms := 4000 } queue jobCfg quiet 4).block
+  let maxLeaseOk := match batchClaim with
+    | .ok jobs =>
+      jobs.any (fun j => j.key == "maxlease-1" && j.lease == Int64.minValue && j.attempts == 1) &&
+      jobs.any (fun j => j.key == "normal-after-max" && j.lease == 1 && j.attempts == 1)
+    | .aborted _ | .failed _ | .unknown _ => false
   db.close.block
   return some [
     ("contention: postgres skip-locked: first claim leases unspent job", gotFirst),
     ("contention: postgres skip-locked: spent job falls back to SERIALIZABLE and runs onEnd", spentOk),
-    ("contention: postgres skip-locked: poison-pill row dead-letters and runs onEnd", poisonOk)
+    ("contention: postgres skip-locked: poison-pill row dead-letters and runs onEnd", poisonOk),
+    ("contention: postgres skip-locked: lease = Int64.maxValue falls back without 22003 overflow and returns claimed job", maxLeaseOk)
   ]
 
 /-- Each job enqueued is finished once, and every call ended. -/

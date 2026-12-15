@@ -697,10 +697,22 @@ def listDue {E : Type} {eff : Effect} (now_ms : Int64) (limit : Nat) :
     colDue.asc (min limit Scan.limit_max)
   return rows.map (·.id)
 
+/-- Pure model of PostgreSQL `SELECT ... WHERE status = 0 AND due_ms <= now_ms ORDER BY due_ms, id
+LIMIT (min limit Scan.limit_max) FOR UPDATE SKIP LOCKED`: filters out currently locked rows
+(`held r.id = true`) *before* applying `LIMIT`, so arbitrarily many earlier held rows never starve
+a later eligible due row. -/
+def dueSkipRows (held : Int64 → Bool) (now_ms : Int64) (limit : Nat)
+    (t : TableMap Int64 JobRow) : List JobRow :=
+  let colDue := JobRow.colDueMs q.layout
+  let colSt := JobRow.colStatus q.layout
+  let pred (r : JobRow) : Bool :=
+    ((colSt.eq Status.pending.code).and (colDue.le now_ms)).eval r && !held r.id
+  t.scanInOrder pred colDue.asc.before (min limit Scan.limit_max)
+
 /-- Read-only query listing up to `limit` pending job ids due by `now_ms`, earliest first,
-skipping any row whose id is currently locked by another concurrent claimer (`held id = true`).
-Models PostgreSQL `SELECT ... WHERE status = 0 AND due_ms <= $1 ORDER BY due_ms, id LIMIT $2
-FOR UPDATE SKIP LOCKED`. -/
+skipping any row whose id is currently locked by another concurrent claimer (`held id = true`),
+within a single `Scan.limit_max` scan (`dueSkipRows` models pre-`LIMIT` skipping over the full
+table). -/
 def listDueSkip {E : Type} {eff : Effect} (held : Int64 → Bool) (now_ms : Int64) (limit : Nat) :
     DbM eff Db E (List Int64) := do
   let colDue := JobRow.colDueMs q.layout

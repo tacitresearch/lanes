@@ -883,16 +883,17 @@ theorem decodeRow_param (t : Table) (r : Row) (h : t.admits r = true) :
 /-- PostgreSQL `READ COMMITTED` single-statement `FOR UPDATE SKIP LOCKED` hot-path claim:
 locks up to `min limit Scan.limit_max` pending due rows (skipping any row locked by another
 concurrent claimer), atomically increments `attempts` and `lease` and advances `due_ms` to
-`nextDue` on unspent rows (`0 <= attempts < maxAttempts`), and returns each leased row tagged
-`'leased'` plus each spent due row's id tagged `'spent'` (left untouched so the caller fails it
-and runs `onEnd` inside `SERIALIZABLE`). -/
+`nextDue` on unspent rows with `lease < Int64.maxValue` (`0 <= attempts < maxAttempts`), and
+returns each leased row tagged `'leased'` plus each spent or max-lease due row's id tagged
+`'spent'` (left untouched so the caller runs `SERIALIZABLE` `Lease.claimEach` with Lean's exact
+`Int64` semantics and `onEnd` hook). -/
 def claimSkipLockedStmt (tableName : String) (now_ms maxAttempts nextDue : Int64)
     (limit : Nat) : Statement :=
   let t := quote tableName
   let effLimit := min limit Db.Sql.Scan.limit_max
   let sql :=
     s!"WITH picked AS (" ++
-    s!"SELECT \"id\", \"attempts\" FROM {t} " ++
+    s!"SELECT \"id\", \"attempts\", \"lease\" FROM {t} " ++
     s!"WHERE \"status\" = 0 AND \"due_ms\" <= $1::bigint " ++
     s!"ORDER BY \"due_ms\" ASC NULLS FIRST, \"id\" ASC NULLS FIRST " ++
     s!"LIMIT $3::bigint " ++
@@ -904,6 +905,7 @@ def claimSkipLockedStmt (tableName : String) (now_ms maxAttempts nextDue : Int64
     s!"\"due_ms\" = $4::bigint " ++
     s!"FROM picked " ++
     s!"WHERE j.\"id\" = picked.\"id\" AND picked.\"attempts\" >= 0 AND picked.\"attempts\" < $2::bigint " ++
+    s!"AND picked.\"lease\" < 9223372036854775807 " ++
     s!"RETURNING j.\"id\", j.\"key\", j.\"work\", j.\"due_ms\", j.\"status\", j.\"attempts\", " ++
     s!"j.\"lease\", j.\"every_ms\", j.\"note\", j.\"created_at_ms\", j.\"runs\") " ++
     s!"SELECT \"id\", \"key\", \"work\", \"due_ms\", \"status\", \"attempts\", \"lease\", " ++
@@ -912,7 +914,7 @@ def claimSkipLockedStmt (tableName : String) (now_ms maxAttempts nextDue : Int64
     s!"SELECT p.\"id\", NULL::text, NULL::text, NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint, " ++
     s!"NULL::bigint, NULL::text, NULL::bigint, NULL::bigint, 'spent'::text " ++
     s!"FROM picked AS p " ++
-    s!"WHERE p.\"attempts\" < 0 OR p.\"attempts\" >= $2::bigint"
+    s!"WHERE p.\"attempts\" < 0 OR p.\"attempts\" >= $2::bigint OR p.\"lease\" >= 9223372036854775807"
   { sql
     params := [param (.int now_ms), param (.int maxAttempts), some (toString effLimit), param (.int nextDue)]
     prepare := true }

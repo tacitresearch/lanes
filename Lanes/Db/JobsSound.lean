@@ -2133,6 +2133,67 @@ theorem listDueSkip_keeps {E : Type} (held : Int64 → Bool) (now_ms : Int64) (l
   obtain ⟨rfl, -, -⟩ := q.listDueSkip_run held now_ms limit hrun
   exact ⟨hwell, fun _ _ h => h⟩
 
+/-- `dueSkipRows` returns at most `min limit Scan.limit_max` rows. -/
+theorem dueSkipRows_length_le (held : Int64 → Bool) (now_ms : Int64) (limit : Nat)
+    (t : TableMap Int64 JobRow) :
+    (q.dueSkipRows held now_ms limit t).length ≤ min limit Sql.Scan.limit_max := by
+  unfold dueSkipRows
+  rw [TableMap.length_scanInOrder]
+  exact Nat.min_le_left _ _
+
+/-- `dueSkipRows` never returns a row whose id is currently held (`held r.id = true`). -/
+theorem dueSkipRows_skips_held (held : Int64 → Bool) (now_ms : Int64) (limit : Nat)
+    (t : TableMap Int64 JobRow) {r : JobRow} (hr : r ∈ q.dueSkipRows held now_ms limit t) :
+    held r.id = false := by
+  unfold dueSkipRows at hr
+  have hpred := (TableMap.mem_scanInOrder hr).2
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at hpred
+  exact hpred.2
+
+/-- **Positive skipping selection**: when `limit > 0` and the table holds any pending due row `r`
+with `held r.id = false`, `dueSkipRows` returns a non-empty list — even when arbitrarily many
+earlier due rows are held (including more than `Scan.limit_max`). -/
+theorem dueSkipRows_nonempty_of_unheld {held : Int64 → Bool} {now_ms : Int64} {limit : Nat}
+    {t : TableMap Int64 JobRow} {id : Int64} {r : JobRow}
+    (hlim : 0 < limit) (hget : t.get id = some r)
+    (hpend : r.status = Status.pending.code) (hdue : r.due_ms ≤ now_ms)
+    (hunheld : held r.id = false) :
+    q.dueSkipRows held now_ms limit t ≠ [] := by
+  unfold dueSkipRows
+  have hmin : 0 < min limit Sql.Scan.limit_max := by
+    have : 0 < Sql.Scan.limit_max := by decide
+    omega
+  have hpred : (((JobRow.colStatus q.layout).eq Status.pending.code).and
+      ((JobRow.colDueMs q.layout).le now_ms)).eval r && !held r.id = true := by
+    simp [WhereClause.and, Column.eq, Column.le, Column.of, JobRow.colStatus, JobRow.colDueMs,
+      hpend, hdue, hunheld]
+  exact TableMap.scanInOrder_ne_nil hget hpred _ hmin
+
+/-- **Later eligible row is selected when earlier rows are held**: when `limit > 0` and `r` is an
+unheld pending due row while every other pending due row in `t` is held, `dueSkipRows` selects `r`. -/
+theorem dueSkipRows_selects_after_held {held : Int64 → Bool} {now_ms : Int64} {limit : Nat}
+    {t : TableMap Int64 JobRow} {id : Int64} {r : JobRow}
+    (hlim : 0 < limit) (hget : t.get id = some r)
+    (hpend : r.status = Status.pending.code) (hdue : r.due_ms ≤ now_ms)
+    (hunheld : held r.id = false)
+    (hothers : ∀ r' ∈ t.rows, r'.status = Status.pending.code → r'.due_ms ≤ now_ms →
+      held r'.id = false → r' = r) :
+    r ∈ q.dueSkipRows held now_ms limit t := by
+  have hne := q.dueSkipRows_nonempty_of_unheld hlim hget hpend hdue hunheld
+  cases hres : q.dueSkipRows held now_ms limit t with
+  | nil => exact absurd hres hne
+  | cons x xs =>
+    have hx : x ∈ q.dueSkipRows held now_ms limit t := by rw [hres]; exact List.mem_cons_self
+    unfold dueSkipRows at hx
+    obtain ⟨⟨xk, hxget⟩, hxpred⟩ := TableMap.mem_scanInOrder hx
+    have hxmem : x ∈ t.rows :=
+      List.mem_map.mpr ⟨(xk, x), (TableMap.get_some_iff_mem _ _ _).mp hxget, rfl⟩
+    simp only [Bool.and_eq_true, Bool.not_eq_true', WhereClause.and, Column.eq, Column.le,
+      Column.of, JobRow.colStatus, JobRow.colDueMs, beq_iff_eq] at hxpred
+    have hxr : x = r := hothers x hxmem hxpred.1.1 hxpred.1.2 hxpred.2
+    subst hxr
+    exact List.mem_cons_self
+
 end Queue
 
 end Lanes.Db.Jobs

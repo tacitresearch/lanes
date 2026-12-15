@@ -100,7 +100,9 @@ def Store.claimDue {S E W : Type} [DbState S] (store : Store S E) (kind : String
       for raw in poisonRows do
         discard <| store.txn kind moment (q.claim cfg onEnd raw.id raw.due_ms)
       if !spentIds.isEmpty then
-        discard <| store.txn kind moment (Lease.claimEach q cfg onEnd now_ms spentIds)
+        match ← store.txn kind moment (Lease.claimEach q cfg onEnd now_ms spentIds) with
+        | .ok extra => claimed := claimed ++ extra
+        | .aborted _ | .failed _ | .unknown _ => pure ()
       return .ok claimed
     | .aborted e => return .aborted e
     | .failed why => return .failed why

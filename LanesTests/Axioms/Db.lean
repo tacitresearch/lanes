@@ -148,7 +148,11 @@ lanes_gate [
   Lanes.Db.Jobs.Queue.leaseRaw_rowBytes_eq,
   Lanes.Db.Jobs.Queue.leaseRaw_reworked,
   Lanes.Db.Jobs.Queue.listDueSkip_run,
-  Lanes.Db.Jobs.Queue.listDueSkip_keeps
+  Lanes.Db.Jobs.Queue.listDueSkip_keeps,
+  Lanes.Db.Jobs.Queue.dueSkipRows_length_le,
+  Lanes.Db.Jobs.Queue.dueSkipRows_skips_held,
+  Lanes.Db.Jobs.Queue.dueSkipRows_nonempty_of_unheld,
+  Lanes.Db.Jobs.Queue.dueSkipRows_selects_after_held
 ]
 
 -- Lanes.Db.IdempotencySound
