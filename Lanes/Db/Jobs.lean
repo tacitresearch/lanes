@@ -771,6 +771,23 @@ def claim {E : Type} (cfg : Config) (onEnd : Ending W → TxnM Db E Unit) (id no
         pure none
       else pure none
 
+/-- Dead-letter a pending row at `id` only if it still holds `lease` AND its payload still fails
+to decode (`decodeJobRow raw = none`). Used by `Store.claimDue` after `FOR UPDATE SKIP LOCKED`
+so poison-pill cleanup never claims or mutates a concurrently repaired or re-leased row. -/
+def deadLetterUnreadable {E : Type} (cfg : Config) (onEnd : Ending W → TxnM Db E Unit)
+    (id lease : Int64) : TxnM Db E Bool := do
+  match ← q.ref.get id with
+  | none => pure false
+  | some raw =>
+    match q.decodeJobRow raw with
+    | some _ => pure false
+    | none =>
+      if raw.status = Status.pending.code ∧ raw.lease = lease then
+        let dl := { raw with status := Status.failed.code, lease := raw.lease + 1,
+                             note := cfg.clean "unreadable job payload" }
+        return (← q.write onEnd dl).isSome
+      else pure false
+
 /-- Record the verdict `v` on the attempt `lease` of job `id` (`Config.finished`): whether it
 counted. -/
 def finishWith {E : Type} (cfg : Config) (onEnd : Ending W → TxnM Db E Unit)

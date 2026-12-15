@@ -152,7 +152,9 @@ lanes_gate [
   Lanes.Db.Jobs.Queue.dueSkipRows_length_le,
   Lanes.Db.Jobs.Queue.dueSkipRows_skips_held,
   Lanes.Db.Jobs.Queue.dueSkipRows_nonempty_of_unheld,
-  Lanes.Db.Jobs.Queue.dueSkipRows_selects_after_held
+  Lanes.Db.Jobs.Queue.dueSkipRows_selects_after_held,
+  Lanes.Db.Jobs.Queue.deadLetterUnreadable_keeps,
+  Lanes.Db.Jobs.Queue.deadLetterUnreadable_skips_readable
 ]
 
 -- Lanes.Db.IdempotencySound

@@ -97,13 +97,25 @@ def Store.claimDue {S E W : Type} [DbState S] (store : Store S E) (kind : String
           match q.decodeJobRow raw with
           | some j => claimed := claimed ++ [j]
           | none => poisonRows := poisonRows ++ [raw]
+      let mut fallbackErr : Option (Outcome E (List (Jobs.Job W))) := none
       for raw in poisonRows do
-        discard <| store.txn kind moment (q.claim cfg onEnd raw.id raw.due_ms)
+        match ← store.txn kind moment (q.deadLetterUnreadable cfg onEnd raw.id raw.lease) with
+        | .ok _ => pure ()
+        | .aborted e => if fallbackErr.isNone then fallbackErr := some (.aborted e)
+        | .failed why => if fallbackErr.isNone then fallbackErr := some (.failed why)
+        | .unknown why => if fallbackErr.isNone then fallbackErr := some (.unknown why)
       if !spentIds.isEmpty then
         match ← store.txn kind moment (Lease.claimEach q cfg onEnd now_ms spentIds) with
         | .ok extra => claimed := claimed ++ extra
-        | .aborted _ | .failed _ | .unknown _ => pure ()
-      return .ok claimed
+        | .aborted e => if fallbackErr.isNone then fallbackErr := some (.aborted e)
+        | .failed why => if fallbackErr.isNone then fallbackErr := some (.failed why)
+        | .unknown why => if fallbackErr.isNone then fallbackErr := some (.unknown why)
+      if !claimed.isEmpty then
+        return .ok claimed
+      else
+        match fallbackErr with
+        | some err => return err
+        | none => return .ok []
     | .aborted e => return .aborted e
     | .failed why => return .failed why
     | .unknown why => return .unknown why

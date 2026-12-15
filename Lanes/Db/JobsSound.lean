@@ -2194,6 +2194,65 @@ theorem dueSkipRows_selects_after_held {held : Int64 → Bool} {now_ms : Int64} 
     subst hxr
     exact List.mem_cons_self
 
+/-- **Lease-fenced poison-pill dead-lettering preserves `Queue.Keeps`** when `onEnd` does. -/
+theorem deadLetterUnreadable_keeps {E : Type} (cfg : Config) {onEnd : Ending W → TxnM S E Unit}
+    (honEnd : ∀ e, q.Keeps (onEnd e)) (id lease : Int64) :
+    q.Keeps (q.deadLetterUnreadable cfg onEnd id lease) := by
+  intro m ids i db a db' i' hwell hrun
+  unfold deadLetterUnreadable at hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
+  simp only [TableRef.get, TableRef.getOp, DbM.run] at hrun
+  cases hget : (q.ref.getMap db).get id with
+  | none =>
+    simp only [hget, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+    obtain ⟨-, rfl, -⟩ := hrun
+    exact ⟨hwell, fun _ _ h => h⟩
+  | some raw =>
+    simp only [hget] at hrun
+    cases hdec : q.decodeJobRow raw with
+    | some j =>
+      simp only [hdec, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+      obtain ⟨-, rfl, -⟩ := hrun
+      exact ⟨hwell, fun _ _ h => h⟩
+    | none =>
+      simp only [hdec] at hrun
+      split at hrun
+      · next hcond =>
+        rw [DbM.bind_eq, DbM.run_bind] at hrun
+        cases hw : (q.write onEnd { raw with
+            status := Status.failed.code, lease := raw.lease + 1,
+            note := cfg.clean "unreadable job payload" }).run m ids i db with
+        | error e => rw [hw] at hrun; cases hrun
+        | ok res =>
+          obtain ⟨rf, db₁, i₁⟩ := res
+          rw [hw] at hrun
+          simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+          obtain ⟨-, rfl, -⟩ := hrun
+          rcases q.write_run hw with ⟨-, rfl, -⟩ | ⟨note, -, -, htold⟩
+          · exact ⟨hwell, fun _ _ h => h⟩
+          · exact q.keeps_told honEnd (q.replace_deadLetter_keeps hwell hget hdec) htold
+      · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+        obtain ⟨-, rfl, -⟩ := hrun
+        exact ⟨hwell, fun _ _ h => h⟩
+
+/-- **Lease-fenced poison-pill dead-lettering never mutates a readable or re-leased row**: if the
+row at `id` now decodes or no longer holds `lease`, `deadLetterUnreadable` returns `false` with
+`db` unchanged. -/
+theorem deadLetterUnreadable_skips_readable {E : Type} (cfg : Config)
+    (onEnd : Ending W → TxnM S E Unit) (id lease : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) (db : S) {raw : JobRow}
+    (hget : (q.ref.getMap db).get id = some raw)
+    (hskip : (∃ j, q.decodeJobRow raw = some j) ∨ raw.lease ≠ lease) :
+    (q.deadLetterUnreadable cfg onEnd id lease).run m ids i db = .ok (false, db, i) := by
+  unfold deadLetterUnreadable
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp only [TableRef.get, TableRef.getOp, DbM.run, hget]
+  rcases hskip with ⟨j, hdec⟩ | hne
+  · simp [hdec, DbM.pure_eq, DbM.run]
+  · cases hdec : q.decodeJobRow raw with
+    | some _ => simp [DbM.pure_eq, DbM.run]
+    | none => simp [hne, DbM.pure_eq, DbM.run]
+
 end Queue
 
 end Lanes.Db.Jobs
