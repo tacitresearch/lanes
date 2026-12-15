@@ -171,3 +171,19 @@ import Lanes.Proofs
 
 /-- info: 'Lanes.Hmac.Key.of?_eq_none_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Hmac.Key.of?_eq_none_iff
+
+-- Lanes.Outside.Mail
+/-- info: 'Lanes.Outside.Mail.sound_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Mail.sound_run
+
+/-- info: 'Lanes.Outside.Mail.delivered_was_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Mail.delivered_was_sent
+
+/-- info: 'Lanes.Outside.Mail.rejected_disjoint_delivered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Mail.rejected_disjoint_delivered
+
+/-- info: 'Lanes.Outside.Mail.at_most_once_queued' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Mail.at_most_once_queued
+
+/-- info: 'Lanes.Outside.Mail.deliveries_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Mail.deliveries_le

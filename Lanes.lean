@@ -128,11 +128,13 @@ public import Lanes.Web.IO.App
 public import Lanes.Web.IO.Client
 public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Jobs
+public import Lanes.Web.IO.Mail
 public import Lanes.Web.IO.Ops
 public import Lanes.Web.IO.Router
 public import Lanes.Web.IO.SigV4
 public import Lanes.Web.IO.SignIn
 public import Lanes.Web.LiveState
+public import Lanes.Web.Mail
 public import Lanes.Web.ServerConfig
 
 /-!
@@ -175,8 +177,9 @@ has is proved or tested once; a copy in an application is neither.
 - Settings from the environment: `Lanes.Lib.Environment`, `Lanes.Runtime.IO.Environment`,
   `Lanes.Lib.Dotenv`; secrets: `Lanes.Data.Secret`. Running the binary (`App.Config`,
   `App.run`): `Lanes.Web.IO.App`.
-- Calls to other services: `Lanes.Web.Http.Client`, `Lanes.Web.IO.Client`; time:
-  `Lanes.Lib.Time.Civil`, `Lanes.Lib.Time.Format`.
+- Calls to other services: `Lanes.Web.Http.Client`, `Lanes.Web.IO.Client`; email outbox and
+  transports: `Lanes.Web.Mail`, `Lanes.Web.IO.Mail`; time: `Lanes.Lib.Time.Civil`,
+  `Lanes.Lib.Time.Format`.
 - The router with no socket, for tests and proofs (`import Lanes`):
   `Lanes.Web.Http.Router.Loopback`. Tests, `import Lanes.Testing`: `Lanes.Testing`, whose
   `Lanes.Testing.Http` runs requests on a `Loopback` in order (`Loopback.session`). The
