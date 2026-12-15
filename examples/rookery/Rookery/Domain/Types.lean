@@ -12,10 +12,9 @@ open Lanes Lanes.Db Lanes.Db.DbM
 def keyOf (n : Name) (seq : Seq) : String :=
   n.val ++ "/" ++ toString seq.val.toInt
 
-/-- The most accounts one follows. A timeline reads its author and theirs in one
-`Column.anyOf`, which takes at most `Sql.Scan.in_max` (512) values: this leaves one for the
-author. -/
-def maxFollowed : Nat := Sql.Scan.in_max - 1
+/-- The most accounts one follows (domain policy limit, decoupled from `Sql.Scan.in_max` since
+`timelineQuery` uses a typed SQL semi-join). -/
+def maxFollowed : Nat := 1000
 
 /-! ## What a command answers -/
 

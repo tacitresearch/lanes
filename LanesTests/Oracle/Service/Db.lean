@@ -113,7 +113,7 @@ def runGet (t : Table) (k : Row) : TxnM Sql.State String (Option Row) :=
   if sql.valid then
     DbM.read (.vacuous {
       sql, decode := fun | .row r => .ok r | _ => .error "row"
-      eval := fun db => (sql.onRows (db.rows t.name)).1 }) .pure
+      eval := fun db => (sql.onState db).1 }) .pure
   else DbM.abort s!"a SQL operation on {t.name} that the schema does not admit"
 
 def runScan (sc : Sql.Scan) : TxnM Sql.State String (List Row) :=
@@ -121,7 +121,7 @@ def runScan (sc : Sql.Scan) : TxnM Sql.State String (List Row) :=
   if sql.valid then
     DbM.read (.vacuous {
       sql, decode := fun | .rows rs => .ok rs | _ => .error "rows"
-      eval := fun db => (sql.onRows (db.rows sc.table.name)).1 }) .pure
+      eval := fun db => (sql.onState db).1 }) .pure
   else DbM.abort s!"a SQL operation on {sc.table.name} that the schema does not admit"
 
 def runWriteBool (sql : Sql.Op) (hRet : sql.Ret = Bool) : TxnM Sql.State String Bool :=
@@ -129,7 +129,7 @@ def runWriteBool (sql : Sql.Op) (hRet : sql.Ret = Bool) : TxnM Sql.State String 
     DbM.write rfl (.vacuous {
       sql, decode := fun | .bool b => .ok b | _ => .error "bool"
       eval := fun db =>
-        let (r, rows') := sql.onRows (db.rows sql.table.name)
+        let (r, rows') := sql.onState db
         (hRet ▸ r, db.setRows sql.table.name rows') }) .pure
   else DbM.abort s!"a SQL operation on {sql.table.name} that the schema does not admit"
 

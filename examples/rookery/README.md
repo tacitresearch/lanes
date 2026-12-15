@@ -84,9 +84,7 @@ older than the last acted on.
 - `Rookery/Domain/{Types,Queries,Txns,Commands,Invariants}.lean` (re-exported by
   `Rookery/Domain.lean`): the queries (`QueryM`), the transactions (`TxnM`, aborting with
   `RookeryError`), the commands (a `Cmd` is an account and what it asks, `Op`, and `cmdHandler`
-  runs each as one transaction), and `Valid`, checked part by part as `invariants`. `followTxn` caps followed accounts at `maxFollowed` (`Scan.in_max - 1`, i.e.
-  `511`) and `timelineQuery` reads up to `maxFollowed` followed accounts so the viewer plus followed
-  authors always fit `Column.anyOf`'s `512`-element `Scan.in_max` filter bound.
+  runs each as one transaction), and `Valid`, checked part by part as `invariants`. `followTxn` caps followed accounts at `maxFollowed` (`1000`) via `countWhere`, and `timelineQuery` reads the viewer's own and followed posts in one SQL semi-join via `scanKeysetFilter` and `QueryFilter.inSubquery`.
 - `Rookery/Web/{Routes,Auth,Views,Router}.lean` (re-exported by `Rookery/Web.lean`): the routes,
   and two mounted `SubRouter`s. `browserSubRouter` has session cookies (`Auth.Box SessionClaim`),
   each session's row checked on every route; `Request.sameOrigin` on anonymous `/signup` and

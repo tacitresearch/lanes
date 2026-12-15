@@ -138,10 +138,10 @@ def followTxn (n whom : Name) : TxnM RookeryDb RookeryError ActReply := do
       (RookeryDb.membersRef.get n)
       (RookeryDb.membersRef.get whom)
       (RookeryDb.followsRef.get (n, whom))
-      (RookeryDb.followsRef.scanWhere (follows.col.follower.eq n) .pk maxFollowed)
+      (RookeryDb.followsRef.countWhere (follows.col.follower.eq n))
   if existing?.isSome then return .followed
   if me?.isNone || target?.isNone then return .noSuchAccount
-  if current.length ≥ maxFollowed then return .followLimit
+  if current ≥ maxFollowed then return .followLimit
   RookeryDb.followsRef.insert_ { follower := n, followee := whom }
   return .followed
 

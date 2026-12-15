@@ -1282,10 +1282,62 @@ def testKeysetOrderAfterRow : Bool :=
     | _ => false
   evalAscOk && evalDescOk && pagingOk
 
+def testQueryFilter : Bool :=
+  let db : LedgerDb :=
+    { accounts := TableMap.empty
+        |>.upsert 1 { id := 1, name := "alice", balance := 100 }
+        |>.upsert 2 { id := 2, name := "bob", balance := 200 }
+        |>.upsert 3 { id := 3, name := "carol", balance := 50 },
+      entries := TableMap.empty
+        |>.upsert 10 { id := 10, account := 1, delta := 25, createdAt := 1 }
+        |>.upsert 11 { id := 11, account := 2, delta := -5, createdAt := 2 }
+        |>.upsert 12 { id := 12, account := 2, delta := 40, createdAt := 3 } }
+  let raw : Sql.State :=
+    ((Sql.State.empty LedgerDb.schema).setRows accounts.table.name
+      (db.accounts.entries.map fun kv => accounts.toRow kv.2)).setRows entries.table.name
+      (db.entries.entries.map fun kv => entries.toRow kv.2)
+  let m : Moment := { now_ms := 0, seed := 0 }
+  let hasPosEntry : QueryFilter LedgerDb.accountsRef :=
+    QueryFilter.inSubquery accounts.col.id LedgerDb.entriesRef entries.col.account
+      (entries.col.delta.gt 0)
+  let richOrPos : QueryFilter LedgerDb.accountsRef :=
+    (QueryFilter.ofWhere (accounts.col.name.eq "carol")).or hasPosEntry
+  let ord := KeysetOrder.of2 accounts.col.balance accounts.col.id .desc
+    Prod.fst Prod.snd Prod.mk
+  let qScan : QueryM LedgerDb String (List Account) :=
+    LedgerDb.accountsRef.scanFilter richOrPos accounts.col.id.asc 10
+  let qKeyset : QueryM LedgerDb String (List Account) :=
+    LedgerDb.accountsRef.scanKeysetFilter hasPosEntry ord .first 1
+  let qCount : QueryM LedgerDb String Nat :=
+    LedgerDb.accountsRef.countFilter hasPosEntry.not
+  let qExists : QueryM LedgerDb String Bool :=
+    LedgerDb.accountsRef.existsFilter ((QueryFilter.ofWhere (accounts.col.balance.ge 200)).and hasPosEntry)
+  let scanOk := (qScan.runQuery m db).toOption == some [
+      { id := 1, name := "alice", balance := 100 },
+      { id := 2, name := "bob", balance := 200 },
+      { id := 3, name := "carol", balance := 50 }]
+    && (qScan.runQueryViaSql m raw).toOption == (qScan.runQuery m db).toOption
+  let keysetOk := (qKeyset.runQuery m db).toOption == some [{ id := 2, name := "bob", balance := 200 }]
+    && (qKeyset.runQueryViaSql m raw).toOption == (qKeyset.runQuery m db).toOption
+  let countOk := (qCount.runQuery m db).toOption == some 1
+    && (qCount.runQueryViaSql m raw).toOption == (qCount.runQuery m db).toOption
+  let existsOk := (qExists.runQuery m db).toOption == some true
+    && (qExists.runQueryViaSql m raw).toOption == (qExists.runQuery m db).toOption
+  -- Bound check: subquery_max (8) accepted, 9 refused
+  let oneSub : Sql.Filter := .inSubquery 0 { table := entries.table, col := 1 }
+  let rec repAnd : Nat → Sql.Filter
+    | 0 => .base .true_
+    | 1 => oneSub
+    | n + 1 => .and oneSub (repAnd n)
+  let boundOk := (repAnd 8).valid accounts.table && !(repAnd 9).valid accounts.table
+  scanOk && keysetOk && countOk && existsOk && boundOk
+
 def tests : List (String × Bool) :=
   [ ("TableMap: relational ops, predicates, aggregates, keyset, returning", testTableMap),
     ("KeysetOrder: afterRow strict/inclusive (asc/desc) and cursorOf scanKeyset paging",
       testKeysetOrderAfterRow),
+    ("QueryFilter: semi-join combinators, scanFilter/scanKeysetFilter/countFilter/existsFilter SQL parity & subquery_max bound",
+      testQueryFilter),
     ("DbM & lanes_data schema: pipelined both, freshId, query & DDL", testDbMAndSchema),
     ("DbM.runViaSql parity: SQL-executable ReadOp/WriteOp matches TableMap semantics", testRunViaSqlParity),
     ("DbM.refused: SQL the schema does not admit is refused, at one past each bound and not at it, and not after an abort", testRefused),

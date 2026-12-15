@@ -169,7 +169,7 @@ def runOp : Op → TxnM Sql.State String Out
     if sql.valid then
       DbM.write rfl (.vacuous {
         sql, decode := fun | .row r => .ok r | _ => .error "row"
-        eval := fun db => (sql.onRows (db.rows t.name)).1 |> fun r => (r, db) }) fun r => .pure (.row r)
+        eval := fun db => (sql.onState db).1 |> fun r => (r, db) }) fun r => .pure (.row r)
     else DbM.abort s!"a SQL operation on {t.name} that the schema does not admit"
   | .scan s =>
     if s.valid then .rows <$> runScan s.toRichScan
@@ -179,7 +179,7 @@ def runOp : Op → TxnM Sql.State String Out
       let sql := Sql.Op.count s.toRichScan
       DbM.read (.vacuous {
         sql, decode := fun | .count n => .ok n | _ => .error "count"
-        eval := fun db => (sql.onRows (db.rows s.table.name)).1 }) fun n =>
+        eval := fun db => (sql.onState db).1 }) fun n =>
         .pure (.row (some [.int (Int64.ofNat n)]))
     else DbM.abort s!"a SQL operation on {s.table.name} that the schema does not admit"
   | .scanCols s cols =>

@@ -134,8 +134,8 @@ private theorem followTxn_new (n whom : Name) (m : Moment) {db : RookeryDb} (hne
   unfold followTxn
   db_wp [hne, hme, hwhom, hnew]
   simp only [not_false_eq_true, true_imp_iff, false_imp_iff, true_and]
-  simp [TableMap.insert_of_get_none hnew, TableMap.length_scanInOrder]
-  exact Nat.lt_of_le_of_lt (Nat.min_le_right _ _) hfew
+  simp [TableMap.insert_of_get_none hnew]
+  exact hfew
 
 /-- **A signed-in member's follow is stored:** following another member, not yet followed and
 under the follow limit, commits `.followed` with the edge `(n, whom)`; only it and the session's
