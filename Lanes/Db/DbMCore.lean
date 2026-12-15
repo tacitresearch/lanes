@@ -1036,6 +1036,10 @@ def getMoment {eff : Effect} {Db E : Type} [DbState Db] : DbM eff Db E Moment :=
 def nowMs {eff : Effect} {Db E : Type} [DbState Db] : DbM eff Db E Int64 :=
   .moment fun m => .pure (Int64.ofNat m.now_ms)
 
+/-- Wall time as a typed `Instant`, available in both `QueryM` and `TxnM`. -/
+def now {eff : Effect} {Db E : Type} [DbState Db] : DbM eff Db E Instant :=
+  .moment fun m => .pure m.instant
+
 /-- Allocate a fresh `Int64` identifier inside a write transaction (lazy and retry-memoized at
 runtime; universally quantified in `wp`, `wpTotal`, and `wpResult`). -/
 def freshId {Db E : Type} [DbState Db] : TxnM Db E Int64 :=

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Data.Time
 public import Lanes.Db.Query
 
 /-!
@@ -153,12 +154,20 @@ instance {α : Type} [Scalar α] {p : α → Prop} [DecidablePred p] : Scalar { 
         omega
       · cases h)
 
+instance : Scalar Instant :=
+  ofIso Instant.ms (fun i => some ⟨i⟩) (fun _ => rfl) (fun h => by cases h; rfl)
+
+instance : Scalar Duration :=
+  ofIso Duration.ms (fun i => some ⟨i⟩) (fun _ => rfl) (fun h => by cases h; rfl)
+
 @[simp, grind =] theorem toValue_int64 (i : Int64) : toValue i = .int i := rfl
 @[simp, grind =] theorem toValue_bytes (b : ByteArray) : toValue b = .bytes b := rfl
 @[simp, grind =] theorem toValue_string (s : String) : toValue s = .text s := rfl
 @[simp, grind =] theorem toValue_bool (b : Bool) : toValue b = .bool b := rfl
 @[simp, grind =] theorem toValue_subtype {α : Type} [Scalar α] {p : α → Prop} [DecidablePred p]
     (a : { x : α // p x }) : toValue a = toValue a.val := rfl
+@[simp, grind =] theorem toValue_instant (t : Instant) : toValue t = .int t.ms := rfl
+@[simp, grind =] theorem toValue_duration (d : Duration) : toValue d = .int d.ms := rfl
 
 end Scalar
 
@@ -182,6 +191,14 @@ instance : Int64Scalar Int64 where
   toInt64 := id
   toValue_eq _ := rfl
 
+instance : Int64Scalar Instant where
+  toInt64 := Instant.ms
+  toValue_eq _ := rfl
+
+instance : Int64Scalar Duration where
+  toInt64 := Duration.ms
+  toValue_eq _ := rfl
+
 instance {α : Type} [Scalar α] [Int64Scalar α] {p : α → Prop} [DecidablePred p] :
     Int64Scalar { a : α // p a } where
   toInt64 a := Int64Scalar.toInt64 a.val
@@ -199,6 +216,8 @@ instance {α : Type} [Scalar α] [Int64Scalar α] {p : α → Prop} [DecidablePr
 @[simp, grind =] theorem toInt64_subtype {α : Type} [Scalar α] [Int64Scalar α]
     {p : α → Prop} [DecidablePred p] (a : { x : α // p x }) :
     toInt64 a = toInt64 a.val := rfl
+@[simp, grind =] theorem toInt64_instant (t : Instant) : toInt64 t = t.ms := rfl
+@[simp, grind =] theorem toInt64_duration (d : Duration) : toInt64 d = d.ms := rfl
 
 end Int64Scalar
 

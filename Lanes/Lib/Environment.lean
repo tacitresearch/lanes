@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Data.Secret
+public import Lanes.Data.Time
 
 /-!
 # The environment
@@ -217,6 +218,13 @@ instance : Value Bool where
     | "false" | "0" | "no" | "off" => .ok false
     | _ => .error "not one of true, false, 1, 0, yes, no, on, off"
   text b := toString b
+
+/-- A unit-tagged duration (`"500ms"`, `"30s"`, `"5m"`, `"2h"`, `"1d"`). -/
+instance : Value Duration where
+  parse s := match Duration.parse? s with
+    | some d => .ok d
+    | none => .error "not a duration (expected e.g. 500ms, 30s, 5m, 2h, 1d)"
+  text d := toString d
 
 /-- Values separated by commas, each trimmed; empty pieces are dropped. -/
 instance {α : Type} [Value α] : Value (List α) where
