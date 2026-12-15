@@ -257,11 +257,14 @@ inductive Said where
 
 namespace Said
 
-/-- What beginning an upload answers: its page, or `409` on a full shelf, which stays so until a
-file is deleted or a pending upload pruned. -/
+/-- What beginning an upload answers: its page, `409` on a full shelf, which stays so until a
+file is deleted or a pending upload pruned, or `429` when the member already has as many pending
+uploads as they may (`Config.pendingMax`). -/
 def begun : Begun → Said
   | .form file => .toUpload file
   | .full => .refused ⟨409, "Full", "The shelf holds as many files as it may."⟩
+  | .tooManyPending =>
+    .refused ⟨429, "Too many pending uploads", "Finish or delete a pending upload before beginning another."⟩
 
 /-- What saying a file arrived answers: the shelf, or `409` when the store does not hold the file
 or the member began no such upload. -/

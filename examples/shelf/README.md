@@ -33,9 +33,12 @@ to `.env` and fill it in.
   sends the member to its page (`303`). A full shelf (`SHELF_MAX_FILES` uploads, pending ones included)
   answers `409` until a member deletes a file or a pending upload expires: once its form has
   (`Config.upload_s`) and an hour's grace after it (`Config.prune_grace_s`), for an upload still on
-  its way, a pruner takes it off (`prunePending`). One member's pending uploads can fill the shelf
-  until then (#1203). Lowering `SHELF_MAX_FILES` hides no file, but a shelf already over the new
-  bound refuses uploads until enough files are gone.
+  its way, a pruner takes it off (`prunePending`). A member who already holds `SHELF_MAX_PENDING`
+  pending uploads (`Config.pendingMax`) is answered `429` until one is listed, deleted, or pruned.
+  Lowering `SHELF_MAX_FILES` hides no file, but a shelf already over the new bound refuses uploads
+  until enough files are gone; lowering `SHELF_MAX_PENDING` likewise refuses new uploads from a
+  member already over the new bound until enough of their pending uploads are listed, deleted, or
+  pruned.
 - `GET /files/<id>`: the page of the member's pending upload, with the form that posts the file to
   S3 under `files/<id>`, within the size range of `Config.length`, good for `Config.upload_s` from
   when the upload was begun. Once that form has expired the page is `410`, saying to begin the
@@ -69,6 +72,7 @@ where the process wins (`docs/DEPLOY.md`). The library's own variables (`LANES_O
 | `SHELF_SESSION_KEY` | required | Key session cookies and form tokens are sealed with: at least 32 bytes of text |
 | `SHELF_OAUTH_KEY` | required | Key the sign-in's state cookies are signed with: at least 32 bytes, not `SHELF_SESSION_KEY` |
 | `SHELF_MAX_FILES` | `100` | Uploads on the shelf at once, begun or stored: from 1 to 10000 |
+| `SHELF_MAX_PENDING` | `10` | Pending uploads one member may hold at once: from 1 to 10000 |
 | `SHELF_MEMBERS` | none | Who may sign in, separated by commas: `name@example.com` for one verified address, `@example.com` for every verified address at that domain (not its subdomains) of an account the provider says the domain administers, letters in any case |
 | `S3_BUCKET` | required | The bucket uploads go to |
 | `S3_REGION` | `us-east-1` | Its region, for SigV4 signing |
@@ -137,20 +141,24 @@ router's route-agnostic `Shelf.Web.router_405_on_wrong_method` and the empty sta
   - `Shelf.Web.commands_as_caller`: every command the shelf's own routes issue for a request signed
     in as a member, past every answer a store may give a read (`RouteM.Answers`), is made as that
     member, never one the request names.
-- **An id is one member's, and the shelf holds at most `maxFiles` uploads** (`ShelfInv`: `OneOwner`
-  and `Bounded`). Two uploads of one id are one member's, so a member's upload never names
-  another's file in the bucket. `Shelf.cmd_preserves` and `Shelf.prunePending_preserves`: every
-  command and the prune keep it. `Shelf.shelfInv_always`: every database the store reaches in SQL
-  keeps it. `Shelf.shelfInv_served`: so does every state of the model check's requests through
-  `Web.router` and prunes, with crashes, failed and unanswered store calls, and any answer of S3.
-  `Shelf.prunePending_takes`: the prune takes off exactly the pending uploads begun before its
-  cutoff. `Shelf.writes_prunes_pending`: `writes` holds that prune, kept `pendingRetention_ms`.
-  `Shelf.pendingPrune_spares`: no prune of `writes` run before an upload's form expires
-  and the grace after it changes the upload. `Bounded` is of the `maxFiles` the database has always run with.
+- **An id is one member's, the shelf holds at most `maxFiles` uploads, and each member at most
+  `pendingMax` pending uploads** (`ShelfInv`: `OneOwner`, `Bounded`, and `PendingBounded`, with
+  `Shelf.PendingBounded.of_member` for every member). Two uploads of one id are one member's, so a
+  member's upload never names another's file in the bucket. `Shelf.cmd_preserves` and
+  `Shelf.prunePending_preserves`: every command and the prune keep it. `Shelf.shelfInv_always`:
+  every database the store reaches in SQL keeps it. `Shelf.shelfInv_served`: so does every state of
+  the model check's requests through `Web.router` and prunes, with crashes, failed and unanswered
+  store calls, and any answer of S3. `Shelf.prunePending_takes`: the prune takes off exactly the
+  pending uploads begun before its cutoff. `Shelf.writes_prunes_pending`: `writes` holds that prune,
+  kept `pendingRetention_ms`. `Shelf.pendingPrune_spares`: no prune of `writes` run before an
+  upload's form expires and the grace after it changes the upload. `Bounded` and `PendingBounded`
+  are of the `maxFiles` and `pendingMax` the database has always run with.
 - **What each command does** (`Proofs/Domain.lean`):
-  - `Shelf.begin_full`, `Shelf.begin_stores`: a `begin` on a full shelf answers `full` and writes
-    nothing; below `maxFiles` it stores the upload pending under an id no upload held and answers
-    that id's form, or aborts because the id is taken.
+  - `Shelf.begin_full`, `Shelf.begin_tooManyPending`, `Shelf.begin_stores`: a `begin` on a full
+    shelf answers `full` and writes nothing; with room on the shelf and at least `pendingMax`
+    pending uploads of the member, it answers `tooManyPending` and writes nothing; below both
+    bounds it stores the upload pending under an id no upload held and answers that id's form, or
+    aborts because the id is taken.
   - `Shelf.seen_lists`, `Shelf.seen_missing`, `Shelf.seen_unknown`: a `seen` stores the size S3
     gave on the member's upload and answers `listed`; when S3 does not hold the file, or the
     member has no such upload, it answers `notSeen` and writes nothing.

@@ -15,6 +15,8 @@ lanes_gate [
   Shelf.shelfInv_always,
   Shelf.shelfInv_served,
   Shelf.begin_full,
+  Shelf.begin_tooManyPending,
+  Shelf.PendingBounded.of_member,
   Shelf.begin_stores,
   Shelf.seen_lists,
   Shelf.seen_missing,

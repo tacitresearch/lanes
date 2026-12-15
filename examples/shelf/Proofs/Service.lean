@@ -45,9 +45,9 @@ private theorem cmd_preserves_dbHeld (config : Config) {held : List S3.Key} {β 
   intro m db ⟨hkeyed, hheld⟩
   cases cmd
   case begin who =>
-    unfold cmdHandler begin count
+    unfold cmdHandler begin count pendingCount
     db_wp
-    refine ⟨fun _ => ⟨hkeyed, hheld⟩, fun _ id _ => ⟨?_, ?_⟩⟩
+    refine ⟨fun _ => ⟨hkeyed, hheld⟩, fun _ => ⟨fun _ => ⟨hkeyed, hheld⟩, fun _ id _ => ⟨?_, ?_⟩⟩⟩
     · intro k u hget
       rw [TableMap.get_upsert] at hget
       split at hget
