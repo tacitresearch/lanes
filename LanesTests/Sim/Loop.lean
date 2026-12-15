@@ -79,6 +79,13 @@ structure SimConfig where
   defaultMaxWriteChunk : Option Nat := none
   deriving Inhabited
 
+inductive ConnectMode where
+  | ok
+  | failImmediate
+  | rstOnConnect
+  | blackhole
+  deriving DecidableEq, Inhabited, Repr
+
 structure SimConn where
   id : Nat
   fd : Option UInt32 := none
@@ -87,6 +94,8 @@ structure SimConn where
   recvPos : Nat := 0
   clientFin : Bool := false
   clientRst : Bool := false
+  writeBroken : Bool := false
+  connectingBlackhole : Bool := false
   sendBuf : ByteArray := .empty
   sendBufCap : Nat := 4096
   maxWriteChunk : Option Nat := none
@@ -141,12 +150,17 @@ structure SimWorld where
   nextPipeId : Nat := 1
   conns : Std.HashMap Nat SimConn := {}
   pipes : Std.HashMap Nat SimPipe := {}
+  connectModes : Std.HashMap String ConnectMode := {}
+  outboundConns : Array (Nat × ByteArray × UInt16) := #[]
   emfileCount : Nat := 0
   pipeFullCount : Nat := 0
   fdRecycleCount : Nat := 0
   fdUsedBefore : Std.HashSet UInt32 := {}
 
 namespace SimWorld
+
+def addrKey (addr : ByteArray) (port : UInt16) : String :=
+  s!"{addr.toList}:{port.toNat}"
 
 def new (cfg : SimConfig := {}) : BaseIO (IO.Ref SimWorld) :=
   IO.mkRef {
@@ -304,6 +318,25 @@ def clientRst (ref : IO.Ref SimWorld) (connId : Nat) : BaseIO Unit :=
       let c := { c with clientRst := true, readEdge := true, writeEdge := true, hupEdge := true }
       { w with conns := w.conns.insert connId c }
 
+/-- Break writes on `connId` (`Loop.write` returns `Loop.broken`) while keeping reads open. -/
+def breakWrite (ref : IO.Ref SimWorld) (connId : Nat) : BaseIO Unit :=
+  ref.modify fun w =>
+    match w.conns[connId]? with
+    | none => w
+    | some c =>
+      let c := { c with writeBroken := true }
+      { w with conns := w.conns.insert connId c }
+
+/-- Configure how `ops.connect` behaves for `(addr, port)`. -/
+def setConnectMode (ref : IO.Ref SimWorld) (addr : ByteArray) (port : UInt16)
+    (mode : ConnectMode) : BaseIO Unit :=
+  ref.modify fun w =>
+    { w with connectModes := w.connectModes.insert (addrKey addr port) mode }
+
+/-- Drain newly opened outbound connections `(connId, addr, port)`. -/
+def drainOutbound (ref : IO.Ref SimWorld) : BaseIO (Array (Nat × ByteArray × UInt16)) :=
+  ref.modifyGet fun w => (w.outboundConns, { w with outboundConns := #[] })
+
 /-- Client reads up to `maxBytes` from the kernel send buffer, re-arming `writeEdge` when space opens. -/
 def clientDrain (ref : IO.Ref SimWorld) (connId : Nat) (maxBytes : Nat) : BaseIO ByteArray :=
   ref.modifyGet fun w =>
@@ -393,10 +426,12 @@ def ops (ref : IO.Ref SimWorld) : Loop.Ops := {
         | .conn cid =>
           match w.conns[cid]? with
           | some c =>
-            let r := c.readEdge || c.recvAvail > 0 || c.clientFin || c.clientRst
-            let h := c.hupEdge || c.clientFin || c.clientRst
-            let wr := c.writeEdge || c.sendBuf.size < c.sendBufCap || c.clientRst
-            { w with conns := w.conns.insert cid { c with readEdge := r, hupEdge := h, writeEdge := wr } }
+            if c.connectingBlackhole then w
+            else
+              let r := c.readEdge || c.recvAvail > 0 || c.clientFin || c.clientRst
+              let h := c.hupEdge || c.clientFin || c.clientRst
+              let wr := c.writeEdge || c.sendBuf.size < c.sendBufCap || c.clientRst
+              { w with conns := w.conns.insert cid { c with readEdge := r, hupEdge := h, writeEdge := wr } }
           | none => w
         | _ => w
       (true, w)
@@ -465,7 +500,8 @@ def ops (ref : IO.Ref SimWorld) : Loop.Ops := {
     | some (.conn cid) =>
       match w.conns[cid]? with
       | some c =>
-        if c.clientRst || c.serverShutdown then (Loop.broken, w)
+        if c.clientRst || c.serverShutdown || c.writeBroken then (Loop.broken, w)
+        else if c.connectingBlackhole then (0, w)
         else
           let rem := bytes.size - start.toNat
           if rem == 0 then (0, w)
@@ -492,6 +528,59 @@ def ops (ref : IO.Ref SimWorld) : Loop.Ops := {
       | none => w
     | _ => w
   close := fun fd => ref.modify fun w => closeFdPure w fd
+  connect := fun addr port => ref.modifyGet fun w =>
+    let mode := w.connectModes.getD (addrKey addr port) .ok
+    match mode with
+    | .failImmediate => (Loop.failed, w)
+    | .ok =>
+      let cid := w.nextConnId
+      match w.allocFd (.conn cid) with
+      | (none, w') => (Loop.failed, { w' with emfileCount := w'.emfileCount + 1 })
+      | (some fd, w') =>
+        let conn : SimConn := {
+          id := cid
+          fd := some fd
+          peerAddr := addr
+          sendBufCap := w'.cfg.defaultSendBufCap
+          maxWriteChunk := w'.cfg.defaultMaxWriteChunk
+          writeEdge := true
+        }
+        (fd, { w' with
+          nextConnId := cid + 1
+          conns := w'.conns.insert cid conn
+          outboundConns := w'.outboundConns.push (cid, addr, port)
+        })
+    | .rstOnConnect =>
+      let cid := w.nextConnId
+      match w.allocFd (.conn cid) with
+      | (none, w') => (Loop.failed, { w' with emfileCount := w'.emfileCount + 1 })
+      | (some fd, w') =>
+        let conn : SimConn := {
+          id := cid
+          fd := some fd
+          peerAddr := addr
+          sendBufCap := w'.cfg.defaultSendBufCap
+          maxWriteChunk := w'.cfg.defaultMaxWriteChunk
+          clientRst := true
+          readEdge := true
+          writeEdge := true
+          hupEdge := true
+        }
+        (fd, { w' with nextConnId := cid + 1, conns := w'.conns.insert cid conn })
+    | .blackhole =>
+      let cid := w.nextConnId
+      match w.allocFd (.conn cid) with
+      | (none, w') => (Loop.failed, { w' with emfileCount := w'.emfileCount + 1 })
+      | (some fd, w') =>
+        let conn : SimConn := {
+          id := cid
+          fd := some fd
+          peerAddr := addr
+          sendBufCap := w'.cfg.defaultSendBufCap
+          maxWriteChunk := w'.cfg.defaultMaxWriteChunk
+          connectingBlackhole := true
+        }
+        (fd, { w' with nextConnId := cid + 1, conns := w'.conns.insert cid conn })
   accept := fun listenerFd => ref.modifyGet fun w =>
     let lIdx := listenerFd.toNat
     match (w.fds[lIdx]?).join with

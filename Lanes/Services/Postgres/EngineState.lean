@@ -28,7 +28,7 @@ never starve HTTP connections sharing the same `Loop`. -/
 def readRoundsMax : Nat := 16
 
 /-- Timeout in milliseconds for an out-of-band `CancelRequest` socket. -/
-private def cancelTimeout_ms : Nat := 2000
+def cancelTimeout_ms : Nat := 2000
 
 /-- Literal address bytes for an IPv4/IPv6 host, or `none` for a DNS hostname. -/
 def literalAddress? (host : String) : Option ByteArray :=
@@ -84,6 +84,9 @@ structure Cancel where
   sent : Nat := 0
   connected : Bool := false
   since_ms : Nat
+
+def Cancel.deadline (c : Cancel) : Nat :=
+  c.since_ms + cancelTimeout_ms
 
 @[no_expose] def Cancel.timedOut (c : Cancel) (now : Nat) : Bool :=
   c.since_ms + cancelTimeout_ms ≤ now

@@ -33,6 +33,11 @@ structure Source where
 
 abbrev Core.Line := Core.LineOf Tls.Session
 
+def Core.defaultJitter : BaseIO Nat := do
+  match ← (Random.randomNat 4).toBaseIO with
+  | .ok j => return j
+  | .error _ => return 0
+
 /-- Per-core PostgreSQL `DbM` driver running `QueryM`, `watchQuery`, and `TxnM` directly on the
 HTTP core's `Loop` with zero offload hops, on its own slice of the pool's connections
 (`corePool`), sharing `HostBook`, `Wire`, 1-RTT `both` pipelining, lazy `freshId`,
@@ -61,6 +66,9 @@ structure Core where
   moreReadable : IO.Ref (Array (UInt32 × UInt64))
   /-- Why the last connection that failed to open closed. -/
   lastFailure : IO.Ref (Option Closing)
+  net : Loop.Ops := .real
+  randomBytesFn : Nat → BaseIO (Except String ByteArray) := Wire.defaultRandomBytes
+  jitterFn : BaseIO Nat := Core.defaultJitter
 
 namespace Core
 
@@ -110,7 +118,7 @@ private def closeSocket (core : Core) (sock : UInt32) : BaseIO Unit := do
 private def fireCancel (core : Core) (line : Line) : BaseIO Bool := do
   let some bytes := line.wire.conn.cancelBytes | return false
   let some c ← Wire.startCancel core.place.watch line.wire.peerAddr line.wire.peerPort bytes
-    (← core.place.now_ms) | return false
+    (← core.place.now_ms) core.net | return false
   core.cancels.modify (·.insert c.socket c)
   return true
 
@@ -147,7 +155,7 @@ private partial def advanceOnLine (core : Core) (id : Nat) (line : Line) (job : 
   | .send request onReply isCommit => do
     if (← job.rstate.get).cancelled then return ← giveUpOnLine core id line job
     let (w', num, moreSigs) ← Wire.submit core.place.watch (core.closeSocket) core.place.now_ms
-      core.pool.cfg core.trusted core.hosts line.wire request
+      core.pool.cfg core.trusted core.hosts line.wire request core.net core.randomBytesFn
     handleSignals core id { line with wire := w', use := .attempt job onReply isCommit num } moreSigs
   | .needId slot onId _ => do
     if (← job.rstate.get).cancelled then return ← giveUpOnLine core id line job
@@ -155,11 +163,11 @@ private partial def advanceOnLine (core : Core) (id : Nat) (line : Line) (job : 
     | .ok freshId => advanceOnLine core id line job (onId freshId)
     | .error (some src) =>
       let (w', num, moreSigs) ← Wire.submit core.place.watch (core.closeSocket) core.place.now_ms
-        core.pool.cfg core.trusted core.hosts line.wire (.statement src.sequence.next)
+        core.pool.cfg core.trusted core.hosts line.wire (.statement src.sequence.next) core.net core.randomBytesFn
       handleSignals core id { line with wire := w', use := .idsInTx job slot onId num } moreSigs
     | .error none =>
       let (w', num, moreSigs) ← Wire.submit core.place.watch (core.closeSocket) core.place.now_ms
-        core.pool.cfg core.trusted core.hosts line.wire .rollback
+        core.pool.cfg core.trusted core.hosts line.wire .rollback core.net core.randomBytesFn
       let failStep : Reply → Step := fun _ =>
         .done (.error "freshId requires a configured Postgres.Source") (pure ())
       handleSignals core id { line with wire := w', use := .attempt job failStep false num } moreSigs
@@ -240,38 +248,39 @@ private def keep (core : Core) (id : Nat) (line : Line) : BaseIO Unit := do
 
 private def open_ (core : Core) : BaseIO Unit := do
   let cfg := core.pool.cfg
-  match ← Wire.dialPlan core.place.watch (core.closeSocket) (← core.place.now_ms) cfg core.hosts cfg.dialPlan with
+  match ← Wire.dialPlan core.place.watch (core.closeSocket) (← core.place.now_ms) cfg core.hosts cfg.dialPlan
+      none core.net core.randomBytesFn with
   | none => core.push (.pool .failed)
   | some (w, initActs) =>
     let id ← core.number
     core.sockets.modify (·.insert w.socket id)
     core.opening.modify (id :: ·)
     let (w', sigs) ← Wire.run core.place.watch (core.closeSocket) core.place.now_ms
-      cfg core.trusted core.hosts w initActs
+      cfg core.trusted core.hosts w initActs core.net core.randomBytesFn
     core.keep id (← core.runSignals id { wire := w' } sigs)
 
 private def drop (core : Core) (id : Nat) : BaseIO Unit := do
   if let some line ← core.takeLine id then
     let (w', _) ← Wire.tell core.place.watch (core.closeSocket) core.place.now_ms
-      core.pool.cfg core.trusted core.hosts { line.wire with opened := false } .stop
+      core.pool.cfg core.trusted core.hosts { line.wire with opened := false } .stop core.net core.randomBytesFn
     discard <| Wire.shutSocket (core.closeSocket) w'
 
 private def submit (core : Core) (id : Nat) (request : Request) (use : Nat → Use) : BaseIO Bool := do
   let some line ← core.takeLine id | return false
   let (w', num, sigs) ← Wire.submit core.place.watch (core.closeSocket) core.place.now_ms
-    core.pool.cfg core.trusted core.hosts line.wire request
+    core.pool.cfg core.trusted core.hosts line.wire request core.net core.randomBytesFn
   core.keep id (← core.runSignals id { wire := w', use := use num } sigs)
   return true
 
 private def ready (core : Core) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   if let some c ← core.cancels.modifyGet fun m => (m[socket]?, m.erase socket) then
-    if let some c' ← c.step core.place.close flags then
+    if let some c' ← c.step core.place.close flags core.net then
       core.cancels.modify (·.insert socket c')
     return
   let some id := (← core.sockets.get)[socket]? | return
   let some line ← core.takeLine id | return
   let (w', sigs, hitCap) ← Wire.ready core.place.watch (core.closeSocket) core.place.now_ms
-    core.pool.cfg core.trusted core.hosts line.wire flags
+    core.pool.cfg core.trusted core.hosts line.wire flags core.net core.randomBytesFn
   if hitCap && !w'.closed then
     core.moreReadable.modify (·.push (w'.socket, flags))
   core.keep id (← core.runSignals id { line with wire := w' } sigs)
@@ -327,9 +336,7 @@ def ended (core : Core) (job : Job) (attempt : Attempt Unit Unit) (deliver : Bas
     BaseIO Unit := do
   core.count job.call (·.attempted attempt)
   let now ← core.place.now_ms
-  let jitter := match ← (Random.randomNat 4).toBaseIO with
-    | .ok j => j
-    | .error _ => 0
+  let jitter ← core.jitterFn
   let rstate ← job.rstate.get
   match afterCancel rstate.cancelled (CallFlow.decide core.flowCfg rstate now jitter attempt) with
   | .done outcome =>
@@ -425,7 +432,7 @@ private def tick (core : Core) : BaseIO Unit := do
     if let some line ← core.takeLine id then
       if line.wire.opened && !(line.use matches .idle) then discard <| core.fireCancel line
       let (w', sigs) ← Wire.tell core.place.watch (core.closeSocket) core.place.now_ms
-        cfg core.trusted core.hosts line.wire .deadline
+        cfg core.trusted core.hosts line.wire .deadline core.net core.randomBytesFn
       core.keep id (← core.runSignals id { line with wire := w' } sigs)
   core.drain
 
@@ -433,7 +440,8 @@ private def wakeAt (core : Core) : BaseIO (Option Nat) := do
   let now ← core.place.now_ms
   if !(← core.moreReadable.get).isEmpty then return some now
   let due := [nextRetryAt (← core.retries.get),
-    nextDeadline core.pool.cfg (← core.clients.get) (← core.lines.get)]
+    nextDeadline core.pool.cfg (← core.clients.get) (← core.lines.get),
+    nextCancelDeadline (← core.cancels.get)]
   return due.foldl (fun earliest at_ =>
     match earliest, at_ with
     | some e, some a => some (min e a)
@@ -475,7 +483,10 @@ def stop (core : Core) : BaseIO Unit := do
 
 def openOnPlace (pool : Pool) (policy : Lanes.Pool.Config) (source : Option Source)
     (counts : Option Counts) (flowCfg : CallFlow.Config) (checkout_ms : Nat)
-    (announced_max : Nat) (place : LoopPlace) : IO Core := do
+    (announced_max : Nat) (place : LoopPlace)
+    (net : Loop.Ops := .real)
+    (randomBytesFn : Nat → BaseIO (Except String ByteArray) := Wire.defaultRandomBytes)
+    (jitterFn : BaseIO Nat := Core.defaultJitter) : IO Core := do
   let cfg := pool.cfg
   let trusted ← if cfg.sslmode == .disable then pure none else some <$> Tls.Trusted.load cfg.trust
   let hosts ← HostBook.acquire pool.resolvers cfg
@@ -486,7 +497,8 @@ def openOnPlace (pool : Pool) (policy : Lanes.Pool.Config) (source : Option Sour
     cancels := ← IO.mkRef {}, opening := ← IO.mkRef []
     clients := ← IO.mkRef {}, fresh := ← IO.mkRef 0, retries := ← IO.mkRef #[]
     supply := ← IO.mkRef {}, todo := ← IO.mkRef #[], moreReadable := ← IO.mkRef #[]
-    lastFailure := ← IO.mkRef none }
+    lastFailure := ← IO.mkRef none
+    net, randomBytesFn, jitterFn }
 
 /-- The hooks a `Runtime.Runner` calls of a core on its thread. -/
 def hooks (core : Core) : Runtime.Runner.Hooks where
@@ -516,14 +528,17 @@ is counted under, with no offload thread. -/
 def onCores (S E : Type) [DbState S] (pool : Pool) (runner_max : Nat) (source : Option Source := none)
     (counts : Option Counts := none) (liveTables : List String := [])
     (flowCfg : CallFlow.Config := {}) (checkout_ms : Nat := 10000)
-    (announced_max : Nat := Live.announced_max) :
+    (announced_max : Nat := Live.announced_max)
+    (net : Loop.Ops := .real)
+    (randomBytesFn : Nat → BaseIO (Except String ByteArray) := Wire.defaultRandomBytes)
+    (jitterFn : BaseIO Nat := Core.defaultJitter) :
     Db.Backend S E (fun R => String × TxnM S E R) where
   State := Core
   openCore := fun place => do
     if let some why := sliceProblem pool.policy.max runner_max place.cores then
       throw (IO.userError s!"lanes: PostgreSQL: {why}")
     Core.openOnPlace pool (corePool pool.policy runner_max place.cores place.index) source
-      counts flowCfg checkout_ms announced_max place
+      counts flowCfg checkout_ms announced_max place net randomBytesFn jitterFn
   driver := fun core => Core.driver S E core liveTables
 
 end Lanes.Postgres
