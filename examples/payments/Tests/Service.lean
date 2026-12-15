@@ -104,12 +104,21 @@ def placedTwice : Scenario :=
 /-- The scenarios `lake test` searches. -/
 def small : List Scenario := [crashing, storeLosing, refusing]
 
-/-- The scenarios `lake test -- --large` searches too. -/
+/-- The scenarios `lake test -- --large` searches too. The five fault dimensions are split across
+three exhaustive scenarios (each under two million states) while `dst` combines all of them across
+two orders. -/
 def large : List Scenario :=
-  [ { name := "with a crash, a rejection, and calls to the store and an attempt failed and not answered"
-      service := { crashes := 1, storeFails := 1, storeUnknowns := 1, callUnknowns := 1 }
+  [ { name := "with a crash, a rejection, and an attempt not answered"
+      service := { crashes := 1, callUnknowns := 1 }
       refusals := [.rejected 401 none]
-      states_max := 8_000_000 },
+      states_max := 2_000_000 },
+    { name := "with a crash, a rejection, and a call to the store failed"
+      service := { crashes := 1, storeFails := 1 }
+      refusals := [.rejected 401 none]
+      states_max := 2_000_000 },
+    { name := "with a call to the store and an attempt not answered"
+      service := { storeUnknowns := 1, callUnknowns := 1 }
+      states_max := 2_000_000 },
     placedTwice ]
 
 /-- The searches of `fs`, as test results. -/
