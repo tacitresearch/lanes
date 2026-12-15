@@ -926,17 +926,23 @@ def testOnceAndAuthDbM : Bool :=
       get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
       stores_get := fun _ _ h => h.elim, stores_set := fun _ _ _ _ h _ _ _ => h.elim }
   let sessTxn : TxnM (TableMap Int64 Auth.Rows.SessionRow) String
-      (Bool × Bool × Option String × Option String × Nat × Option String) := do
+      (Bool × Bool × Option Int64 × Option Int64 × Option String × Option String × Nat × Option String) := do
     let o1 ← Auth.Rows.Sessions.create sessRef 1 "alice" 100
     let oDup ← Auth.Rows.Sessions.create sessRef 1 "bob" 100
+    let freshSid ← Auth.Rows.Sessions.createFresh sessRef "carol" 101
+    let collideSid ← Auth.Rows.Sessions.createFresh sessRef "dave" 102
     let h1 ← Auth.Rows.Sessions.holder sCfg sessRef 1 105
     let a1 ← Auth.Rows.Sessions.accepts sCfg sessRef 1 120
     let mine ← Auth.Rows.Sessions.ofUser sessRef "alice" 10
     Auth.Rows.Sessions.close sessRef 1
+    if let some sid := freshSid then
+      Auth.Rows.Sessions.close sessRef sid
     let afterClose ← Auth.Rows.Sessions.accepts sCfg sessRef 1 125
-    return (o1, oDup, h1, a1, mine.length, afterClose)
-  let sessOk := match sessTxn.run m ids 0 {} with
-    | .ok ((true, false, some "alice", some "alice", 1, none), dbS, _) => dbS.size == 0
+    return (o1, oDup, freshSid, collideSid, h1, a1, mine.length, afterClose)
+  let idsDup : Nat → Int64 := fun i => if i == 0 then ids 0 else 1
+  let sessOk := match sessTxn.run m idsDup 0 {} with
+    | .ok ((true, false, some sid, none, some "alice", some "alice", 1, none), dbS, used) =>
+      sid == ids 0 && used == 2 && dbS.size == 0
     | _ => false
   -- 3. Auth.Rows.Failures DbM API
   let fCfg : Auth.Rows.Failures.Config := { limit := 2, lockout_s := 120 }

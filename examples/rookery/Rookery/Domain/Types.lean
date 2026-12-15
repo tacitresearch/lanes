@@ -23,8 +23,8 @@ pass, as the hash or the id it met may have moved on. -/
 inductive Retry where
   /-- A log-in's stored hash changed after its password was checked against it (`logInTxn`). -/
   | staleHash
-  /-- A drawn id is held already (`DbM.freshId`): the store's sequence is not proved to draw
-  only free ones (`TRUST.md`). -/
+  /-- A drawn id was rejected as already held (`TableRef.insertFresh` / `Sessions.createFresh`
+  returned `none`); the transaction aborts fail-closed without mutating state. -/
   | idCollision
   deriving DecidableEq, Repr, Hashable
 

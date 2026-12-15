@@ -453,9 +453,35 @@ def sessionLimit : IO (List (String × Bool)) := pure <|
   [ ("rookery: a log-in past maxSessions closes the oldest session and keeps the newer ones",
       (afterThree.get 1).isNone && (afterThree.get 2).isSome && (afterThree.get 3).isSome) ]
 
+/-- An occupied drawn id aborts `.retry .idCollision` fail-closed without closing sessions or
+advancing the rate-limit window. -/
+def collisionFailsClosed : IO (List (String × Bool)) := pure <|
+  let two : Config := { config with maxSessions := 2 }
+  let dbSess := [1, 2].foldl (fun db (k : Nat) =>
+    seed (openSessionTxn two (Int64.ofNat k) ann) db (firstId := k))
+    (seed (signUpTxn two ann stored .person))
+  let sessCollides :=
+    match (openSessionTxn two 3 ann).run {} (fun _ => 1) 0 dbSess with
+    | .error (.retry .idCollision) =>
+      (dbSess.sessions.get 1).isSome && (dbSess.sessions.get 2).isSome
+    | _ => false
+  let dbPost := seed (postTxn config 10 ann ⟨"first", rfl⟩)
+    (seed (signUpTxn config ann stored .person)) (firstId := 7)
+  let postCollides :=
+    match (postTxn config 11 ann ⟨"dup", rfl⟩).run {} (fun _ => 7) 0 dbPost with
+    | .error (.retry .idCollision) =>
+      (dbPost.posts.get (ann, 7)).map (·.body.val) == some "first"
+        && (dbPost.windows.get ann).map (·.count) == some 1
+    | _ => false
+  [ ("rookery: openSessionTxn aborts idCollision on an occupied id without closing sessions",
+      sessCollides),
+    ("rookery: postTxn aborts idCollision on an occupied id without advancing the rate-limit window",
+      postCollides) ]
+
 /-- The router's tests in `Loopback`, and the pure checks beside them. -/
 def tests : List (IO (List (String × Bool))) :=
   [fixtures, migrations, posting, olderPages, expiry, signUpToApi, personToken, refusals, profiles,
-    followLimit, loggingOut, passwords, lockout, visitorCap, visitors, caching, sessionLimit]
+    followLimit, loggingOut, passwords, lockout, visitorCap, visitors, caching, sessionLimit,
+    collisionFailsClosed]
 
 end Rookery.Check.RouterTests
