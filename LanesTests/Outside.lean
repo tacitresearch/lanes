@@ -256,6 +256,45 @@ def tests (_ : Unit) : List (String × Bool) :=
       let s3 := Outside.Idempotent.expire s2 7
       let s4 := srv.receive s3 ⟨2, 1000, ⟨some 7, 7⟩⟩
       (s2.slots.filter (·.key == some 7)).length == 1 &&
-        (s4.slots.filter (·.key == some 7)).length == 2) ]
+        (s4.slots.filter (·.key == some 7)).length == 2),
+    ("outside timed expiry: at most once at sendWindow + 2 * skew = keyLifetime",
+      let p (skew : Nat) : Outside.Idempotent.Timed.Params (Nat × Nat) Nat :=
+        { id := (·.1), placed_ms := (·.2), keyLifetime_ms := 24, skew }
+      let times : List Nat := [6, 12, 17, 18, 19, 23, 24, 25, 30, 36]
+      let readings (skew now_ms : Nat) : List Nat := [now_ms - skew, now_ms, now_ms + skew].eraseDups
+      let offer (skew : Nat) (ids : List Nat) (s : Outside.Idempotent.Timed.World Nat (Nat × Nat) Nat) :=
+        times.map .tick
+          ++ ids.flatMap (fun i => (readings skew s.now_ms).map fun r => .place (i, r))
+          ++ s.placed.flatMap (fun w => (readings skew s.now_ms).map fun r => .attempt w r)
+          ++ s.keys.map (.forget ·.key)
+      let twice (s : Outside.Idempotent.Timed.World Nat (Nat × Nat) Nat) : Bool :=
+        s.placed.any fun w => (Outside.Idempotent.Timed.effects (·.1) s w.1).length ≥ 2
+      let send := Outside.Idempotent.Timed.guard (·.2) (·.1) 12
+      let safe := Check.search { init := [{}], next := Outside.Idempotent.Timed.next (p 6) send (offer 6 [0]) }
+        [ .always "at most once" (fun s => !twice s),
+          .sometimes "executed once" (fun s => s.keys.length ≥ 1),
+          .sometimes "key forgotten while still executed once" (fun s => s.keys.any (!·.kept) && !twice s),
+          .sometimes "past-window attempt given up" (fun s => !s.unsent.isEmpty) ]
+        { states_max := 200_000 }
+      safe.ok && safe.witnesses.length == 3),
+    ("outside timed expiry: double execution reachable when sendWindow + 2 * skew > keyLifetime or without guard",
+      let p (skew : Nat) : Outside.Idempotent.Timed.Params (Nat × Nat) Nat :=
+        { id := (·.1), placed_ms := (·.2), keyLifetime_ms := 24, skew }
+      let times : List Nat := [6, 12, 17, 18, 19, 23, 24, 25, 30, 36]
+      let readings (skew now_ms : Nat) : List Nat := [now_ms - skew, now_ms, now_ms + skew].eraseDups
+      let offer (skew : Nat) (ids : List Nat) (s : Outside.Idempotent.Timed.World Nat (Nat × Nat) Nat) :=
+        times.map .tick
+          ++ ids.flatMap (fun i => (readings skew s.now_ms).map fun r => .place (i, r))
+          ++ s.placed.flatMap (fun w => (readings skew s.now_ms).map fun r => .attempt w r)
+          ++ s.keys.map (.forget ·.key)
+      let twice (s : Outside.Idempotent.Timed.World Nat (Nat × Nat) Nat) : Bool :=
+        s.placed.any fun w => (Outside.Idempotent.Timed.effects (·.1) s w.1).length ≥ 2
+      let guarded := Outside.Idempotent.Timed.guard (·.2) (·.1) 12
+      let unguarded : (Nat × Nat) → Nat → Option Nat := fun w _ => some w.1
+      let skewed := Check.search { init := [{}], next := Outside.Idempotent.Timed.next (p 7) guarded (offer 7 [0]) }
+        [.sometimes "executed twice" twice] { states_max := 200_000 }
+      let bare := Check.search { init := [{}], next := Outside.Idempotent.Timed.next (p 0) unguarded (offer 0 [0]) }
+        [.sometimes "executed twice" twice] { states_max := 200_000 }
+      skewed.ok && bare.ok) ]
 
 end LanesTests.Outside

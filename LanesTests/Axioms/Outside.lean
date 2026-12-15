@@ -46,6 +46,21 @@ import Lanes.Proofs
 /-- info: 'Lanes.Outside.Idempotent.HoldsFor.at_most_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Outside.Idempotent.HoldsFor.at_most_once
 
+/-- info: 'Lanes.Outside.Idempotent.Timed.at_most_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.Timed.at_most_once
+
+/-- info: 'Lanes.Outside.Idempotent.Timed.guard_at_most_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.Timed.guard_at_most_once
+
+/-- info: 'Lanes.Outside.Idempotent.Timed.kept_of_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.Timed.kept_of_sent
+
+/-- info: 'Lanes.Outside.Idempotent.Timed.attempt_executes' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.Timed.attempt_executes
+
+/-- info: 'Lanes.Outside.Idempotent.Timed.can_execute_once' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Outside.Idempotent.Timed.can_execute_once
+
 -- Lanes.Outside.ObjectStore
 /-- info: 'Lanes.Outside.ObjectStore.sound_receive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Outside.ObjectStore.sound_receive

@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Model.Rpc
+public import Lanes.Model.Spec
 
 /-!
 # Requests with idempotency keys
@@ -485,5 +486,378 @@ theorem HoldsFor.at_most_once {good : Option K × Q → Prop} {live : K → Prop
     exact hle d.slots fun slot hslot hp =>
       hk (slot.key, slot.request) (h.1 _ (List.mem_map.mpr ⟨slot, hslot, rfl⟩)) hp
   exact Nat.le_trans hsub (h.2.1 k hk_live)
+
+/-!
+## Timed vendor idempotency key expiry
+
+A client with a skewed clock sends attempts for logical items (`Id`) backed by work items (`W`) to
+an idempotent vendor whose keys expire after `keyLifetime_ms`.
+
+`World.now_ms` is the vendor's clock. The vendor forgets a key no earlier than `keyLifetime_ms`
+after it first took a request under it, and a request under a forgotten key creates a new effect.
+The client reads its own clock when placing an item (`placed_ms w`) and when deciding whether to
+send an attempt (`read_ms`). `skew` bounds how far each client clock reading is from the vendor's
+clock at the moment it counts (placement, and vendor receipt of the decided attempt).
+
+`Timed.at_most_once` is the generic guarantee: whenever the client only sends under `keyOf w`
+while `read_ms < placed_ms w + sendWindow_ms` and `sendWindow_ms + 2 * skew ≤ keyLifetime_ms`,
+every reachable state has at most one vendor effect per logical item id.
+-/
+
+namespace Timed
+
+/-- A key the vendor first took a request under at `at_ms` by its clock, which made the effect of
+`work`. When `kept = false`, a later request under `key` creates a new effect. -/
+structure Key (K W : Type) where
+  key : K
+  work : W
+  at_ms : Nat
+  kept : Bool
+  deriving DecidableEq, Repr, Hashable
+
+/-- State of a timed idempotent vendor beside a client with skewed clocks. -/
+structure World (K W Id : Type) where
+  /-- Vendor's clock (ms). -/
+  now_ms : Nat := 0
+  /-- Work items placed by the client, each carrying the client's placement timestamp. -/
+  placed : List W := []
+  /-- Effects the vendor made, kept or forgotten. -/
+  keys : List (Key K W) := []
+  /-- Logical ids of items whose attempt was given up by the client. -/
+  unsent : List Id := []
+  deriving DecidableEq, Repr, Hashable
+
+/-- Steps of the timed vendor-expiry model. -/
+inductive Step (K W : Type) where
+  /-- Vendor's clock moves on to `now_ms`. -/
+  | tick (now_ms : Nat)
+  /-- A work item is placed, stamped by the client's clock. -/
+  | place (work : W)
+  /-- An attempt of `work`, decided at `read_ms` by the client's clock. -/
+  | attempt (work : W) (read_ms : Nat)
+  /-- Vendor forgets a key retained at least its lifetime. -/
+  | forget (key : K)
+  deriving DecidableEq, Repr, Hashable
+
+/-- Timing and identity parameters of a timed idempotency-key system. -/
+structure Params (W Id : Type) where
+  /-- Logical identifier of a work item (e.g. order id). -/
+  id : W → Id
+  /-- Client clock timestamp (ms) recorded when the work item was placed. -/
+  placed_ms : W → Nat
+  /-- Minimum duration (ms) the vendor retains an idempotency key after first use. -/
+  keyLifetime_ms : Nat
+  /-- Maximum clock skew (ms) between client clock readings and the vendor's clock. -/
+  skew : Nat
+
+/-- Whether a reading of the client's clock is within `skew` of the vendor's clock. -/
+def near (skew read_ms now_ms : Nat) : Bool :=
+  read_ms ≤ now_ms + skew && now_ms ≤ read_ms + skew
+
+/-- Canonical send guard: send `work` under `keyOf work` while `read_ms` is strictly within
+`sendWindow_ms` of `placed_ms work`, otherwise give up (`none`). -/
+def guard {K W : Type} (placed_ms : W → Nat) (keyOf : W → K) (sendWindow_ms : Nat)
+    (w : W) (read_ms : Nat) : Option K :=
+  if read_ms < placed_ms w + sendWindow_ms then some (keyOf w) else none
+
+/-- Vendor forgets `key` where it has retained it at least `keyLifetime_ms`. -/
+def forget {K W : Type} [DecidableEq K] (keyLifetime_ms : Nat) (key : K) (now_ms : Nat)
+    (k : Key K W) : Key K W :=
+  if k.key = key ∧ k.at_ms + keyLifetime_ms ≤ now_ms then { k with kept := false } else k
+
+/-- The state after a step, or `none` when the step is not enabled. `send` is the client's
+decision at `(work, read_ms)`: `some key` sends under `key`, `none` gives up. -/
+def step {K W Id : Type} [DecidableEq K] [DecidableEq W] [DecidableEq Id]
+    (p : Params W Id) (send : W → Nat → Option K) (s : World K W Id) :
+    Step K W → Option (World K W Id)
+  | .tick now_ms => if s.now_ms < now_ms then some { s with now_ms } else none
+  | .place w =>
+    if near p.skew (p.placed_ms w) s.now_ms ∧ ∀ x ∈ s.placed, p.id x ≠ p.id w then
+      some { s with placed := w :: s.placed }
+    else none
+  | .attempt w read_ms =>
+    if w ∈ s.placed ∧ near p.skew read_ms s.now_ms then
+      match send w read_ms with
+      | some key =>
+        if s.keys.any fun k => k.kept && k.key == key then some s
+        else some { s with keys := ⟨key, w, s.now_ms, true⟩ :: s.keys }
+      | none =>
+        let itemId := p.id w
+        some { s with unsent := if itemId ∈ s.unsent then s.unsent else itemId :: s.unsent }
+    else none
+  | .forget key =>
+    if s.keys.any fun k =>
+        k.kept && k.key == key && decide (k.at_ms + p.keyLifetime_ms ≤ s.now_ms)
+    then some { s with keys := s.keys.map (forget p.keyLifetime_ms key s.now_ms) }
+    else none
+
+/-- The enabled `(step, nextState)` transitions offered in `s`. -/
+def next {K W Id : Type} [DecidableEq K] [DecidableEq W] [DecidableEq Id]
+    (p : Params W Id) (send : W → Nat → Option K) (offer : World K W Id → List (Step K W))
+    (s : World K W Id) : List (Step K W × World K W Id) :=
+  (offer s).filterMap fun l => (step p send s l).map (l, ·)
+
+/-- The transition spec of the client's attempts beside a timed expiring vendor, taking of the
+steps `offer` names those that are enabled. Definitionally equal to
+`({ init := [{}], next := Timed.next p send offer } : Check.Machine _ _).toSpec`. -/
+def spec {K W Id : Type} [DecidableEq K] [DecidableEq W] [DecidableEq Id]
+    (p : Params W Id) (send : W → Nat → Option K) (offer : World K W Id → List (Step K W)) :
+    Model.Spec (World K W Id) (Step K W) where
+  init s := s ∈ ([{}] : List (World K W Id))
+  Tr s l s' := (l, s') ∈ next p send offer s
+
+/-- The vendor effects made for logical item `itemId`. -/
+def effects {K W Id : Type} [BEq Id] (id : W → Id) (s : World K W Id) (itemId : Id) :
+    List (Key K W) :=
+  s.keys.filter (id ·.work == itemId)
+
+section Proofs
+
+variable {K W Id : Type} [DecidableEq K] [DecidableEq W] [DecidableEq Id]
+
+/-- No two placed work items share a logical id, and no placement stamp is more than `p.skew` past
+the vendor's clock. -/
+def Placed (p : Params W Id) (s : World K W Id) : Prop :=
+  (∀ w ∈ s.placed, ∀ w' ∈ s.placed, p.id w = p.id w' → w = w') ∧
+    ∀ w ∈ s.placed, p.placed_ms w ≤ s.now_ms + p.skew
+
+/-- The key is `keyOf k.work` for a placed work item; the vendor took it no more than `p.skew`
+before the item's stamp; and the vendor has forgotten it only after keeping it `p.keyLifetime_ms`. -/
+def Taken (p : Params W Id) (keyOf : W → K) (s : World K W Id) (k : Key K W) : Prop :=
+  (k.work ∈ s.placed ∧ k.key = keyOf k.work) ∧
+    p.placed_ms k.work ≤ k.at_ms + p.skew ∧
+    (k.kept = false → k.at_ms + p.keyLifetime_ms ≤ s.now_ms)
+
+/-- Inductive invariant of the timed expiry model: placed items are well-stamped with distinct ids,
+every recorded key satisfies `Taken`, and at most one effect exists per logical item id. -/
+structure Inv (p : Params W Id) (keyOf : W → K) (s : World K W Id) : Prop where
+  placed : Placed p s
+  taken : ∀ k ∈ s.keys, Taken p keyOf s k
+  once : (s.keys.map (p.id ·.work)).Nodup
+
+omit [DecidableEq K] [DecidableEq W] [DecidableEq Id] in
+theorem inv_init (p : Params W Id) (keyOf : W → K) : Inv p keyOf {} :=
+  ⟨by simp [Placed], by simp, by simp⟩
+
+omit [DecidableEq K] [DecidableEq W] [DecidableEq Id] in
+theorem inv_tick {p : Params W Id} {keyOf : W → K} {s : World K W Id} {now_ms : Nat}
+    (h : Inv p keyOf s) (hlater : s.now_ms < now_ms) : Inv p keyOf { s with now_ms } where
+  placed := ⟨h.placed.1, fun w hw => Nat.le_trans (h.placed.2 w hw) (by simp only; omega)⟩
+  taken k hk :=
+    have ⟨hof, hstamp, hkept⟩ := h.taken k hk
+    ⟨hof, hstamp, fun hf => Nat.le_trans (hkept hf) (Nat.le_of_lt hlater)⟩
+  once := h.once
+
+omit [DecidableEq K] [DecidableEq W] [DecidableEq Id] in
+theorem inv_place {p : Params W Id} {keyOf : W → K} {s : World K W Id} {w : W}
+    (h : Inv p keyOf s) (hnear : near p.skew (p.placed_ms w) s.now_ms = true)
+    (hnew : ∀ x ∈ s.placed, p.id x ≠ p.id w) :
+    Inv p keyOf { s with placed := w :: s.placed } where
+  placed := by
+    simp only [near, Bool.and_eq_true, decide_eq_true_eq] at hnear
+    refine ⟨fun a ha b hb hab => ?_, fun a ha => ?_⟩
+    · rcases List.mem_cons.mp ha with ha' | ha' <;> rcases List.mem_cons.mp hb with hb' | hb'
+      · rw [ha', hb']
+      · exact absurd (ha' ▸ hab).symm (hnew b hb')
+      · exact absurd (hb' ▸ hab) (hnew a ha')
+      · exact h.placed.1 a ha' b hb' hab
+    · rcases List.mem_cons.mp ha with ha' | ha'
+      · exact ha' ▸ hnear.1
+      · exact h.placed.2 a ha'
+  taken k hk :=
+    have ⟨⟨hmem, hkey⟩, hrest⟩ := h.taken k hk
+    ⟨⟨List.mem_cons_of_mem _ hmem, hkey⟩, hrest⟩
+  once := h.once
+
+omit [DecidableEq K] [DecidableEq W] [DecidableEq Id] in
+/-- A key the vendor has for the logical item of a work item sent within `sendWindow_ms` is still
+retained: the request arrives before the key's lifetime is over. -/
+theorem kept_of_sent {p : Params W Id} {keyOf : W → K} {sendWindow_ms : Nat}
+    {s : World K W Id} {w : W} {read_ms : Nat} {k : Key K W}
+    (hskew : sendWindow_ms + 2 * p.skew ≤ p.keyLifetime_ms)
+    (h : Inv p keyOf s) (hk : k ∈ s.keys) (hw : w ∈ s.placed) (hid : p.id k.work = p.id w)
+    (hnear : near p.skew read_ms s.now_ms = true)
+    (hread : read_ms < p.placed_ms w + sendWindow_ms) :
+    k.kept = true ∧ k.key = keyOf w := by
+  obtain ⟨⟨hmem, hkey⟩, hstamp, hkept⟩ := h.taken k hk
+  obtain rfl := h.placed.1 _ hmem _ hw hid
+  simp only [near, Bool.and_eq_true, decide_eq_true_eq] at hnear
+  refine ⟨?_, hkey⟩
+  cases hkk : k.kept with
+  | true => rfl
+  | false => have := hkept hkk; omega
+
+omit [DecidableEq W] [DecidableEq Id] in
+theorem inv_attempt {p : Params W Id} {keyOf : W → K} {sendWindow_ms : Nat}
+    {s : World K W Id} {w : W} {read_ms : Nat}
+    (hskew : sendWindow_ms + 2 * p.skew ≤ p.keyLifetime_ms) (h : Inv p keyOf s)
+    (hw : w ∈ s.placed) (hnear : near p.skew read_ms s.now_ms = true)
+    (hread : read_ms < p.placed_ms w + sendWindow_ms)
+    (hnone : (s.keys.any fun k => k.kept && k.key == keyOf w) = false) :
+    Inv p keyOf { s with keys := ⟨keyOf w, w, s.now_ms, true⟩ :: s.keys } where
+  placed := h.placed
+  taken k hk := by
+    rcases List.mem_cons.mp hk with rfl | hk
+    · exact ⟨⟨hw, rfl⟩, h.placed.2 w hw, fun hf => by simp at hf⟩
+    · exact h.taken k hk
+  once := by
+    refine List.nodup_cons.mpr ⟨fun hmem => ?_, h.once⟩
+    obtain ⟨k, hk, hid⟩ := List.mem_map.mp hmem
+    obtain ⟨hkept, hkey⟩ := kept_of_sent hskew h hk hw hid hnear hread
+    have := List.any_eq_false.mp hnone k hk
+    simp [hkept, hkey] at this
+
+omit [DecidableEq W] [DecidableEq Id] in
+theorem inv_forget {p : Params W Id} {keyOf : W → K} {s : World K W Id} (key : K)
+    (h : Inv p keyOf s) :
+    Inv p keyOf { s with keys := s.keys.map (forget p.keyLifetime_ms key s.now_ms) } where
+  placed := h.placed
+  taken k hk := by
+    obtain ⟨k₀, hk₀, rfl⟩ := List.mem_map.mp hk
+    obtain ⟨hof, hstamp, hkept⟩ := h.taken k₀ hk₀
+    unfold forget
+    split
+    · next hold => exact ⟨hof, hstamp, fun _ => hold.2⟩
+    · exact ⟨hof, hstamp, hkept⟩
+  once := by
+    have hsame : (s.keys.map (forget p.keyLifetime_ms key s.now_ms)).map (p.id ·.work) =
+        s.keys.map (p.id ·.work) := by
+      rw [List.map_map]
+      refine List.map_congr_left fun k _ => ?_
+      simp only [Function.comp, forget]
+      split <;> rfl
+    simpa [hsame] using h.once
+
+/-- An attempt step preserves `Inv`: deduplicated, recorded as a first effect, or given up. -/
+theorem inv_step_attempt {p : Params W Id} {keyOf : W → K} {sendWindow_ms : Nat}
+    {send : W → Nat → Option K} {s s' : World K W Id} {w : W} {read_ms : Nat}
+    (hsend : ∀ w read_ms k, send w read_ms = some k →
+      read_ms < p.placed_ms w + sendWindow_ms ∧ k = keyOf w)
+    (hskew : sendWindow_ms + 2 * p.skew ≤ p.keyLifetime_ms)
+    (h : Inv p keyOf s) (hstep : step p send s (.attempt w read_ms) = some s') :
+    Inv p keyOf s' := by
+  simp only [step] at hstep
+  split at hstep
+  · next hok =>
+    split at hstep
+    · next key hdec =>
+      obtain ⟨hread, rfl⟩ := hsend w read_ms key hdec
+      split at hstep
+      · obtain rfl := Option.some.inj hstep; exact h
+      · next hnone =>
+        obtain rfl := Option.some.inj hstep
+        exact inv_attempt hskew h hok.1 hok.2 hread (by simpa using hnone)
+    · obtain rfl := Option.some.inj hstep
+      exact ⟨h.placed, h.taken, h.once⟩
+  · cases hstep
+
+/-- Every enabled step preserves `Inv` while `sendWindow_ms + 2 * p.skew ≤ p.keyLifetime_ms`. -/
+theorem inv_step {p : Params W Id} {keyOf : W → K} {sendWindow_ms : Nat}
+    {send : W → Nat → Option K} {s s' : World K W Id} {l : Step K W}
+    (hsend : ∀ w read_ms k, send w read_ms = some k →
+      read_ms < p.placed_ms w + sendWindow_ms ∧ k = keyOf w)
+    (hskew : sendWindow_ms + 2 * p.skew ≤ p.keyLifetime_ms)
+    (h : Inv p keyOf s) (hstep : step p send s l = some s') : Inv p keyOf s' := by
+  cases l with
+  | tick now_ms =>
+    simp only [step] at hstep
+    split at hstep
+    · next hlater => obtain rfl := Option.some.inj hstep; exact inv_tick h hlater
+    · cases hstep
+  | place w =>
+    simp only [step] at hstep
+    split at hstep
+    · next hok => obtain rfl := Option.some.inj hstep; exact inv_place h hok.1 hok.2
+    · cases hstep
+  | attempt w read_ms => exact inv_step_attempt hsend hskew h hstep
+  | forget key =>
+    simp only [step] at hstep
+    split at hstep
+    · obtain rfl := Option.some.inj hstep; exact inv_forget key h
+    · cases hstep
+
+private theorem length_filter_le_one_of_nodup {α β : Type} [BEq β] [LawfulBEq β] (f : α → β) (b : β) :
+    ∀ {xs : List α}, (xs.map f).Nodup → (xs.filter (f · == b)).length ≤ 1
+  | [], _ => Nat.zero_le 1
+  | x :: xs, hnd => by
+    rw [List.map_cons, List.nodup_cons] at hnd
+    have ih := length_filter_le_one_of_nodup f b hnd.2
+    by_cases h : f x = b
+    · have hnil : xs.filter (f · == b) = [] := List.filter_eq_nil_iff.mpr fun y hy => by
+        simp only [beq_iff_eq]; intro hfy; exact hnd.1 (List.mem_map.mpr ⟨y, hy, hfy.trans h.symm⟩)
+      simp [h, hnil]
+    · simp [h, ih]
+
+/-- **At-most-once execution beside a vendor whose idempotency keys expire.** While the client
+only sends an item under `keyOf w` within `sendWindow_ms` of its placement stamp and
+`sendWindow_ms + 2 * p.skew ≤ p.keyLifetime_ms`, every state reached by `spec p send offer`
+has at most one vendor effect per logical item id, regardless of clock advancement, client clock
+skew within `p.skew`, and key expirations after `p.keyLifetime_ms`. -/
+theorem at_most_once [BEq Id] [LawfulBEq Id] (p : Params W Id) (keyOf : W → K) (sendWindow_ms : Nat)
+    (send : W → Nat → Option K)
+    (hsend : ∀ w read_ms k, send w read_ms = some k →
+      read_ms < p.placed_ms w + sendWindow_ms ∧ k = keyOf w)
+    (hskew : sendWindow_ms + 2 * p.skew ≤ p.keyLifetime_ms)
+    (offer : World K W Id → List (Step K W)) :
+    (spec p send offer).Invariant fun s =>
+      ∀ itemId, (effects p.id s itemId).length ≤ 1 := by
+  have hinv : (spec p send offer).Invariant (Inv p keyOf) := by
+    refine Model.Spec.Invariant.of_inductive (fun s hs => ?_) fun s l s' h htr => ?_
+    · obtain rfl : s = {} := by simpa [spec] using hs
+      exact inv_init p keyOf
+    · obtain ⟨l', -, hl'⟩ := List.mem_filterMap.mp htr
+      obtain ⟨s'', hstep, heq⟩ := Option.map_eq_some_iff.mp hl'
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
+      exact inv_step hsend hskew h hstep
+  exact hinv.mono fun s h itemId =>
+    length_filter_le_one_of_nodup (fun k : Key K W => p.id k.work) itemId h.once
+
+/-- Corollary of `at_most_once` for the canonical `guard` decision function. -/
+theorem guard_at_most_once [BEq Id] [LawfulBEq Id] (p : Params W Id) (keyOf : W → K)
+    (sendWindow_ms : Nat) (hskew : sendWindow_ms + 2 * p.skew ≤ p.keyLifetime_ms)
+    (offer : World K W Id → List (Step K W)) :
+    (spec p (guard p.placed_ms keyOf sendWindow_ms) offer).Invariant fun s =>
+      ∀ itemId, (effects p.id s itemId).length ≤ 1 :=
+  at_most_once p keyOf sendWindow_ms (guard p.placed_ms keyOf sendWindow_ms)
+    (fun w read_ms k h => by
+      unfold guard at h
+      split at h
+      · next hlt => obtain rfl := Option.some.inj h; exact ⟨hlt, rfl⟩
+      · cases h)
+    hskew offer
+
+/-- **Positive witness (single step):** for a placed item with no recorded key yet, an attempt
+within `p.skew` of the vendor's clock where `send w read_ms = some key` is an enabled step that
+records the effect under `key`. -/
+theorem attempt_executes (p : Params W Id) (send : W → Nat → Option K)
+    {s : World K W Id} {w : W} {read_ms : Nat} {key : K}
+    (hw : w ∈ s.placed) (hnear : near p.skew read_ms s.now_ms = true)
+    (hsend : send w read_ms = some key)
+    (hnone : ∀ k ∈ s.keys, k.key ≠ key) :
+    step p send s (.attempt w read_ms) =
+      some { s with keys := ⟨key, w, s.now_ms, true⟩ :: s.keys } := by
+  have hany : (s.keys.any fun k => k.kept && k.key == key) = false :=
+    List.any_eq_false.mpr fun k hk => by simp [hnone k hk]
+  simp only [step, hw, hnear, and_self, ↓reduceIte, hsend, hany, Bool.false_eq_true]
+
+/-- **Positive witness (from initial state):** placing `w` at `now_ms = 0` and attempting it
+within `p.skew` executes `w` exactly once. -/
+theorem can_execute_once [BEq Id] [LawfulBEq Id] (p : Params W Id) (send : W → Nat → Option K)
+    {w : W} {read_ms : Nat} {key : K}
+    (hplace : near p.skew (p.placed_ms w) 0 = true)
+    (hnear : near p.skew read_ms 0 = true)
+    (hsend : send w read_ms = some key) :
+    ∃ s₁ s₂,
+      step p send ({} : World K W Id) (.place w) = some s₁ ∧
+      step p send s₁ (.attempt w read_ms) = some s₂ ∧
+      (effects p.id s₂ (p.id w)).length = 1 := by
+  refine ⟨{ placed := [w] }, { placed := [w], keys := [⟨key, w, 0, true⟩] }, ?_, ?_, ?_⟩
+  · simp [step, hplace]
+  · exact attempt_executes p send (s := { placed := [w] }) (by simp) hnear hsend (by simp)
+  · simp [effects]
+
+end Proofs
+
+end Timed
 
 end Lanes.Outside.Idempotent

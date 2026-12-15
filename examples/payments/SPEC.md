@@ -354,9 +354,10 @@ Commands (the top-level write transactions):
     c ∈ s.placed →
       Shop.Expiry.near skew read_ms s.now_ms = true →
         read_ms < c.placed_ms.toNatClampNeg + ↑config.key_ms →
-          (∀ (k : Shop.Expiry.Key),
+          (∀ (k : Lanes.Outside.Idempotent.Timed.Key String Shop.Charge),
               k ∈ s.keys → k.key ≠ (Shop.Expiry.call c).run.key config.name.toKeyName) →
-            Shop.Expiry.step config.send skew s (Shop.Expiry.Step.attempt c read_ms) =
+            Shop.Expiry.step config.send skew s
+                (Lanes.Outside.Idempotent.Timed.Step.attempt c read_ms) =
               some
                 { now_ms := s.now_ms, placed := s.placed,
                   keys :=
@@ -498,6 +499,11 @@ Commands (the top-level write transactions):
     { key := key.val, requestHash := Shop.placeHash order amount,
       answer := Shop.ShopDb.placedKeys.payload.encode Shop.Placed.placed, created_at_ms := now_ms }
   ```
+- `Shop.Expiry.Inv`: What every step keeps: the charges placed, each key Stripe took, and one key at most for each order, kept or forgotten.
+  ```lean
+  fun config skew s ↦
+    Lanes.Outside.Idempotent.Timed.Inv (Shop.Expiry.params skew) (Shop.Expiry.keyOf config) s
+  ```
 - `Shop.refusedEntry`: The entry `placeOrder` records under a key whose order was placed already.
   ```lean
   fun key order amount now_ms ↦
@@ -533,6 +539,10 @@ Commands (the top-level write transactions):
           r ∈ db.charges.get id.val ∧
             ∃ j, j ∈ Shop.ShopDb.chargesQueue.decodeJobRow r ∧ j.id = id.val ∧ j.work.order = id)
       db.orders
+  ```
+- `Shop.Expiry.keyOf`: The idempotency key `config` assigns to a charge.
+  ```lean
+  fun config c ↦ (Shop.Expiry.call c).run.key config.name.toKeyName
   ```
 - `Shop.Web.Signed`: Whether Stripe signed `req`: it has a `Stripe-Signature`, which names a time within `tolerance_s` of when the request arrived, and one of its `v1` signatures is the HMAC of that time and the body with the endpoint's secret.
   ```lean
