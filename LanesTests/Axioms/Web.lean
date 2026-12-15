@@ -1424,8 +1424,20 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.MountedEndpoint.disjoint_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.MountedEndpoint.disjoint_sound
 
+/-- info: 'Lanes.Http.PathPat.accepts_exact_lit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.PathPat.accepts_exact_lit
+
 /-- info: 'Lanes.Http.Router.findEndpoint_of_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.findEndpoint_of_mem
+
+/-- info: 'Lanes.Http.Router.findEndpoint_of_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.findEndpoint_of_unique
+
+/-- info: 'Lanes.Http.SubRouter.mountEndpoint_run_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.SubRouter.mountEndpoint_run_eq
+
+/-- info: 'Lanes.Http.Router.decide_eq_of_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.decide_eq_of_unique
 
 /-- info: 'Lanes.Http.Router.decide_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.decide_link
@@ -1616,6 +1628,18 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 
 /-- info: 'Lanes.Http.Loopback.liveRead_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.liveRead_confidential
+
+/-- info: 'Lanes.Http.Loopback.runQuerySql_eq_runQuery' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.runQuerySql_eq_runQuery
+
+/-- info: 'Lanes.Http.Loopback.ReadQueriesAgree.of_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.ReadQueriesAgree.of_sql
+
+/-- info: 'Lanes.Http.Loopback.runProgram_read_sql_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.runProgram_read_sql_congr
+
+/-- info: 'Lanes.Http.Loopback.read_confidential_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.read_confidential_sql
 
 /-- info: 'Lanes.Http.Loopback.ReadQueriesAgree.handlerLive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.ReadQueriesAgree.handlerLive

@@ -38,36 +38,57 @@ end RouteM
 
 namespace Router
 
+private theorem parseMultipart_fields (r : Request) :
+    r.parseMultipart.method = r.method ∧
+      r.parseMultipart.path = r.path ∧
+      r.parseMultipart.query = r.query ∧
+      r.parseMultipart.arrived_ms = r.arrived_ms := by
+  unfold Request.parseMultipart
+  cases r.parsedMultipart with
+  | some _ => exact ⟨rfl, rfl, rfl, rfl⟩
+  | none =>
+    dsimp only
+    cases r.boundary? with
+    | none => exact ⟨rfl, rfl, rfl, rfl⟩
+    | some b =>
+      dsimp only
+      cases Multipart.parse {} b r.body with
+      | ok ps => exact ⟨rfl, rfl, rfl, rfl⟩
+      | error _ => exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-- `Router.prepareRequest` preserves `req.path`. -/
+@[simp] theorem prepareRequest_path (req : Request) :
+    (Router.prepareRequest req).path = req.path :=
+  (parseMultipart_fields (Router.lowercaseHeaders req)).2.1
+
+/-- `Router.prepareRequest` preserves `req.query`. -/
+@[simp] theorem prepareRequest_query (req : Request) :
+    (Router.prepareRequest req).query = req.query :=
+  (parseMultipart_fields (Router.lowercaseHeaders req)).2.2.1
+
+/-- `Router.prepareRequest` preserves `req.arrived_ms`. -/
+@[simp] theorem prepareRequest_arrived_ms (req : Request) :
+    (Router.prepareRequest req).arrived_ms = req.arrived_ms :=
+  (parseMultipart_fields (Router.lowercaseHeaders req)).2.2.2
+
+/-- `Router.prepareRequest` preserves `req.method` on every non-`POST` request (never rewriting
+`GET`, `HEAD`, `PUT`, `PATCH`, `DELETE`, or `OPTIONS`). -/
+theorem prepareRequest_method_nonPost (req : Request) (hm : req.method ≠ .post) :
+    (Router.prepareRequest req).method = req.method := by
+  have hm1 : (Router.lowercaseHeaders req).parseMultipart.method = req.method :=
+    (parseMultipart_fields (Router.lowercaseHeaders req)).1
+  have hne : (Router.lowercaseHeaders req).parseMultipart.method ≠ .post := hm1 ▸ hm
+  exact (Form.overrideMethod_nonPost hne).trans hm1
+
 /-- `Router.prepareRequest` leaves `method`, `path`, `query`, and `arrived_ms` intact on `GET`
 requests (never promoting a `GET` request to a mutating method). -/
 theorem prepareRequest_get (req : Request) (hm : req.method = .get) :
     (Router.prepareRequest req).method = .get ∧
       (Router.prepareRequest req).path = req.path ∧
       (Router.prepareRequest req).query = req.query ∧
-      (Router.prepareRequest req).arrived_ms = req.arrived_ms := by
-  have hmp : ∀ r : Request,
-      (r.parseMultipart).method = r.method ∧
-        (r.parseMultipart).path = r.path ∧
-        (r.parseMultipart).query = r.query ∧
-        (r.parseMultipart).arrived_ms = r.arrived_ms := fun r => by
-    unfold Request.parseMultipart
-    cases r.parsedMultipart with
-    | some _ => exact ⟨rfl, rfl, rfl, rfl⟩
-    | none =>
-      dsimp only
-      cases r.boundary? with
-      | none => exact ⟨rfl, rfl, rfl, rfl⟩
-      | some b =>
-        dsimp only
-        cases Multipart.parse {} b r.body with
-        | ok ps => exact ⟨rfl, rfl, rfl, rfl⟩
-        | error _ => exact ⟨rfl, rfl, rfl, rfl⟩
-  obtain ⟨hm1, hp1, hq1, ha1⟩ := hmp (Router.lowercaseHeaders req)
-  have hm' : ((Router.lowercaseHeaders req).parseMultipart).method = .get := by
-    rw [hm1]; exact hm
-  have hov : Form.overrideMethod ((Router.lowercaseHeaders req).parseMultipart) = .get := by
-    rw [Form.overrideMethod_nonPost (by rw [hm']; decide), hm']
-  exact ⟨hov, hp1, hq1, ha1⟩
+      (Router.prepareRequest req).arrived_ms = req.arrived_ms :=
+  ⟨(prepareRequest_method_nonPost req (by rw [hm]; decide)).trans hm,
+    prepareRequest_path req, prepareRequest_query req, prepareRequest_arrived_ms req⟩
 
 private theorem char_toLower_toLower (c : Char) : c.toLower.toLower = c.toLower := by
   unfold Char.toLower
@@ -1036,6 +1057,97 @@ theorem subPreflight?_eq_none (router : Router S E Cmd C A) (req : Request)
   | none => simp
   | some _ => simp [hc] at hnone
 
+private theorem findSome?_of_unique (cfg : TrustedProxyConfig) (req : Request) :
+    ∀ (eps : List (MountedEndpoint S E Cmd C A))
+      {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)},
+      ep ∈ eps → ep.run cfg req = some eff →
+      (∀ e ∈ eps, e.matchesReq req = true → e = ep) →
+      (eps.findSome? fun e => (e.run cfg req).map (e, ·)) = some (ep, eff)
+  | [], _, _, hmem, _, _ => nomatch hmem
+  | head :: tail, ep, eff, hmem, hrun, huniq => by
+    cases hr : head.run cfg req with
+    | some eff' =>
+      have hm : head.matchesReq req = true := by
+        rw [← head.run_some_iff cfg req, hr]; rfl
+      have heq : head = ep := huniq head List.mem_cons_self hm
+      subst heq
+      rw [hrun, Option.some.injEq] at hr
+      subst hr
+      simp [List.findSome?, hrun]
+    | none =>
+      have hne : ep ≠ head := fun h => by subst h; rw [hrun] at hr; cases hr
+      have htail : ep ∈ tail := (List.mem_cons.mp hmem).resolve_left hne
+      simp [List.findSome?, hr,
+        findSome?_of_unique cfg req tail htail hrun
+          (fun e he hm => huniq e (List.mem_cons_of_mem _ he) hm)]
+
+/-- **Unique-endpoint lookup (`Router.findEndpoint_of_unique`)**: when `ep ∈ router.endpoints`
+runs on `router.normalizeReq req` and every endpoint in `router.endpoints` matching
+`router.normalizeReq req` equals `ep` (no sibling matches), `router.findEndpoint req` selects
+`(ep, eff)` directly, without requiring a global `routesDisjoint` check or a `Route` witness. -/
+theorem findEndpoint_of_unique (router : Router S E Cmd C A) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    (hmem : ep ∈ router.endpoints)
+    (hrun : ep.run router.proxy (router.normalizeReq req) = some eff)
+    (huniq : ∀ e ∈ router.endpoints, e.matchesReq (router.normalizeReq req) = true → e = ep) :
+    router.findEndpoint req = some (ep, eff) := by
+  unfold Router.findEndpoint
+  dsimp only
+  rw [findSome?_of_unique router.proxy (router.normalizeReq req) router.endpoints hmem hrun huniq]
+
+/-- Unfolding `(sub.mountEndpoint e).run cfg req` to `guard` on `e` when `req` strips `sub`'s
+prefix and matches non-WebSocket endpoint `e`. -/
+theorem _root_.Lanes.Http.SubRouter.mountEndpoint_run_eq {U Env Cred : Type}
+    (sub : SubRouter S E Cmd U Env C A Cred) (e : Endpoint S E Cmd U Env C A)
+    (cfg : TrustedProxyConfig) (req : Request) {rest : List String}
+    {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
+      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    (hstrip : Endpoint.stripPrefix sub.prefixSegs req.path = some rest)
+    (hmatch : e.match? { req with path := rest } = some fn)
+    (hnotWs : (e.kind == .ws) = false := by rfl) :
+    (sub.mountEndpoint e).run cfg req =
+      some ((guard sub.auth e.auth ((e.policy.or sub.defaultPolicy).getD {}) e.authz
+        sub.formatError (sub.auth.context cfg req sub.env) (sub.auth.extract req)
+        (fn sub.formatError (sub.auth.context cfg req sub.env))).mapResponse
+        (fun resp => Cors.applyOpt sub.cors req (sub.middleware req resp))) := by
+  simp [SubRouter.mountEndpoint, hstrip, hmatch, hnotWs]
+
+/-- **Unique-endpoint dispatch (`Router.decide_eq_of_unique`)**: when a non-preflight,
+non-redirect request matches a unique mounted endpoint `sub.mountEndpoint e ∈ router.endpoints`
+(after trailing-slash normalization, with no other endpoint in `router.endpoints` matching),
+`router.decide req` reduces directly to `guard` on `e`, wrapped in `sub`'s middleware/CORS and
+`router.cors` (if any). -/
+theorem decide_eq_of_unique {U Env Cred : Type}
+    (router : Router S E Cmd C A)
+    (sub : SubRouter S E Cmd U Env C A Cred)
+    (e : Endpoint S E Cmd U Env C A) (req : Request)
+    {rest : List String}
+    {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
+      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    (hmem : sub.mountEndpoint e ∈ router.endpoints)
+    (hstrip : Endpoint.stripPrefix sub.prefixSegs (router.normalizeReq req).path = some rest)
+    (hmatch : e.match? { router.normalizeReq req with path := rest } = some fn)
+    (huniq : ∀ ep ∈ router.endpoints,
+      ep.matchesReq (router.normalizeReq req) = true → ep = sub.mountEndpoint e)
+    (hnotWs : (e.kind == .ws) = false := by rfl)
+    (hnotPre : router.cors.bind (·.preflight? req) = none := by rfl)
+    (hnotRedir : router.trailingSlash.redirectTarget? req = none := by rfl)
+    (hnotSubPre : router.subPreflight? req = none := by rfl) :
+    router.decide req =
+      let normReq := router.normalizeReq req
+      let effPolicy := (e.policy.or sub.defaultPolicy).getD {}
+      let ctx := sub.auth.context router.proxy normReq sub.env
+      let prog :=
+        (guard sub.auth e.auth effPolicy e.authz sub.formatError ctx (sub.auth.extract normReq)
+          (fn sub.formatError ctx)).mapResponse
+          (fun resp => Cors.applyOpt sub.cors normReq (sub.middleware normReq resp))
+      match router.cors with
+      | none => prog
+      | some cfg => prog.mapResponse (cfg.apply req) := by
+  have hrun := sub.mountEndpoint_run_eq e router.proxy (router.normalizeReq req) hstrip hmatch hnotWs
+  have hfind := router.findEndpoint_of_unique req hmem hrun huniq
+  exact router.decide_of_findEndpoint req hfind hnotPre hnotRedir hnotSubPre
+
 /-- **End-to-end non-shadowing link dispatch (`Router.decide_link`)**: in a `routesDisjoint` router,
 any request targeting a mounted route `(sub.under route).link a` (with `route.method ≠ .options`,
 under *any* `TrailingSlashPolicy` and *any* CORS configuration) bypasses shadowing and dispatches
@@ -1085,14 +1197,10 @@ theorem decide_link {U Env Cred α β : Type}
     subPreflight?_none_of_ne_options router req hreqNotOpt
   have hstrip : Endpoint.stripPrefix sub.prefixSegs req.path = some (route.path.print a) :=
     (stripPrefix_eq_some sub.prefixSegs req.path (route.path.print a)).mpr (hpath.trans hprint)
-  have hrun : (sub.mountEndpoint ep).run router.proxy (router.normalizeReq req) =
-      some ((guard sub.auth ep.auth ((ep.policy.or sub.defaultPolicy).getD {}) ep.authz
-        sub.formatError (sub.auth.context router.proxy req sub.env) (sub.auth.extract req)
-        (fn sub.formatError (sub.auth.context router.proxy req sub.env))).mapResponse
-        (fun resp => Cors.applyOpt sub.cors req (sub.middleware req resp))) := by
-    rw [hnorm]
-    simp [hstrip, hmatch, hnotWs]
+  have hrun := sub.mountEndpoint_run_eq ep router.proxy req hstrip hmatch hnotWs
+  rw [← hnorm] at hrun
   have hfind := router.findEndpoint_of_mem req hdisj hmem hrun
+  rw [hnorm] at hfind
   exact router.decide_of_findEndpoint req hfind hpre hredir hsubPre
 
 /-- `Router.decide_link` for `Endpoint.read`: a request for the route's link decides to the
@@ -1297,6 +1405,28 @@ theorem PathPat.accepts_prefixWild {pre path : List String}
     | nil => rfl
     | cons s pre ih => simp [SegPat.acceptsPrefix, SegPat.accepts, ih]
   simp [PathPat.accepts, hpre]
+
+/-- An exact literal path pattern accepts `segs` iff `segs = lits`. -/
+@[simp] theorem PathPat.accepts_exact_lit (lits segs : List String) :
+    (PathPat.exact (lits.map .lit)).accepts segs = true ↔ segs = lits := by
+  have h : ∀ lits segs : List String,
+      SegPat.acceptsPrefix (lits.map .lit) segs = some [] ↔ segs = lits := by
+    intro lits
+    induction lits with
+    | nil =>
+      intro segs
+      cases segs <;> simp [SegPat.acceptsPrefix]
+    | cons l lits ih =>
+      intro segs
+      cases segs with
+      | nil => simp [SegPat.acceptsPrefix]
+      | cons s segs =>
+        simp only [List.map_cons, SegPat.acceptsPrefix, SegPat.accepts, List.cons.injEq]
+        by_cases hs : s = l
+        · subst hs; simp [ih]
+        · have hbeq : (s == l) = false := beq_eq_false_iff_ne.mpr hs
+          simp [hbeq, hs]
+  simp [PathPat.accepts, h]
 
 namespace MountedEndpoint
 

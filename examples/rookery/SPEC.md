@@ -865,6 +865,19 @@ Commands (the top-level write transactions):
                   (lb.db Empty Empty).members.get raw.user.name = some mem ∧
                     mem.token = some raw.user.generation
   ```
+- `Rookery.Web.browser_commands_as_session_member`: **A browser commands as its cookie's session alone (`Rookery.Web.browser_commands_as_session_member`).** For any request outside `/api`, `/signup`, and `/login` — covering all browser cookie-session form mutations (`POST /post`, `POST /delete`, `POST /follow`, `POST /unfollow`, `POST /logout`, `POST /token`) as well as all read and static routes — every command `(Web.router s).decide req` can reach, past every answer a store may give a read, names the member extracted from the request's session cookie (`browserAuth.extract`, never one named in the form body) and carries that cookie's session id (`Op.session?`).
+  ```lean
+  ∀ (s : Rookery.Web.Settings) (req : Lanes.Http.Request),
+    Lanes.Http.Endpoint.stripPrefix Rookery.Web.Routes.apiPrefix req.path = none →
+      req.path ≠ (Rookery.Web.Routes.signUp.path Unit).print () →
+        req.path ≠ (Rookery.Web.Routes.logIn.path Unit).print () →
+          Lanes.Http.RouteM.CommandsHold
+            (fun {β} c ↦
+              ∃ raw,
+                (Rookery.Web.browserAuth s).extract req = some raw ∧
+                  c.name = raw.user.user.name ∧ c.op.session? = some raw.user.user.session)
+            (Lanes.Http.Router.decide (Rookery.Web.router s) req)
+  ```
 
 ## 5. The propositions those statements name
 - `Rookery.Valid`: What holds of every database rookery's commands reach: the bounds, the `posts` and `follows` foreign keys, and `members` and `sessions` keyed by their rows.
@@ -915,6 +928,17 @@ Commands (the top-level write transactions):
         r.id = sid.val ∧
           r.user = n.val ∧
             Lanes.Auth.Rows.Sessions.SessionRow.live config.sessions r (max at_s r.used_s) = true
+  ```
+- `Rookery.Op.session?`: The session a command carries: a browser session command's (`logOut`, `newToken`, `web`), which its transaction checks is still open for the member (`Auth.Rows.Sessions.holder`); none for entry (`signUp`, `logIn`) or API (`api`) commands. Each command is named, with no default, so one added later is classified when it is written.
+  ```lean
+  fun {β} x ↦
+    match β, x with
+    | .(Rookery.Under Unit), Rookery.Op.logOut at_s session => some session
+    | .(Rookery.Under Rookery.TokenReply), Rookery.Op.newToken at_s session => some session
+    | .(Rookery.Under Rookery.ActReply), Rookery.Op.web at_s session action => some session
+    | .(Rookery.SignUpReply), Rookery.Op.signUp hash kind => none
+    | .(Rookery.LogInResult), Rookery.Op.logIn at_s visitor checked => none
+    | .(Rookery.ApiReply), Rookery.Op.api at_s token seq action => none
   ```
 - `Rookery.Bounded`: The rate-limit and failed-log-in bounds.
   ```lean

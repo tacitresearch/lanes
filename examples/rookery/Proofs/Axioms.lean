@@ -134,3 +134,6 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Rookery.Web.api_admits_token_member' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.Web.api_admits_token_member
+
+/-- info: 'Rookery.Web.browser_commands_as_session_member' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.Web.browser_commands_as_session_member
