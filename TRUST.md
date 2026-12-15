@@ -512,7 +512,7 @@ Assumed of every C file (`native/`):
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 133 lines
+`Lanes/Web/IO/SignIn.lean`, 196 lines
 
 - **Assumed:**
   - It prints no secrets.
@@ -1021,10 +1021,11 @@ against their RFCs' vectors and libpq's answers, not proved.
   - Assumed: HKDF's output is a key as good as random when its keying material has the
     entropy of one.
 - **Identity providers.** Assumed:
-  - The provider's JWK Set, fetched over TLS from the URL its preset names, holds only its
-    keys.
-  - The provider signs only tokens it means, and answers its token endpoint and user API only
-    for codes and tokens it issued.
+  - The provider's JWK Set (fetched over TLS from the URL its preset or discovery document names)
+    holds only its keys, and its discovery document at `/.well-known/openid-configuration` names
+    only its own endpoints.
+  - The provider signs only tokens it means, and answers its token endpoint, UserInfo endpoint,
+    and user API only for codes and tokens it issued.
   - A preset's endpoints and issuers are the vendor's (`Lanes/Services/Oidc/`).
   - The wall clock is within `Settings.skew_s` of the provider's.
 - **AWS's role credentials.** Assumed, as AWS documents: the metadata service and a
@@ -1206,6 +1207,8 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - The callback's stages accept no state more often than it was issued, and only from its browser, with two browsers, two callbacks of one state at the provider at once, a provider that does not answer or answers after the ticket expired, and a restart. model-checked: `LanesTests/OAuth.lean`
 - After a callback is told to fetch a provider's keys, none is told so within `minRefresh_ms`, whether or not the fetch has answered; a fetch that fails does not make the keys held new, and keys older than `maxAge_ms` check no token, however long the provider's keys cannot be fetched. proved: `Lanes.OAuth.Keys.claim_once`, `Lanes.OAuth.Keys.failed_fetch_again`, `Lanes.OAuth.Keys.lookup_use_fresh`, `Lanes.OAuth.Keys.put_failed_old`
 - A sign-in whose provider has a URL that cannot be called (or an `http://` URL when `secure = true`) does not start. tested: `LanesTests/OAuth.lean`
+- Runtime OpenID Connect discovery (`SignIn.discover`, `Provider.discover`, backed by `Discovery.verify`, `Discovery.answer`, and `Discovery.toProvider`) accepts a discovery document only when its `issuer` equals the expected issuer verbatim (OIDC Discovery 1.0 §4.3), every endpoint URL (`authorize`, `token`, `jwks`, and optional `userinfo`) parses under `Endpoint.parse` with `requireHttps`, and when `UserInfoPolicy.required` is requested, `userinfo_endpoint` is present (failing closed with `Discovery.Refusal.missingUserInfoEndpoint` if absent); initial JWKS can be pre-warmed into the bounded JWKS cache via `SignIn.warmJwks`. proved: `Lanes.OAuth.Discovery.toProvider_ok_iff`, `Lanes.OAuth.Discovery.verify_ok_iff`, `Lanes.OAuth.Discovery.answer_ok`. tested: `LanesTests/OAuth.lean`. rests on: "The sign-in's IO", "Identity providers"
+- An OpenID Connect UserInfo response (`SignIn.fetchUserInfo`, `UserInfo.verify`, `UserInfo.apply`) is accepted only on HTTP 200 with unique-key JSON whose `sub` matches the verified ID token's `subject` verbatim (OIDC Core §5.3.4); merging UserInfo claims (`UserInfo.merge`) never alters `issuer` or `subject` and never inherits `emailVerified = true` across a different email address. proved: `Lanes.OAuth.UserInfo.verify_ok_iff`, `Lanes.OAuth.UserInfo.answer_ok_iff`, `Lanes.OAuth.UserInfo.apply_ok_iff`, `Lanes.OAuth.UserInfo.merge_preserves_key`, `Lanes.OAuth.UserInfo.merge_emailVerified_safe`. tested: `LanesTests/OAuth.lean`. rests on: "The sign-in's IO", "Identity providers"
 - An ID token is accepted only when a key of the provider's set checks its RS256, ES256, PS256 or EdDSA signature and every claim (`iss`, `aud`, `azp`, `exp`, `nbf`, `iat`, `auth_time`/`max_age`, `acr`, `at_hash` in constant time per `IdToken.Expect.atHash` — defaulting to `.ignore` on standalone `IdToken.Expect` and set to `.ifPresent` by `Callback.expect` when an access token is returned — and `nonce`) passes; `Jose.verify` agrees with jwcrypto 1.6.2 on generated tokens. proved: `Lanes.OAuth.IdToken.verify_accepted`, `Lanes.OAuth.IdToken.check_ok_iff`. rests on: "The signature check", and that the provider's set holds only its keys ("Identity providers"). differentially tested: `LanesTests/Oracle/Jose.lean`
 - The template macro produces the element the template shows. rests on: "The template macro". tested: `LanesTests/Html.lean`
 - No code, token or client secret of a sign-in reaches the system. rests on: "The sign-in's IO". tested: `LanesTests/OAuth.lean`

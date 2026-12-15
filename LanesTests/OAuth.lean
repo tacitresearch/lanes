@@ -183,26 +183,89 @@ def flowTests : List (String × Bool) :=
       && (Answer.read [("state", "s"), ("code", "c"), ("iss", "a"), ("iss", "b")] matches .malformed)
       && (Answer.read [("code", "c")] matches .malformed)
       && (Answer.read [] matches .malformed)),
-    ("oauth: a discovery document gives a provider of OpenID Connect, respecting RFC 9207 metadata",
+    ("oauth: a discovery document gives a provider of OpenID Connect, respecting RFC 9207 metadata and userinfo_endpoint",
       let doc := "{\"issuer\":\"https://id.example\",\"authorization_endpoint\":\"https://id.example/a\",\
         \"token_endpoint\":\"https://id.example/t\",\"jwks_uri\":\"https://id.example/k\",\
+        \"userinfo_endpoint\":\"https://id.example/u\",\
         \"id_token_signing_alg_values_supported\":[\"RS256\",\"ES256\"],\
         \"code_challenge_methods_supported\":[\"S256\"]}"
+      let docNoUi := "{\"issuer\":\"https://id.example\",\"authorization_endpoint\":\"https://id.example/a\",\
+        \"token_endpoint\":\"https://id.example/t\",\"jwks_uri\":\"https://id.example/k\"}"
       let doc9207 := doc.replace "}" ",\"authorization_response_iss_parameter_supported\":true}"
-      (match Discovery.read doc with
-      | some d =>
-        let p := d.provider "id"
-        d.algs == ["RS256", "ES256"] && d.challenges == ["S256"] && !d.issuerParamSupported
-          && p.authorize == "https://id.example/a" && p.token == "https://id.example/t"
-          && p.issuerCheck == .ifPresent ["https://id.example"]
-          && (match p.source with
-            | .idToken issuers jwks => issuers == ["https://id.example"] && jwks == "https://id.example/k"
-            | .userApi .. => false)
-          && (Discovery.read "{\"issuer\":\"i\"}").isNone
-      | none => false)
-      && (match Discovery.read doc9207 with
-      | some d => d.issuerParamSupported && (d.provider "id").issuerCheck == .required ["https://id.example"]
-      | none => false)),
+      let docHttp := doc.replace "https://id.example/u" "http://id.example/u"
+      Discovery.url "https://id.example" == "https://id.example/.well-known/openid-configuration"
+        && Discovery.url "https://id.example/" == "https://id.example/.well-known/openid-configuration"
+        && Discovery.url "https://id.example/tenant" == "https://id.example/tenant/.well-known/openid-configuration"
+        && (match Discovery.read doc with
+          | some d =>
+            let p := d.provider "id"
+            d.algs == ["RS256", "ES256"] && d.challenges == ["S256"] && !d.issuerParamSupported
+              && d.userinfo == some "https://id.example/u"
+              && p.authorize == "https://id.example/a" && p.token == "https://id.example/t"
+              && p.userinfo == none
+              && (match d.toProvider "id" (userInfo := .ignore) with
+                | .ok pIgn => pIgn.userinfo == none
+                | .error _ => false)
+              && (match d.toProvider "id" (userInfo := .ifAdvertised) with
+                | .ok pAdv => pAdv.userinfo == some "https://id.example/u"
+                | .error _ => false)
+              && (match d.toProvider "id" (userInfo := .required) with
+                | .ok pUi => pUi.userinfo == some "https://id.example/u"
+                    && pUi.called == ["https://id.example/t", "https://id.example/k", "https://id.example/u"]
+                | .error _ => false)
+              && p.issuerCheck == .ifPresent ["https://id.example"]
+              && (match p.source with
+                | .idToken issuers jwks => issuers == ["https://id.example"] && jwks == "https://id.example/k"
+                | .userApi .. => false)
+              && (Discovery.read "{\"issuer\":\"i\"}").isNone
+          | none => false)
+        && (match Discovery.read docNoUi with
+          | some dNoUi =>
+            (dNoUi.toProvider "id" (userInfo := .required) matches .error .missingUserInfoEndpoint)
+              && (match dNoUi.toProvider "id" (userInfo := .ifAdvertised) with
+                | .ok pAdv => pAdv.userinfo == none
+                | .error _ => false)
+          | none => false)
+        && (match Discovery.read doc9207 with
+          | some d => d.issuerParamSupported && (d.provider "id").issuerCheck == .required ["https://id.example"]
+          | none => false)
+        && (Discovery.verify "https://id.example" doc true .required).toOption.isSome
+        && (Discovery.verify "https://id.example" docNoUi true .required
+          matches .error .missingUserInfoEndpoint)
+        && (Discovery.verify "https://id.example" docNoUi true .ifAdvertised).toOption.isSome
+        && (Discovery.verify "https://other.example" doc true
+          matches .error (.issuerMismatch "https://other.example" "https://id.example"))
+        && (Discovery.verify "https://id.example" docHttp true
+          matches .error (.invalidUrl "http://id.example/u"))
+        && (Discovery.verify "https://id.example" docHttp false).toOption.isSome
+        && (Discovery.verify "https://id.example" "{bad" true matches .error .malformed)),
+    ("oauth: UserInfo.verify enforces OIDC Core §5.3.4 sub match and UserInfo.merge preserves key and emailVerified safety",
+      let id0 : Identity :=
+        { issuer := "https://id.example", subject := "u1",
+          email := some "u1@corp.example", emailVerified := true }
+      let goodBody := "{\"sub\":\"u1\",\"name\":\" Ada <L>\\n\",\"picture\":\"https://id.example/p.png\",\"hd\":\"corp.example\"}".toUTF8
+      let swapSubBody := "{\"sub\":\"u2\",\"email\":\"admin@corp.example\",\"email_verified\":true}".toUTF8
+      let diffEmailBody := "{\"sub\":\"u1\",\"email\":\"other@evil.example\"}".toUTF8
+      let dupSubBody := "{\"sub\":\"u1\",\"sub\":\"u2\"}".toUTF8
+      (match UserInfo.verify "u1" goodBody with
+        | .ok u =>
+          let merged := u.merge id0
+          u.sub == "u1" && merged.issuer == "https://id.example" && merged.subject == "u1"
+            && merged.email == some "u1@corp.example" && merged.emailVerified == true
+            && merged.name.map (·.val) == some "Ada <L>"
+            && merged.picture == some "https://id.example/p.png"
+            && merged.hostedDomain == some "corp.example"
+        | .error _ => false)
+        && (UserInfo.verify "u1" swapSubBody matches .error .subjectMismatch)
+        && (UserInfo.verify "u1" dupSubBody matches .error .malformed)
+        && (UserInfo.verify "u1" "{\"sub\":\"\"}".toUTF8 matches .error .malformed)
+        && (match UserInfo.verify "u1" diffEmailBody with
+          | .ok u =>
+            let merged := u.merge id0
+            merged.email == some "other@evil.example" && merged.emailVerified == false
+          | .error _ => false)
+        && (UserInfo.apply id0 (.ok (.text "{}" 500)) matches .error (.userInfo (.status 500)))
+        && (UserInfo.apply id0 (.error .timedOut) matches .error (.userInfo (.http _)))),
     ("oauth: max_age and acr_values on Provider are sent on the authorization URL",
       let p : Provider := { oidc with maxAge_s := some 300, allowedAcrs := ["urn:mfa", "urn:hw"] }
       let (u, _) := (begin settings key p client 1000 (stateOf 0)).getD ("", "")
@@ -228,7 +291,8 @@ def flowTests : List (String × Bool) :=
       r.status == 403 && String.fromUTF8? r.body == some "sign-in refused: the provider said access_denied\n"
         && [OAuth.Refusal.unknownProvider, .unknownState, .otherBrowser, .otherProvider, .expired,
             .used, .malformed, .issuerMismatch, .missingIssuer, .token "x", .idToken .nonce,
-            .userApi "y", .unfinished].all (!·.describe.isEmpty)),
+            .userInfo .subjectMismatch, .userInfo .malformed, .userInfo (.status 500),
+            .userInfo (.http "x"), .userApi "y", .unfinished].all (!·.describe.isEmpty)),
     ("oauth: the code is exchanged with the verifier and the client's secret",
       tokenForm client ⟨"c"⟩ ⟨"v"⟩ == [("grant_type", "authorization_code"), ("code", "c"),
         ("redirect_uri", client.redirect), ("client_id", "app"), ("client_secret", "s3cret"),
@@ -1055,6 +1119,83 @@ def live : Async (List (String × Bool)) := do
           app1.stop
       finally
         sharedMem.close
+      let discResults ← do
+        let pDisc ← Fake.start (sendIss := true) (localIssuer := true)
+        try
+          let discMismatch ← SignIn.discoverAt "https://wrong-issuer.example"
+            (Discovery.url pDisc.issuer) (http := { timeout_ms := 5000 }) (requireHttps := false)
+          let discHttps ← SignIn.discover pDisc.issuer (http := { timeout_ms := 5000 })
+            (requireHttps := true)
+          let provRes ← Provider.discover "disc" pDisc.issuer
+            (scopes := ["openid", "email", "profile"]) (userInfo := .required)
+            (http := { timeout_ms := 5000 }) (requireHttps := false)
+          match provRes with
+          | .error why =>
+            pure [("oauth live discovery: Provider.discover succeeds (" ++ why.describe ++ ")", false)]
+          | .ok prov =>
+            let discSignIn ← SignIn.start {
+              providers := [(prov, pDisc.client origin "disc")]
+              key := testKey, secure := false, http := { timeout_ms := 5000 } }
+            discSignIn.warmJwks
+            let jwksAfterWarm ← pDisc.jwksFetches.get
+            let discMem ← newOAuthMemory
+            try
+              let discRouter := oauthRouter discSignIn.config (onSignedIn := fun _ id _ =>
+                return Http.Response.text
+                  s!"{id.issuer} {id.subject} pic={id.picture.getD "-"} name={(id.name.map (·.val)).getD "-"}")
+              let discApp ← serveOAuthOn discSignIn (discMem.store OAuthDummyDb String) discRouter
+              try
+                let userWithPic : User := { user with picture := some "https://id.example/avatar.png" }
+                let (e2eGood, _, _) ← flow discApp.port pDisc "disc" .good (who := userWithPic)
+                let jwksAfterLogin ← pDisc.jwksFetches.get
+                let uiFetchesAfterLogin ← pDisc.userInfoFetches.get
+                -- Callback missing RFC 9207 `iss` parameter is rejected when discovery advertises it
+                let bNoIss ← Browser.new discApp.port origin
+                let begunNoIss ← bNoIss.get ["sign-in", "disc"]
+                let qNoIss := (← pDisc.approve (location begunNoIss) userWithPic .good).filter (·.1 != "iss")
+                let missingIss ← bNoIss.get ["sign-in", "disc", "callback"] qNoIss
+                -- UserInfo sub mismatch rejected (OIDC Core §5.3.4) without leaking access token
+                pDisc.userInfoMode.set (.wrongSub "attacker")
+                let (uiSubMismatch, _, _) ← flow discApp.port pDisc "disc" .good (who := userWithPic)
+                -- UserInfo HTTP 500 error rejected cleanly without leaking access token
+                pDisc.userInfoMode.set (.status 500)
+                let (uiHttp500, _, _) ← flow discApp.port pDisc "disc" .good (who := userWithPic)
+                -- UserInfo timeout rejected cleanly without leaking access token
+                pDisc.userInfoMode.set (.slow 1500)
+                let shortSignIn ← SignIn.start {
+                  providers := [(prov, pDisc.client origin "disc")]
+                  key := testKey, secure := false, http := { timeout_ms := 250 } }
+                let shortApp ← serveOAuth shortSignIn
+                let uiTimeout ← try
+                  let (r, _, _) ← flow shortApp.port pDisc "disc" .good (who := userWithPic)
+                  pure r
+                finally
+                  shortApp.stop
+                pure [
+                  ("oauth live discovery: end-to-end discovery, JWKS warm, RFC 9207 iss, token, JWKS verify, and UserInfo merge",
+                    jwksAfterWarm == 1 && jwksAfterLogin == 1 && uiFetchesAfterLogin == 1
+                      && status e2eGood == 200
+                      && text e2eGood == s!"{pDisc.issuer} user-1 pic=https://id.example/avatar.png name=Ada <L>"),
+                  ("oauth live discovery: RFC 9207 callback missing iss is refused when discovery requires it",
+                    refused missingIss "did not name the provider's issuer"),
+                  ("oauth live discovery: issuer mismatch in discovery document is rejected (OIDC Discovery §4.3)",
+                    match discMismatch with
+                    | .error (.issuerMismatch "https://wrong-issuer.example" actual) => actual == pDisc.issuer
+                    | _ => false),
+                  ("oauth live discovery: http:// discovery URL is rejected when requireHttps = true",
+                    discHttps matches .error (.invalidUrl _)),
+                  ("oauth live userinfo: sub mismatch is rejected (OIDC Core §5.3.4) without leaking tokens",
+                    refused uiSubMismatch "subject mismatch" && !shows uiSubMismatch "at-code-"),
+                  ("oauth live userinfo: HTTP 500 error is handled cleanly without leaking tokens",
+                    refused uiHttp500 "status 500" && !shows uiHttp500 "at-code-"),
+                  ("oauth live userinfo: timeout is handled cleanly without leaking tokens",
+                    refused uiTimeout "no answer" && !shows uiTimeout "at-code-") ]
+              finally
+                discApp.stop
+            finally
+              discMem.close
+        finally
+          pDisc.stop
       return [
         ("oauth live: a sign-in is begun with a redirect and a cookie, over plain HTTP without __Host-",
           begun.any fun r => r.status == 302
@@ -1108,7 +1249,7 @@ def live : Async (List (String × Bool)) := do
         ("oauth live: state is claimed before contacting the provider token endpoint",
           refused preClaimed "used already"),
         ("oauth live: a callback replayed on a second instance sharing a key and store is refused via OAuthStates.claim",
-          status clusterGood == 200 && refused clusterReplay "used already") ]
+          status clusterGood == 200 && refused clusterReplay "used already") ] ++ discResults
     finally
       app.stop
   finally
