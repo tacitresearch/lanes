@@ -67,7 +67,8 @@ email is the provider's, and `emailVerified` whether the provider says it checke
 `hostedDomain` is the domain the provider says administers the account, such as a Google Workspace
 domain (Google's `hd` claim): an address at a domain that its owner controls, unlike a verified
 address alone, which a personal account may keep after the domain's owner has let it go. A
-provider that attests no domain leaves it `none`. `acr` and `authTime` carry the provider's
+provider that attests no domain leaves it `none`. `picture` carries a profile picture URL when
+returned by the provider's UserInfo endpoint. `acr` and `authTime` carry the provider's
 Authentication Context Class Reference and authentication timestamp (seconds since the epoch)
 when present in the ID token. -/
 structure Identity where
@@ -76,6 +77,7 @@ structure Identity where
   email : Option String := none
   emailVerified : Bool := false
   name : Option DisplayName := none
+  picture : Option String := none
   hostedDomain : Option String := none
   acr : Option String := none
   authTime : Option Nat := none

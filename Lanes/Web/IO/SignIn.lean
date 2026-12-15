@@ -8,8 +8,10 @@ public import Lanes.Web.Auth.Callback
 public import Lanes.Web.IO.Client
 
 /-!
-Sign-in with another service, performed: outbound token exchange and JWK Set / user-endpoint HTTP
-adapter (`SignIn.performCall`) backing pure `OAuth.subRouter` (`Lanes/Web/Auth/Callback.lean`).
+Sign-in with another service, performed: runtime OIDC discovery (`SignIn.discover`,
+`Provider.discover`), outbound token exchange, JWK Set fetching/caching (`SignIn.warmJwks`),
+optional UserInfo fetching (`SignIn.fetchUserInfo`), and OAuth 2.0 user-endpoint HTTP adapter
+(`SignIn.performCall`) backing pure `OAuth.subRouter` (`Lanes/Web/Auth/Callback.lean`).
 Verified identities are passed directly as typed `OAuth.Identity` values; no code, token or secret
 reaches the system, and nothing here is printed.
 -/
@@ -33,16 +35,37 @@ def SignIn.start (config : SignIn.Config) : IO SignIn := do
 
 namespace SignIn
 
-private def call (config : Client.Config) (requireHttps : Bool) (url : String) (method : Http.Method)
+private def callEndpoint (config : Client.Config) (e : Endpoint) (method : Http.Method)
     (headers : List (String × String)) (body : ByteArray := .empty) :
     IO (Except Client.Failure Response) := do
-  let some e := Endpoint.parse url requireHttps | throw (IO.userError s!"sign-in: {url} is not a URL to call")
   let request : Request := {
     method, path := e.path, query := e.query, body
     headers := headers ++ [("accept", "application/json"), ("user-agent", "lanes")] }
   let call : Client.Call :=
     { host := e.host, port := e.port, request, scheme := if e.https then .https else .http }
   (Client.exchange call config).block
+
+private def call (config : Client.Config) (requireHttps : Bool) (url : String) (method : Http.Method)
+    (headers : List (String × String)) (body : ByteArray := .empty) :
+    IO (Except Client.Failure Response) := do
+  let some e := Endpoint.parse url requireHttps | throw (IO.userError s!"sign-in: {url} is not a URL to call")
+  callEndpoint config e method headers body
+
+/-- Fetch and validate an OpenID Connect Discovery document from `discoveryUrl`, enforcing
+`doc.issuer == expectedIssuer` (OIDC Discovery 1.0 §4.3) and `Endpoint.parse _ requireHttps` on
+every endpoint URL, bounded by `http.timeout_ms` and `http.maxResponseBytes`. -/
+def discoverAt (expectedIssuer discoveryUrl : String) (http : Http.Client.Config := {})
+    (requireHttps : Bool := true) : IO (Except Discovery.Refusal Discovery) := do
+  let some e := Endpoint.parse discoveryUrl requireHttps
+    | return .error (.invalidUrl discoveryUrl)
+  let answered ← callEndpoint http e .get []
+  return Discovery.answer expectedIssuer requireHttps answered
+
+/-- Fetch and validate `<issuer>/.well-known/openid-configuration` (OIDC Discovery 1.0 §4.1, §4.3),
+bounded by `http.timeout_ms` and `http.maxResponseBytes`. -/
+def discover (issuer : String) (http : Http.Client.Config := {}) (requireHttps : Bool := true) :
+    IO (Except Discovery.Refusal Discovery) :=
+  discoverAt issuer (Discovery.url issuer) http requireHttps
 
 private inductive JwksAction where
   | use (keys : List Jose.Jwk)
@@ -83,13 +106,39 @@ private def keysFor (s : SignIn) (p : Provider) (jwks : String) (kid : Option St
     finally
       if !(← done.get) then discard <| finish none
 
+/-- Pre-fetch the initial JWK Set for every configured OpenID Connect provider via the bounded
+JWKS cache (`Keys.claim` / `Keys.put`). Failures leave the cache ready to retry after
+`settings.minRefresh_ms`. -/
+def warmJwks (s : SignIn) : IO Unit := do
+  for (p, _) in s.config.providers do
+    match p.source with
+    | .idToken _ jwks =>
+      let now ← Clock.wallMs
+      discard <| keysFor s p jwks none now
+    | .userApi .. => pure ()
+
+/-- Call an OpenID Connect UserInfo endpoint with `Authorization: Bearer <access>`, enforce
+`userinfo.sub == id.subject` (OIDC Core §5.3.4) via `UserInfo.apply`, and merge profile claims
+into `id`. Bounded by `http.timeout_ms` and `http.maxResponseBytes`; never leaks tokens in errors. -/
+def fetchUserInfo (http : Http.Client.Config) (requireHttps : Bool) (url : String)
+    (access : Secret) (id : Identity) : IO (Except Refusal Identity) := do
+  let some e := Endpoint.parse url requireHttps
+    | return .error (.userInfo (.http "invalid URL"))
+  let answered ← callEndpoint http e .get [("authorization", s!"Bearer {access.reveal}")]
+  return UserInfo.apply id answered
+
 private def identify (s : SignIn) (p : Provider) (c : Client) (t : Ticket) (now : Nat) :
     Callback.Ask → IO (Except Refusal Identity)
   | .keys issuers jwks token access => do
     let keys ← keysFor s p jwks token.kid now
     let checkAt ← Clock.wallMs
-    return Callback.known s.config.settings c s.key t checkAt issuers keys token
-      (some access) p.maxAge_s p.allowedAcrs
+    match Callback.known s.config.settings c s.key t checkAt issuers keys token
+        (some access) p.maxAge_s p.allowedAcrs with
+    | .error why => return .error why
+    | .ok id =>
+      match p.userinfo with
+      | none => return .ok id
+      | some url => fetchUserInfo s.config.http s.config.secure url access id
   | .users urls read access => do
     let mut answers := []
     for _ in urls do
@@ -129,5 +178,14 @@ def performCall (s : SignIn) (req : OAuth.Call) (deadline_ms : Nat) :
   return .answer (← s'.exchangeNamed req.provider req.exchange)
 
 end SignIn
+
+/-- Discover an OpenID Connect provider at run time from `<issuer>/.well-known/openid-configuration`,
+validating issuer match (OIDC Discovery 1.0 §4.3) and endpoint URLs. -/
+def Provider.discover (name issuer : String) (scopes : List String := ["openid", "email"])
+    (fetchUserInfo : Bool := false) (http : Http.Client.Config := {})
+    (requireHttps : Bool := true) : IO (Except Discovery.Refusal Provider) := do
+  match ← SignIn.discover issuer http requireHttps with
+  | .error why => return .error why
+  | .ok d => return .ok (d.provider name scopes fetchUserInfo)
 
 end Lanes.OAuth

@@ -33,8 +33,21 @@ structure User where
   name : Option String := none
   email : Option String := some (subject ++ "@example.com")
   emailVerified : Bool := true
+  /-- Optional profile picture URL returned by `/oidc/userinfo`. -/
+  picture : Option String := none
   /-- The domain the provider says administers the account (an ID token's `hd`), if any. -/
   hostedDomain : Option String := none
+
+/-- How the fake provider's `/oidc/userinfo` endpoint answers. -/
+inductive UserInfoMode where
+  | normal
+  /-- Return a mismatched `sub` claim (OIDC Core §5.3.4). -/
+  | wrongSub (sub : String)
+  /-- Return a non-200 HTTP status. -/
+  | status (code : Nat)
+  /-- Delay the response by `delay_ms` milliseconds. -/
+  | slow (delay_ms : Nat)
+  deriving DecidableEq, Repr
 
 /-- What the token endpoint puts in the ID token of a code. -/
 inductive Token where
@@ -69,6 +82,11 @@ structure Fake where
   codes : IO.Ref (List (String × Code))
   issued : IO.Ref Nat
   jwksFetches : IO.Ref Nat
+  userInfoFetches : IO.Ref Nat
+  userInfoMode : IO.Ref UserInfoMode
+  /-- Whether to advertise `authorization_response_iss_parameter_supported: true` and send `iss`
+  on callbacks (RFC 9207). -/
+  sendIss : Bool := false
   /-- The issuer its ID tokens name. -/
   issuer : String
   clientId : String
@@ -105,6 +123,8 @@ def Fake.discovery (f : Fake) : String :=
   let strs (l : List String) : Json := .arr (l.map Json.str).toArray
   (Json.mkObj [("issuer", .str f.issuer), ("authorization_endpoint", .str f.authorization),
     ("token_endpoint", .str (f.at "oidc/token")), ("jwks_uri", .str (f.at "oidc/jwks")),
+    ("userinfo_endpoint", .str (f.at "oidc/userinfo")),
+    ("authorization_response_iss_parameter_supported", .bool f.sendIss),
     ("response_types_supported", strs ["code"]), ("subject_types_supported", strs ["public"]),
     ("id_token_signing_alg_values_supported", strs ["RS256"]),
     ("code_challenge_methods_supported", strs ["S256"]),
@@ -112,7 +132,7 @@ def Fake.discovery (f : Fake) : String :=
     ("token_endpoint_auth_methods_supported", strs ["client_secret_post"]),
     ("scopes_supported", strs ["openid", "email", "profile"]),
     ("claims_supported", strs ["iss", "sub", "aud", "exp", "iat", "nonce", "email",
-      "email_verified", "name", "hd"])]).compress
+      "email_verified", "name", "picture", "hd"])]).compress
 
 def yes (j : Json) (key : String) : Bool := (j.getObjValAs? Bool key).toOption == some true
 
@@ -210,7 +230,16 @@ def Fake.user? (f : Fake) (r : Request) : IO (Option User) := do
   let [_, code] := auth.splitOn "Bearer at-" | return none
   return ((← f.codes.get).lookup code).map (·.user)
 
-/-- The discovery document, the token endpoint, the JWK Set and the user API. -/
+/-- The OIDC UserInfo response for `u` (with `sub` optionally overridden for mismatch testing). -/
+def userInfoJson (u : User) (subOverride : Option String := none) : String :=
+  let sub := subOverride.getD u.subject
+  s!"\{\"sub\":{str sub}"
+    ++ ((u.email.map fun e => s!",\"email\":{str e},\"email_verified\":{u.emailVerified}").getD "")
+    ++ ((u.name.map fun n => s!",\"name\":{str n}").getD "")
+    ++ ((u.picture.map fun p => s!",\"picture\":{str p}").getD "")
+    ++ ((u.hostedDomain.map fun d => s!",\"hd\":{str d}").getD "") ++ "}"
+
+/-- The discovery document, the token endpoint, the JWK Set, UserInfo, and the user API. -/
 def Fake.handle (f : Fake) (r : Request) : IO Response := do
   match r.method, r.path with
   | .get, [".well-known", "openid-configuration"] => return json f.discovery
@@ -219,6 +248,18 @@ def Fake.handle (f : Fake) (r : Request) : IO Response := do
     match f.keys with
     | some dir => return json (← IO.FS.readFile (dir / "jwks.json"))
     | none => return json "{\"keys\":[]}"
+  | .get, ["oidc", "userinfo"] =>
+    f.userInfoFetches.modify (· + 1)
+    match ← f.user? r with
+    | none => return json "{\"error\":\"invalid_token\"}" 401
+    | some u =>
+      match ← f.userInfoMode.get with
+      | .normal => return json (userInfoJson u)
+      | .wrongSub badSub => return json (userInfoJson u (some badSub))
+      | .status code => return json "{\"error\":\"server_error\"}" code
+      | .slow delay_ms =>
+        IO.sleep delay_ms.toUInt32
+        return json (userInfoJson u)
   | .post, [kind, "token"] =>
     let form := parseForm ((String.fromUTF8? r.body).getD "")
     let field (name : String) := form.lookup name
@@ -264,9 +305,11 @@ def makeKeys (dir : System.FilePath) : IO Unit := do
     \{\"kty\":\"oct\",\"kid\":\"k1\",\"k\":\"c2VjcmV0\"}]}"
 
 /-- The provider on a local port. With `oidc` and the `openssl` command it makes a key, in a
-directory of its own that `stop` removes, and issues ID tokens. -/
+directory of its own that `stop` removes, and issues ID tokens. When `localIssuer` is `true`,
+`issuer` is set to `http://127.0.0.1:<port>` so `SignIn.discover f.issuer` hits this server. -/
 def Fake.start (oidc : Bool := true) (clientId : String := "app")
-    (clientSecret : String := "s3cret") (issuer : String := "https://id.example") : Async Fake := do
+    (clientSecret : String := "s3cret") (issuer : String := "https://id.example")
+    (sendIss : Bool := false) (localIssuer : Bool := false) : Async Fake := do
   let ssl ← if oidc then hasOpenssl else pure false
   let keys ← if ssl then do
       let tmp := match (← IO.getEnv "TMPDIR").filter (!·.isEmpty),
@@ -281,9 +324,14 @@ def Fake.start (oidc : Bool := true) (clientId : String := "app")
   let codes ← IO.mkRef []
   let issued ← IO.mkRef 0
   let jwksFetches ← IO.mkRef 0
+  let userInfoFetches ← IO.mkRef 0
+  let userInfoMode ← IO.mkRef UserInfoMode.normal
   let handler ← IO.mkRef (fun (_ : Request) => (pure (.text "starting" 503) : IO Response))
   let (server, port) ← listen fun r => do (← handler.get) r
-  let f : Fake := { server, port, keys, codes, issued, jwksFetches, issuer, clientId, clientSecret }
+  let issuer := if localIssuer then s!"http://127.0.0.1:{port}" else issuer
+  let f : Fake := {
+    server, port, keys, codes, issued, jwksFetches, userInfoFetches, userInfoMode,
+    sendIss, issuer, clientId, clientSecret }
   handler.set f.answer
   return f
 
@@ -293,7 +341,7 @@ def Fake.stop (f : Fake) : Async Unit := do
 
 /-- Plays the user who agrees at the authorization endpoint the redirect `location` names:
 issues a code for `user`, whose ID token is as `token` says, and gives the callback's query,
-the code and the state the redirect carried. -/
+the code and the state the redirect carried (plus `iss` when `f.sendIss` is `true`). -/
 def Fake.approve (f : Fake) (location : String) (user : User) (token : Token := .good) :
     IO (List (String × String)) := do
   let q := queryOf location
@@ -303,7 +351,8 @@ def Fake.approve (f : Fake) (location : String) (user : User) (token : Token := 
   f.codes.modify ((code, {
     user, token, nonce := get "nonce", challenge := get "code_challenge"
     redirect := get "redirect_uri" }) :: ·)
-  return [("code", code), ("state", get "state")]
+  let base := [("code", code), ("state", get "state")]
+  return if f.sendIss then base ++ [("iss", f.issuer)] else base
 
 /-- Signs `b` in with `provider` as `user`, as a browser: begins at `OAuth.beginRoute`,
 agrees at the provider, and comes back to the callback with the ticket the beginning set in its

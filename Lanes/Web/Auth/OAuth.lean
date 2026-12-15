@@ -24,9 +24,10 @@ many, crowd out no one. A callback is accepted only with the ticket of its brows
 its state and provider, before it expires (`check_ok`), and its state is claimed once in the store
 before exchanging the code with the provider.
 
-A provider is OpenID Connect (an ID token, checked by `IdToken.verify`) or OAuth 2.0 alone, whose
-user is known by calling its API with the access token (`Source.userApi`). Endpoints are given
-explicitly, as a discovery document gives them: none is fetched.
+A provider is OpenID Connect (an ID token, checked by `IdToken.verify`, optionally enriched by a
+UserInfo response checked by `UserInfo.verify`) or OAuth 2.0 alone, whose user is known by calling
+its API with the access token (`Source.userApi`). Endpoints may be given explicitly or fetched at
+run time from the provider's OpenID Connect Discovery document (`Discovery.verify`, `SignIn.discover`).
 
 Use it to sign users in with Google, GitHub or any OpenID Connect provider: `OAuth.subRouter`
 (`Lanes.Web.Auth.Callback`) mounts the sign-in and callback endpoints, and the application says what
@@ -70,6 +71,11 @@ structure Provider where
   token : String
   scopes : List String
   source : Source
+  /-- Optional OpenID Connect UserInfo endpoint (OIDC Core §5.3). When `some url` on an
+  `.idToken` provider, `SignIn` calls `url` with the Bearer access token after ID-token
+  verification, enforces `userinfo.sub == idToken.sub` (OIDC Core §5.3.4), and merges profile
+  claims into the `Identity`. -/
+  userinfo : Option String := none
   /-- Parameters the authorization request also carries. -/
   extra : List (String × String) := []
   /-- RFC 9207 `iss` callback parameter check (defaults via `effectiveIssuerCheck` to
@@ -93,9 +99,9 @@ def Provider.effectiveIssuerCheck (p : Provider) : IssuerCheck :=
   | other => other
 
 def Provider.called (p : Provider) : List String :=
-  p.token :: match p.source with
+  p.token :: (match p.source with
     | .idToken _ jwks => [jwks]
-    | .userApi urls _ => urls
+    | .userApi urls _ => urls) ++ p.userinfo.toList
 
 /-- What the deployment registered with a provider. -/
 structure Client where
@@ -140,6 +146,133 @@ lanes_data structure Ticket where
   expires_ms : Nat
   deriving ToJson, FromJson, DecidableEq, Repr, Hashable
 
+/-- Two values compared in a time that does not depend on where they differ. -/
+def same (a b : String) : Bool := Bytes.same a.toUTF8 b.toUTF8
+
+theorem same_iff (a b : String) : same a b = true ↔ a = b := by
+  simp [same, Bytes.same_iff, String.toByteArray_inj]
+
+/-- Claims returned by an OpenID Connect UserInfo endpoint (OIDC Core §5.3.2). -/
+structure UserInfo where
+  sub : String
+  email : Option String := none
+  emailVerified : Option Bool := none
+  name : Option String := none
+  picture : Option String := none
+  hd : Option String := none
+  deriving DecidableEq, Repr
+
+namespace UserInfo
+
+inductive Refusal where
+  /-- Network or HTTP client failure calling the UserInfo endpoint (never carries tokens). -/
+  | http (why : String)
+  /-- Non-200 HTTP status from the UserInfo endpoint. -/
+  | status (code : Nat)
+  /-- Response body is not valid UTF-8 / unique-key JSON with a non-empty `sub` and well-typed claims. -/
+  | malformed
+  /-- UserInfo `sub` did not match the ID token's `sub` (OIDC Core §5.3.4). -/
+  | subjectMismatch
+  deriving DecidableEq, Repr
+
+def Refusal.describe : Refusal → String
+  | .http why => s!"no answer: {why}"
+  | .status code => s!"status {code}"
+  | .malformed => "malformed"
+  | .subjectMismatch => "subject mismatch"
+
+/-- Parse a JSON UserInfo response (OIDC Core §5.3.2). Rejects duplicate JSON keys, missing or
+empty `sub`, and mistyped optional claims. -/
+@[no_expose] def parse (body : ByteArray) : Option UserInfo := do
+  let j ← (String.fromUTF8? body).bind fun text => (Json.parseUnique text).toOption
+  let sub ← (j.getObjVal? "sub").toOption.bind IdToken.string?
+  if sub.isEmpty then none
+  let email ← IdToken.optional j "email" IdToken.string?
+  let emailVerified ← IdToken.optional j "email_verified" fun | .bool b => some b | _ => none
+  let name ← IdToken.optional j "name" IdToken.string?
+  let picture ← IdToken.optional j "picture" IdToken.string?
+  let hd ← IdToken.optional j "hd" IdToken.string?
+  return { sub, email, emailVerified, name, picture, hd }
+
+/-- Parse `body` and enforce OIDC Core §5.3.4: `userinfo.sub == expectedSub` (exact match,
+failing closed on mismatch to prevent account takeover via swapped UserInfo responses). -/
+def verify (expectedSub : String) (body : ByteArray) : Except Refusal UserInfo :=
+  match parse body with
+  | none => .error .malformed
+  | some u =>
+    if same u.sub expectedSub then .ok u
+    else .error .subjectMismatch
+
+theorem verify_ok_iff {expectedSub : String} {body : ByteArray} {u : UserInfo} :
+    verify expectedSub body = .ok u ↔ parse body = some u ∧ u.sub = expectedSub := by
+  unfold verify
+  cases hp : parse body with
+  | none => simp
+  | some u' =>
+    by_cases hs : same u'.sub expectedSub = true
+    · have hsub := (same_iff _ _).mp hs
+      simp only [hs, ↓reduceIte, Except.ok.injEq, Option.some.injEq]
+      exact ⟨fun h => ⟨h, h ▸ hsub⟩, fun ⟨h, _⟩ => h⟩
+    · have hsub : u'.sub ≠ expectedSub := fun h => hs ((same_iff _ _).mpr h)
+      simp only [hs, ↓reduceIte, reduceCtorEq, Option.some.injEq, false_iff, not_and]
+      rintro rfl
+      exact hsub
+
+/-- Validate an HTTP response from the UserInfo endpoint against `expectedSub` (OIDC Core §5.3.4). -/
+def answer (expectedSub : String) : Except Client.Failure Response → Except Refusal UserInfo
+  | .error why => .error (.http s!"{why}")
+  | .ok r =>
+    if r.status != 200 then .error (.status r.status)
+    else verify expectedSub r.body
+
+theorem answer_ok_iff {expectedSub : String} {resp : Except Client.Failure Response} {u : UserInfo} :
+    answer expectedSub resp = .ok u ↔
+      ∃ r, resp = .ok r ∧ r.status = 200 ∧ parse r.body = some u ∧ u.sub = expectedSub := by
+  cases resp with
+  | error why => simp [answer]
+  | ok r =>
+    unfold answer
+    by_cases hst : r.status = 200
+    · simp [hst, verify_ok_iff]
+    · simp [hst]
+
+/-- Merge verified UserInfo profile claims into `id`. Never alters `issuer`, `subject`, `acr`, or
+`authTime`. When UserInfo supplies a different `email` than `id.email`, `emailVerified` is taken
+only from `u.emailVerified` (defaulting to `false`), never inherited from `id`. -/
+def merge (u : UserInfo) (id : Identity) : Identity :=
+  let (email, emailVerified) := match u.email with
+    | none => (id.email, id.emailVerified)
+    | some e =>
+      if id.email == some e then (some e, u.emailVerified.getD id.emailVerified)
+      else (some e, u.emailVerified.getD false)
+  { id with
+    email
+    emailVerified
+    name := (u.name.bind DisplayName.clean).orElse (fun _ => id.name)
+    picture := u.picture.orElse (fun _ => id.picture)
+    hostedDomain := u.hd.orElse (fun _ => id.hostedDomain) }
+
+theorem merge_preserves_key (u : UserInfo) (id : Identity) :
+    (u.merge id).issuer = id.issuer ∧ (u.merge id).subject = id.subject := by
+  unfold merge
+  cases u.email <;> simp
+
+theorem merge_emailVerified_safe {u : UserInfo} {id : Identity} {e : String}
+    (he : u.email = some e) (hne : id.email ≠ some e)
+    (hv : (u.merge id).emailVerified = true) : u.emailVerified = some true := by
+  unfold merge at hv
+  rw [he] at hv
+  have hbeq : (id.email == some e) = false := by
+    cases h : (id.email == some e) with
+    | false => rfl
+    | true => exact absurd (beq_iff_eq.mp h) hne
+  simp only [hbeq, Bool.false_eq_true, ↓reduceIte] at hv
+  cases huv : u.emailVerified with
+  | none => simp [huv] at hv
+  | some b => cases b <;> simp_all
+
+end UserInfo
+
 inductive Refusal where
   | unknownProvider
   /-- The browser holds no sign-in of the server's: none begun there, or begun before a restart. -/
@@ -162,17 +295,46 @@ inductive Refusal where
   /-- The token endpoint gave no token: its error code, or why its answer is none. -/
   | token (why : String)
   | idToken (why : IdToken.Refusal)
+  /-- The UserInfo endpoint failed, returned malformed JSON, or its `sub` did not match the ID token. -/
+  | userInfo (why : UserInfo.Refusal)
   | userApi (why : String)
   /-- The state was claimed, and the store failed after it, in `onSignedIn`: the ticket is spent,
   so the sign-in is begun again, not retried. -/
   | unfinished
   deriving DecidableEq, Repr
 
-/-- Two values compared in a time that does not depend on where they differ. -/
-def same (a b : String) : Bool := Bytes.same a.toUTF8 b.toUTF8
+/-- Verify a UserInfo HTTP response against `id.subject` and merge its claims into `id`. -/
+def UserInfo.apply (id : Identity) (resp : Except Client.Failure Response) :
+    Except OAuth.Refusal Identity :=
+  match UserInfo.answer id.subject resp with
+  | .error why => .error (.userInfo why)
+  | .ok u => .ok (u.merge id)
 
-theorem same_iff (a b : String) : same a b = true ↔ a = b := by
-  simp [same, Bytes.same_iff, String.toByteArray_inj]
+theorem UserInfo.apply_ok_iff {id out : Identity} {resp : Except Client.Failure Response} :
+    UserInfo.apply id resp = .ok out ↔
+      ∃ r u, resp = .ok r ∧ r.status = 200 ∧ UserInfo.parse r.body = some u
+        ∧ u.sub = id.subject ∧ out = u.merge id := by
+  unfold UserInfo.apply
+  cases ha : UserInfo.answer id.subject resp with
+  | error why =>
+    simp only [reduceCtorEq, false_iff, not_exists, not_and]
+    intro r u hr hst hp hsub _
+    have hok := (UserInfo.answer_ok_iff (expectedSub := id.subject) (resp := resp) (u := u)).mpr
+      ⟨r, hr, hst, hp, hsub⟩
+    rw [ha] at hok
+    cases hok
+  | ok u =>
+    have ⟨r, hr, hst, hp, hsub⟩ := (UserInfo.answer_ok_iff).mp ha
+    constructor
+    · intro h
+      cases h
+      exact ⟨r, u, hr, hst, hp, hsub, rfl⟩
+    · rintro ⟨r', u', hr', _, hp', _, hout⟩
+      rw [hr] at hr'
+      cases hr'
+      rw [hp] at hp'
+      cases hp'
+      simp [hout]
 
 namespace Ticket
 
@@ -250,12 +412,15 @@ private def authorizeUrl (provider : Provider) (client : Client) (state : String
   provider.authorize ++ (if provider.authorize.contains '?' then "&" else "?") ++ encodeForm params
 
 /-- What a provider's discovery document (OpenID Connect Discovery 1.0 §3, RFC 9207 §3) says that
-sign-in uses. Read from a copy kept with the deployment: none is fetched. -/
+sign-in uses. May be read from a copy kept with the deployment or fetched at run time via
+`SignIn.discover` / `Provider.discover` and validated by `Discovery.verify`. -/
 structure Discovery where
   issuer : String
   authorize : String
   token : String
   jwks : String
+  /-- `userinfo_endpoint` (OpenID Connect Discovery 1.0 §3), if advertised. -/
+  userinfo : Option String := none
   /-- `id_token_signing_alg_values_supported`. -/
   algs : List String
   /-- `code_challenge_methods_supported`. -/
@@ -263,6 +428,12 @@ structure Discovery where
   /-- `authorization_response_iss_parameter_supported` (RFC 9207 §3). -/
   issuerParamSupported : Bool := false
   deriving DecidableEq, Repr
+
+/-- The well-known discovery URL for `issuer` (OpenID Connect Discovery 1.0 §4.1):
+`<issuer>/.well-known/openid-configuration` (stripping a single trailing `/`). -/
+def Discovery.url (issuer : String) : String :=
+  let base := if issuer.endsWith "/" then (issuer.dropEnd 1).toString else issuer
+  base ++ "/.well-known/openid-configuration"
 
 def Discovery.read (text : String) : Option Discovery := do
   let j ← (Json.parse text).toOption
@@ -272,18 +443,22 @@ def Discovery.read (text : String) : Option Discovery := do
   let issuerParamSupported := match j.getObjVal? "authorization_response_iss_parameter_supported" with
     | .ok (.bool b) => b
     | _ => false
+  let userinfo ← IdToken.optional j "userinfo_endpoint" IdToken.string?
   return { issuer := ← Jose.str? j "issuer", authorize := ← Jose.str? j "authorization_endpoint",
            token := ← Jose.str? j "token_endpoint", jwks := ← Jose.str? j "jwks_uri",
+           userinfo,
            algs := strings "id_token_signing_alg_values_supported",
            challenges := strings "code_challenge_methods_supported",
            issuerParamSupported }
 
 /-- The OpenID Connect provider a discovery document describes. When the document advertises
 `authorization_response_iss_parameter_supported: true` (RFC 9207 §3), the callback requires
-`iss == d.issuer`; otherwise it checks `iss` when present. -/
-def Discovery.provider (d : Discovery) (name : String) (scopes : List String := ["openid", "email"]) :
-    Provider :=
+`iss == d.issuer`; otherwise it checks `iss` when present. When `fetchUserInfo` is `true`, the
+provider's `userinfo` endpoint is populated from `d.userinfo`. -/
+def Discovery.provider (d : Discovery) (name : String) (scopes : List String := ["openid", "email"])
+    (fetchUserInfo : Bool := false) : Provider :=
   { name, authorize := d.authorize, token := d.token, scopes, source := .idToken [d.issuer] d.jwks,
+    userinfo := if fetchUserInfo then d.userinfo else none,
     issuerCheck := if d.issuerParamSupported then .required [d.issuer] else .ifPresent [d.issuer] }
 
 /-- A sign-in begun now under the random bytes `state`: the URL to send the browser to, and the
@@ -565,6 +740,7 @@ def Refusal.describe : Refusal → String
   | .missingIssuer => "the callback did not name the provider's issuer"
   | .token why => s!"no token: {why}"
   | .idToken why => s!"the ID token is refused: {repr why}"
+  | .userInfo why => s!"the provider's UserInfo endpoint: {why.describe}"
   | .userApi why => s!"the provider's user API: {why}"
   | .unfinished => "the sign-in was not finished; begin it again"
 
@@ -601,5 +777,136 @@ def Endpoint.parse (url : String) (requireHttps : Bool := false) : Option Endpoi
   let path ← ((u.path.splitOn "/").drop 1).mapM (percentDecode ·)
   let path := if path == [""] then [] else path
   return { https, host, port, path, query := (u.query.map parseForm).getD [] }
+
+namespace Discovery
+
+inductive Refusal where
+  /-- Network or HTTP client failure fetching the discovery document. -/
+  | http (why : String)
+  /-- Non-200 HTTP status from the discovery endpoint. -/
+  | status (code : Nat)
+  /-- Response body is not valid UTF-8 or does not parse as a discovery document. -/
+  | malformed
+  /-- The document's `issuer` did not match `expectedIssuer` (OIDC Discovery 1.0 §4.3). -/
+  | issuerMismatch (expected actual : String)
+  /-- The discovery URL or an endpoint URL in the document is invalid or not HTTPS when required. -/
+  | invalidUrl (url : String)
+  deriving DecidableEq, Repr
+
+def Refusal.describe : Refusal → String
+  | .http why => s!"no answer: {why}"
+  | .status code => s!"status {code}"
+  | .malformed => "malformed discovery document"
+  | .issuerMismatch expected actual => s!"issuer mismatch: expected {expected}, got {actual}"
+  | .invalidUrl url => s!"invalid endpoint URL: {url}"
+
+/-- Parse a discovery document and validate it per OpenID Connect Discovery 1.0 §4.3:
+`doc.issuer == expectedIssuer` (exact string match, preventing mix-up attacks), and every endpoint
+URL (`authorize`, `token`, `jwks`, and optional `userinfo`) parses under `Endpoint.parse` with
+`requireHttps`. -/
+def verify (expectedIssuer text : String) (requireHttps : Bool := true) :
+    Except Refusal Discovery :=
+  match Discovery.read text with
+  | none => .error .malformed
+  | some d =>
+    if d.issuer != expectedIssuer then .error (.issuerMismatch expectedIssuer d.issuer)
+    else if (Endpoint.parse d.authorize requireHttps).isNone then .error (.invalidUrl d.authorize)
+    else if (Endpoint.parse d.token requireHttps).isNone then .error (.invalidUrl d.token)
+    else if (Endpoint.parse d.jwks requireHttps).isNone then .error (.invalidUrl d.jwks)
+    else match d.userinfo with
+      | some u =>
+        if (Endpoint.parse u requireHttps).isNone then .error (.invalidUrl u)
+        else .ok d
+      | none => .ok d
+
+theorem verify_ok_iff {expectedIssuer text : String} {requireHttps : Bool} {d : Discovery} :
+    verify expectedIssuer text requireHttps = .ok d ↔
+      Discovery.read text = some d
+        ∧ d.issuer = expectedIssuer
+        ∧ (Endpoint.parse d.authorize requireHttps).isSome = true
+        ∧ (Endpoint.parse d.token requireHttps).isSome = true
+        ∧ (Endpoint.parse d.jwks requireHttps).isSome = true
+        ∧ (∀ u, d.userinfo = some u → (Endpoint.parse u requireHttps).isSome = true) := by
+  constructor
+  · intro h
+    unfold verify at h
+    cases hr : Discovery.read text with
+    | none => simp [hr] at h
+    | some d' =>
+      rw [hr] at h
+      by_cases hiss : d'.issuer = expectedIssuer
+      · simp only [hiss, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at h
+        split at h; · cases h
+        split at h; · cases h
+        split at h; · cases h
+        rename_i ha ht hj
+        have ha' : (Endpoint.parse d'.authorize requireHttps).isSome = true := by
+          cases heq : Endpoint.parse d'.authorize requireHttps <;> simp [heq] at ha ⊢
+        have ht' : (Endpoint.parse d'.token requireHttps).isSome = true := by
+          cases heq : Endpoint.parse d'.token requireHttps <;> simp [heq] at ht ⊢
+        have hj' : (Endpoint.parse d'.jwks requireHttps).isSome = true := by
+          cases heq : Endpoint.parse d'.jwks requireHttps <;> simp [heq] at hj ⊢
+        cases hu : d'.userinfo with
+        | none =>
+          rw [hu] at h; cases h
+          exact ⟨rfl, hiss, ha', ht', hj', fun _ h' => by simp [hu] at h'⟩
+        | some u =>
+          rw [hu] at h
+          by_cases hue : (Endpoint.parse u requireHttps).isNone = true
+          · simp [hue] at h
+          · simp only [hue] at h
+            cases h
+            have hue' : (Endpoint.parse u requireHttps).isSome = true := by
+              cases heq : Endpoint.parse u requireHttps <;> simp [heq] at hue ⊢
+            exact ⟨rfl, hiss, ha', ht', hj',
+              fun u' h' => by rw [hu] at h'; cases h'; exact hue'⟩
+      · simp [hiss] at h
+  · rintro ⟨hr, hiss, ha, ht, hj, hu⟩
+    unfold verify
+    rw [hr]
+    have ha' : (Endpoint.parse d.authorize requireHttps).isNone = false := by simp [ha]
+    have ht' : (Endpoint.parse d.token requireHttps).isNone = false := by simp [ht]
+    have hj' : (Endpoint.parse d.jwks requireHttps).isNone = false := by simp [hj]
+    simp only [hiss, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, ha', ht', hj']
+    cases hdu : d.userinfo with
+    | none => rfl
+    | some u =>
+      have hue : (Endpoint.parse u requireHttps).isNone = false := by simp [hu u hdu]
+      simp [hue]
+
+/-- Validate an HTTP response from the discovery endpoint against `expectedIssuer`. -/
+def answer (expectedIssuer : String) (requireHttps : Bool := true) :
+    Except Client.Failure Response → Except Refusal Discovery
+  | .error why => .error (.http s!"{why}")
+  | .ok r =>
+    if r.status != 200 then .error (.status r.status)
+    else match String.fromUTF8? r.body with
+      | none => .error .malformed
+      | some text => verify expectedIssuer text requireHttps
+
+theorem answer_ok {expectedIssuer : String} {requireHttps : Bool}
+    {resp : Except Client.Failure Response} {d : Discovery}
+    (h : answer expectedIssuer requireHttps resp = .ok d) :
+    ∃ r text, resp = .ok r ∧ r.status = 200 ∧ String.fromUTF8? r.body = some text
+      ∧ Discovery.read text = some d ∧ d.issuer = expectedIssuer
+      ∧ (Endpoint.parse d.authorize requireHttps).isSome = true
+      ∧ (Endpoint.parse d.token requireHttps).isSome = true
+      ∧ (Endpoint.parse d.jwks requireHttps).isSome = true
+      ∧ (∀ u, d.userinfo = some u → (Endpoint.parse u requireHttps).isSome = true) := by
+  cases resp with
+  | error why => simp [answer] at h
+  | ok r =>
+    unfold answer at h
+    by_cases hst : r.status = 200
+    · simp only [hst, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at h
+      cases hutf : String.fromUTF8? r.body with
+      | none => simp [hutf] at h
+      | some text =>
+        rw [hutf] at h
+        obtain ⟨hread, hiss, ha, ht, hj, hu⟩ := verify_ok_iff.mp h
+        exact ⟨r, text, rfl, hst, hutf, hread, hiss, ha, ht, hj, hu⟩
+    · simp [hst] at h
+
+end Discovery
 
 end Lanes.OAuth
