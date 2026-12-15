@@ -761,6 +761,18 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.TableRef.scanWhere_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableRef.scanWhere_congr
 
+/-- info: 'Lanes.Db.DbM.wp_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wp_frame
+
+/-- info: 'Lanes.Db.DbM.wp_frame_and' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wp_frame_and
+
+/-- info: 'Lanes.Db.DbM.wp_preserves_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.wp_preserves_disjoint
+
+/-- info: 'Lanes.Db.DbM.preserves_of_writesOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.preserves_of_writesOnly
+
 -- Lanes.Db.DbMStoreSound
 /-- info: 'Lanes.Db.DbM.Semantics.stepInvariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.DbM.Semantics.stepInvariant

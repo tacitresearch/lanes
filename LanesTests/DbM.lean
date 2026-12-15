@@ -186,6 +186,41 @@ example (t : TableRef LedgerDb Int64 Account) (db : LedgerDb) (h : t.getMap db =
   fail_if_success simp only [tableRefGetMap]
   exact h
 
+/-! ## Generated table independence (`TableRef.Disjoint`) & `DbM.wp_frame` -/
+
+/-- `lanes_data schema` generates pairwise independence lemmas and `TableRef.Disjoint` instances. -/
+example (db : LedgerDb) (m : TableMap Int64 Account) :
+    LedgerDb.entriesRef.getMap (LedgerDb.accountsRef.setMap db m) = LedgerDb.entriesRef.getMap db := by
+  simp
+
+example : TableRef.Disjoint LedgerDb.accountsRef LedgerDb.entriesRef := inferInstance
+
+example : TableRef.Disjoint LedgerDb.entriesRef LedgerDb.accountsRef := inferInstance
+
+/-- `db_frame` simplifies concrete schema lens updates and abstract disjoint lenses alike. -/
+example {Db K₁ V₁ K₂ V₂ : Type} [DbState Db] (r₁ : TableRef Db K₁ V₁) (r₂ : TableRef Db K₂ V₂)
+    [TableRef.Disjoint r₁ r₂] (db : Db) (m : TableMap K₂ V₂) :
+    r₁.getMap (r₂.setMap db m) = r₁.getMap db := by
+  db_frame
+
+/-- `DbM.wp_preserves_disjoint_one` proves a single-table write leaves every disjoint table as it
+was, using the auto-generated `TableRef.Disjoint` instance. -/
+example (db : LedgerDb) (m : Moment) (a : Account) :
+    (LedgerDb.accountsRef.upsert (E := String) a).wp
+      (fun _ db' => db'.entries = db.entries) m db :=
+  DbM.wp_preserves_disjoint_one LedgerDb.entriesRef
+    (TableRef.writesOnly_upsert LedgerDb.accountsRef a) m db
+
+/-- `DbM.wp_frame` composes across multi-step transactions writing through a list of handles. -/
+example {Db K₁ V₁ K₂ V₂ : Type} [DbState Db] [BEq K₁] [LawfulBEq K₁]
+    (r₁ : TableRef Db K₁ V₁) (r₂ : TableRef Db K₂ V₂) [TableRef.Disjoint r₂ r₁]
+    (v : V₁) (k : K₁) (m : Moment) (db : Db) :
+    (do let _ ← r₁.upsert (E := String) v; r₁.delete_ k).wp
+      (fun _ db' => r₂.getMap db' = r₂.getMap db) m db := by
+  have hw : (do let _ ← r₁.upsert (E := String) v; r₁.delete_ k).WritesOnly [⟨r₁⟩] :=
+    DbM.writesOnly_bind (TableRef.writesOnly_upsert r₁ v) fun _ => TableRef.writesOnly_delete_ r₁ k
+  exact DbM.wp_preserves_disjoint_one r₂ hw m db
+
 /-! ## Mixed logged + `unlogged` `Semantics.invariant_sql` crash soundness -/
 
 lanes_data structure DurableCount where

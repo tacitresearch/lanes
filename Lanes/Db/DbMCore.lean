@@ -1120,16 +1120,31 @@ variable {Db K V : Type} [DbState Db]
 abbrev table (t : TableRef Db K V) : Sql.Table := t.codec.table
 abbrev name (t : TableRef Db K V) : String := t.codec.table.name
 
-/-- Two table lenses address disjoint fields of `Db`. -/
-def Disjoint {Db K₁ V₁ K₂ V₂ : Type} [DbState Db]
-    (t₁ : TableRef Db K₁ V₁) (t₂ : TableRef Db K₂ V₂) : Prop :=
-  ∀ db m, t₁.getMap (t₂.setMap db m) = t₁.getMap db
+/-- Two table lenses address disjoint fields of `Db`: writing through either leaves the other's
+map unchanged. `lanes_data schema` generates an instance for every pair of distinct tables, so
+generic library functions and frame lemmas taking `[TableRef.Disjoint t₁ t₂]` resolve
+automatically. -/
+class Disjoint {Db K₁ V₁ K₂ V₂ : Type} [DbState Db]
+    (t₁ : TableRef Db K₁ V₁) (t₂ : TableRef Db K₂ V₂) : Prop where
+  get_set_right : ∀ db m, t₁.getMap (t₂.setMap db m) = t₁.getMap db
+  get_set_left : ∀ db m, t₂.getMap (t₁.setMap db m) = t₂.getMap db
 
-theorem get_set_other {Db K₁ V₁ K₂ V₂ : Type} [DbState Db]
+theorem Disjoint.symm {Db K₁ V₁ K₂ V₂ : Type} [DbState Db]
     {t₁ : TableRef Db K₁ V₁} {t₂ : TableRef Db K₂ V₂}
-    (hd : Disjoint t₁ t₂) (db : Db) (m : TableMap K₂ V₂) :
+    (hd : Disjoint t₁ t₂) : Disjoint t₂ t₁ :=
+  ⟨hd.get_set_left, hd.get_set_right⟩
+
+@[simp] theorem get_set_other {Db K₁ V₁ K₂ V₂ : Type} [DbState Db]
+    {t₁ : TableRef Db K₁ V₁} {t₂ : TableRef Db K₂ V₂}
+    [hd : Disjoint t₁ t₂] (db : Db) (m : TableMap K₂ V₂) :
     t₁.getMap (t₂.setMap db m) = t₁.getMap db :=
-  hd db m
+  hd.get_set_right db m
+
+@[simp] theorem get_set_other_symm {Db K₁ V₁ K₂ V₂ : Type} [DbState Db]
+    {t₁ : TableRef Db K₁ V₁} {t₂ : TableRef Db K₂ V₂}
+    [hd : Disjoint t₂ t₁] (db : Db) (m : TableMap K₂ V₂) :
+    t₁.getMap (t₂.setMap db m) = t₁.getMap db :=
+  hd.get_set_left db m
 
 /-- Every row of `t` in `db` is stored under its own primary key, `t.codec.keyOf` of the row.
 Every state a database stores has it (`keyed_of_stores`), so no transaction need preserve it:

@@ -566,6 +566,24 @@ theorem pruneBefore_preserves_unexpired {S E : Type} [DbState S]
   have hnotlt : ¬ (row.expires_ms < cutoff_ms) := Int64.not_lt.mpr hfresh
   simp [Column.lt, colExpires, Column.of, hnotlt]
 
+/-- `OAuthStates.claim` writes only through `ref`, so it leaves every disjoint table unchanged
+(`DbM.wp_preserves_disjoint_one`). -/
+theorem claim_writesOnly {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
+    (state : String) (expires_ms : Int64) :
+    (claim (E := E) ref state expires_ms).WritesOnly [⟨ref⟩] :=
+  TableRef.writesOnly_insert ref { state, expires_ms }
+
+/-- `OAuthStates.pruneBefore` writes only through `ref`, so it leaves every disjoint table unchanged
+(`DbM.wp_preserves_disjoint_one`). -/
+theorem pruneBefore_writesOnly {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
+    (cutoff_ms : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
+    (hset : ∀ r ms, (ref.codec.toRow r).set 1 (.int ms) =
+      ref.codec.toRow { r with expires_ms := ms } := by intro r ms; rfl)
+    (hvalid : 1 < ref.table.columns.length := by decide) :
+    (pruneBefore (E := E) ref cutoff_ms hget hset hvalid).WritesOnly [⟨ref⟩] :=
+  TableRef.writesOnly_deleteWhereCount ref _
+
 end OAuthStates
 
 end Lanes.Auth.Rows

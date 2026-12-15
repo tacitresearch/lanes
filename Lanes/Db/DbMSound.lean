@@ -274,6 +274,55 @@ theorem wpResult_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff 
     exact ihl h (fun a db₁ h₁ =>
       ihr h₁ (fun b db₂ h₂ => ihk (a, b) h₂ hOk))
 
+theorem wp_and {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {P Q : α → Db → Prop} {m : Moment} {db : Db}
+    (hp : t.wp P m db) (hq : t.wp Q m db) :
+    t.wp (fun a db' => P a db' ∧ Q a db') m db := by
+  induction t generalizing db with
+  | pure a => exact ⟨hp, hq⟩
+  | abort _ => trivial
+  | moment k ih => exact ih m hp hq
+  | freshIdK _ k ih => intro id; exact ih id (hp id) (hq id)
+  | read op k ih => exact ih (op.eval db) hp hq
+  | write _ op k ih => exact ih (op.eval db).1 hp hq
+  | bothK l r k ihl ihr ihk =>
+    simp only [wp] at hp hq ⊢
+    exact wp_mono (ihl hp hq) fun a db₁ ⟨h₁, h₂⟩ =>
+      wp_mono (ihr h₁ h₂) fun b db₂ ⟨h₃, h₄⟩ => ihk (a, b) h₃ h₄
+
+theorem wpTotal_and {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {P Q : α → Db → Prop} {m : Moment} {db : Db}
+    (hp : t.wpTotal P m db) (hq : t.wp Q m db) :
+    t.wpTotal (fun a db' => P a db' ∧ Q a db') m db := by
+  induction t generalizing db with
+  | pure a => exact ⟨hp, hq⟩
+  | abort _ => exact False.elim hp
+  | moment k ih => exact ih m hp hq
+  | freshIdK _ k ih => intro id; exact ih id (hp id) (hq id)
+  | read op k ih => exact ih (op.eval db) hp hq
+  | write _ op k ih => exact ih (op.eval db).1 hp hq
+  | bothK l r k ihl ihr ihk =>
+    simp only [wpTotal, wp] at hp hq ⊢
+    exact wpTotal_mono (ihl hp hq) fun a db₁ ⟨h₁, h₂⟩ =>
+      wpTotal_mono (ihr h₁ h₂) fun b db₂ ⟨h₃, h₄⟩ => ihk (a, b) h₃ h₄
+
+theorem wpResult_and {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {P Q : α → Db → Prop} {PE : E → Prop} {m : Moment} {db : Db}
+    (hp : t.wpResult P PE m db) (hq : t.wp Q m db) :
+    t.wpResult (fun a db' => P a db' ∧ Q a db') PE m db := by
+  induction t generalizing db with
+  | pure a => exact ⟨hp, hq⟩
+  | abort e => exact hp
+  | moment k ih => exact ih m hp hq
+  | freshIdK _ k ih => intro id; exact ih id (hp id) (hq id)
+  | read op k ih => exact ih (op.eval db) hp hq
+  | write _ op k ih => exact ih (op.eval db).1 hp hq
+  | bothK l r k ihl ihr ihk =>
+    simp only [wpResult, wp] at hp hq ⊢
+    exact wpResult_mono (ihl hp hq) (fun a db₁ ⟨h₁, h₂⟩ =>
+      wpResult_mono (ihr h₁ h₂) (fun b db₂ ⟨h₃, h₄⟩ => ihk (a, b) h₃ h₄) fun _ he => he)
+      fun _ he => he
+
 theorem wpTotal_implies_wp {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
     {post : α → Db → Prop} {m : Moment} {db : Db} (h : t.wpTotal post m db) : t.wp post m db := by
   induction t generalizing db with
@@ -2221,6 +2270,401 @@ theorem wpResult_modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef 
 
 end TableRef
 
+/-! ## Table-handle write sets and frame lemmas (`TableHandle`, `DbM.WritesOnly`, `DbM.wp_frame`) -/
+
+/-- An existentially packed `TableRef` into `Db`, so a list of tables with different key/row types
+can be named as a write set (`DbM.WritesOnly`). -/
+structure TableHandle (Db : Type) [DbState Db] where
+  {K V : Type}
+  ref : TableRef Db K V
+
+namespace TableHandle
+
+/-- A predicate `P : Db → Prop` reads none of the tables in `ws`: replacing any table in `ws`
+preserves `P`. Any predicate depending only on tables disjoint from every handle in `ws` satisfies
+this (`preserves_of_disjoint`). -/
+def Preserves {Db : Type} [DbState Db] (ws : List (TableHandle Db)) (P : Db → Prop) : Prop :=
+  ∀ h ∈ ws, ∀ db m, P db → P (h.ref.setMap db m)
+
+/-- A predicate depending only on table `r` is preserved by writing any table disjoint from `r`. -/
+theorem preserves_of_disjoint {Db K V : Type} [DbState Db]
+    {ws : List (TableHandle Db)} (r : TableRef Db K V) (Q : TableMap K V → Prop)
+    (hd : ∀ h ∈ ws, TableRef.Disjoint r h.ref) :
+    TableHandle.Preserves ws (fun db => Q (r.getMap db)) := by
+  intro h hh db m hQ
+  haveI := hd h hh
+  simpa [TableRef.get_set_other] using hQ
+
+end TableHandle
+
+/-- Every transition performed by `op` either leaves `db` unchanged or replaces the map of some
+table handle in `ws`. -/
+def WriteOp.WritesIn {Db β : Type} [DbState Db] (ws : List (TableHandle Db))
+    (op : WriteOp Db β) : Prop :=
+  ∀ db, (op.eval db).2 = db ∨ ∃ h ∈ ws, ∃ m, (op.eval db).2 = h.ref.setMap db m
+
+namespace DbM
+
+/-- `t.WritesOnly ws` states that every `.write` step reachable in `t` either leaves the typed
+database state unchanged or updates only the map of a table handle in `ws` (`WriteOp.WritesIn`).
+Combined with `DbM.wp_frame`, this proves that `t` preserves every predicate reading none of `ws`
+(and leaves every disjoint table's map unchanged, `wp_preserves_disjoint`). -/
+def WritesOnly {eff : Effect} {Db E α : Type} [DbState Db]
+    (ws : List (TableHandle Db)) : DbM eff Db E α → Prop
+  | .pure _ | .abort _ => True
+  | .moment k => ∀ m, (k m).WritesOnly ws
+  | .freshIdK _ k => ∀ id, (k id).WritesOnly ws
+  | .read _ k => ∀ r, (k r).WritesOnly ws
+  | .write _ op k => op.WritesIn ws ∧ ∀ r, (k r).WritesOnly ws
+  | .bothK l r k => l.WritesOnly ws ∧ r.WritesOnly ws ∧ ∀ ab, (k ab).WritesOnly ws
+
+/-- **Frame lemma on `DbM.wp`.** A transaction that writes only through table handles in `ws`
+preserves every predicate `P` that reads none of them (`TableHandle.Preserves ws P`). -/
+theorem wp_frame {eff : Effect} {Db E α : Type} [DbState Db]
+    {ws : List (TableHandle Db)} {t : DbM eff Db E α} {P : Db → Prop}
+    (hw : t.WritesOnly ws) (hP : TableHandle.Preserves ws P)
+    {m : Moment} {db : Db} (hdb : P db) :
+    t.wp (fun _ db' => P db') m db := by
+  induction t generalizing db with
+  | pure _ => exact hdb
+  | abort _ => trivial
+  | moment k ih => exact ih m (hw m) hdb
+  | freshIdK _ k ih => intro id; exact ih id (hw id) hdb
+  | read op k ih => exact ih (op.eval db) (hw (op.eval db)) hdb
+  | write _ op k ih =>
+    rcases hw with ⟨hop, hk⟩
+    have hdb' : P (op.eval db).2 := by
+      rcases hop db with heq | ⟨h, hh, m', heq⟩
+      · rw [heq]; exact hdb
+      · rw [heq]; exact hP h hh db m' hdb
+    exact ih (op.eval db).1 (hk (op.eval db).1) hdb'
+  | bothK l r k ihl ihr ihk =>
+    rcases hw with ⟨hl, hr, hk⟩
+    simp only [wp]
+    exact wp_mono (ihl hl hdb) fun a db₁ h₁ =>
+      wp_mono (ihr hr h₁) fun b db₂ h₂ => ihk (a, b) (hk (a, b)) h₂
+
+/-- Conjoin a framed predicate `P` onto an existing `wp` postcondition. -/
+theorem wp_frame_and {eff : Effect} {Db E α : Type} [DbState Db]
+    {ws : List (TableHandle Db)} {t : DbM eff Db E α} {P : Db → Prop} {post : α → Db → Prop}
+    (hw : t.WritesOnly ws) (hP : TableHandle.Preserves ws P)
+    {m : Moment} {db : Db} (hdb : P db) (hwp : t.wp post m db) :
+    t.wp (fun a db' => post a db' ∧ P db') m db :=
+  wp_and hwp (wp_frame hw hP hdb)
+
+/-- Conjoin a framed predicate `P` onto an existing `wpTotal` postcondition. -/
+theorem wpTotal_frame_and {eff : Effect} {Db E α : Type} [DbState Db]
+    {ws : List (TableHandle Db)} {t : DbM eff Db E α} {P : Db → Prop} {post : α → Db → Prop}
+    (hw : t.WritesOnly ws) (hP : TableHandle.Preserves ws P)
+    {m : Moment} {db : Db} (hdb : P db) (hwp : t.wpTotal post m db) :
+    t.wpTotal (fun a db' => post a db' ∧ P db') m db :=
+  wpTotal_and hwp (wp_frame hw hP hdb)
+
+/-- Conjoin a framed predicate `P` onto an existing `wpResult` postcondition. -/
+theorem wpResult_frame_and {eff : Effect} {Db E α : Type} [DbState Db]
+    {ws : List (TableHandle Db)} {t : DbM eff Db E α} {P : Db → Prop}
+    {postOk : α → Db → Prop} {postErr : E → Prop}
+    (hw : t.WritesOnly ws) (hP : TableHandle.Preserves ws P)
+    {m : Moment} {db : Db} (hdb : P db) (hwp : t.wpResult postOk postErr m db) :
+    t.wpResult (fun a db' => postOk a db' ∧ P db') postErr m db :=
+  wpResult_and hwp (wp_frame hw hP hdb)
+
+/-- A transaction that writes only through `ws` preserves every invariant `P` independent of `ws`. -/
+theorem preserves_of_writesOnly {eff : Effect} {Db E α : Type} [DbState Db]
+    {ws : List (TableHandle Db)} {t : DbM eff Db E α} {P : Db → Prop}
+    (hw : t.WritesOnly ws) (hP : TableHandle.Preserves ws P) :
+    t.Preserves P :=
+  fun _ _ hdb => wp_frame hw hP hdb
+
+/-- A transaction that writes only through `ws` leaves the map of any table `r` disjoint from every
+handle in `ws` completely unchanged. -/
+theorem wp_preserves_disjoint {eff : Effect} {Db E α K V : Type} [DbState Db]
+    {ws : List (TableHandle Db)} {t : DbM eff Db E α} (r : TableRef Db K V)
+    (hw : t.WritesOnly ws) (hd : ∀ h ∈ ws, TableRef.Disjoint r h.ref)
+    (m : Moment) (db : Db) :
+    t.wp (fun _ db' => r.getMap db' = r.getMap db) m db :=
+  wp_frame hw (TableHandle.preserves_of_disjoint r (fun map => map = r.getMap db) hd) rfl
+
+/-- Single-table frame lemma: a transaction writing only through `t` preserves any predicate `P`
+invariant under `t.setMap`. -/
+theorem wp_frame_one {eff : Effect} {Db E α K V : Type} [DbState Db]
+    {t : TableRef Db K V} {tx : DbM eff Db E α} {P : Db → Prop}
+    (hw : tx.WritesOnly [⟨t⟩]) (hP : ∀ db m, P db → P (t.setMap db m))
+    {m : Moment} {db : Db} (hdb : P db) :
+    tx.wp (fun _ db' => P db') m db :=
+  wp_frame hw (fun h hh => by simp only [List.mem_singleton] at hh; subst hh; exact hP) hdb
+
+/-- Single-table preservation: a transaction writing only through `t` preserves any invariant `P`
+invariant under `t.setMap`. -/
+theorem preserves_of_writesOnly_one {eff : Effect} {Db E α K V : Type} [DbState Db]
+    {t : TableRef Db K V} {tx : DbM eff Db E α} {P : Db → Prop}
+    (hw : tx.WritesOnly [⟨t⟩]) (hP : ∀ db m, P db → P (t.setMap db m)) :
+    tx.Preserves P :=
+  fun _ _ hdb => wp_frame_one hw hP hdb
+
+/-- Single-table disjointness: a transaction writing only through `t` leaves any disjoint table
+`other` (`[TableRef.Disjoint other t]`) completely unchanged. -/
+theorem wp_preserves_disjoint_one {eff : Effect} {Db E α K₁ V₁ K₂ V₂ : Type} [DbState Db]
+    {t : TableRef Db K₁ V₁} (other : TableRef Db K₂ V₂) [hd : TableRef.Disjoint other t]
+    {tx : DbM eff Db E α} (hw : tx.WritesOnly [⟨t⟩]) (m : Moment) (db : Db) :
+    tx.wp (fun _ db' => other.getMap db' = other.getMap db) m db :=
+  wp_preserves_disjoint other hw (fun h hh => by
+    simp only [List.mem_singleton] at hh; subst hh; exact hd) m db
+
+/-! ### Compositional `DbM.WritesOnly` lemmas -/
+
+theorem writesOnly_mono {eff : Effect} {Db E α : Type} [DbState Db]
+    {ws₁ ws₂ : List (TableHandle Db)} {t : DbM eff Db E α}
+    (hsub : ∀ h ∈ ws₁, h ∈ ws₂) (hw : t.WritesOnly ws₁) : t.WritesOnly ws₂ := by
+  induction t with
+  | pure _ | abort _ => trivial
+  | moment k ih => exact fun m => ih m (hw m)
+  | freshIdK _ k ih => exact fun id => ih id (hw id)
+  | read _ k ih => exact fun r => ih r (hw r)
+  | write _ op k ih =>
+    refine ⟨fun db => ?_, fun r => ih r (hw.2 r)⟩
+    rcases hw.1 db with heq | ⟨h, hh, m, heq⟩
+    · exact .inl heq
+    · exact .inr ⟨h, hsub h hh, m, heq⟩
+  | bothK l r k ihl ihr ihk =>
+    exact ⟨ihl hw.1, ihr hw.2.1, fun ab => ihk ab (hw.2.2 ab)⟩
+
+theorem writesOnly_pure {eff : Effect} {Db E α : Type} [DbState Db]
+    (ws : List (TableHandle Db)) (a : α) : (Pure.pure a : DbM eff Db E α).WritesOnly ws := trivial
+
+theorem writesOnly_abort {eff : Effect} {Db E α : Type} [DbState Db]
+    (ws : List (TableHandle Db)) (e : E) : (DbM.abort e : DbM eff Db E α).WritesOnly ws := trivial
+
+theorem writesOnly_getMoment {eff : Effect} {Db E : Type} [DbState Db]
+    (ws : List (TableHandle Db)) : (DbM.getMoment : DbM eff Db E Moment).WritesOnly ws :=
+  fun _ => trivial
+
+theorem writesOnly_nowMs {eff : Effect} {Db E : Type} [DbState Db]
+    (ws : List (TableHandle Db)) : (DbM.nowMs : DbM eff Db E Int64).WritesOnly ws :=
+  fun _ => trivial
+
+theorem writesOnly_freshId {Db E : Type} [DbState Db]
+    (ws : List (TableHandle Db)) : (DbM.freshId : TxnM Db E Int64).WritesOnly ws :=
+  fun _ => trivial
+
+theorem writesOnly_bind {eff : Effect} {Db E α β : Type} [DbState Db]
+    {ws : List (TableHandle Db)} {t : DbM eff Db E α} {f : α → DbM eff Db E β}
+    (ht : t.WritesOnly ws) (hf : ∀ a, (f a).WritesOnly ws) : (t >>= f).WritesOnly ws := by
+  change (t.bind f).WritesOnly ws
+  induction t with
+  | pure a => exact hf a
+  | abort _ => trivial
+  | moment k ih => exact fun m => ih m (ht m) hf
+  | freshIdK _ k ih => exact fun id => ih id (ht id) hf
+  | read _ k ih => exact fun r => ih r (ht r) hf
+  | write _ _ k ih => exact ⟨ht.1, fun r => ih r (ht.2 r) hf⟩
+  | bothK l r k _ _ ihk => exact ⟨ht.1, ht.2.1, fun ab => ihk ab (ht.2.2 ab) hf⟩
+
+theorem writesOnly_query {Db E α : Type} [DbState Db]
+    (ws : List (TableHandle Db)) (q : QueryM Db E α) : q.WritesOnly ws := by
+  induction q with
+  | pure _ | abort _ => trivial
+  | moment k ih => exact fun m => ih m
+  | freshIdK hw _ => cases hw
+  | read _ k ih => exact fun r => ih r
+  | write hw _ _ => cases hw
+  | bothK _ _ _ ihl ihr ihk => exact ⟨ihl, ihr, fun ab => ihk ab⟩
+
+theorem writesOnly_mapError {eff : Effect} {Db E E' α : Type} [DbState Db]
+    {ws : List (TableHandle Db)} (f : E → E') {t : DbM eff Db E α}
+    (ht : t.WritesOnly ws) : (t.mapError f).WritesOnly ws := by
+  induction t with
+  | pure _ | abort _ => trivial
+  | moment k ih => exact fun m => ih m (ht m)
+  | freshIdK _ k ih => exact fun id => ih id (ht id)
+  | read _ k ih => exact fun r => ih r (ht r)
+  | write _ _ k ih => exact ⟨ht.1, fun r => ih r (ht.2 r)⟩
+  | bothK _ _ _ ihl ihr ihk => exact ⟨ihl ht.1, ihr ht.2.1, fun ab => ihk ab (ht.2.2 ab)⟩
+
+theorem writesOnly_liftQuery {Db E α : Type} [DbState Db]
+    (ws : List (TableHandle Db)) (q : QueryM Db E α) : (DbM.liftQuery q).WritesOnly ws := by
+  induction q with
+  | pure _ | abort _ => trivial
+  | moment k ih => exact fun m => ih m
+  | freshIdK hw _ => cases hw
+  | read _ k ih => exact fun r => ih r
+  | write hw _ _ => cases hw
+  | bothK _ _ _ ihl ihr ihk => exact ⟨ihl, ihr, fun ab => ihk ab⟩
+
+theorem writesOnly_liftTotal {Db E α : Type} [DbState Db]
+    (ws : List (TableHandle Db)) (q : QueryM Db Empty α) :
+    (DbM.liftTotal (E := E) q).WritesOnly ws :=
+  writesOnly_liftQuery ws (q.mapError (nofun : Empty → E))
+
+theorem writesOnly_ite {eff : Effect} {Db E α : Type} [DbState Db]
+    {ws : List (TableHandle Db)} (c : Prop) [Decidable c] {t₁ t₂ : DbM eff Db E α}
+    (h₁ : c → t₁.WritesOnly ws) (h₂ : ¬c → t₂.WritesOnly ws) :
+    (if c then t₁ else t₂).WritesOnly ws := by
+  by_cases hc : c <;> simp [hc, h₁, h₂]
+
+theorem writesOnly_forM {eff : Effect} {Db E α : Type} [DbState Db]
+    {ws : List (TableHandle Db)} (xs : List α) (f : α → DbM eff Db E PUnit)
+    (hf : ∀ x ∈ xs, (f x).WritesOnly ws) : (xs.forM f).WritesOnly ws := by
+  induction xs with
+  | nil => exact writesOnly_pure ws PUnit.unit
+  | cons x rest ih =>
+    exact writesOnly_bind (hf x List.mem_cons_self) fun _ =>
+      ih fun y hy => hf y (List.mem_cons_of_mem _ hy)
+
+end DbM
+
+namespace TableRef
+
+variable {Db K V : Type} [DbState Db]
+
+theorem writesOnly_read {eff : Effect} {E β : Type} (ws : List (TableHandle Db))
+    (op : ReadOp Db β) : (DbM.read (eff := eff) (E := E) op DbM.pure).WritesOnly ws :=
+  fun _ => trivial
+
+theorem writesOnly_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.insert (E := E) v).WritesOnly ws :=
+  ⟨fun db => by
+    simp only [insertOp]
+    split
+    · exact .inl rfl
+    · exact .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.insert_ (E := E) v).WritesOnly ws :=
+  ⟨fun db => by
+    simp only [insertOp]
+    split
+    · exact .inl rfl
+    · exact .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.upsert (E := E) v).WritesOnly ws :=
+  ⟨fun db => by
+    simp only [upsertOp]
+    split
+    · exact .inl rfl
+    · exact .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_upsert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.upsert_ (E := E) v).WritesOnly ws :=
+  ⟨fun db => by
+    simp only [upsertOp]
+    split
+    · exact .inl rfl
+    · exact .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.replace (E := E) v).WritesOnly ws :=
+  ⟨fun db => by
+    simp only [replaceOp]
+    split
+    · exact .inl rfl
+    · exact .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_replace_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.replace_ (E := E) v).WritesOnly ws :=
+  ⟨fun db => by
+    simp only [replaceOp]
+    split
+    · exact .inl rfl
+    · exact .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_replaceReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+    {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.replaceReturning (E := E) v).WritesOnly ws :=
+  ⟨fun db => by
+    simp only [replaceReturningOp]
+    split
+    · exact .inl rfl
+    · exact .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_patch {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (sets : SetClause t.codec) {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.patch (E := E) k sets).WritesOnly ws :=
+  ⟨fun _ => .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_patchReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (sets : SetClause t.codec) {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.patchReturning (E := E) k sets).WritesOnly ws :=
+  ⟨fun _ => .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (sets : SetClause t.codec) {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.updateWhere (E := E) w sets).WritesOnly ws :=
+  ⟨fun db => by
+    simp only [updateWhereOp]
+    split
+    · exact .inl rfl
+    · exact .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (sets : SetClause t.codec) {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.updateWhereCount (E := E) w sets).WritesOnly ws :=
+  ⟨fun db => by
+    simp only [updateWhereCountOp]
+    split
+    · exact .inl rfl
+    · exact .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.delete (E := E) k).WritesOnly ws :=
+  ⟨fun _ => .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_delete_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.delete_ (E := E) k).WritesOnly ws :=
+  ⟨fun _ => .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_deleteReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.deleteReturning (E := E) k).WritesOnly ws :=
+  ⟨fun _ => .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_deleteWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.deleteWhere (E := E) w).WritesOnly ws :=
+  ⟨fun _ => .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.deleteWhereCount (E := E) w).WritesOnly ws :=
+  ⟨fun _ => .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
+theorem writesOnly_modify {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (f : V → V) {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.modify (E := E) k f).WritesOnly ws := by
+  unfold modify
+  refine DbM.writesOnly_bind (writesOnly_read ws _) fun r => ?_
+  cases r with
+  | none => exact DbM.writesOnly_pure ws false
+  | some v =>
+    dsimp only
+    split
+    · exact writesOnly_replace t (f v) hm
+    · exact DbM.writesOnly_pure ws false
+
+theorem writesOnly_modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+    (f : V → V) {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.modifyReturning (E := E) k f).WritesOnly ws := by
+  unfold modifyReturning
+  refine DbM.writesOnly_bind (writesOnly_read ws _) fun r => ?_
+  cases r with
+  | none => exact DbM.writesOnly_pure ws none
+  | some v =>
+    dsimp only
+    split
+    · exact writesOnly_replaceReturning t (f v) hm
+    · exact DbM.writesOnly_pure ws none
+
+end TableRef
+
 /-! ## Extensible `db_wp` and `db_frame` tactics -/
 
 attribute [db_wp_simps]
@@ -2270,10 +2714,13 @@ attribute [db_wp_simps]
   TableRef.wpResult_replace TableRef.wpResult_patch TableRef.wpResult_delete
   TableRef.wp_modify TableRef.wp_modifyReturning TableRef.wpTotal_modify
   TableRef.wpTotal_modifyReturning TableRef.wpResult_modify TableRef.wpResult_modifyReturning
+  TableRef.get_set TableRef.set_get TableRef.set_set
+  TableRef.get_set_other TableRef.get_set_other_symm
   TableMap.isSome_deleteReturning_fst
 
 attribute [db_frame_simps]
   TableRef.get_set TableRef.set_get TableRef.set_set
+  TableRef.get_set_other TableRef.get_set_other_symm
   TableMap.get_empty TableMap.contains_empty TableMap.countWhere_empty
   TableMap.existsWhere_empty TableMap.size_empty
   TableMap.get_delete TableMap.contains_delete
@@ -2360,11 +2807,13 @@ syntax (name := dbFrame) "db_frame" (" [" Lean.Parser.Tactic.simpLemma,* "]")? :
 
 macro_rules
   | `(tactic| db_frame [$defs,*]) => `(tactic|
-      simp only [$defs,*, db_frame_simps, beq_self_eq_true, beq_iff_eq, bne_iff_ne, ne_eq,
+      simp only [$defs,*, db_frame_simps, tableRefGetMap, tableRefSetMap, tableCodecKeyOf,
+        beq_self_eq_true, beq_iff_eq, bne_iff_ne, ne_eq,
         Bool.false_eq_true, ↓reduceIte, Option.map_some, Option.map_none,
         Option.bind_some, Option.bind_none])
   | `(tactic| db_frame) => `(tactic|
-      simp only [db_frame_simps, beq_self_eq_true, beq_iff_eq, bne_iff_ne, ne_eq,
+      simp only [db_frame_simps, tableRefGetMap, tableRefSetMap, tableCodecKeyOf,
+        beq_self_eq_true, beq_iff_eq, bne_iff_ne, ne_eq,
         Bool.false_eq_true, ↓reduceIte, Option.map_some, Option.map_none,
         Option.bind_some, Option.bind_none])
 

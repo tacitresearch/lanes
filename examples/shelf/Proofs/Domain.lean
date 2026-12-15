@@ -368,8 +368,9 @@ theorem shelfInv_always (config : Config) : (writes config).Always (ShelfInv con
   repeat' rcases hp with rfl | hp
   all_goals first
     | exact prunePending_preserves config
-    | intro cutoff m db hinv
-      exact (Auth.Rows.OAuthStates.wp_pruneBefore ShelfDb.oauthStatesRef _ _ _ _ _ m db).mpr hinv
+    | exact fun cutoff =>
+        DbM.preserves_of_writesOnly_one (Auth.Rows.OAuthStates.pruneBefore_writesOnly _ cutoff)
+          (fun _ _ hinv => hinv)
 
 /-- **An id is one member's, and the shelf holds at most `maxFiles` uploads, through the
 router.** In every state `Check.Service.model` reaches of any setup from the empty database whose
