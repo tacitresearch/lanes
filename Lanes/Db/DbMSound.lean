@@ -2301,9 +2301,10 @@ def WriteOp.WritesIn {Db β : Type} [DbState Db] (ws : List (TableHandle Db))
 
 namespace DbM
 
-/-- `t.WritesOnly ws` states that every `.write` step reachable in `t` writes only through table
-handles in `ws`. Combined with `DbM.wp_frame`, this proves that `t` preserves every predicate
-reading none of `ws` (and leaves every disjoint table's map unchanged, `wp_preserves_disjoint`). -/
+/-- `t.WritesOnly ws` states that every `.write` step reachable in `t` either leaves the typed
+database state unchanged or updates only the map of a table handle in `ws` (`WriteOp.WritesIn`).
+Combined with `DbM.wp_frame`, this proves that `t` preserves every predicate reading none of `ws`
+(and leaves every disjoint table's map unchanged, `wp_preserves_disjoint`). -/
 def WritesOnly {eff : Effect} {Db E α : Type} [DbState Db]
     (ws : List (TableHandle Db)) : DbM eff Db E α → Prop
   | .pure _ | .abort _ => True
