@@ -82,16 +82,11 @@ def main (args : List String) : IO UInt32 := do
     IO.print usage
     return 0
   | .ok (.new cfg) =>
-    let source : New.Source ← match cfg.source with
-      | .path path => pure (.path path)
-      | .rev rev => pure (.git New.repository rev)
-      | .checkout => do
-        let some (source, warnings) ← New.ofCheckout | do
-          IO.eprintln "lanes new: git cannot say which commit this checkout of Lanes is at, so \
-            the app requires `main`; give `--rev` to pin it"
-          pure (.git New.repository "main")
-        for warning in warnings do IO.eprintln s!"lanes new: warning: {warning}"
-        pure source
+    let checkout? ← match cfg.source with
+      | .checkout => New.ofCheckout
+      | _ => pure none
+    let (source, warnings) := New.resolveSource cfg.source checkout?
+    for warning in warnings do IO.eprintln s!"lanes new: warning: {warning}"
     New.run cfg.name cfg.dir source
   | .ok (.lint cfg) =>
     let options : Lint.Options := { fix := cfg.fix, json := cfg.json }

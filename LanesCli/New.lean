@@ -2,6 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
+import LanesCli.Args
 import LanesCli.Lint
 import LanesCli.Toml
 
@@ -20,6 +21,7 @@ inductive Source where
   | git (url rev : String) (why : List String := [])
   /-- A local checkout, for developing Lanes itself. -/
   | path (dir : String)
+  deriving DecidableEq, Repr
 
 def Source.toToml : Source → String
   | .git url rev why =>
@@ -27,6 +29,31 @@ def Source.toToml : Source → String
   | .path dir => s!"path = \"{dir}\""
 
 def repository : String := "https://github.com/tacitresearch/lanes"
+
+/-- The release tag compiled into this `lanes` binary, matching `version` in `lakefile.lean`.
+Used when `lanes new` runs outside a Lanes git checkout (for example, as a standalone installed
+binary) without `--rev` or `--lanes-path`. -/
+def defaultRev : String := "v0.1.0"
+
+/-- The source written to `lakefile.toml` when `lanes new` runs standalone (outside a Lanes git
+checkout) without `--rev` or `--lanes-path`. -/
+def defaultSource : Source :=
+  .git repository defaultRev
+    [ s!"Lanes {defaultRev}, the release this `lanes` binary was built for.",
+      "To move to another version, change `rev` and run `lake update lanes`." ]
+
+/-- Resolve the Lanes dependency source and any warnings for `lanes new`.
+Explicit `--lanes-path` and `--rev` always win; otherwise uses the git checkout when
+`checkout?` succeeded, and falls back to `defaultSource` when `lanes` runs standalone. -/
+def resolveSource (opt : NewSourceOpt) (checkout? : Option (Source × List String)) :
+    Source × List String :=
+  match opt with
+  | .path p => (.path p, [])
+  | .rev r => (.git repository r, [])
+  | .checkout =>
+    match checkout? with
+    | some res => res
+    | none => (defaultSource, [])
 
 /-- What the lakefile requires when `lanes new` is given no `--rev`: the release tag of the
 checkout it runs from, else that checkout's commit. Either way the app builds against the Lanes
