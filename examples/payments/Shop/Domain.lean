@@ -171,16 +171,9 @@ def Charged (db : ShopDb) : Prop :=
     ∃ r ∈ db.charges.get id.val, ∃ j ∈ charges.decodeJobRow r, j.id = id.val ∧ j.work.order = id
   deriving Decidable
 
-/-- Every order of `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`). Every state
-a database stores has it (`TableRef.keyed_of_stores`), but the preservation proofs quantify over
-every typed state, so it is a conjunct of `ShopInv` until a preservation may assume a stored
-pre-state (known-limit #1207). -/
-def OrdersKeyed (db : ShopDb) : Prop := ShopDb.ordersRef.Keyed db
-  deriving Decidable
-
-/-- The shop's invariant: every charge row is keyed by its order and runs once, every order has
-its charge, and every order is stored under its own id. -/
-def ShopInv (db : ShopDb) : Prop := AllKeyed db ∧ Charged db ∧ OrdersKeyed db
+/-- The shop's invariant: every charge row is keyed by its order and runs once, and every order
+has its charge. -/
+def ShopInv (db : ShopDb) : Prop := AllKeyed db ∧ Charged db
   deriving Decidable
 
 /-- `ShopInv`, as the model check and the counterexample search check it. -/

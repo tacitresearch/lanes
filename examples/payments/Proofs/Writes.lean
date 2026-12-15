@@ -40,8 +40,8 @@ theorem shopInv_always (config : Config) : (writes config).Always ShopInv :=
 
 /-- Pruning touches only `placed`, leaving `.paid` orders untouched. -/
 theorem pruneTasks_stepPreserve_paid (config : Config) :
-    ∀ t ∈ pruneTasks config, Db.PruneTask.StepPreserves t ShopInv PaidMonotonic := by
-  intro t ht cutoff_ms m db _
+    ∀ t ∈ pruneTasks config, Db.PruneTask.StepPreservesStored t ShopInv PaidMonotonic := by
+  intro t ht cutoff_ms m db _ _
   simp only [pruneTasks, List.mem_cons, List.not_mem_nil, or_false] at ht
   subst ht
   show (placed.pruneBefore cutoff_ms).wp _ m db
@@ -49,9 +49,9 @@ theorem pruneTasks_stepPreserve_paid (config : Config) :
   exact paidMonotonic_refl db
 
 /-- Each component of `Shop.writes` keeps `.paid` orders and their amounts monotonic
-(`PaidMonotonic`) from every `ShopInv` state. -/
+(`PaidMonotonic`) from every stored `ShopInv` state. -/
 theorem writes_stepPreserves_paid (config : Config) :
-    (writes config).StepPreserves ShopInv PaidMonotonic where
+    (writes config).StepPreservesStored ShopInv PaidMonotonic where
   commands := cmdHandler_stepPreserves_paid
   workers := by
     intro w hw
@@ -69,10 +69,10 @@ theorem paid_step_sql (config : Config) :
         ∃ db db' : ShopDb,
           DbState.Stores raw.db db ∧ DbState.Stores raw'.db db' ∧
           ShopInv db ∧ ShopInv db' ∧ PaidMonotonic db db') :=
-  App.Writes.stepInvariant_sql ShopDb.stores_empty first_keeps
-    (writes_preserves config)
+  App.Writes.stepInvariant_sql_stored ShopDb.stores_empty first_keeps
+    (writes_preserves config).toStored
     (writes_stepPreserves_paid config)
-    (hcrashT := fun s _ => paidMonotonic_refl s)
+    (hcrashT := fun s _ _ => paidMonotonic_refl s)
 
 /-- Across any multi-step SQL history of commits and crashes from any reachable raw database
 storing a `ShopInv` state where order `id` is `.paid`, the resulting raw database still stores
@@ -87,12 +87,12 @@ theorem paid_monotonic_sql (config : Config)
     ∃ db' : ShopDb, DbState.Stores raw'.db db' ∧ ShopInv db' ∧
       ∃ o' : Order, db'.orders.get id = some o' ∧ o'.status = .paid ∧ o'.amount = o.amount := by
   obtain ⟨db', hR', hI', hmono⟩ :=
-    App.Writes.mtr_sql
-      (writes_preserves config)
+    App.Writes.mtr_sql_stored
+      (writes_preserves config).toStored
       (writes_stepPreserves_paid config)
-      (fun _ h => h)
-      (fun s _ => paidMonotonic_refl s)
-      (fun s _ => paidMonotonic_refl s)
+      (fun _ _ h => h)
+      (fun s _ _ => paidMonotonic_refl s)
+      (fun s _ _ => paidMonotonic_refl s)
       (fun _ _ _ => paidMonotonic_trans)
       hmtr hR hI
   exact ⟨db', hR', hI', hmono id o hget hpaid⟩

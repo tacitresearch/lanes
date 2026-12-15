@@ -91,6 +91,31 @@ theorem sqlSpec_refines {S E : Type} [DbState S] {Cmd : Type → Type}
     | crash =>
       exact ⟨[.crash], _, .single .crash, DbState.stores_clearUnlogged hR⟩
 
+/-- **End-to-end SQL store-level all-runs invariant theorem (stored pre-state).**
+If the raw database `initRaw` stores `initDb`, `I initDb`, every command of `h` preserves `I`
+on stored pre-states (`CmdPreservesStored h.run I`), and `I` survives `DbState.clearUnlogged`
+across a database crash, then every raw database `Semantics.sqlSpec h initRaw` reaches across
+every sequence of transactions committed by `DbM.runViaSql` and database crashes stores a typed
+state satisfying `I`. -/
+theorem invariant_sql_stored {S E : Type} [DbState S] {Cmd : Type → Type}
+    {h : CmdHandler S E Cmd} {initDb : S} {initRaw : Sql.State} {I : S → Prop}
+    (hrep : DbState.Stores initRaw initDb) (hinit : I initDb) (hpres : CmdPreservesStored h.run I)
+    (hcrash : ∀ s, DbState.Stored s → I s → I (DbState.clearUnlogged s) := by intro _ _ h; exact h) :
+    (Semantics.sqlSpec h initRaw).Invariant (fun w => ∃ s : S, DbState.Stores w.db s ∧ I s) := by
+  apply Spec.Invariant.of_inductive
+  · intro w hw
+    subst hw
+    exact ⟨initDb, hrep, hinit⟩
+  · intro raw ev raw' ⟨s, hR, hI⟩ hstep
+    cases hstep with
+    | commit hexec =>
+      obtain ⟨s', hlean, hR'⟩ := leanExec_of_sqlExec_ok hR hexec
+      obtain ⟨n, hrun⟩ := leanExec_ok hlean
+      exact ⟨s', hR', (hpres _).run_ok (.of_stores hR) hI hrun⟩
+    | crash =>
+      exact ⟨DbState.clearUnlogged s, DbState.stores_clearUnlogged hR,
+        hcrash s (.of_stores hR) hI⟩
+
 /-- **End-to-end SQL store-level all-runs invariant theorem.**
 If the raw database `initRaw` stores `initDb`, `I initDb`, every command of `h` preserves `I`
 (`CmdPreserves h.run I`), and `I` survives `DbState.clearUnlogged` across a database crash, then
@@ -101,8 +126,7 @@ theorem invariant_sql {S E : Type} [DbState S] {Cmd : Type → Type}
     (hrep : DbState.Stores initRaw initDb) (hinit : I initDb) (hpres : CmdPreserves h.run I)
     (hcrash : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h) :
     (Semantics.sqlSpec h initRaw).Invariant (fun w => ∃ s : S, DbState.Stores w.db s ∧ I s) :=
-  ((sqlSpec_refines h hrep).preserves_invariant (invariant hinit hpres hcrash)).mono
-    fun _ ⟨w, hR, hI⟩ => ⟨w.db, hR, hI⟩
+  invariant_sql_stored hrep hinit hpres.toStored (fun s _ hI => hcrash s hI)
 
 /-- **Store-level transition (`StepInvariant`) theorem (`DbM`).**
 Under reachable invariant `I`, if every command of `h` satisfies `StepPreserves I T` and
@@ -122,6 +146,27 @@ theorem stepInvariant {S E : Type} [DbState S] {Cmd : Type → Type}
   | crash => exact hcrashT w.db hI
 
 /-- Every single SQL store transition from `raw` storing `s` (`I s`) advances to a `raw'` storing
+some `s'` satisfying `I s' ∧ T s s'`, when preservation obligations assume `DbState.Stored`. -/
+theorem step_sql_rel_stored {S E : Type} [DbState S] {Cmd : Type → Type}
+    {h : CmdHandler S E Cmd} {initRaw : Sql.State} {I : S → Prop} {T : S → S → Prop}
+    (hpres : CmdPreservesStored h.run I) (hstep : CmdStepPreservesStored h.run I T)
+    (hcrashI : ∀ s, DbState.Stored s → I s → I (DbState.clearUnlogged s))
+    (hcrashT : ∀ s, DbState.Stored s → I s → T s (DbState.clearUnlogged s))
+    {raw raw' : Snapshot Sql.State} {ev : Event Cmd}
+    (htr : (Semantics.sqlSpec h initRaw).Tr raw ev raw')
+    {s : S} (hR : DbState.Stores raw.db s) (hI : I s) :
+    ∃ s' : S, DbState.Stores raw'.db s' ∧ I s' ∧ T s s' := by
+  cases htr with
+  | commit hexec =>
+    obtain ⟨s', hlean, hR'⟩ := leanExec_of_sqlExec_ok hR hexec
+    obtain ⟨n, hrun⟩ := leanExec_ok hlean
+    exact ⟨s', hR', (hpres _).run_ok (.of_stores hR) hI hrun,
+      (hstep _).run_ok (.of_stores hR) hI hrun⟩
+  | crash =>
+    exact ⟨DbState.clearUnlogged s, DbState.stores_clearUnlogged hR,
+      hcrashI s (.of_stores hR) hI, hcrashT s (.of_stores hR) hI⟩
+
+/-- Every single SQL store transition from `raw` storing `s` (`I s`) advances to a `raw'` storing
 some `s'` satisfying `I s' ∧ T s s'`. -/
 theorem step_sql_rel {S E : Type} [DbState S] {Cmd : Type → Type}
     {h : CmdHandler S E Cmd} {initRaw : Sql.State} {I : S → Prop} {T : S → S → Prop}
@@ -131,14 +176,25 @@ theorem step_sql_rel {S E : Type} [DbState S] {Cmd : Type → Type}
     {raw raw' : Snapshot Sql.State} {ev : Event Cmd}
     (htr : (Semantics.sqlSpec h initRaw).Tr raw ev raw')
     {s : S} (hR : DbState.Stores raw.db s) (hI : I s) :
-    ∃ s' : S, DbState.Stores raw'.db s' ∧ I s' ∧ T s s' := by
-  cases htr with
-  | commit hexec =>
-    obtain ⟨s', hlean, hR'⟩ := leanExec_of_sqlExec_ok hR hexec
-    obtain ⟨n, hrun⟩ := leanExec_ok hlean
-    exact ⟨s', hR', (hpres _).run_ok hI hrun, (hstep _).run_ok hI hrun⟩
-  | crash =>
-    exact ⟨DbState.clearUnlogged s, DbState.stores_clearUnlogged hR, hcrashI s hI, hcrashT s hI⟩
+    ∃ s' : S, DbState.Stores raw'.db s' ∧ I s' ∧ T s s' :=
+  step_sql_rel_stored hpres.toStored hstep.toStored
+    (fun s _ hI => hcrashI s hI) (fun s _ hI => hcrashT s hI) htr hR hI
+
+/-- **End-to-end SQL store-level transition (`StepInvariant`) theorem (stored pre-state).**
+Every SQL store step `raw → raw'` from a reachable state relates pre/post typed states `(s, s')`
+satisfying `I s ∧ I s' ∧ T s s'`. -/
+theorem stepInvariant_sql_stored {S E : Type} [DbState S] {Cmd : Type → Type}
+    {h : CmdHandler S E Cmd} {initDb : S} {initRaw : Sql.State} {I : S → Prop} {T : S → S → Prop}
+    (hrep : DbState.Stores initRaw initDb) (hinit : I initDb)
+    (hpres : CmdPreservesStored h.run I) (hstep : CmdStepPreservesStored h.run I T)
+    (hcrashI : ∀ s, DbState.Stored s → I s → I (DbState.clearUnlogged s) := by intro _ _ h; exact h)
+    (hcrashT : ∀ s, DbState.Stored s → I s → T s (DbState.clearUnlogged s)) :
+    (Semantics.sqlSpec h initRaw).StepInvariant
+      (fun raw raw' => ∃ s s' : S, DbState.Stores raw.db s ∧ DbState.Stores raw'.db s' ∧ I s ∧ I s' ∧ T s s') := by
+  refine Spec.StepInvariant.of_under (invariant_sql_stored hrep hinit hpres hcrashI)
+    fun raw ev raw' ⟨s, hR, hI⟩ htr => ?_
+  obtain ⟨s', hR', hI', hT⟩ := step_sql_rel_stored hpres hstep hcrashI hcrashT htr hR hI
+  exact ⟨s, s', hR, hR', hI, hI', hT⟩
 
 /-- **End-to-end SQL store-level transition (`StepInvariant`) theorem.**
 Every SQL store step `raw → raw'` from a reachable state relates pre/post typed states `(s, s')`
@@ -150,11 +206,30 @@ theorem stepInvariant_sql {S E : Type} [DbState S] {Cmd : Type → Type}
     (hcrashI : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h)
     (hcrashT : ∀ s, I s → T s (DbState.clearUnlogged s)) :
     (Semantics.sqlSpec h initRaw).StepInvariant
-      (fun raw raw' => ∃ s s' : S, DbState.Stores raw.db s ∧ DbState.Stores raw'.db s' ∧ I s ∧ I s' ∧ T s s') := by
-  refine Spec.StepInvariant.of_under (invariant_sql hrep hinit hpres hcrashI)
-    fun raw ev raw' ⟨s, hR, hI⟩ htr => ?_
-  obtain ⟨s', hR', hI', hT⟩ := step_sql_rel hpres hstep hcrashI hcrashT htr hR hI
-  exact ⟨s, s', hR, hR', hI, hI', hT⟩
+      (fun raw raw' => ∃ s s' : S, DbState.Stores raw.db s ∧ DbState.Stores raw'.db s' ∧ I s ∧ I s' ∧ T s s') :=
+  stepInvariant_sql_stored hrep hinit hpres.toStored hstep.toStored
+    (fun s _ hI => hcrashI s hI) (fun s _ hI => hcrashT s hI)
+
+/-- Multi-step SQL store monotonicity (stored pre-state): when `T` is reflexive on stored `I`
+states and transitive, any multi-step SQL run `raw →* raw'` from `raw` storing `s` (`I s`)
+reaches `raw'` storing some `s'` with `I s' ∧ T s s'`. -/
+theorem mtr_sql_rel_stored {S E : Type} [DbState S] {Cmd : Type → Type}
+    {h : CmdHandler S E Cmd} {initRaw : Sql.State} {I : S → Prop} {T : S → S → Prop}
+    (hpres : CmdPreservesStored h.run I) (hstep : CmdStepPreservesStored h.run I T)
+    (hcrashI : ∀ s, DbState.Stored s → I s → I (DbState.clearUnlogged s))
+    (hcrashT : ∀ s, DbState.Stored s → I s → T s (DbState.clearUnlogged s))
+    (hrefl : ∀ s, DbState.Stored s → I s → T s s)
+    (htrans : ∀ a b c, T a b → T b c → T a c)
+    {raw raw' : Snapshot Sql.State} {ls : List (Event Cmd)}
+    (hmtr : (Semantics.sqlSpec h initRaw).MTr raw ls raw')
+    {s : S} (hR : DbState.Stores raw.db s) (hI : I s) :
+    ∃ s' : S, DbState.Stores raw'.db s' ∧ I s' ∧ T s s' := by
+  induction hmtr generalizing s with
+  | refl => exact ⟨s, hR, hI, hrefl s (.of_stores hR) hI⟩
+  | step htr _ ih =>
+    obtain ⟨s₁, hR₁, hI₁, hT₁⟩ := step_sql_rel_stored hpres hstep hcrashI hcrashT htr hR hI
+    obtain ⟨s₂, hR₂, hI₂, hT₂⟩ := ih hR₁ hI₁
+    exact ⟨s₂, hR₂, hI₂, htrans s s₁ s₂ hT₁ hT₂⟩
 
 /-- Multi-step SQL store monotonicity: when `T` is reflexive on `I` and transitive, any multi-step
 SQL run `raw →* raw'` from `raw` storing `s` (`I s`) reaches `raw'` storing some `s'` with
@@ -169,13 +244,10 @@ theorem mtr_sql_rel {S E : Type} [DbState S] {Cmd : Type → Type}
     {raw raw' : Snapshot Sql.State} {ls : List (Event Cmd)}
     (hmtr : (Semantics.sqlSpec h initRaw).MTr raw ls raw')
     {s : S} (hR : DbState.Stores raw.db s) (hI : I s) :
-    ∃ s' : S, DbState.Stores raw'.db s' ∧ I s' ∧ T s s' := by
-  induction hmtr generalizing s with
-  | refl => exact ⟨s, hR, hI, hrefl s hI⟩
-  | step htr _ ih =>
-    obtain ⟨s₁, hR₁, hI₁, hT₁⟩ := step_sql_rel hpres hstep hcrashI hcrashT htr hR hI
-    obtain ⟨s₂, hR₂, hI₂, hT₂⟩ := ih hR₁ hI₁
-    exact ⟨s₂, hR₂, hI₂, htrans s s₁ s₂ hT₁ hT₂⟩
+    ∃ s' : S, DbState.Stores raw'.db s' ∧ I s' ∧ T s s' :=
+  mtr_sql_rel_stored hpres.toStored hstep.toStored
+    (fun s _ hI => hcrashI s hI) (fun s _ hI => hcrashT s hI) (fun s _ hI => hrefl s hI)
+    htrans hmtr hR hI
 
 end Semantics
 

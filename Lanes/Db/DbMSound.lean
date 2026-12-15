@@ -244,6 +244,22 @@ theorem wp_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E �
       ihr h₁ fun b db₂ h₂ =>
         ihk (a, b) h₂ himpl
 
+theorem wp_and {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α} {P Q : α → Db → Prop}
+    {m : Moment} {db : Db} (hP : t.wp P m db) (hQ : t.wp Q m db) :
+    t.wp (fun a db' => P a db' ∧ Q a db') m db := by
+  induction t generalizing db with
+  | pure a => exact ⟨hP, hQ⟩
+  | abort _ => trivial
+  | moment k ih => exact ih m hP hQ
+  | freshIdK _ k ih => intro id; exact ih id (hP id) (hQ id)
+  | read op k ih => exact ih (op.eval db) hP hQ
+  | write _ op k ih => exact ih (op.eval db).1 hP hQ
+  | bothK l r k ihl ihr ihk =>
+    simp only [wp]
+    exact wp_mono (ihl hP hQ) fun a db₁ ⟨hP₁, hQ₁⟩ =>
+      wp_mono (ihr hP₁ hQ₁) fun b db₂ ⟨hP₂, hQ₂⟩ =>
+        ihk (a, b) hP₂ hQ₂
+
 theorem wpTotal_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α} {P Q : α → Db → Prop}
     {m : Moment} {db : Db} (h : t.wpTotal P m db) (himpl : ∀ a db', P a db' → Q a db') :
     t.wpTotal Q m db := by
@@ -1259,6 +1275,93 @@ theorem StepPreserves.run_ok {eff : Effect} {Db E α : Type} [DbState Db]
 def CmdStepPreserves {Db E : Type} [DbState Db] {Cmd : Type → Type}
     (runCmd : ∀ {R}, Cmd R → TxnM Db E R) (I : Db → Prop) (T : Db → Db → Prop) : Prop :=
   ∀ {R} (c : Cmd R), (runCmd c).StepPreserves I T
+
+/-- A `DbM` preserves `I` on stored states: every committed run from a stored `db` satisfying `I`
+ends in a state satisfying `I`. Unlike `Preserves`, the obligation may assume `DbState.Stored db`
+(and therefore `TableRef.Keyed` via `TableRef.keyed_of_stored`) without re-proving `Stored` of
+the post-state — `Semantics.sqlSpec` maintains `DbState.Stores` on every SQL commit and crash. -/
+def PreservesStored {eff : Effect} {Db E α : Type} [DbState Db]
+    (t : DbM eff Db E α) (I : Db → Prop) : Prop :=
+  ∀ m db, DbState.Stored db → I db → t.wp (fun _ db' => I db') m db
+
+/-- Soundness of `PreservesStored` with respect to `DbM.run` over all fresh-id streams. -/
+theorem PreservesStored.run_ok {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {I : Db → Prop} (hp : t.PreservesStored I) {m : Moment} {ids : Nat → Int64} {i : Nat}
+    {db : Db} (hs : DbState.Stored db) (hdb : I db) {a : α} {db' : Db} {i' : Nat}
+    (hrun : t.run m ids i db = .ok (a, db', i')) : I db' :=
+  wp_sound t (fun _ db' => I db') m db (hp m db hs hdb) ids i a db' i' hrun
+
+/-- Unconditional preservation implies stored-state preservation. -/
+theorem Preserves.toStored {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {I : Db → Prop} (hp : t.Preserves I) : t.PreservesStored I :=
+  fun m db _ hdb => hp m db hdb
+
+/-- Every read-only `QueryM` preserves every invariant `I` on stored states trivially. -/
+theorem QueryM.preservesStored_all {Db E α : Type} [DbState Db] (q : QueryM Db E α) (I : Db → Prop) :
+    q.PreservesStored I :=
+  (QueryM.preserves_all q I).toStored
+
+@[simp] theorem preservesStored_pure {eff : Effect} {Db E α : Type} [DbState Db]
+    (a : α) (I : Db → Prop) : (DbM.pure a : DbM eff Db E α).PreservesStored I :=
+  fun _ _ _ hI => hI
+
+@[simp] theorem preservesStored_abort {eff : Effect} {Db E α : Type} [DbState Db]
+    (e : E) (I : Db → Prop) : (DbM.abort e : DbM eff Db E α).PreservesStored I :=
+  fun _ _ _ _ => trivial
+
+theorem PreservesStored.and {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {I J : Db → Prop} (hI : t.PreservesStored I) (hJ : t.PreservesStored J) :
+    t.PreservesStored (fun db => I db ∧ J db) :=
+  fun m db hs ⟨hi, hj⟩ => wp_and (hI m db hs hi) (hJ m db hs hj)
+
+/-- Every write command in an indexed GADT `Cmd : Type → Type` preserves `I` on stored states. -/
+def CmdPreservesStored {Db E : Type} [DbState Db] {Cmd : Type → Type}
+    (runCmd : ∀ {R}, Cmd R → TxnM Db E R) (I : Db → Prop) : Prop :=
+  ∀ {R} (c : Cmd R), (runCmd c).PreservesStored I
+
+theorem CmdPreserves.toStored {Db E : Type} [DbState Db] {Cmd : Type → Type}
+    {runCmd : ∀ {R}, Cmd R → TxnM Db E R} {I : Db → Prop}
+    (h : CmdPreserves runCmd I) : CmdPreservesStored runCmd I :=
+  fun c => (h c).toStored
+
+/-- Two-state transition obligation on stored states: from any stored pre-state `db` satisfying
+`I`, every committed run of `t` ends in a post-state `db'` satisfying `T db db'`. -/
+def StepPreservesStored {eff : Effect} {Db E α : Type} [DbState Db]
+    (t : DbM eff Db E α) (I : Db → Prop) (T : Db → Db → Prop) : Prop :=
+  ∀ m db, DbState.Stored db → I db → t.wp (fun _ db' => T db db') m db
+
+theorem StepPreservesStored.run_ok {eff : Effect} {Db E α : Type} [DbState Db]
+    {t : DbM eff Db E α} {I : Db → Prop} {T : Db → Db → Prop}
+    (hp : t.StepPreservesStored I T) {m : Moment} {ids : Nat → Int64} {i : Nat} {db : Db}
+    (hs : DbState.Stored db) (hdb : I db) {a : α} {db' : Db} {i' : Nat}
+    (hrun : t.run m ids i db = .ok (a, db', i')) : T db db' :=
+  wp_sound t (fun _ db' => T db db') m db (hp m db hs hdb) ids i a db' i' hrun
+
+/-- Unconditional two-state preservation implies stored-state two-state preservation. -/
+theorem StepPreserves.toStored {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {I : Db → Prop} {T : Db → Db → Prop} (hp : t.StepPreserves I T) : t.StepPreservesStored I T :=
+  fun m db _ hdb => hp m db hdb
+
+@[simp] theorem stepPreservesStored_abort {eff : Effect} {Db E α : Type} [DbState Db]
+    (e : E) (I : Db → Prop) (T : Db → Db → Prop) :
+    (DbM.abort e : DbM eff Db E α).StepPreservesStored I T :=
+  fun _ _ _ _ => trivial
+
+theorem StepPreservesStored.mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {I I' : Db → Prop} {T T' : Db → Db → Prop} (h : t.StepPreservesStored I T)
+    (hI : ∀ db, DbState.Stored db → I' db → I db) (hT : ∀ db db', T db db' → T' db db') :
+    t.StepPreservesStored I' T' :=
+  fun m db hs hi' => wp_mono (h m db hs (hI db hs hi')) fun _ db' ht => hT db db' ht
+
+/-- Every write command in `Cmd` satisfies `StepPreservesStored I T`. -/
+def CmdStepPreservesStored {Db E : Type} [DbState Db] {Cmd : Type → Type}
+    (runCmd : ∀ {R}, Cmd R → TxnM Db E R) (I : Db → Prop) (T : Db → Db → Prop) : Prop :=
+  ∀ {R} (c : Cmd R), (runCmd c).StepPreservesStored I T
+
+theorem CmdStepPreserves.toStored {Db E : Type} [DbState Db] {Cmd : Type → Type}
+    {runCmd : ∀ {R}, Cmd R → TxnM Db E R} {I : Db → Prop} {T : Db → Db → Prop}
+    (h : CmdStepPreserves runCmd I T) : CmdStepPreservesStored runCmd I T :=
+  fun c => (h c).toStored
 
 /-! ### `QueryM.runQuery` monadic unfolding & congruence -/
 

@@ -795,3 +795,42 @@ import Lanes.Lib.Encoding.Json.PlainSound
 
 /-- info: 'Lanes.App.Writes.invariant_sql_after_migration' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.App.Writes.invariant_sql_after_migration
+
+-- Lanes.Db.DbMCore
+/-- info: 'Lanes.Db.TableRef.keyed_of_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.keyed_of_stored
+
+/-- info: 'Lanes.Db.TableRef.keyOf_of_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.keyOf_of_stored
+
+-- Lanes.Db.DbMStoreSound
+/-- info: 'Lanes.Db.DbM.Semantics.invariant_sql_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.Semantics.invariant_sql_stored
+
+/-- info: 'Lanes.Db.DbM.Semantics.stepInvariant_sql_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.Semantics.stepInvariant_sql_stored
+
+/-- info: 'Lanes.Db.DbM.Semantics.mtr_sql_rel_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.DbM.Semantics.mtr_sql_rel_stored
+
+-- Lanes.Db.AppWritesSound
+/-- info: 'Lanes.App.Writes.preservesStored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.App.Writes.preservesStored
+
+/-- info: 'Lanes.App.Writes.invariant_sql_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.App.Writes.invariant_sql_stored
+
+/-- info: 'Lanes.App.Writes.always_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.App.Writes.always_stored
+
+/-- info: 'Lanes.App.Writes.stepPreservesStored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.App.Writes.stepPreservesStored
+
+/-- info: 'Lanes.App.Writes.stepInvariant_sql_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.App.Writes.stepInvariant_sql_stored
+
+/-- info: 'Lanes.App.Writes.mtr_sql_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.App.Writes.mtr_sql_stored
+
+/-- info: 'Lanes.App.Writes.invariant_sql_after_migration_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.App.Writes.invariant_sql_after_migration_stored
