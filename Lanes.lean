@@ -79,6 +79,7 @@ public import Lanes.Web.Auth.Jose
 public import Lanes.Web.Auth.Login
 public import Lanes.Web.Auth.OAuth
 public import Lanes.Web.Auth.Password
+public import Lanes.Web.Auth.Refresh
 public import Lanes.Web.Auth.Rows
 public import Lanes.Web.Auth.Scheme
 public import Lanes.Web.Auth.Token

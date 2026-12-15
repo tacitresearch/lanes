@@ -73,6 +73,18 @@ structure Code where
   redirect : String
   used : Bool := false
 
+/-- How the fake token endpoint behaves on `grant_type=refresh_token`. -/
+inductive RefreshMode where
+  /-- Issue a new access token, keeping the existing refresh token valid. -/
+  | normal
+  /-- Issue a new access token and rotate the refresh token (invalidating the old one). -/
+  | rotate
+  /-- Simulate a revoked grant (`400 {"error":"invalid_grant"}`). -/
+  | revoke
+  /-- Simulate a transient server outage (`503 Service Unavailable`). -/
+  | transient503
+  deriving DecidableEq, Repr
+
 structure Fake where
   server : TCP.Socket.Server
   port : UInt16
@@ -87,6 +99,10 @@ structure Fake where
   /-- Whether to advertise `authorization_response_iss_parameter_supported: true` and send `iss`
   on callbacks (RFC 9207). -/
   sendIss : Bool := false
+  refreshTokens : IO.Ref (List (String × User))
+  accessTokens : IO.Ref (List (String × User))
+  refreshMode : IO.Ref RefreshMode
+  refreshCalls : IO.Ref Nat
   /-- The issuer its ID tokens name. -/
   issuer : String
   clientId : String
@@ -227,8 +243,24 @@ def Fake.take (f : Fake) (code : String) : IO (Option Code) :=
 
 def Fake.user? (f : Fake) (r : Request) : IO (Option User) := do
   let some auth := r.header? "authorization" | return none
-  let [_, code] := auth.splitOn "Bearer at-" | return none
-  return ((← f.codes.get).lookup code).map (·.user)
+  let [_, tok] := auth.splitOn "Bearer " | return none
+  if let some u := (← f.accessTokens.get).lookup tok then
+    return some u
+  if let [_, code] := tok.splitOn "at-" then
+    return ((← f.codes.get).lookup code).map (·.user)
+  return none
+
+/-- Invalidate a specific access token so protected API endpoints return 401 for it. -/
+def Fake.expireAccess (f : Fake) (token : String) : IO Unit :=
+  f.accessTokens.modify (·.filter (·.1 != token))
+
+/-- Revoke a specific refresh token so refreshing with it returns `invalid_grant`. -/
+def Fake.revokeRefresh (f : Fake) (token : String) : IO Unit :=
+  f.refreshTokens.modify (·.filter (·.1 != token))
+
+/-- Configure how the fake token endpoint responds to `grant_type=refresh_token`. -/
+def Fake.setRefreshMode (f : Fake) (mode : RefreshMode) : IO Unit :=
+  f.refreshMode.set mode
 
 /-- The OIDC UserInfo response for `u` (with `sub` optionally overridden for mismatch testing). -/
 def userInfoJson (u : User) (subOverride : Option String := none) : String :=
@@ -263,18 +295,47 @@ def Fake.handle (f : Fake) (r : Request) : IO Response := do
   | .post, [kind, "token"] =>
     let form := parseForm ((String.fromUTF8? r.body).getD "")
     let field (name : String) := form.lookup name
-    let code := (field "code").getD ""
-    let some c ← f.take code | return json "{\"error\":\"invalid_grant\"}" 400
-    unless !c.used && field "grant_type" == some "authorization_code"
-        && field "client_id" == some f.clientId && field "client_secret" == some f.clientSecret
-        && field "redirect_uri" == some c.redirect
-        && (field "code_verifier").any (challenge · == c.challenge) do
-      return json "{\"error\":\"invalid_grant\"}" 400
-    if kind == "api" then
-      return json s!"\{\"access_token\":\"at-{code}\",\"token_type\":\"bearer\"}"
-    let some dir := f.keys | return json "{\"error\":\"server_error\"}" 500
-    return json s!"\{\"access_token\":\"at-{code}\",\"token_type\":\"Bearer\",\"expires_in\":3600,\
-      \"id_token\":\"{← f.mint dir c}\"}"
+    if field "grant_type" == some "refresh_token" then
+      f.refreshCalls.modify (· + 1)
+      unless field "client_id" == some f.clientId && field "client_secret" == some f.clientSecret do
+        return json "{\"error\":\"invalid_client\"}" 401
+      match ← f.refreshMode.get with
+      | .transient503 => return .text "Service Unavailable" 503
+      | .revoke => return json "{\"error\":\"invalid_grant\"}" 400
+      | mode =>
+        let rt := (field "refresh_token").getD ""
+        let some u := (← f.refreshTokens.get).lookup rt
+          | return json "{\"error\":\"invalid_grant\"}" 400
+        let n ← f.issued.modifyGet fun n => (n, n + 1)
+        let newAt := s!"at-refreshed-{n}"
+        f.accessTokens.modify ((newAt, u) :: ·)
+        match mode with
+        | .rotate =>
+          let newRt := s!"rt-rotated-{n}"
+          f.refreshTokens.modify fun rs => (newRt, u) :: rs.filter (·.1 != rt)
+          return json s!"\{\"access_token\":{str newAt},\"token_type\":\"Bearer\",\
+            \"expires_in\":3600,\"refresh_token\":{str newRt},\"scope\":\"read:user\"}"
+        | _ =>
+          return json s!"\{\"access_token\":{str newAt},\"token_type\":\"Bearer\",\
+            \"expires_in\":3600,\"scope\":\"read:user\"}"
+    else
+      let code := (field "code").getD ""
+      let some c ← f.take code | return json "{\"error\":\"invalid_grant\"}" 400
+      unless !c.used && field "grant_type" == some "authorization_code"
+          && field "client_id" == some f.clientId && field "client_secret" == some f.clientSecret
+          && field "redirect_uri" == some c.redirect
+          && (field "code_verifier").any (challenge · == c.challenge) do
+        return json "{\"error\":\"invalid_grant\"}" 400
+      let atTok := s!"at-{code}"
+      let rtTok := s!"rt-{code}"
+      f.accessTokens.modify ((atTok, c.user) :: ·)
+      f.refreshTokens.modify ((rtTok, c.user) :: ·)
+      if kind == "api" then
+        return json s!"\{\"access_token\":{str atTok},\"token_type\":\"bearer\",\
+          \"expires_in\":3600,\"refresh_token\":{str rtTok},\"scope\":\"read:user\"}"
+      let some dir := f.keys | return json "{\"error\":\"server_error\"}" 500
+      return json s!"\{\"access_token\":{str atTok},\"token_type\":\"Bearer\",\"expires_in\":3600,\
+        \"refresh_token\":{str rtTok},\"id_token\":\"{← f.mint dir c}\"}"
   | .get, ["api", "user"] =>
     match ← f.user? r with
     | some u => return json (userJson u)
@@ -283,6 +344,16 @@ def Fake.handle (f : Fake) (r : Request) : IO Response := do
     match ← f.user? r with
     | some u => return json (emailsJson u)
     | none => return json "{\"message\":\"Bad credentials\"}" 401
+  | .get, ["api", "protected"] =>
+    match r.header? "authorization" with
+    | some auth =>
+      match auth.splitOn "Bearer " with
+      | [_, tok] =>
+        match (← f.accessTokens.get).lookup tok with
+        | some u => return json s!"\{\"subject\":{str u.subject},\"token\":{str tok}}"
+        | none => return json "{\"error\":\"invalid_token\"}" 401
+      | _ => return json "{\"error\":\"invalid_token\"}" 401
+    | none => return json "{\"error\":\"missing_token\"}" 401
   | _, _ => return .text "not found" 404
 
 /-- `handle`, and under `slow/` the same after 2.5 s: a token endpoint that answers after a
@@ -326,12 +397,17 @@ def Fake.start (oidc : Bool := true) (clientId : String := "app")
   let jwksFetches ← IO.mkRef 0
   let userInfoFetches ← IO.mkRef 0
   let userInfoMode ← IO.mkRef UserInfoMode.normal
+  let refreshTokens ← IO.mkRef []
+  let accessTokens ← IO.mkRef []
+  let refreshMode ← IO.mkRef RefreshMode.normal
+  let refreshCalls ← IO.mkRef 0
   let handler ← IO.mkRef (fun (_ : Request) => (pure (.text "starting" 503) : IO Response))
   let (server, port) ← listen fun r => do (← handler.get) r
   let issuer := if localIssuer then s!"http://127.0.0.1:{port}" else issuer
   let f : Fake := {
     server, port, keys, codes, issued, jwksFetches, userInfoFetches, userInfoMode,
-    sendIss, issuer, clientId, clientSecret }
+    sendIss, refreshTokens, accessTokens, refreshMode, refreshCalls,
+    issuer, clientId, clientSecret }
   handler.set f.answer
   return f
 

@@ -85,6 +85,21 @@ lanes_gate [
   Lanes.Auth.Password.verify_phc
 ]
 
+-- Lanes.Web.Auth.RefreshSound
+lanes_gate [
+  Lanes.OAuth.TokenCipher.decrypt?_encryptWithNonce,
+  Lanes.OAuth.TokenCipher.decrypt?_encrypt,
+  Lanes.OAuth.TokenCipher.decrypt?_encrypt_rotate,
+  Lanes.OAuth.TokenCipher.ad_inj,
+  Lanes.OAuth.TokenCipher.decrypt?_eq_some,
+  Lanes.OAuth.Refresh.needsRefresh_iff,
+  Lanes.OAuth.Refresh.answer_error_transient,
+  Lanes.OAuth.Refresh.parse_5xx_transient,
+  Lanes.OAuth.Refresh.parse_429_transient,
+  Lanes.OAuth.Refresh.answer_revoked_iff,
+  Lanes.OAuth.Refresh.answer_refreshed_iff
+]
+
 -- Lanes.Web.Auth.RowsSound
 lanes_gate [
   Lanes.Auth.Rows.Failures.failRow_bounded,
@@ -96,7 +111,20 @@ lanes_gate [
   Lanes.Auth.Rows.SingleUseTokens.pruneBefore_preserves_unexpired,
   Lanes.Auth.Rows.SingleUseTokens.issue_writesOnly,
   Lanes.Auth.Rows.SingleUseTokens.claim_writesOnly,
-  Lanes.Auth.Rows.SingleUseTokens.pruneBefore_writesOnly
+  Lanes.Auth.Rows.SingleUseTokens.pruneBefore_writesOnly,
+  Lanes.Auth.Rows.OAuthTokens.wp_store,
+  Lanes.Auth.Rows.OAuthTokens.wpTotal_store,
+  Lanes.Auth.Rows.OAuthTokens.wp_get,
+  Lanes.Auth.Rows.OAuthTokens.wp_getActive,
+  Lanes.Auth.Rows.OAuthTokens.wp_rotate,
+  Lanes.Auth.Rows.OAuthTokens.wp_revoke,
+  Lanes.Auth.Rows.OAuthTokens.wp_delete,
+  Lanes.Auth.Rows.OAuthTokens.rotate_preserves_revoked,
+  Lanes.Auth.Rows.OAuthTokens.revoke_clears_tokens,
+  Lanes.Auth.Rows.OAuthTokens.store_writesOnly,
+  Lanes.Auth.Rows.OAuthTokens.rotate_writesOnly,
+  Lanes.Auth.Rows.OAuthTokens.revoke_writesOnly,
+  Lanes.Auth.Rows.OAuthTokens.delete_writesOnly
 ]
 
 -- Lanes.Web.Auth.Scheme

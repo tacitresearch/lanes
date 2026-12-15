@@ -108,6 +108,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Auth/Login.lean` | | Not a format: failed attempts and sessions, and their bounds |
 | `Lanes/Web/Auth/OAuth.lean` | | A flow, model-checked against an attacker's browser (`LanesTests/OAuth.lean`); the providers' documents are recorded (`oracles/google`) |
 | `Lanes/Web/Auth/Password.lean` | | PHC strings of Argon2id: read and written back as libsodium's `crypto_pwhash_str` wrote four (`LanesTests/Crypto.lean`), and proved to read back as written (`Auth.Phc.parse?_encode`); no reference is run on generated strings, since none is linked in CI's toolchain |
+| `Lanes/Web/Auth/Refresh.lean` | | OAuth 2.0 refresh-token protocol (RFC 6749 §6) and AEAD token cipher (`TokenCipher`, built on `Lanes/Lib/Crypto/Aead.lean`); round-trip, rotation, AAD injectivity, and classification proved (`Lanes/Web/Auth/RefreshSound.lean`) and tested end-to-end against `Lanes.Testing.OAuth.Fake` (`LanesTests/OAuth.lean`) |
 | `Lanes/Web/Auth/Rows.lean` | | Not a format: rows of the typed store, whose SQL is the driver's (`LanesTests/Oracle/Service/Db.lean`) |
 | `Lanes/Web/Auth/Scheme.lean` | | Not a format: `Http.AuthScheme` builders over `Http.SealedCookie` and `Auth.Box` |
 | `Lanes/Web/Auth/Token.lean` | | Tokens only Lanes writes and reads; proved to accept exactly what it signs, before it expires (`Auth.verify_eq_some`) |

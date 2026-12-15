@@ -559,10 +559,13 @@ def tokenForm (client : Client) (code verifier : Secret) : List (String × Strin
 structure Tokens where
   access : Secret
   idToken : Option Secret := none
+  refresh : Option Secret := none
+  expiresIn_s : Option Nat := none
+  scope : Option String := none
   deriving Repr
 
-/-- The token endpoint's answer (RFC 6749 §5.1, §5.2): a bearer access token, and for OpenID
-Connect an ID token; or the provider's error code. -/
+/-- The token endpoint's answer (RFC 6749 §5.1, §5.2): a bearer access token, optional refresh
+token, lifetime, scope, and for OpenID Connect an ID token; or the provider's error code. -/
 def Tokens.read (status : Nat) (body : ByteArray) : Except Refusal Tokens :=
   match (String.fromUTF8? body).map Json.parse with
   | some (.ok j) =>
@@ -570,7 +573,13 @@ def Tokens.read (status : Nat) (body : ByteArray) : Except Refusal Tokens :=
     | some e, _, _ => .error (.token e)
     | none, some access, some kind =>
       if status == 200 && kind.toLower == "bearer" then
-        .ok { access := ⟨access⟩, idToken := (Jose.str? j "id_token").map (⟨·⟩) }
+        .ok {
+          access := ⟨access⟩
+          idToken := (Jose.str? j "id_token").map (⟨·⟩)
+          refresh := (Jose.str? j "refresh_token").map (⟨·⟩)
+          expiresIn_s := (j.getObjValAs? Nat "expires_in").toOption
+          scope := Jose.str? j "scope"
+        }
       else .error (.token "no bearer token")
     | none, _, _ => .error (.token "no access token")
   | _ => .error (.token "not JSON")

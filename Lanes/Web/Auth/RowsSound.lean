@@ -874,4 +874,220 @@ theorem pruneBefore_writesOnly {S E : Type} [DbState S] (ref : TableRef S String
 
 end SingleUseTokens
 
+/-! ## Encrypted OAuth grants (`OAuthTokens`) -/
+
+namespace OAuthTokens
+
+theorem wp_store {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject refreshTokenEnc : String)
+    (accessTokenEnc : Option String) (expiresAt_s : Int64)
+    (scope : Option String) (now_s : Int64)
+    (post : Unit → S → Prop) (m : Moment) (db : S) :
+    (store (E := E) ref provider subject refreshTokenEnc accessTokenEnc expiresAt_s scope now_s).wp
+      post m db ↔
+      let row : OAuthTokenRow := {
+        provider, subject, refreshTokenEnc, accessTokenEnc, expiresAt_s, scope,
+        state := .active, updatedAt_s := now_s
+      }
+      if ref.clashes (ref.getMap db) row then post () db
+      else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf row) row)) := by
+  unfold store
+  db_wp
+
+theorem wpTotal_store {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject refreshTokenEnc : String)
+    (accessTokenEnc : Option String) (expiresAt_s : Int64)
+    (scope : Option String) (now_s : Int64)
+    (post : Unit → S → Prop) (m : Moment) (db : S) :
+    (store (E := E) ref provider subject refreshTokenEnc accessTokenEnc expiresAt_s scope now_s).wpTotal
+      post m db ↔
+      let row : OAuthTokenRow := {
+        provider, subject, refreshTokenEnc, accessTokenEnc, expiresAt_s, scope,
+        state := .active, updatedAt_s := now_s
+      }
+      if ref.clashes (ref.getMap db) row then post () db
+      else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf row) row)) := by
+  unfold store
+  db_wp
+
+theorem wp_get {S E : Type} [DbState S] {eff : Effect}
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (post : Option OAuthTokenRow → S → Prop) (m : Moment) (db : S) :
+    (get (E := E) (eff := eff) ref provider subject).wp post m db ↔
+      post ((ref.getMap db).get (provider, subject)) db := by
+  unfold get
+  db_wp
+
+theorem wp_getActive {S E : Type} [DbState S] {eff : Effect}
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (post : Option OAuthTokenRow → S → Prop) (m : Moment) (db : S) :
+    (getActive (E := E) (eff := eff) ref provider subject).wp post m db ↔
+      match (ref.getMap db).get (provider, subject) with
+      | some r => post (if r.state == .active then some r else none) db
+      | none => post none db := by
+  unfold getActive
+  db_wp
+  cases h : (ref.getMap db).get (provider, subject) <;> db_wp
+
+theorem wp_rotate {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String)
+    (newAccessTokenEnc : String) (newExpiresAt_s : Int64)
+    (rotatedRefreshTokenEnc : Option String) (newScope : Option String) (now_s : Int64)
+    (post : Bool → S → Prop) (m : Moment) (db : S) :
+    (rotate (E := E) ref provider subject newAccessTokenEnc newExpiresAt_s
+      rotatedRefreshTokenEnc newScope now_s).wp post m db ↔
+      match (ref.getMap db).get (provider, subject) with
+      | none => post false db
+      | some r =>
+        if r.state != .active then post false db
+        else
+          let next : OAuthTokenRow := {
+            r with
+            refreshTokenEnc := rotatedRefreshTokenEnc.getD r.refreshTokenEnc
+            accessTokenEnc := some newAccessTokenEnc
+            expiresAt_s := newExpiresAt_s
+            scope := newScope.orElse (fun _ => r.scope)
+            updatedAt_s := now_s
+          }
+          if ref.clashes (ref.getMap db) next then post true db
+          else post true (ref.setMap db ((ref.getMap db).update (ref.codec.keyOf next) (fun _ => next)).2) := by
+  unfold rotate
+  db_wp
+  cases h : (ref.getMap db).get (provider, subject) with
+  | none => db_wp
+  | some r =>
+    dsimp only
+    split <;> db_wp
+
+theorem wp_revoke {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (now_s : Int64)
+    (post : Bool → S → Prop) (m : Moment) (db : S) :
+    (revoke (E := E) ref provider subject now_s).wp post m db ↔
+      match (ref.getMap db).get (provider, subject) with
+      | none => post false db
+      | some r =>
+        let next : OAuthTokenRow := {
+          r with
+          refreshTokenEnc := ""
+          accessTokenEnc := none
+          expiresAt_s := 0
+          state := .revoked
+          updatedAt_s := now_s
+        }
+        if ref.clashes (ref.getMap db) next then post true db
+        else post true (ref.setMap db ((ref.getMap db).update (ref.codec.keyOf next) (fun _ => next)).2) := by
+  unfold revoke
+  db_wp
+  cases h : (ref.getMap db).get (provider, subject) with
+  | none => db_wp
+  | some r => dsimp only; db_wp
+
+theorem wp_delete {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (post : Bool → S → Prop) (m : Moment) (db : S) :
+    (delete (E := E) ref provider subject).wp post m db ↔
+      let res := (ref.getMap db).deleteReturning (provider, subject)
+      post res.1.isSome (ref.setMap db res.2) := by
+  unfold delete
+  db_wp
+
+/-- **Rotating a revoked grant never resurrects it:** if the stored grant for `(provider, subject)`
+has `state = .revoked`, `OAuthTokens.rotate` returns `false` and leaves the database unchanged. -/
+theorem rotate_preserves_revoked {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String)
+    (newAccessTokenEnc : String) (newExpiresAt_s : Int64)
+    (rotatedRefreshTokenEnc : Option String) (newScope : Option String) (now_s : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db : S} {r : OAuthTokenRow}
+    (hrow : (ref.getMap db).get (provider, subject) = some r)
+    (hrev : r.state = .revoked) :
+    (rotate (E := E) ref provider subject newAccessTokenEnc newExpiresAt_s
+      rotatedRefreshTokenEnc newScope now_s).run m ids i db = .ok (false, db, i) := by
+  unfold rotate
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp [TableRef.get, TableRef.getOp, DbM.run, DbM.pure_eq, hrow, hrev]
+
+def revokedRow (r : OAuthTokenRow) (now_s : Int64) : OAuthTokenRow :=
+  { r with
+    refreshTokenEnc := ""
+    accessTokenEnc := none
+    expiresAt_s := 0
+    state := .revoked
+    updatedAt_s := now_s }
+
+/-- **Revoking an existing grant clears its tokens and marks it `.revoked`:** when the row's key
+matches `(provider, subject)` and there is no secondary unique clash, `revoke` transitions the row
+to `state = .revoked`, `refreshTokenEnc = ""`, `accessTokenEnc = none`, `expiresAt_s = 0`. -/
+theorem revoke_clears_tokens {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (now_s : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S} {b : Bool} {i' : Nat} {r : OAuthTokenRow}
+    (hrow : (ref.getMap db).get (provider, subject) = some r)
+    (hkey : ref.codec.keyOf (revokedRow r now_s) = (provider, subject))
+    (hnoClash : ref.clashes (ref.getMap db) (revokedRow r now_s) = false)
+    (hrun : (revoke (E := E) ref provider subject now_s).run m ids i db = .ok (b, db', i')) :
+    b = true ∧
+      ∃ r', (ref.getMap db').get (provider, subject) = some r' ∧
+        r'.state = .revoked ∧ r'.refreshTokenEnc = "" ∧ r'.accessTokenEnc = none := by
+  have hwp := (wp_revoke (E := E) ref provider subject now_s
+    (fun res s => res = true ∧ ∃ r', (ref.getMap s).get (provider, subject) = some r' ∧
+      r'.state = .revoked ∧ r'.refreshTokenEnc = "" ∧ r'.accessTokenEnc = none) m db).mpr
+    (by
+      rw [hrow]
+      dsimp only
+      change (if ref.clashes (ref.getMap db) (revokedRow r now_s) then _ else _)
+      rw [hnoClash]
+      simp only [Bool.false_eq_true, ↓reduceIte, true_and]
+      refine ⟨revokedRow r now_s, ?_, rfl, rfl, rfl⟩
+      rw [TableRef.get_set]
+      change ((ref.getMap db).update (ref.codec.keyOf (revokedRow r now_s))
+        (fun _ => revokedRow r now_s)).2.get (provider, subject) = some (revokedRow r now_s)
+      rw [hkey, TableMap.get_update_snd, hrow]
+      simp)
+  exact DbM.wp_sound _ _ m db hwp ids i b db' i' hrun
+
+theorem store_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject refreshTokenEnc : String)
+    (accessTokenEnc : Option String) (expiresAt_s : Int64)
+    (scope : Option String) (now_s : Int64) :
+    (store (E := E) ref provider subject refreshTokenEnc accessTokenEnc expiresAt_s scope now_s).WritesOnly [⟨ref⟩] := by
+  unfold store
+  exact DbM.writesOnly_bind (TableRef.writesOnly_upsert ref _) (fun _ => DbM.writesOnly_pure _ _)
+
+theorem rotate_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String)
+    (newAccessTokenEnc : String) (newExpiresAt_s : Int64)
+    (rotatedRefreshTokenEnc : Option String) (newScope : Option String) (now_s : Int64) :
+    (rotate (E := E) ref provider subject newAccessTokenEnc newExpiresAt_s
+      rotatedRefreshTokenEnc newScope now_s).WritesOnly [⟨ref⟩] := by
+  unfold rotate
+  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  intro r
+  cases r with
+  | none => exact DbM.writesOnly_pure _ _
+  | some row =>
+    dsimp only
+    split
+    · exact DbM.writesOnly_pure _ _
+    · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
+      exact DbM.writesOnly_bind (TableRef.writesOnly_replace ref _) (fun _ => DbM.writesOnly_pure _ _)
+
+theorem revoke_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (now_s : Int64) :
+    (revoke (E := E) ref provider subject now_s).WritesOnly [⟨ref⟩] := by
+  unfold revoke
+  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  intro r
+  cases r with
+  | none => exact DbM.writesOnly_pure _ _
+  | some row =>
+    refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
+    exact DbM.writesOnly_bind (TableRef.writesOnly_replace ref _) (fun _ => DbM.writesOnly_pure _ _)
+
+theorem delete_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) :
+    (delete (E := E) ref provider subject).WritesOnly [⟨ref⟩] :=
+  TableRef.writesOnly_delete ref (provider, subject)
+
+end OAuthTokens
+
 end Lanes.Auth.Rows

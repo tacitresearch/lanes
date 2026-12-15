@@ -48,6 +48,7 @@ lanes_data structure OAuthDummyRow where
 lanes_data schema OAuthDummyDb where
   dummy : oauth_dummy
   oauthStates : (Auth.Rows.OAuthStates.tableCodec {})
+  oauthTokens : (Auth.Rows.OAuthTokens.tableCodec {})
 
 lanes_data inductive OAuthCmd : Type → Type where
   | claimState (state : String) (expires_ms : Int64) : OAuthCmd Bool
@@ -932,9 +933,77 @@ def callbackFaultTests : List (String × Bool) :=
 def unitTests : List (String × Bool) :=
   flowTests ++ callbackTests ++ callbackFaultTests ++ keysTests ++ claimTests ++ edgeTests
 
+def refreshTests : List (String × Bool) :=
+  let keys0 := Auth.Keys.of key
+  let key2 : Hmac.Key := .of "a second encryption key, at least thirty-two bytes".toUTF8
+  let keysRot := keys0.rotate ⟨1, key2⟩
+  let rt : Secret := ⟨"rt-super-secret-value-12345"⟩
+  let atTok : Secret := ⟨"at-super-secret-value-67890"⟩
+  let encRt := TokenCipher.encrypt keys0 "hub" "alice" .refresh rt
+  let encAt := TokenCipher.encrypt keys0 "hub" "alice" .access atTok
+  let db0 := OAuthDummyDb.empty
+  let db1 := (runStateTxn db0 (Auth.Rows.OAuthTokens.store OAuthDummyDb.oauthTokensRef
+    "hub" "alice" encRt (some encAt) 2000 (some "read:user") 1000)).map (·.2) |>.getD db0
+  let encRt2 := TokenCipher.encrypt keys0 "hub" "alice" .refresh ⟨"rt-rotated"⟩
+  let encAt2 := TokenCipher.encrypt keys0 "hub" "alice" .access ⟨"at-rotated"⟩
+  let rotRes := runStateTxn db1 (Auth.Rows.OAuthTokens.rotate OAuthDummyDb.oauthTokensRef
+    "hub" "alice" encAt2 5000 (some encRt2) none 2000)
+  let db2 := (rotRes.map (·.2)).getD db1
+  let revRes := runStateTxn db2 (Auth.Rows.OAuthTokens.revoke OAuthDummyDb.oauthTokensRef
+    "hub" "alice" 3000)
+  let db3 := (revRes.map (·.2)).getD db2
+  let rotAfterRev := runStateTxn db3 (Auth.Rows.OAuthTokens.rotate OAuthDummyDb.oauthTokensRef
+    "hub" "alice" encAt2 9000 (some encRt2) none 4000)
+  [ ("oauth refresh: TokenCipher encrypt/decrypt round-trip, key rotation, and AAD user/provider/kind binding",
+      TokenCipher.decrypt? keys0 "hub" "alice" .refresh encRt == some rt
+        && TokenCipher.decrypt? keysRot "hub" "alice" .refresh encRt == some rt
+        && (encRt.splitOn rt.reveal).length == 1
+        && TokenCipher.decrypt? keys0 "hub" "bob" .refresh encRt == none
+        && TokenCipher.decrypt? keys0 "other" "alice" .refresh encRt == none
+        && TokenCipher.decrypt? keys0 "hub" "alice" .access encRt == none
+        && TokenCipher.decrypt? (Auth.Keys.of key2) "hub" "alice" .refresh encRt == none),
+    ("oauth refresh: Refresh.request builds RFC 6749 §6 form body with optional scope",
+      Refresh.request client rt == [("grant_type", "refresh_token"), ("refresh_token", rt.reveal),
+          ("client_id", "app"), ("client_secret", "s3cret")]
+        && Refresh.request client rt (some "read:user") ==
+          [("grant_type", "refresh_token"), ("refresh_token", rt.reveal),
+           ("client_id", "app"), ("client_secret", "s3cret"), ("scope", "read:user")]),
+    ("oauth refresh: Refresh.answer classifies refreshed, invalid_grant revoked, transient 5xx/429/network, and rejected 4xx",
+      (Refresh.answer (.ok (.text "{\"access_token\":\"a2\",\"token_type\":\"Bearer\",\"expires_in\":1800,\"refresh_token\":\"r2\",\"scope\":\"s\"}"))
+        == .refreshed ⟨"a2"⟩ (some 1800) (some ⟨"r2"⟩) (some "s"))
+        && (Refresh.answer (.ok (.text "{\"error\":\"invalid_grant\"}" 400)) == .revoked "invalid_grant")
+        && (Refresh.answer (.ok (.text "Service Unavailable" 503)) matches .transient _)
+        && (Refresh.answer (.ok (.text "{\"error\":\"invalid_grant\"}" 500)) matches .transient _)
+        && (Refresh.answer (.ok (.text "{\"error\":\"rate_limited\"}" 429)) matches .transient _)
+        && (Refresh.answer (.ok (.text "{\"error\":\"temporarily_unavailable\"}" 400)) == .transient "temporarily_unavailable")
+        && (Refresh.answer (.error .timedOut) matches .transient _)
+        && (Refresh.answer (.ok (.text "{\"error\":\"invalid_client\"}" 401)) == .rejected "invalid_client")
+        && (Refresh.answer (.ok (.text "{\"access_token\":\"a2\",\"token_type\":\"mac\"}" 200)) matches .rejected _)),
+    ("oauth refresh: Repr of Refresh.Result and Tokens never leaks plaintext Secret values",
+      let res := Refresh.Result.refreshed atTok (some 3600) (some rt) (some "read")
+      let toks : Tokens := { access := atTok, refresh := some rt, expiresIn_s := some 3600 }
+      let s1 := toString (repr res)
+      let s2 := toString (repr toks)
+      (s1.splitOn atTok.reveal).length == 1 && (s1.splitOn rt.reveal).length == 1
+        && (s2.splitOn atTok.reveal).length == 1 && (s2.splitOn rt.reveal).length == 1),
+    ("oauth refresh: Refresh.needsRefresh checks exact boundary around expiresAt_s - skew_s",
+      !Refresh.needsRefresh 1000 1061 60
+        && Refresh.needsRefresh 1000 1060 60
+        && Refresh.needsRefresh 1000 1059 60),
+    ("oauth refresh: OAuthTokens store, rotate, revoke clears tokens, and rotate never resurrects revoked grant",
+      (rotRes.map (·.1)) == some true
+        && (db2.oauthTokens.get ("hub", "alice")).any (fun r =>
+          r.state == .active && r.refreshTokenEnc == encRt2 && r.accessTokenEnc == some encAt2
+            && r.expiresAt_s == 5000 && r.scope == some "read:user")
+        && (revRes.map (·.1)) == some true
+        && (db3.oauthTokens.get ("hub", "alice")).any (fun r =>
+          r.state == .revoked && r.refreshTokenEnc == "" && r.accessTokenEnc == none)
+        && (rotAfterRev.map (·.1)) == some false
+        && (rotAfterRev.map (·.2)) == some db3) ]
+
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
-  unitTests ++ modelTests ()
+  unitTests ++ modelTests () ++ refreshTests
 
 /-! ## End to end, against the test kit's provider (`Lanes/Testing/OAuth.lean`) -/
 
@@ -1196,6 +1265,119 @@ def live : Async (List (String × Bool)) := do
               discMem.close
         finally
           pDisc.stop
+      -- End-to-end encrypted token storage, refresh/rotation, 401 retry, transient 503, and revocation
+      let refreshMem ← newOAuthMemory
+      let refreshLive ← try
+        let store := refreshMem.store OAuthDummyDb String
+        let tokenKey : Hmac.Key := .of "token-at-rest-encryption-key-thirty-two-bytes!".toUTF8
+        let apiCfg : ApiClient.Config := { tokenKeys := Auth.Keys.of tokenKey }
+        let hubProvider := p.userApi "hub"
+        let hubClient := p.client origin "hub"
+        let now_ms ← Clock.wallMs
+        let (authUrl, bindingCookie) :=
+          (OAuth.begin {} key hubProvider hubClient now_ms (stateOf 77)).getD ("", "")
+        let hubUser : User := { subject := "42", login := "octo", email := some "o@example.com" }
+        let cbQuery ← p.approve authUrl hubUser .good
+        let exchange ← match Callback.validate key "hub" hubClient now_ms (some bindingCookie) cbQuery with
+          | .ok x => pure x
+          | .error why => throw (IO.userError s!"validate failed: {why.describe}")
+        let (id, toks) ← match ← signIn.exchangeWithTokens hubProvider hubClient exchange with
+          | .ok pair => pure pair
+          | .error why => throw (IO.userError s!"exchangeWithTokens failed: {why.describe}")
+        let storedRes ← SignIn.storeTokens apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject toks
+        -- Inspect raw DB row: ciphertext must not contain plaintext and wrong AAD must fail decryption
+        let m0 : Moment := { now_ms, seed := 1 }
+        let rawRow := match ← (store.query "test.get_row" m0
+            (Auth.Rows.OAuthTokens.get OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+          | .ok r => r
+          | _ => none
+        let encryptedOk := match rawRow, toks.refresh with
+          | some r, some rt =>
+            (r.refreshTokenEnc.splitOn rt.reveal).length == 1
+              && r.accessTokenEnc.any (fun a => (a.splitOn toks.access.reveal).length == 1)
+              && TokenCipher.decrypt? apiCfg.tokenKeys "hub" id.subject .refresh r.refreshTokenEnc == some rt
+              && TokenCipher.decrypt? apiCfg.tokenKeys "hub" "other-user" .refresh r.refreshTokenEnc == none
+              && TokenCipher.decrypt? apiCfg.tokenKeys "other-prov" id.subject .refresh r.refreshTokenEnc == none
+              && TokenCipher.decrypt? apiCfg.tokenKeys "hub" id.subject .access r.refreshTokenEnc == none
+          | _, _ => false
+        -- 1. API call with valid cached access token (0 refreshes)
+        p.refreshCalls.set 0
+        let protectedUrl := p.at "api/protected"
+        let call1 ← signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl
+        let callsAfter1 ← p.refreshCalls.get
+        -- 2. Expire cached access token in DB + enable refresh-token rotation -> auto-refresh & persist rotated token
+        let _ ← match rawRow with
+          | some r => (store.txn "test.expire_row" m0
+              (Auth.Rows.OAuthTokens.store OAuthDummyDb.oauthTokensRef
+                r.provider r.subject r.refreshTokenEnc r.accessTokenEnc 0 r.scope 0)).block
+          | none => pure (.ok ())
+        p.setRefreshMode .rotate
+        let call2 ← signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl
+        let callsAfter2 ← p.refreshCalls.get
+        let rowAfterRot := match ← (store.query "test.get_rot" m0
+            (Auth.Rows.OAuthTokens.get OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+          | .ok r => r
+          | _ => none
+        let rotatedRt := rowAfterRot.bind fun r =>
+          TokenCipher.decrypt? apiCfg.tokenKeys "hub" id.subject .refresh r.refreshTokenEnc
+        let rotatedAt := rowAfterRot.bind fun r =>
+          r.accessTokenEnc.bind (TokenCipher.decrypt? apiCfg.tokenKeys "hub" id.subject .access)
+        let rotationOk :=
+          (rotatedRt.any fun rt => toks.refresh.any fun oldRt => rt != oldRt)
+            && (rotatedAt.any fun at' => at' != toks.access)
+        -- 3. Invalidate access token on server while DB says unexpired -> 401 triggers 1 bounded refresh + retry
+        if let some at' := rotatedAt then p.expireAccess at'.reveal
+        p.setRefreshMode .normal
+        let call3 ← signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl
+        let callsAfter3 ← p.refreshCalls.get
+        -- 4. Transient 503 on refresh must NOT revoke the stored grant
+        let rowBefore503 := match ← (store.query "test.get_503" m0
+            (Auth.Rows.OAuthTokens.get OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+          | .ok r => r
+          | _ => none
+        let _ ← match rowBefore503 with
+          | some r => (store.txn "test.expire_503" m0
+              (Auth.Rows.OAuthTokens.store OAuthDummyDb.oauthTokensRef
+                r.provider r.subject r.refreshTokenEnc r.accessTokenEnc 0 r.scope 0)).block
+          | none => pure (.ok ())
+        p.setRefreshMode .transient503
+        let call503 ← signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl
+        let rowAfter503 := match ← (store.query "test.after_503" m0
+            (Auth.Rows.OAuthTokens.getActive OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+          | .ok r => r
+          | _ => none
+        -- 5. invalid_grant revokes the stored grant and wipes its tokens
+        p.setRefreshMode .revoke
+        let callRevoked ← signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl
+        let rowAfterRevoke := match ← (store.query "test.after_rev" m0
+            (Auth.Rows.OAuthTokens.get OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+          | .ok r => r
+          | _ => none
+        let callsBeforeAfterRevoke ← p.refreshCalls.get
+        let callAfterRevoke ← signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl
+        let callsAfterAfterRevoke ← p.refreshCalls.get
+        pure [
+          ("oauth live: code exchange returns refresh token and storeTokens encrypts at rest with AAD binding",
+            storedRes.isOk && toks.refresh.isSome && encryptedOk),
+          ("oauth live: callAsUser calls protected API with cached access token without refreshing",
+            (match call1 with | .ok r => r.status == 200 && ((String.fromUTF8? r.body).getD "").contains "\"subject\":\"42\"" | _ => false)
+              && callsAfter1 == 0),
+          ("oauth live: callAsUser auto-refreshes expired token and persists rotated refresh token",
+            (match call2 with | .ok r => r.status == 200 && ((String.fromUTF8? r.body).getD "").contains "at-refreshed-" | _ => false)
+              && callsAfter2 == 1 && rotationOk),
+          ("oauth live: callAsUser retries once on 401 after refreshing an invalidated access token",
+            (match call3 with | .ok r => r.status == 200 | _ => false) && callsAfter3 == 2),
+          ("oauth live: transient 503 during refresh returns refreshTransient and does NOT revoke stored grant",
+            (call503 matches .error (.refreshTransient _))
+              && rowAfter503.any (fun r => r.state == .active && !r.refreshTokenEnc.isEmpty)),
+          ("oauth live: invalid_grant revokes stored grant, wipes tokens, and subsequent calls fail with noGrant",
+            (callRevoked matches .error (.grantRevoked "invalid_grant"))
+              && rowAfterRevoke.any (fun r => r.state == .revoked && r.refreshTokenEnc == "" && r.accessTokenEnc == none)
+              && (callAfterRevoke matches .error .noGrant)
+              && callsAfterAfterRevoke == callsBeforeAfterRevoke)
+        ]
+      finally
+        refreshMem.close
       return [
         ("oauth live: a sign-in is begun with a redirect and a cookie, over plain HTTP without __Host-",
           begun.any fun r => r.status == 302
@@ -1249,7 +1431,7 @@ def live : Async (List (String × Bool)) := do
         ("oauth live: state is claimed before contacting the provider token endpoint",
           refused preClaimed "used already"),
         ("oauth live: a callback replayed on a second instance sharing a key and store is refused via OAuthStates.claim",
-          status clusterGood == 200 && refused clusterReplay "used already") ] ++ discResults
+          status clusterGood == 200 && refused clusterReplay "used already") ] ++ discResults ++ refreshLive
     finally
       app.stop
   finally
