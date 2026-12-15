@@ -205,14 +205,14 @@ def committed (s : Service.State X S A R D) : Service.Label X A OE → List Chan
     | some r =>
       match lv.served.left r with
       | .txn c _ => lv.app.changes c s
-      | .done _ | .query .. | .watch .. | .call .. => []
+      | .done _ | .query .. | .watch .. | .call .. | .offload .. => []
     | none => []
   | .late i _ =>
     match s.lost[i]? with
     | some r =>
       match lv.served.left r with
       | .txn c _ => lv.app.changes c s
-      | .done _ | .query .. | .watch .. | .call .. => []
+      | .done _ | .query .. | .watch .. | .call .. | .offload .. => []
     | none => []
   | .start _ | .step _ _ .failed | .step _ _ .unknown | .step _ _ .sent | .step _ _ (.replied _)
   | .step _ _ (.drew _) | .crash .. | .restart | .dbCrash | .event _ | .tick _ => []
@@ -224,7 +224,7 @@ def fetched (s : Service.State X S A R D) : Service.Label X A OE → Option (Nat
       (lv.sub? r.start).bind fun c =>
         match lv.served.left r with
         | .done result => some (c, some result)
-        | .query .. | .txn .. | .watch .. | .call .. => none
+        | .query .. | .txn .. | .watch .. | .call .. | .offload .. => none
   | .crash _ x => (lv.sub? x).map (·, none)
   | .start _ | .step _ _ .failed | .step _ _ .unknown | .step _ _ .sent | .step _ _ (.replied _)
   | .step _ _ (.drew _) | .restart | .dbCrash | .late .. | .event _ | .tick _ => none
@@ -414,13 +414,13 @@ def fairness (lv : Served X S E Q A R D OE) : Fairness (State X S A R D) (Label 
 /-- What `x` answers when every query of its program reads `db` at version `n`: none for a
 program that writes or calls outside. -/
 def answerAt (app : Setup X S E Q A R D OE) (moment : Moment) (db : S) (n : Nat) :
-    Workflow S E Q A R → Option R
+    Program S E Q A R → Option R
   | .done result => some result
   | .query q k => answerAt app moment db n (k (said q db moment 0))
   | .watch q k =>
     answerAt app moment db n
       (k (watchSaid q db moment (.ofCount n) (app.reads q moment db n)))
-  | .txn .. | .call .. => none
+  | .txn .. | .call .. | .offload .. => none
 
 /-- The version a subscriber shows is one the store reached, and what it shows is what its
 route answers on the database the store held then. -/
@@ -429,7 +429,7 @@ def Honest [BEq R] (lv : Served X S E Q A R D OE) (s : State X S A R D) : Bool :
     k.shown.all fun (v, r) =>
       v == .ofCount (v.xmax - 1) && (s.history[v.xmax - 1]?).any fun db =>
         answerAt lv.served (lv.app.moment s.base) db (v.xmax - 1)
-          (lv.app.runTask s.base.now_ms x) == some r
+          (lv.app.runProgram s.base.now_ms x) == some r
 
 /-- The spans a subscriber watches its route under. -/
 def watching (lv : Served X S E Q A R D OE) (k : Client R) : Option (List Span) :=

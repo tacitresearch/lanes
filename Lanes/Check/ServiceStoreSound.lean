@@ -100,7 +100,7 @@ flight, or of one not answered, commits from it. -/
 theorem stepTask_commits {s s' : State X S A R D} {i : Nat} {r : Running X S A} {l : Label X A OE}
     (h : (l, s') ∈ app.stepTask s i r) :
     s'.db = s.db ∨ ∃ (β : Type) (c : TxnM S E β) (k : Outcome E β → Program S E Q A R) (a : β)
-      (used : Nat), app.leftProgram r = .txn c k ∧
+      (used : Nat), app.left r = .txn c k ∧
         c.run (app.moment s) (ids s.nextId) 0 s.db = .ok (a, s'.db, used) := by
   unfold Setup.stepTask at h
   split at h
@@ -140,7 +140,7 @@ theorem next_commits {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') �
     s'.db = s.db ∨ s'.db = DbState.clearUnlogged s.db ∨
       ∃ (r : Running X S A) (β : Type) (c : TxnM S E β)
         (k : Outcome E β → Program S E Q A R) (a : β) (used : Nat) (moment : Moment) (firstId : Int64),
-        app.leftProgram r = .txn c k ∧ c.run moment (ids firstId) 0 s.db = .ok (a, s'.db, used) := by
+        app.left r = .txn c k ∧ c.run moment (ids firstId) 0 s.db = .ok (a, s'.db, used) := by
   simp only [Setup.next, List.mem_append] at h
   rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
   · simp only [Setup.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at h
@@ -202,7 +202,7 @@ theorem refines_storeProgram (h : CmdHandler S E Cmd)
     · exact ⟨[], w, .refl, hR.trans hsame.symm⟩
     · exact ⟨[.crash], { db := DbState.clearUnlogged w.db }, .single .crash, by
         dsimp; rw [hR, hcrash]⟩
-    · have hu : UsesProgram h (app.leftProgram r) :=
+    · have hu : UsesProgram h (app.left r) :=
         UsesProgram.restProgram r.seen (huses r.started_ms r.start)
       rw [heq] at hu
       obtain ⟨cmd, rfl⟩ := hu.1

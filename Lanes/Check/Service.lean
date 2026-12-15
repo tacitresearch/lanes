@@ -329,16 +329,12 @@ def reads {β : Type} (q : QueryM S E β) (moment : Moment) (db : S) (commits : 
 def watched {β : Type} (q : QueryM S E β) (s : State X S A R D) : Seen S A :=
   .watched s.db (app.moment s) (Version.ofCount s.commits) (app.reads q (app.moment s) s.db s.commits)
 
-def runTask (_t : Nat) (x : X) : Workflow S E Q A R := app.task x
-
-def left (r : Running X S A) : Workflow S E Q A R := rest r.seen (app.runTask r.started_ms r.start)
-
 def runProgram (t : Nat) (x : X) : Program S E Q A R :=
   match app.taskAt with
   | some f => f t x
   | none => Program.ofWorkflow (app.task x)
 
-def leftProgram (r : Running X S A) : Program S E Q A R :=
+def left (r : Running X S A) : Program S E Q A R :=
   restProgram r.seen (app.runProgram r.started_ms r.start)
 
 def finish (s : State X S A R D) (i : Nat) (x : X) (result : R) : State X S A R D :=
@@ -380,7 +376,7 @@ def storeFaults (s : State X S A R D) (i : Nat) (r : Running X S A)
 def stepTask (s : State X S A R D) (i : Nat) (r : Running X S A) :
     List (Label X A OE × State X S A R D) :=
   let ran : Seen S A := .ran s.db (app.moment s) s.nextId
-  match app.leftProgram r with
+  match app.left r with
   | .done result => [(.step i r.start .ran, app.finish s i r.start result)]
   | .query _ _ =>
     (.step i r.start .ran, put s i { r with seen := r.seen ++ [ran] })
@@ -453,7 +449,7 @@ def dbCrashSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) 
 def lateSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
   s.lost.zipIdx.map fun (r, i) =>
     let s' := { s with lost := s.lost.eraseIdx i }
-    match app.leftProgram r with
+    match app.left r with
     | .txn c _ => (.late i r.start, app.commit c s')
     | .done _ | .query .. | .watch .. | .call .. | .offload .. => (.late i r.start, s')
 

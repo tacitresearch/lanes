@@ -126,7 +126,7 @@ theorem storeFaults_db {s s' : State X S A R D} {i : Nat} {r : Running X S A}
 theorem stepTask_db (hpres : ∀ t x, PreservesProgram I (app.runProgram t x)) {s s' : State X S A R D}
     {i : Nat} {r : Running X S A} {l : Label X A OE} (hs : I s.db)
     (h : (l, s') ∈ app.stepTask s i r) : I s'.db := by
-  have hleft : PreservesProgram I (app.leftProgram r) :=
+  have hleft : PreservesProgram I (app.left r) :=
     PreservesProgram.restProgram r.seen (hpres r.started_ms r.start)
   unfold Setup.stepTask at h
   split at h
@@ -180,7 +180,7 @@ theorem next_db (hpres : ∀ t x, PreservesProgram I (app.runProgram t x)) {s s'
     obtain ⟨_, -, -, rfl⟩ := h; exact hs
   · simp only [Setup.lateSteps, List.mem_map] at h
     obtain ⟨⟨r, i⟩, -, h⟩ := h
-    have hleft : PreservesProgram I (app.leftProgram r) :=
+    have hleft : PreservesProgram I (app.left r) :=
       PreservesProgram.restProgram r.seen (hpres r.started_ms r.start)
     split at h
     · next c k heq =>
