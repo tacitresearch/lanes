@@ -509,6 +509,19 @@ def colStatus {t : TableCodec Int64 JobRow} (layout : Layout t) : Column t Int64
 
 end JobRow
 
+/-- Whether a physical `JobRow`'s attempts of this run are all used (identical to `Config.spent`
+on decoded rows; evaluated in SQL by the `FOR UPDATE SKIP LOCKED` claim path). -/
+def Config.spentRaw (cfg : Config) (r : JobRow) : Bool :=
+  decide (r.attempts.toInt < 0 ∨ cfg.attemptsLimit ≤ r.attempts.toInt.toNat)
+
+/-- Hot-path row update performed by PostgreSQL `FOR UPDATE SKIP LOCKED` on an unspent pending
+due row: increments `attempts` and `lease`, and advances `due_ms` to `addMsSat now_ms (clampMs cfg.lease_ms)`. -/
+def Config.leaseRaw (cfg : Config) (now_ms : Int64) (r : JobRow) : JobRow :=
+  { r with
+    attempts := r.attempts + 1
+    lease := r.lease + 1
+    due_ms := addMsSat now_ms (clampMs cfg.lease_ms) }
+
 /-- How a job ended, as a hook is told in the transaction that ends it. -/
 inductive Ending (W : Type) where
   | done (job : Job W)
@@ -683,6 +696,18 @@ def listDue {E : Type} {eff : Effect} (now_ms : Int64) (limit : Nat) :
   let rows ← q.ref.scanWhere ((colSt.eq Status.pending.code).and (colDue.le now_ms))
     colDue.asc (min limit Scan.limit_max)
   return rows.map (·.id)
+
+/-- Read-only query listing up to `limit` pending job ids due by `now_ms`, earliest first,
+skipping any row whose id is currently locked by another concurrent claimer (`held id = true`).
+Models PostgreSQL `SELECT ... WHERE status = 0 AND due_ms <= $1 ORDER BY due_ms, id LIMIT $2
+FOR UPDATE SKIP LOCKED`. -/
+def listDueSkip {E : Type} {eff : Effect} (held : Int64 → Bool) (now_ms : Int64) (limit : Nat) :
+    DbM eff Db E (List Int64) := do
+  let colDue := JobRow.colDueMs q.layout
+  let colSt := JobRow.colStatus q.layout
+  let rows ← q.ref.scanWhere ((colSt.eq Status.pending.code).and (colDue.le now_ms))
+    colDue.asc Scan.limit_max
+  return ((rows.filter fun r => !held r.id).take (min limit Scan.limit_max)).map (·.id)
 
 /-- The row as written: itself, or without its note when only that fits the table. -/
 def fit (r : JobRow) : Option JobRow :=

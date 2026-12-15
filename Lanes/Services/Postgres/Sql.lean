@@ -878,4 +878,64 @@ theorem decodeRow_param (t : Table) (r : Row) (h : t.admits r = true) :
   simp only [Table.admits, Bool.and_eq_true, beq_iff_eq] at h
   simp [decodeRow, h.1.1, mapM_decode t.columns r h.1.1 h.1.2]
 
+/-! ## Jobs `FOR UPDATE SKIP LOCKED` claim statement -/
+
+/-- PostgreSQL `READ COMMITTED` single-statement `FOR UPDATE SKIP LOCKED` hot-path claim:
+locks up to `min limit Scan.limit_max` pending due rows (skipping any row locked by another
+concurrent claimer), atomically increments `attempts` and `lease` and advances `due_ms` to
+`nextDue` on unspent rows (`0 <= attempts < maxAttempts`), and returns each leased row tagged
+`'leased'` plus each spent due row's id tagged `'spent'` (left untouched so the caller fails it
+and runs `onEnd` inside `SERIALIZABLE`). -/
+def claimSkipLockedStmt (tableName : String) (now_ms maxAttempts nextDue : Int64)
+    (limit : Nat) : Statement :=
+  let t := quote tableName
+  let effLimit := min limit Db.Sql.Scan.limit_max
+  let sql :=
+    s!"WITH picked AS (" ++
+    s!"SELECT \"id\", \"attempts\" FROM {t} " ++
+    s!"WHERE \"status\" = 0 AND \"due_ms\" <= $1::bigint " ++
+    s!"ORDER BY \"due_ms\" ASC NULLS FIRST, \"id\" ASC NULLS FIRST " ++
+    s!"LIMIT $3::bigint " ++
+    s!"FOR UPDATE SKIP LOCKED), " ++
+    s!"leased AS (" ++
+    s!"UPDATE {t} AS j " ++
+    s!"SET \"attempts\" = j.\"attempts\" + 1, " ++
+    s!"\"lease\" = j.\"lease\" + 1, " ++
+    s!"\"due_ms\" = $4::bigint " ++
+    s!"FROM picked " ++
+    s!"WHERE j.\"id\" = picked.\"id\" AND picked.\"attempts\" >= 0 AND picked.\"attempts\" < $2::bigint " ++
+    s!"RETURNING j.\"id\", j.\"key\", j.\"work\", j.\"due_ms\", j.\"status\", j.\"attempts\", " ++
+    s!"j.\"lease\", j.\"every_ms\", j.\"note\", j.\"created_at_ms\", j.\"runs\") " ++
+    s!"SELECT \"id\", \"key\", \"work\", \"due_ms\", \"status\", \"attempts\", \"lease\", " ++
+    s!"\"every_ms\", \"note\", \"created_at_ms\", \"runs\", 'leased'::text FROM leased " ++
+    s!"UNION ALL " ++
+    s!"SELECT p.\"id\", NULL::text, NULL::text, NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint, " ++
+    s!"NULL::bigint, NULL::text, NULL::bigint, NULL::bigint, 'spent'::text " ++
+    s!"FROM picked AS p " ++
+    s!"WHERE p.\"attempts\" < 0 OR p.\"attempts\" >= $2::bigint"
+  { sql
+    params := [param (.int now_ms), param (.int maxAttempts), some (toString effLimit), param (.int nextDue)]
+    prepare := true }
+
+/-- Decode the tagged rows returned by `claimSkipLockedStmt` into `(leasedRows, spentIds)`.
+Returns `none` if any row has an unexpected column count, tag, or value encoding. -/
+def decodeClaimSkipLockedRows (table : Table) (rows : Rows) :
+    Option (List Row × List Int64) :=
+  rows.rows.foldlM (init := ([], [])) fun (leased, spent) row =>
+    match row with
+    | [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, some "leased"] => do
+      let decoded ← decodeRow table [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10]
+      some (leased ++ [decoded], spent)
+    | [some idStr, _, _, _, _, _, _, _, _, _, _, some "spent"] => do
+      let id ← decodeInt idStr
+      some (leased, spent ++ [id])
+    | _ => none
+
+theorem claimSkipLockedStmt_prepare (tableName : String) (now_ms maxAttempts nextDue : Int64)
+    (limit : Nat) :
+    (claimSkipLockedStmt tableName now_ms maxAttempts nextDue limit).prepare = true := rfl
+
+theorem decodeClaimSkipLockedRows_empty (table : Table) (cols : List String) :
+    decodeClaimSkipLockedRows table { columns := cols, rows := [] } = some ([], []) := rfl
+
 end Lanes.Postgres.Sql
