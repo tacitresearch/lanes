@@ -242,7 +242,13 @@ def router (s : Settings) : Http.Router AppDb AppError Cmd :=
 
 - Every endpoint declares `Http.Access` explicitly: `.anon`, `.required`, or `.optional`.
 - `.read` takes a `ReadHandlerM` — its type rules out issuing any `Cmd`.
+- For read-only queries that cannot abort (`QueryM AppDb Empty α`), use `Http.HandlerM.total` (or
+  `Http.HandlerM.liveTotal` for live pages), `Db.QueryM.ofTotal` / `Db.DbM.ofTotal` (instead of
+  `.mapError nofun`), and `Http.WsWatch.perSocketTotal` / `Http.WsWatch.topicTotal` on WebSockets.
 - Handlers receive one record (`r.captures`, `r.params`, `r.me`, `r.env`, `r.csrf`, `r.request`).
+- Unhashed `Http.Static.Asset.ofBytes` / `Http.Static.Asset.ofText` default to
+  `Cache-Control: no-cache` (revalidating via their automatic SHA-256 ETag → `304`); call
+  `Http.Static.Asset.fingerprinted` for content-hashed `immutable` URLs.
 - Store faults (`503`/`504`), `405 Method Not Allowed`, CSRF refusals (`403`), and security
   headers are handled by the router; do not re-implement them in handlers.
 - Parse and validate HTML forms with `Form.run` (and `Form.fieldError` for `422` field errors; see
@@ -412,15 +418,15 @@ theorem router_routesDisjoint (origin : String) : (router origin).routesDisjoint
 
 theorem router_enforces_csrf (origin : String) (req : Http.Request)
     (hmut : req.method.isMutating = true) (hbad : req.sameOrigin origin = false) :
-    ((router origin).decide req).isDone = true := by
-  refine Http.Router.forall_mutating_routes _ req hmut (Http.Router.forall_mem_of fun sub hsub ep hep hm => ?_)
-  simp only [List.mem_singleton] at hsub; subst hsub
-  rw [Http.Router.normalizeReq_strict (router origin) req] at hm ⊢
-  exact .inr (Http.SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
-    (Http.AuthScheme.checkCsrf_cross_origin _ req rfl rfl hbad rfl))
+    ((router origin).decide req).isDone = true :=
+  Http.Router.enforces_csrf_of_subrouters req hmut fun sub hsub ep hep hm => by
+    simp only [List.mem_singleton] at hsub; subst hsub
+    exact Http.SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
+      (Http.AuthScheme.checkCsrf_cross_origin _ req rfl rfl hbad rfl)
 ```
 
-For protected routes (`.required`), use `Http.Router.forall_protected_routes` (see
+For `Int64` inequalities, ranges, and bounded arithmetic goals in domain or proof modules, use the
+`int64_omega` tactic. For protected routes (`.required`), use `Http.Router.forall_protected_routes` (see
 `examples/rookery/Proofs/Web.lean`). For a row-changing migration, prove `Migration.Keeps` using
 `Migration.rows_addColumn` (see `examples/chat/Proofs/Domain.lean`):
 

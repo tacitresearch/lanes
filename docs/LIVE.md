@@ -391,8 +391,8 @@ It has three parts and a cursor type of the application's choosing, kept per soc
   the same theorems, as a write over HTTP. It answers `.reply cursor messages` or
   `.close code reason`.
 - `watch` (`Http.WsWatch`, default `.none`) is how one client's change reaches the others:
-  - `Http.WsWatch.perSocket`: a read-only query run once per open socket per round (`O(sockets)` DB queries).
-  - `Http.WsWatch.topic`: a shared read-only `poll` query run **once per active `(endpoint, topic)` per core** (`O(topics)` DB queries), fanning out cursor-stamped `Http.WsTopicBatch` frames in RAM to every socket subscribed to that topic.
+  - `Http.WsWatch.perSocket` (or `Http.WsWatch.perSocketTotal` for a total `QueryM S Empty`): a read-only query run once per open socket per round (`O(sockets)` DB queries).
+  - `Http.WsWatch.topic` (or `Http.WsWatch.topicTotal` for a total `QueryM S Empty` poll): a shared read-only `poll` query run **once per active `(endpoint, topic)` per core** (`O(topics)` DB queries), fanning out cursor-stamped `Http.WsTopicBatch` frames in RAM to every socket subscribed to that topic.
 
 ```lean
 .ws "feed" (.get (.seg "feed")) .anon

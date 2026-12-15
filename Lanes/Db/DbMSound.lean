@@ -1499,6 +1499,41 @@ expected, is `mapError` of the empty function. -/
   rw [liftTotal, wpResult_liftQuery, wpResult_mapError]
   exact ⟨fun h => wpResult_mono h (fun _ _ h => h) nofun, fun h => wpResult_mono h (fun _ _ h => h) nofun⟩
 
+/-- Running `DbM.ofTotal q` as a query is running `q` and mapping its empty error type. -/
+@[simp] theorem runQuery_ofTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α)
+    (m : Moment) (db : Db) :
+    (ofTotal (E := E) q).runQuery m db = (q.runQuery m db).mapError nofun := by
+  rw [ofTotal, runQuery_mapError]
+  cases q.runQuery m db with
+  | ok _ => rfl
+  | error e => exact nomatch e
+
+/-- `DbM.ofTotal` preserves `wp`. -/
+@[simp] theorem wp_ofTotal {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db Empty α)
+    (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (ofTotal (E := E) t).wp post m db ↔ t.wp post m db := by
+  rw [ofTotal, wp_mapError]
+
+/-- `DbM.ofTotal` preserves `wpTotal`. -/
+@[simp] theorem wpTotal_ofTotal {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db Empty α)
+    (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (ofTotal (E := E) t).wpTotal post m db ↔ t.wpTotal post m db := by
+  rw [ofTotal, wpTotal_mapError]
+
+/-- `DbM.ofTotal` preserves `wpTotalFresh`. -/
+@[simp] theorem wpTotalFresh_ofTotal {eff : Effect} {Db E α : Type} [DbState Db]
+    (fresh : Int64 → Db → Prop) (t : DbM eff Db Empty α)
+    (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (ofTotal (E := E) t).wpTotalFresh fresh post m db ↔ t.wpTotalFresh fresh post m db := by
+  rw [ofTotal, wpTotalFresh_mapError]
+
+/-- `DbM.ofTotal` for `wpResult`: a total step never aborts, so no error postcondition is needed. -/
+@[simp] theorem wpResult_ofTotal {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db Empty α)
+    (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (ofTotal t).wpResult postOk postErr m db ↔ t.wpResult postOk (fun e => nomatch e) m db := by
+  rw [ofTotal, wpResult_mapError]
+  exact ⟨fun h => wpResult_mono h (fun _ _ h => h) nofun, fun h => wpResult_mono h (fun _ _ h => h) nofun⟩
+
 end DbM
 
 namespace TableRef
@@ -2885,6 +2920,11 @@ theorem writesOnly_liftTotal {Db E α : Type} [DbState Db]
     (DbM.liftTotal (E := E) q).WritesOnly ws :=
   writesOnly_liftQuery ws (q.mapError (nofun : Empty → E))
 
+theorem writesOnly_ofTotal {eff : Effect} {Db E α : Type} [DbState Db]
+    {ws : List (TableHandle Db)} {t : DbM eff Db Empty α}
+    (ht : t.WritesOnly ws) : (t.ofTotal (E := E)).WritesOnly ws :=
+  writesOnly_mapError (nofun : Empty → E) ht
+
 theorem writesOnly_ite {eff : Effect} {Db E α : Type} [DbState Db]
     {ws : List (TableHandle Db)} (c : Prop) [Decidable c] {t₁ t₂ : DbM eff Db E α}
     (h₁ : c → t₁.WritesOnly ws) (h₂ : ¬c → t₂.WritesOnly ws) :
@@ -3089,6 +3129,7 @@ attribute [db_wp_simps]
   DbM.wpResult_bind DbM.wpResult_ite DbM.wpResult_mapError DbM.wpResult_liftQuery
   DbM.wpResult_getMoment DbM.wpResult_nowMs DbM.wpResult_freshId DbM.wpResult_both
   DbM.wp_liftTotal DbM.wpTotal_liftTotal DbM.wpResult_liftTotal
+  DbM.wp_ofTotal DbM.wpTotal_ofTotal DbM.wpTotalFresh_ofTotal DbM.wpResult_ofTotal
   TableRef.wp_get TableRef.wp_contains TableRef.wp_getMany TableRef.wp_countWhere
   TableRef.wp_existsWhere TableRef.wp_scanWhere TableRef.wp_scanKeyset
   TableRef.wp_countFilter TableRef.wp_existsFilter TableRef.wp_scanFilter

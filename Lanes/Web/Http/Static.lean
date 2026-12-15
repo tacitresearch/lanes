@@ -28,7 +28,7 @@ structure Asset where
   contentType : String
   body : ByteArray
   etag : String
-  cacheControl : String := "public, max-age=3600"
+  cacheControl : String := "no-cache"
   /-- Optional last-modification timestamp in Unix seconds (emits `Last-Modified` and honors
   `If-Modified-Since` when `If-None-Match` is absent). -/
   lastModified_s : Option Int := none
@@ -101,13 +101,13 @@ namespace Asset
 /-- Build a static asset with an automatically computed SHA-256 ETag. -/
 def ofBytes (path : List String) (body : ByteArray)
     (contentType : String := contentTypeOf (path.getLastD ""))
-    (cacheControl : String := "public, max-age=3600") : Asset :=
+    (cacheControl : String := "no-cache") : Asset :=
   { path, contentType, body, etag := etagOf body, cacheControl }
 
 /-- Build a UTF-8 text asset (CSS, JS, SVG) with an automatically computed SHA-256 ETag. -/
 def ofText (path : List String) (text : String)
     (contentType : String := contentTypeOf (path.getLastD ""))
-    (cacheControl : String := "public, max-age=3600") : Asset :=
+    (cacheControl : String := "no-cache") : Asset :=
   ofBytes path text.toUTF8 contentType cacheControl
 
 /-- Mark an asset as immutable (`public, max-age=31536000, immutable`). Use directly only when

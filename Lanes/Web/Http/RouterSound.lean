@@ -703,6 +703,26 @@ theorem forall_mutating_routes (router : Router S E Cmd C A) (req : Request)
         rw [hdirect] at hreq; cases hreq; rfl
   · exact hpure
 
+/-- **Multi-subrouter CSRF enforcement (`Router.enforces_csrf_of_subrouters`)**: for any
+`Router.of subs` with strict trailing-slash normalization and any mutating request `req`,
+if every endpoint of every sub-router in `subs` that matches `req` enforces CSRF and fails
+`csrfOk` (use `SubRouter.csrf_of_mem_mount` for CSRF-checked sub-routers, or
+`SubRouter.not_matchesReq_of_hasNoMutating` for read-only/static sub-routers), then
+`(router.decide req).isDone = true` with zero database, crypto, or outside effects. -/
+theorem enforces_csrf_of_subrouters
+    {subs : List (Mounted S E Cmd C A)} {proxy : TrustedProxyConfig}
+    {trailingSlash : TrailingSlashPolicy} {cors : Option Cors.Config}
+    {rateLimit : Option RateLimitPolicy} {liveCheckSession : Option (String → Db.QueryM S E Bool)}
+    (req : Request) (hmut : req.method.isMutating = true)
+    (hsubs : ∀ sub ∈ subs, ∀ ep ∈ sub.endpoints,
+      ep.matchesReq req = true →
+      ep.policy.csrf = true ∧ ep.csrfOk req = false)
+    (hstrict : trailingSlash = .strict := by rfl) :
+    ((Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).decide req).isDone = true := by
+  refine forall_mutating_routes _ req hmut (forall_mem_of fun sub hsub ep hep hm => ?_)
+  rw [normalizeReq_strict _ req hstrict] at hm ⊢
+  exact .inr (hsubs sub hsub ep hep hm)
+
 end Router
 
 /-! ## Shared CSRF, anonymous CSRF, prefix stripping, rate-limit, and non-shadowing dispatch soundness -/
@@ -1621,6 +1641,21 @@ theorem csrf_of_mem_mount (hcsrf : sub.mutatingChecksCsrf = true)
   have hall := List.all_eq_true.mp hcsrf e he
   rw [← hmeth, hmut] at hall
   exact ⟨by simpa using hall, hfail⟩
+
+/-- Whether `sub` has no endpoints reached by a mutating HTTP method (e.g. a static-asset or
+read-only sub-router). Computed by `rfl` / `decide`. -/
+def hasNoMutating : Bool :=
+  sub.endpoints.all fun e => !e.method.isMutating
+
+/-- A mutating request never matches any endpoint of a sub-router with `hasNoMutating = true`. -/
+theorem not_matchesReq_of_hasNoMutating (hno : sub.hasNoMutating = true)
+    {ep : MountedEndpoint S E Cmd C A} (hep : ep ∈ sub.mount.endpoints) {req : Request}
+    (hmut : req.method.isMutating = true) (hm : ep.matchesReq req = true) : False := by
+  obtain ⟨e, he, rfl⟩ := (mem_mount sub ep).mp hep
+  have hmeth : req.method = e.method := MountedEndpoint.method_of_matchesReq hm
+  have hall := List.all_eq_true.mp hno e he
+  rw [← hmeth, hmut] at hall
+  cases hall
 
 end SubRouter
 

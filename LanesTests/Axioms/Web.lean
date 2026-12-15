@@ -762,6 +762,8 @@ lanes_gate [
   Lanes.Http.SubRouter.mount_subRouter,
   Lanes.Http.Router.auth_required_iff,
   Lanes.Http.SubRouter.csrf_of_mem_mount,
+  Lanes.Http.SubRouter.not_matchesReq_of_hasNoMutating,
+  Lanes.Http.Router.enforces_csrf_of_subrouters,
   Lanes.Http.SubRouter.mountEndpoint_commandsHold,
   Lanes.Http.SubRouter.mountEndpoint_commandsHold_ctx,
   Lanes.Http.Router.subPreflight?_none_of_ne_options,
