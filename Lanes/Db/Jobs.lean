@@ -534,6 +534,22 @@ structure Queue (Db W : Type) [DbState Db] where
   payload : Payload W
   layout : JobRow.Layout ref.codec := by job_layout
 
+/-- A jobs queue whose work is encoded as JSON (`Payload.json`). -/
+def Queue.json {Db W : Type} [DbState Db] [ToJson W] [FromJson W]
+    (ref : TableRef Db Int64 JobRow)
+    (layout : JobRow.Layout ref.codec := by job_layout) : Queue Db W where
+  ref := ref
+  payload := Payload.json
+  layout := layout
+
+@[simp] theorem Queue.json_ref {Db W : Type} [DbState Db] [ToJson W] [FromJson W]
+    (ref : TableRef Db Int64 JobRow) (layout : JobRow.Layout ref.codec) :
+    (Queue.json (W := W) ref layout).ref = ref := rfl
+
+@[simp] theorem Queue.json_payload {Db W : Type} [DbState Db] [ToJson W] [FromJson W]
+    (ref : TableRef Db Int64 JobRow) (layout : JobRow.Layout ref.codec) :
+    (Queue.json (W := W) ref layout).payload = Payload.json := rfl
+
 /-- Options for `Queue.enqueueWithId`. -/
 structure EnqueueSpec (W : Type) where
   id : Int64

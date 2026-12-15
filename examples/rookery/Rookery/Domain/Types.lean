@@ -155,23 +155,6 @@ def Action.text : Action → String
   | .follow whom => "follow " ++ whom.val
   | .unfollow whom => "unfollow " ++ whom.val
 
-/-- What an action answers. -/
-lanes_data inductive ActReply where
-  | posted (post : Int64)
-  /-- The account's window holds `Config.maxPerWindow` posts already. -/
-  | rateLimited
-  | deleted
-  /-- The account has no post with that number. -/
-  | notYours
-  | followed
-  /-- The account follows `maxFollowed` accounts already. -/
-  | followLimit
-  /-- An account follows itself already: its timeline holds its own posts. -/
-  | ownAccount
-  | unfollowed
-  | noSuchAccount
-  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
-
 /-- What an API change answers: the action's reply, or why the bot's call is not acted on. -/
 inductive ApiReply where
   | replied (reply : ActReply)
@@ -180,14 +163,6 @@ inductive ApiReply where
   /-- A change with a later `seq` was acted on already. -/
   | staleSeq
   deriving DecidableEq, Repr
-
-/-- The API's idempotency keys, each holding the reply it was first answered with. -/
-def apiKeysCodec : IdempotencyKeys RookeryDb ActReply :=
-  { ref := RookeryDb.apiKeysRef
-    payload := Jobs.Payload.json }
-
-/-- The API's idempotency keys are the `api_keys` table. -/
-@[simp] theorem apiKeysCodec_ref : apiKeysCodec.ref = RookeryDb.apiKeysRef := rfl
 
 /-! ## The rate limit -/
 

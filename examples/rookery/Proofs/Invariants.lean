@@ -8,8 +8,6 @@ namespace Rookery
 
 open Lanes Lanes.Db Lanes.Db.DbM
 
-instance : apiKeysCodec.payload.Lawful := by unfold apiKeysCodec; infer_instance
-
 variable (config : Config)
 
 /-- `Valid`, each part said of the rows `get` finds: the form the step proofs take apart. -/

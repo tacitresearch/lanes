@@ -81,7 +81,7 @@ theorem api_post_commits (at_s : Int64) (n : Name) (token : Generation) (seq : S
         (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
         db'.apiKeys.get (keyOf n seq) = some
           { key := keyOf n seq, requestHash := (Action.post body).text,
-            answer := apiKeysCodec.payload.encode (.posted id), created_at_ms := Int64.ofNat m.now_ms } ∧
+            answer := RookeryDb.apiKeysKeys.payload.encode (.posted id), created_at_ms := Int64.ofNat m.now_ms } ∧
         (∀ k, k ≠ keyOf n seq → k ≠ keyOf n mem.lastSeq → db'.apiKeys.get k = db.apiKeys.get k) ∧
         { db' with members := db.members, posts := db.posts, windows := db.windows,
                    apiKeys := db.apiKeys } = db) m db := by
