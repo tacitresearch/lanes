@@ -557,7 +557,7 @@ Assumed of every C file (`native/`):
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 433 lines
+`Lanes/Web/IO/Client.lean`, 607 lines
 
 - **Assumed:**
   - Over `https`, `Net.Transport` ends an answer only on the server's `close_notify`, never on
@@ -857,7 +857,7 @@ the store `main` chooses.
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 120 lines
+`Lanes/Services/S3/IO/Client.lean`, 434 lines
 
 - **Does:** Runs signed S3 calls and multipart uploads over `Http.Client.Pool` (caching each
   multipart part's slice and SHA-256 across retries).
@@ -1266,7 +1266,7 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - A request signed by `SigV4.sign` sends the canonical path and query as its target. proved: `Lanes.SigV4.target_sign`
 - The signature is over that target and is the one AWS computes, on AWS's test suite and against botocore 1.44.12 on generated requests; `S3.presign` writes AWS's documented example link to the byte. differentially tested: `LanesTests/SigV4.lean`, `LanesTests/Oracle/SigV4.lean`, `LanesTests/S3.lean`
 - A file `Post.check` admits under a form's policy is within the policy's size range and posted before its expiry, at most seven days after signing. proved: `Lanes.S3.Post.admitted_bounded`, `Lanes.S3.Post.check_holds`
-- A multipart plan has at most 10,000 parts, each but the last of the part size and at least 5 MiB, together the body in order. proved: `Lanes.S3.Multipart.Plan.count_le`, `Lanes.S3.Multipart.Plan.range_full`, `Lanes.S3.Multipart.Plan.range_next`, `Lanes.S3.Multipart.Plan.range_last`
+- A multipart plan has at most 10,000 parts, each but the last of the part size and at least 5 MiB, together the body in order; partitioned into parallel waves of at most `concurrency` (bounded by `concurrency_max`, 16), the waves cover every planned part once in strictly ascending 1-indexed order and within `maxParts`. proved: `Lanes.S3.Multipart.Plan.count_le`, `Lanes.S3.Multipart.Plan.range_full`, `Lanes.S3.Multipart.Plan.range_next`, `Lanes.S3.Multipart.Plan.range_last`, `Lanes.S3.Multipart.Plan.parts_length`, `Lanes.S3.Multipart.Plan.parts_ascending`, `Lanes.S3.Multipart.Plan.batches_flatten`, `Lanes.S3.Multipart.Plan.batches_bound`, `Lanes.S3.Multipart.Plan.batches_numbers`, `Lanes.S3.Multipart.Plan.batches_count_le`. tested: `LanesTests/S3Upload.lean`
 - A multipart upload is reported done only on a Complete answered `completed`, or, after a Complete whose answer was lost, on a `HEAD` that finds the object such a Complete makes: its SHA-256 is that of the parts' SHA-256s the flow sent (`Flow.checksummed`, tested against SHA-256s computed apart), or its ETag, quotes and case aside, is the one S3 gives; such a `HEAD` does end it done. Checked against the model with another object of the plan's size at the key, and with a store that keeps the checksum and makes its ETag another way. proved: `Lanes.S3.Multipart.Flow.done_completed`, `Lanes.S3.Multipart.Flow.check_confirmed`, `Lanes.S3.Multipart.Flow.checking_sent`, `Lanes.S3.Multipart.Flow.aborting_sent`. tested: `LanesTests/Multipart.lean`
 - moto keeps a multipart object's SHA-256 as the flow computes it, without AWS's `-N`, live against moto (`oracles/moto/run.sh`, nightly). differentially tested: `LanesTests/Oracle/Service/S3Multipart.lean`
 - A multipart upload asks the store for SHA-256 checksums only with `Flow.checksums`, on by default; a store that refuses `x-amz-checksum-*` is used with it off, and its uploads are confirmed by the ETag alone. Only the flow's own `HEAD` asks for a checksum, which under SSE-KMS needs `kms:Decrypt`. tested: `LanesTests/Multipart.lean`, `LanesTests/S3.lean`
@@ -1276,6 +1276,7 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - In every run of the multipart model an object read was there before the run or is exactly the parts a Complete of its key listed, each sent with the tag listed, and a Complete is answered `completed` only for such a listing; where each Complete sent was refused for good (the model's `rejected`), every object read was there before the run. proved: `Lanes.Multipart.read_listed`, `Lanes.Multipart.completed_sent`, `Lanes.Multipart.read_rejected`
 - A multipart upload reported failed made nothing, joining the flow's theorems to the model's: every object read in a run of the store whose calls and Complete replies match the flow's was there before it. proved: `Lanes.S3.Multipart.Flow.failed_makes_nothing`
 - After a multipart upload reported failed, every object read was there before it, with the flow's code beside the model, where a Complete sent before an abort may take effect at any time, its abort answered or not, and S3's refusal for good of a Complete is read as `rejected`. differentially tested: `LanesTests/Multipart.lean`, `oracles/moto/s3-multipart.jsonl`
+- `S3.upload` and `S3.uploadFile` upload parts in bounded parallel waves (up to `concurrency_max` = 16, default 4) and abort cleanly on part failure; `S3.uploadFile` reads only one wave at a time from disk, and `S3.downloadStream` / `S3.downloadToFile` stream responses chunk by chunk past `Http.Client.Config.maxResponseBytes` via `Http.Client.exchangeStream`. S3 operations (`put`, `get`, `head`, `delete`, parallel multipart `upload`, streamed `uploadFile`, and `downloadToFile`) are tested end-to-end over TLS against the fake S3 (`Fake.startTls`), including untrusted-CA refusal. tested: `LanesTests/S3.lean`, `LanesTests/S3Upload.lean`
 - The reader of the XML S3 writes refuses a document type and every entity it does not know, as Go's `encoding/xml` reads. differentially tested: `LanesTests/Oracle/Xml.lean`
 - A get answered `404` is no such key only with S3's `NoSuchKey` or no code; `NoSuchBucket` and every other code is a refusal. tested: `LanesTests/S3.lean`
 - limit: A `HEAD` answered `404` is no such key, a bucket that is gone included: its answer has no body to say which.
@@ -1284,8 +1285,8 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - The S3 client's provider of a role's credentials never hands out credentials within `skew_ms` of their expiry, nor any that no answer gave. proved: `Lanes.S3.Refresh.current_fresh`, `Lanes.S3.Refresh.current_answered`. rests on: "The AWS credentials' IO", and a wall clock right to within `skew_ms`
 - A fetch of a role's credentials ends within three calls, makes none once its deadline has passed, and gives each no more than what is left of the deadline nor than the client's timeout; between ticks the provider waits until the refresh's wake, a millisecond at least and a second at most. proved: `Lanes.S3.Imds.Flow.ends`, `Lanes.S3.Imds.Flow.turn_call`, `Lanes.S3.Refresh.State.wait_ms_bounds`, `Lanes.S3.Refresh.State.wait_ms_wake`. tested: `LanesTests/S3Imds.lean`, `LanesTests/S3Refresh.lean`. rests on: "The AWS credentials' IO"
 - A link or a form signed with credentials that expire ends no later than they do, and no later than asked. proved: `Lanes.S3.expiryWithin_le`. rests on: the source gives the true expiry and the wall clock is right ("The S3 client's IO")
-- limit: Bodies are whole, in memory. A presigned put cannot bound an upload's size; a form under a policy does.
-- limit: Nothing of S3 is run against AWS. The fake checks signatures with the client's own functions and refuses a part's or a Complete's SHA-256 with the codes AWS documents, which no recorded run shows; moto checks no signature and no policy, and the metadata service and a container's endpoint are fakes.
+- limit: Single-request `Op.put` and `Answer.object` hold their bodies whole in memory (use `S3.uploadFile` and `S3.downloadStream` / `S3.downloadToFile` for streamed transfers). A presigned put cannot bound an upload's size; a form under a policy does.
+- limit: Nothing of S3 is run against AWS, and there is no MinIO POST policy oracle yet (#322). The fake checks signatures with the client's own functions and refuses a part's or a Complete's SHA-256 with the codes AWS documents, which no recorded run shows; moto checks no signature and no policy, and the metadata service and a container's endpoint are fakes.
 
 ## Redis
 
