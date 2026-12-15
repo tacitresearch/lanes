@@ -48,7 +48,8 @@ the line stays experimental. `lanes lint` does not check this yet.
    since (`git log --merges vPREV..HEAD`, each with its description). Something added and taken
    out again between releases is not in them. Keep them short: one line per change a user
    notices, breaking changes first, and the toolchain line.
-3. Set `version` in `lakefile.lean` to `X.Y.Z`, in the same pull request.
+3. Set `version` in `lakefile.lean` to `X.Y.Z` and `Lanes.Cli.New.defaultRev` in
+   `LanesCli/New.lean` to `vX.Y.Z`, in the same pull request (`lake test` checks they match).
 4. Run the benchmark on the runner machine (`.github/workflows/bench.yml`, `bench/README.md`) and
    compare it with the last release; say a regression in the notes.
 5. Merge the pull request through the merge queue. Tag the merge commit on `main`, signed
