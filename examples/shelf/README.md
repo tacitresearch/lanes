@@ -49,8 +49,12 @@ to `.env` and fill it in.
   upload or the upload is already stored, and `504` when S3 gave no answer, since S3 may hold it.
 - `POST /files/<id>/delete`: takes the member's own file off the shelf and atomically enqueues an
   S3 `DELETE` job for `files/<id>` in the `deletes` outbox (`ShelfCmd.delete`, `303`); another
-  member's is `403`. The background worker (`deleteWorker`) sends S3 `DELETE` with retries on
-  transient errors until S3 answers `204` or `404`.
+  member's is `403`. The job is scheduled at `max(now, begun + upload_s + prune_grace_s)`
+  (`deleteDueMs`) so a late client S3 `POST` under an unexpired upload form cannot land after an
+  immediate `DELETE` and leave orphaned bytes. The background worker (`deleteWorker`) sends S3
+  `DELETE`, treating `200`, `204`, and `404` as success (`.ok`) and retrying transient failures up
+  to `attempts_max` in `Config.jobs` (default 5 attempts, with exponential backoff from `backoff_ms`),
+  after which the job ends in terminal `.failed` status.
 - `POST /sign-out`: deletes the member's session row in `ShelfDb.sessions` (`ShelfCmd.closeSession`)
   and clears the session's cookie, immediately revoking any copy of that cookie.
 - `GET /sign-in/<provider>` and `GET /sign-in/<provider>/callback`: the sign-in, which claims its
@@ -174,11 +178,12 @@ router's route-agnostic `Shelf.Web.router_405_on_wrong_method` and the empty sta
     `Shelf.seen_unknown`: a `seen` stores the size S3 gave on the member's pending upload and
     answers `listed`; when the upload is already stored, S3 does not hold the file, or the member
     has no such upload, it answers `notSeen` and writes nothing.
-  - `Shelf.delete_removes`, `Shelf.delete_queues_object_delete`, `Shelf.delete_refused`,
-    `Shelf.cmd_deletes_grew`: a `delete` removes the member's upload and atomically enqueues an S3
-    `DELETE` job for its object key (`deleteKey`) in `ShelfDb.deletesQueue`; for an id the member
-    has no upload under it answers `refused` with every upload and the delete outbox as they were;
-    and every web command only grows `ShelfDb.deletesQueue`.
+  - `Shelf.delete_removes`, `Shelf.delete_queues_object_delete`, `Shelf.delete_queues_fresh`,
+    `Shelf.delete_refused`, `Shelf.cmd_deletes_grew`: a `delete` removes the member's upload and
+    atomically enqueues a pending S3 `DELETE` job decoding to `DeleteJob.mk file` for its object
+    key (`deleteKey`) in `ShelfDb.deletesQueue`, scheduled at `deleteDueMs` (after form expiry +
+    grace); for an id the member has no upload under it answers `refused` with every upload and
+    the delete outbox as they were; and every web command only grows `ShelfDb.deletesQueue`.
   - `Shelf.listed_stored`: every file the page lists is one S3 said it holds, or the member's
     own.
   - `Shelf.claimOAuthState_once`: a sign-in's state is claimed once, on any database, leaving the

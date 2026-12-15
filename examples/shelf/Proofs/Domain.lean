@@ -55,10 +55,15 @@ theorem commands_isolated (config : Config) {R : Type} (cmd : ShelfCmd R) (m : M
       unfold cmdHandler delete
       db_wp
       have hne : k ≠ (who, file) := fun heq => other (by simp [heq, ShelfCmd.MadeAs])
-      refine ⟨fun _ => ?_, fun _ => by simp [beq_eq_false_iff_ne.mpr hne]⟩
-      refine ShelfDb.deletesQueue.wp_enqueueWithId _ _ _ m _ ?_ ?_
-      · intro _ _; simp [ShelfDb.deletesQueue_ref, beq_eq_false_iff_ne.mpr hne]
-      · intro _ _; simp [beq_eq_false_iff_ne.mpr hne]
+      simp only [TableMap.get_deleteReturning_fst]
+      cases db.uploads.get (who, file) with
+      | none => dsimp only; db_wp; simp [beq_eq_false_iff_ne.mpr hne]
+      | some u =>
+        dsimp only
+        db_wp
+        refine ShelfDb.deletesQueue.wp_enqueueWithId _ _ _ m _ ?_ ?_
+        · intro _ _; simp [ShelfDb.deletesQueue_ref, beq_eq_false_iff_ne.mpr hne]
+        · intro _ _; simp [beq_eq_false_iff_ne.mpr hne]
     case openSession who at_s =>
       unfold cmdHandler openSession
       db_wp
@@ -178,17 +183,21 @@ theorem seen_unknown (who : Member) (file : FileId) (head : Head)
     simp [hget]
   · exact seen_missing who file
 
-/-- The outbox job `delete` enqueues for `file` at `now_ms`. -/
-def deleteJob (now_ms : Int64) (file : FileId) : Jobs.Job DeleteJob :=
+/-- The delete outbox table has no unique index other than its key. -/
+theorem deletes_keyIndexed : Jobs.Queue.KeyIndexed ShelfDb.deletesQueue :=
+  Jobs.Queue.KeyIndexed.of_codec _ rfl
+
+/-- The outbox job `delete` enqueues for `file` begun at `begun_ms` and deleted at `now_ms`. -/
+def deleteJob (config : Config) (begun_ms now_ms : Int64) (file : FileId) : Jobs.Job DeleteJob :=
   { id := file.val, key := deleteKey file, work := { file }
-    due_ms := now_ms, status := .pending, attempts := 0, lease := 0, every_ms := 0
-    created_at_ms := now_ms }
+    due_ms := deleteDueMs config begun_ms now_ms, status := .pending, attempts := 0, lease := 0
+    every_ms := 0, created_at_ms := now_ms }
 
 /-- Every `deleteJob` row fits well below the outbox's headroom (`Queue.fitsHeadroom`), since its
 key is a valid `S3.Key` (at most 1024 bytes) and its JSON payload has one `Int64` field (at most
 60 bytes). -/
-theorem deleteJob_fitsHeadroom (now_ms : Int64) (file : FileId) :
-    ShelfDb.deletesQueue.fitsHeadroom (deleteJob now_ms file) = true := by
+theorem deleteJob_fitsHeadroom (config : Config) (begun_ms now_ms : Int64) (file : FileId) :
+    ShelfDb.deletesQueue.fitsHeadroom (deleteJob config begun_ms now_ms file) = true := by
   apply ShelfDb.deletesQueue.fitsHeadroom_of_bounds (kMax := 1024) (wMax := 60)
   · exact (S3.Key.numbered "files/" file.val.toUInt64).property.2
   · change (Json.compress (toJson ({ file } : DeleteJob))).utf8ByteSize ≤ 60
@@ -205,19 +214,17 @@ theorem deleteJob_fitsHeadroom (now_ms : Int64) (file : FileId) :
 /-- **A member's upload is taken off the shelf.** A `delete` of an upload the member has either
 commits, answers `deleted`, and removes it (leaving every other upload and the sign-in states as
 they were), or aborts if the delete queue already holds another job under the same id. -/
-theorem delete_removes (who : Member) (file : FileId) {m : Moment}
+theorem delete_removes (config : Config) (who : Member) (file : FileId) {m : Moment}
     {db : ShelfDb} {u : Upload} (hget : db.uploads.get (who, file) = some u) :
-    (delete who file).wpResult (fun a db' =>
+    (delete config who file).wpResult (fun a db' =>
       a = .deleted ∧ db'.uploads.get (who, file) = none ∧
       (∀ k, k ≠ (who, file) → db'.uploads.get k = db.uploads.get k) ∧
       db'.oauthStates = db.oauthStates)
       (fun e => e = .idTaken) m db := by
   unfold delete
   db_wp
-  have hcont : db.uploads.contains (who, file) = true := by
-    rw [TableMap.contains_eq_isSome, hget]; rfl
-  simp only [hcont]
-  refine ⟨fun _ => ?_, fun h => absurd trivial h⟩
+  simp only [TableMap.get_deleteReturning_fst, hget]
+  db_wp
   refine ShelfDb.deletesQueue.wpResult_enqueueWithId _ _ _ _ m _ ?_ ?_ ?_ ?_
   · dsimp only; intro _ _
     refine ⟨by simp [ShelfDb.deletesQueue_ref], fun k hk => ?_, rfl⟩
@@ -227,29 +234,37 @@ theorem delete_removes (who : Member) (file : FileId) {m : Moment}
     simp [beq_eq_false_iff_ne.mpr hk]
   · dsimp only; intro _ _ _; rfl
   · intro hno
-    exact Bool.noConfusion (hno.symm.trans (deleteJob_fitsHeadroom (Int64.ofNat m.now_ms) file))
+    exact Bool.noConfusion
+      (hno.symm.trans (deleteJob_fitsHeadroom config u.begun_ms (Int64.ofNat m.now_ms) file))
 
-/-- **Deleting an upload atomically enqueues an S3 `DELETE` job for its object key.** When a
-member deletes their upload, the same transaction removes the upload row and either inserts the
-pending `deleteJob` for `deleteKey file` into `ShelfDb.deletesQueue` or finds one already queued
-under `deleteKey file` (or aborts with `.idTaken` on a colliding job id). -/
-theorem delete_queues_object_delete (who : Member) (file : FileId) {m : Moment}
+/-- **Deleting an upload atomically enqueues a pending S3 `DELETE` job decoding to `DeleteJob.mk file`
+scheduled after form expiry + grace.** When a member deletes their upload, the same transaction
+removes the upload row and either inserts a pending job at `file.val` that decodes to
+`DeleteJob.mk file` with `key = deleteKey file` and `due_ms = deleteDueMs config u.begun_ms now_ms`,
+or finds a job already queued under `deleteKey file` (or aborts with `.idTaken` on a colliding job
+id). -/
+theorem delete_queues_object_delete (config : Config) (who : Member) (file : FileId) {m : Moment}
     {db : ShelfDb} {u : Upload} (hget : db.uploads.get (who, file) = some u) :
-    (delete who file).wpResult (fun a db' =>
+    (delete config who file).wpResult (fun a db' =>
       a = .deleted ∧ db'.uploads.get (who, file) = none ∧
-      (db'.deletes.get file.val = some (ShelfDb.deletesQueue.encodeJobRow (deleteJob (Int64.ofNat m.now_ms) file)) ∨
+      ((∃ row j,
+          db'.deletes.get file.val = some row ∧
+          ShelfDb.deletesQueue.decodeJobRow row = some j ∧
+          j = deleteJob config u.begun_ms (Int64.ofNat m.now_ms) file ∧
+          j.work = { file } ∧ j.status = .pending ∧ j.key = deleteKey file ∧
+          j.due_ms = deleteDueMs config u.begun_ms (Int64.ofNat m.now_ms)) ∨
         ∃ id row, db.deletes.get id = some row ∧ row.key = deleteKey file ∧ db'.deletes = db.deletes))
       (fun e => e = .idTaken) m db := by
   unfold delete
   db_wp
-  have hcont : db.uploads.contains (who, file) = true := by
-    rw [TableMap.contains_eq_isSome, hget]; rfl
-  simp only [hcont]
-  refine ⟨fun _ => ?_, fun h => absurd trivial h⟩
+  simp only [TableMap.get_deleteReturning_fst, hget]
+  db_wp
   refine ShelfDb.deletesQueue.wpResult_enqueueWithId _ _ _ _ m _ ?_ ?_ ?_ ?_
   · dsimp only; intro _ hcf
     simp only [ShelfDb.deletesQueue_ref, ShelfDb.deletesRef_getMap] at hcf
-    refine ⟨by simp [ShelfDb.deletesQueue_ref], .inl ?_⟩
+    let j := deleteJob config u.begun_ms (Int64.ofNat m.now_ms) file
+    refine ⟨by simp [ShelfDb.deletesQueue_ref], .inl ⟨ShelfDb.deletesQueue.encodeJobRow j, j, ?_,
+      ShelfDb.deletesQueue.decodeJobRow_encodeJobRow j, rfl, rfl, rfl, rfl, rfl⟩⟩
     simp only [ShelfDb.deletesQueue_ref, ShelfDb.deletesRef_getMap, ShelfDb.deletesRef_setMap,
       TableMap.insert_eq, hcf, Bool.false_eq_true, ↓reduceIte, TableMap.get_upsert, beq_self_eq_true]
     rfl
@@ -260,17 +275,69 @@ theorem delete_queues_object_delete (who : Member) (file : FileId) {m : Moment}
     exact beq_iff_eq.mp hpred
   · dsimp only; intro _ _ _; rfl
   · intro hno
-    exact Bool.noConfusion (hno.symm.trans (deleteJob_fitsHeadroom (Int64.ofNat m.now_ms) file))
+    exact Bool.noConfusion
+      (hno.symm.trans (deleteJob_fitsHeadroom config u.begun_ms (Int64.ofNat m.now_ms) file))
+
+/-- **When no delete job is yet queued for `file`, `delete` cannot abort (`fun _ => False`) and
+atomically enqueues a fresh pending `DeleteJob.mk file` scheduled at `deleteDueMs`.** -/
+theorem delete_queues_fresh (config : Config) (who : Member) (file : FileId) {m : Moment}
+    {db : ShelfDb} {u : Upload} (hget : db.uploads.get (who, file) = some u)
+    (hfresh : db.deletes.get file.val = none)
+    (hnoKey : ∀ id row, db.deletes.get id = some row → row.key ≠ deleteKey file) :
+    (delete config who file).wpResult (fun a db' =>
+      a = .deleted ∧ db'.uploads.get (who, file) = none ∧
+      ∃ row j,
+        db'.deletes.get file.val = some row ∧
+        ShelfDb.deletesQueue.decodeJobRow row = some j ∧
+        j.work = { file } ∧ j.status = .pending ∧ j.key = deleteKey file ∧
+        j.due_ms = deleteDueMs config u.begun_ms (Int64.ofNat m.now_ms))
+      (fun _ => False) m db := by
+  have hcl : ShelfDb.deletesQueue.ref.clashes db.deletes
+      (ShelfDb.deletesQueue.encodeJobRow (deleteJob config u.begun_ms (Int64.ofNat m.now_ms) file)) =
+      false := by
+    rw [deletes_keyIndexed, List.any_eq_false]
+    intro kv hkv h
+    have hkeq : kv.2.key = deleteKey file := beq_iff_eq.mp ((Bool.and_eq_true _ _).mp h).2
+    exact hnoKey kv.1 kv.2 ((TableMap.get_some_iff_mem _ _ _).mpr hkv) hkeq
+  have hcf : db.deletes.contains file.val = false := by
+    rw [TableMap.contains_eq_isSome, hfresh]; rfl
+  unfold delete
+  db_wp
+  simp only [TableMap.get_deleteReturning_fst, hget]
+  db_wp
+  refine ShelfDb.deletesQueue.wpResult_enqueueWithId _ _ _ (fun _ => False) m _ ?_ ?_ ?_ ?_
+  · dsimp only; intro _ _
+    let j := deleteJob config u.begun_ms (Int64.ofNat m.now_ms) file
+    refine ⟨by simp [ShelfDb.deletesQueue_ref], ShelfDb.deletesQueue.encodeJobRow j, j, ?_,
+      ShelfDb.deletesQueue.decodeJobRow_encodeJobRow j, rfl, rfl, rfl, rfl⟩
+    simp only [ShelfDb.deletesQueue_ref, ShelfDb.deletesRef_getMap, ShelfDb.deletesRef_setMap,
+      TableMap.insert_eq, hcf, Bool.false_eq_true, ↓reduceIte, TableMap.get_upsert, beq_self_eq_true]
+    rfl
+  · intro r hr
+    obtain ⟨⟨k, hgetr⟩, hpred⟩ := TableMap.mem_scanInOrder hr
+    exact absurd (beq_iff_eq.mp hpred) (hnoKey k r hgetr)
+  · dsimp only; intro _ hbad _
+    simp only [ShelfDb.deletesQueue_ref, ShelfDb.deletesRef_getMap] at hbad hcl
+    rcases hbad with hbad | hbad
+    · exact Bool.noConfusion (hbad.symm.trans hcl)
+    · exact Bool.noConfusion (hbad.symm.trans hcf)
+  · intro hno
+    exact Bool.noConfusion
+      (hno.symm.trans (deleteJob_fitsHeadroom config u.begun_ms (Int64.ofNat m.now_ms) file))
 
 /-- **An upload that is not the member's is refused.** A `delete` of an id the member has no
 upload under commits and answers `refused`, with every upload and the delete outbox as they were. -/
-theorem delete_refused (who : Member) (file : FileId) {m : Moment}
+theorem delete_refused (config : Config) (who : Member) (file : FileId) {m : Moment}
     {db : ShelfDb} (hget : db.uploads.get (who, file) = none) :
-    (delete who file).wpTotal (fun a db' =>
+    (delete config who file).wpTotal (fun a db' =>
       a = .refused ∧ (∀ k, db'.uploads.get k = db.uploads.get k) ∧ db'.deletes = db.deletes) m db := by
   unfold delete
   db_wp
-  simp_all [TableMap.contains_eq_isSome]
+  simp only [TableMap.get_deleteReturning_fst, hget]
+  db_wp
+  intro k
+  simp only [TableMap.get_deleteReturning_snd]
+  split <;> simp_all
 
 /-- **The shelf lists only files the store holds, and the member's own.** Every upload on the
 shelf a member sees is stored, or is the member's. -/
@@ -478,10 +545,15 @@ theorem cmd_preserves (config : Config) :
       ⟨oneOwner_sub hone _ hsub,
         bounded_le hbound _ hsz,
         pendingBounded_le hpend _ fun mm => TableMap.countWhere_deleteReturning_le _ _ _⟩
-    refine ⟨fun _ => ?_, fun _ => h⟩
-    refine ShelfDb.deletesQueue.wp_enqueueWithId _ _ _ m _ ?_ ?_
-    · dsimp only; intro _ _; exact h
-    · intro _ _; exact h
+    simp only [TableMap.get_deleteReturning_fst]
+    cases db.uploads.get (who, file) with
+    | none => dsimp only; db_wp; exact h
+    | some u =>
+      dsimp only
+      db_wp
+      refine ShelfDb.deletesQueue.wp_enqueueWithId _ _ _ m _ ?_ ?_
+      · dsimp only; intro _ _; exact h
+      · intro _ _; exact h
   case openSession who at_s =>
     unfold cmdHandler openSession
     db_wp
@@ -587,10 +659,6 @@ theorem writes_prunes_sessions (config : Config) :
   ⟨{ name := "prune.sessions", retention_ms := config.session_s.val * 1000, run := pruneSessions },
     by simp [writes], rfl, rfl⟩
 
-/-- The delete outbox table has no unique index other than its key. -/
-theorem deletes_keyIndexed : Jobs.Queue.KeyIndexed ShelfDb.deletesQueue :=
-  Jobs.Queue.KeyIndexed.of_codec _ rfl
-
 /-- **Every web command only grows `ShelfDb.deletesQueue`.** No command of the shelf's router
 ever drops, rewrites, or tampers with existing jobs or leases in the S3 delete outbox: `delete`
 only enqueues, and every other command leaves `deletes` unchanged. -/
@@ -622,9 +690,14 @@ theorem cmd_deletes_grew (config : Config) {R : Type} (cmd : ShelfCmd R) (m : Mo
   case delete who file =>
     unfold cmdHandler delete
     db_wp
-    refine ⟨fun _ => ?_, fun _ => hrefl rfl⟩
-    refine ShelfDb.deletesQueue.wp_enqueueWithId_grew deletes_keyIndexed _ _ _ m _ fun _ _ hg => ?_
-    exact (hrefl rfl).trans hg
+    simp only [TableMap.get_deleteReturning_fst]
+    cases db.uploads.get (who, file) with
+    | none => dsimp only; db_wp; exact hrefl rfl
+    | some u =>
+      dsimp only
+      db_wp
+      refine ShelfDb.deletesQueue.wp_enqueueWithId_grew deletes_keyIndexed _ _ _ m _ fun _ _ hg => ?_
+      exact (hrefl rfl).trans hg
   case openSession who at_s =>
     unfold cmdHandler openSession
     db_wp

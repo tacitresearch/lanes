@@ -24,6 +24,7 @@ lanes_gate [
   Shelf.seen_unknown,
   Shelf.delete_removes,
   Shelf.delete_queues_object_delete,
+  Shelf.delete_queues_fresh,
   Shelf.delete_refused,
   Shelf.cmd_deletes_grew,
   Shelf.deleteWorker_preserves,

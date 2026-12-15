@@ -145,17 +145,32 @@ def seen (who : Member) (file : FileId) : Head → TxnM ShelfDb ShelfError Seen
     | none => return .notSeen
   | .missing => return .notSeen
 
+/-- How long a pending upload is kept after it was begun: its form's life and the grace after
+it, in milliseconds. -/
+def pendingRetention_ms (config : Config) : Nat :=
+  (config.upload_s.val + config.prune_grace_s.val) * 1000
+
+/-- When the S3 `DELETE` job for an upload begun at `begun_ms` is due: at least `now_ms`, and not
+before the upload form's expiry plus `prune_grace_s` (`pendingRetention_ms`), so a late client S3
+`POST` under an unexpired upload form cannot land after an immediate `DELETE` and leave orphaned
+bytes. -/
+def deleteDueMs (config : Config) (begun_ms now_ms : Int64) : Int64 :=
+  let afterForm := begun_ms + Int64.ofNat (pendingRetention_ms config)
+  if afterForm < now_ms then now_ms else afterForm
+
 /-- Take an upload off the shelf and enqueue an S3 `DELETE` job for its object key (`deleteKey`)
-in the same transaction: only its uploader names its key, which starts with the member. -/
-def delete (who : Member) (file : FileId) : TxnM ShelfDb ShelfError Deleted := do
-  if ← ShelfDb.uploadsRef.delete (who, file) then
+in the same transaction, due at `deleteDueMs` (after form expiry + grace, or immediately once that
+window has elapsed): only its uploader names its key, which starts with the member. -/
+def delete (config : Config) (who : Member) (file : FileId) : TxnM ShelfDb ShelfError Deleted := do
+  match ← ShelfDb.uploadsRef.deleteReturning (who, file) with
+  | some u =>
     let now_ms ← DbM.nowMs
     let _ ← ShelfDb.deletesQueue.enqueueWithId
       { id := file.val, key := deleteKey file, work := { file }
-        due_ms := now_ms, created_at_ms := now_ms }
+        due_ms := deleteDueMs config u.begun_ms now_ms, created_at_ms := now_ms }
       deleteJobError
     return .deleted
-  else return .refused
+  | none => return .refused
 
 /-- Take off the shelf every upload still pending that was begun before `cutoff_ms`: its form
 has expired, so its file never reaches the store. -/
@@ -224,7 +239,7 @@ def cmdHandler (config : Config) : CmdHandler ShelfDb ShelfError ShelfCmd where
   run
     | .begin who => begin config.maxFiles config.pendingMax who
     | .seen who file head => seen who file head
-    | .delete who file => delete who file
+    | .delete who file => delete config who file
     | .claimOAuthState state expires_ms =>
       Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms
     | .openSession who at_s => openSession who at_s
@@ -255,11 +270,6 @@ def ShelfInv (config : Config) (db : ShelfDb) : Prop :=
 def shelfInv (config : Config) : Invariant ShelfDb :=
   { name := "an id is one member's, the shelf holds at most maxFiles uploads, and each member holds at most pendingMax pending uploads"
     holds := ShelfInv config }
-
-/-- How long a pending upload is kept after it was begun: its form's life and the grace after
-it, in milliseconds. -/
-def pendingRetention_ms (config : Config) : Nat :=
-  (config.upload_s.val + config.prune_grace_s.val) * 1000
 
 /-- Everything the shelf writes with: its commands, its S3 object-delete worker, and the tasks
 that prune sign-in states, pending uploads kept `pendingRetention_ms`, and expired sessions. -/

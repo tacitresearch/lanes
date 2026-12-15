@@ -98,10 +98,15 @@ private theorem cmd_preserves_dbHeld (config : Config) {held : List S3.Key} {β 
         exact hkeyed k u (TableMap.get_deleteReturning_mem hget)
       · intro k u hget bytes hst
         exact hheld k u (TableMap.get_deleteReturning_mem hget) bytes hst
-    refine ⟨fun _ => ?_, fun _ => hstep⟩
-    refine ShelfDb.deletesQueue.wp_enqueueWithId _ _ _ m _ ?_ ?_
-    · dsimp only; intro _ _; exact hstep
-    · intro _ _; exact hstep
+    simp only [TableMap.get_deleteReturning_fst]
+    cases db.uploads.get (who, file) with
+    | none => dsimp only; db_wp; exact hstep
+    | some u =>
+      dsimp only
+      db_wp
+      refine ShelfDb.deletesQueue.wp_enqueueWithId _ _ _ m _ ?_ ?_
+      · dsimp only; intro _ _; exact hstep
+      · intro _ _; exact hstep
   case claimOAuthState state expires_ms =>
     unfold cmdHandler
     db_wp

@@ -91,8 +91,29 @@ def loopback : IO (List (String × Bool)) :=
     let wrongMethod ← fetch { Routes.delete.request file1 () (as alice) with method := .get }
     let noId ← fetch { post Routes.delete file1 () alice with path := ["files", "one", "delete"] }
     let deleted ← fetch (post Routes.delete file1 () alice)
+    -- Deleting a freshly-begun upload schedules its S3 DELETE job after form expiry + grace
+    -- (`pendingRetention_ms`), not immediately, so a late S3 POST before expiry is still cleaned up.
     let queuedDelete ← peek fun lb =>
-      (lb.db.deletes.get file1.val).any fun r => r.key == deleteKey file1
+      match lb.db.deletes.get file1.val with
+      | some r =>
+        match ShelfDb.deletesQueue.decodeJobRow r with
+        | some j =>
+          j.key == deleteKey file1 && j.work == { file := file1 } && j.status == .pending
+            && j.due_ms == deleteDueMs config (Int64.ofNat lb.now_ms) (Int64.ofNat lb.now_ms)
+            && Int64.ofNat lb.now_ms < j.due_ms
+        | none => false
+      | none => false
+    -- Deleting an upload after form expiry + grace schedules its S3 DELETE job immediately (`now_ms`).
+    let expiredDeleteImmediate ← peek fun lb =>
+      let (lb1, _) := lb.send (post Routes.begin () () alice)
+      let later_ms := lb1.now_ms + pendingRetention_ms config + 1000
+      let (lb2, _) := { lb1 with now_ms := later_ms }.send (post Routes.delete ⟨2⟩ () alice)
+      match lb2.db.deletes.get 2 with
+      | some r =>
+        match ShelfDb.deletesQueue.decodeJobRow r with
+        | some j => j.work == { file := ⟨2⟩ } && j.status == .pending && j.due_ms == Int64.ofNat later_ms
+        | none => false
+      | none => false
     let gone ← fetch (Routes.home.request () () (as alice))
     let signedOutAgain ← fetch (post Routes.signOut () () alice)
     -- A copied cookie of alice's is rejected immediately after sign-out; bob's session still works.
@@ -151,7 +172,8 @@ def loopback : IO (List (String × Bool)) :=
       ("shelf: GET on a POST route is 405", wrongMethod.status == 405),
       ("shelf: an id that is no number is 404", noId.status == 404),
       ("shelf: its uploader deletes it (303)", deleted.status == 303),
-      ("shelf: deleting a file enqueues its S3 delete job in the outbox", queuedDelete),
+      ("shelf: deleting a freshly-begun file queues S3 delete after form expiry + grace", queuedDelete),
+      ("shelf: deleting a file after form expiry + grace queues S3 delete immediately", expiredDeleteImmediate),
       ("shelf: a deleted file is gone from the page", noForm gone Routes.delete file1 && listsNot gone file1),
       ("shelf: signing out sends home (303)", signedOutAgain.status == 303),
       ("shelf: signing out clears the session's cookie", clearsSession signedOutAgain),
@@ -320,7 +342,12 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
       secure := false, http := { timeout_ms := 5000 } }
   let started ← OAuth.SignIn.start signIn
   let config : Config :=
-    { config with maxFiles := ⟨100, by decide⟩, pendingMax := ⟨1, by decide⟩, poll_ms := 50 }
+    { config with
+        maxFiles := ⟨100, by decide⟩
+        pendingMax := ⟨1, by decide⟩
+        upload_s := ⟨3, by decide⟩
+        prune_grace_s := ⟨0, by decide⟩
+        poll_ms := 50 }
   let liveSetup : Setup := { testSetup with config, bucket := s3.bucket, creds }
   let start := App.start (writes config) (router config s signIn) store { port := 0 }
     (opts := ({ call := performCall liveSetup started } :
@@ -380,9 +407,10 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   let a := a.at again.port
   let afterRestart ← a.send Routes.home () ()
   let gone ← a.submit afterRestart Routes.delete file ()
-  -- Wait for the outbox delete worker to execute S3 DELETE on `files/<id>`.
+  -- Wait for the upload form's expiry + grace (`deleteDueMs`) and for the outbox delete worker
+  -- to execute S3 DELETE on `files/<id>`.
   let mut objectGone := false
-  for _ in [0:40] do
+  for _ in [0:100] do
     if (← S3.exchange s3.bucket creds (.head (objectKey file))) == some .missing then
       objectGone := true
       break
