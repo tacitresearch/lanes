@@ -49,21 +49,34 @@ Commands (the top-level write transactions):
             db'.lines.get k = some l → k ≠ r.id → l.id.val.toInt < r.id.val.toInt)
       m db
   ```
-- `Chat.say_commits`: **A line is said while an id is left.** In a `Valid` room whose latest line is below the greatest `Int64`, or that has none, `sayLine line` commits, answers the line with the id after the latest's and `line`'s text, and stores it at that id. Every line at or below `id - config.kept` is deleted; every other line keeps its row.
+- `Chat.nextLineId_some_of_empty_or_lt_max`: An empty room, or one whose every stored line has id below `Int64.maxValue`, always has a next line id.
   ```lean
-  ∀ (config : Chat.Config) (line : Chat.Line) {m : Lanes.Moment} {db : Chat.ChatDb}
-    {id : Chat.LineId},
-    Chat.Valid config db →
-      Chat.nextLineId
+  ∀ {db : Chat.ChatDb},
+    (∀ (k : Chat.ChatDb.linesCodec.KeyType) (l : Chat.ChatDb.linesCodec.RowType),
+        db.lines.get k = some l → l.id.val < Int64.maxValue) →
+      ∃ id,
+        Chat.nextLineId
             ((Chat.ChatDb.linesRef.scanWhereOp Lanes.Db.WhereClause.true_
                     Chat.lines.col.id.desc 1).eval
                 db).head? =
-          some id →
+          some id
+  ```
+- `Chat.say_commits`: **A line is said while an id is left.** In a `Valid` room whose every stored line is below the greatest `Int64` (including the empty room), `sayLine line` commits, answers the line with the id after the latest's and `line`'s text, and stores it at that id. Every line at or below `id - config.kept` is deleted; every other line keeps its row.
+  ```lean
+  ∀ (config : Chat.Config) (line : Chat.Line) {m : Lanes.Moment} {db : Chat.ChatDb},
+    Chat.Valid config db →
+      (∀ (k : Chat.ChatDb.linesCodec.KeyType) (l : Chat.ChatDb.linesCodec.RowType),
+          db.lines.get k = some l → l.id.val < Int64.maxValue) →
         Lanes.Db.DbM.wpTotal (Chat.sayLine config line)
           (fun r db' ↦
-            r = { id := id, body := line.val } ∧
-              db'.lines.get id = some r ∧
-                ∀ (k : Chat.LineId), Chat.KeptWindow config db db' id k)
+            Chat.nextLineId
+                  ((Chat.ChatDb.linesRef.scanWhereOp Lanes.Db.WhereClause.true_
+                          Chat.lines.col.id.desc 1).eval
+                      db).head? =
+                some r.id ∧
+              r = { id := r.id, body := line.val } ∧
+                db'.lines.get r.id = some r ∧
+                  ∀ (k : Chat.LineId), Chat.KeptWindow config db db' r.id k)
           m db
   ```
 - `Chat.first_keeps`: The empty database, which the room starts from, is `Valid`.
