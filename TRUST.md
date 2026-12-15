@@ -275,7 +275,7 @@ Assumed of every C file (`native/`):
 `Lanes/Web/IO/Cores/Types.lean`, 96 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 139 lines\
 `Lanes/Web/IO/Cores/Loop.lean`, 1033 lines\
-`Lanes/Lib/Net/IO/Loop.lean`, 180 lines\
+`Lanes/Lib/Net/IO/Loop.lean`, 182 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 72 lines\
 `native/loop.c`, 1283 lines
 
@@ -657,7 +657,7 @@ Assumed of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 423 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 438 lines
 
 Non-blocking `Loop`-backed PostgreSQL transport (`Wire`),
 shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
@@ -687,12 +687,17 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
     `stat(2)` cannot give is treated as world-readable so a password file is refused rather than
     read unchecked.
   - Resolver threads (`SharedResolver`) join cleanly via `IO.wait` when released.
-- **Not tested:** A send that fails while its read stays open.
+- **Tested (DST):** A send that fails while its read stays open (`SimWorld.breakWrite`), partial
+  frames (`readRoundsMax` = 16 / `moreReadable`), `CancelRequest` timeout and blackholed
+  cancel-socket reaping (`Core.wakeAt`), `connectTimeout_ms` + HA failover, and SCRAM-SHA-256
+  (valid handshake and forged server signature rejection) are tested deterministically in
+  `LanesTests/Sim/Postgres.lean` over `SimWorld` against an in-memory wire-protocol fake
+  PostgreSQL server (cleartext; TLS over `Loop` is tested in `LanesTests/PostgresCores.lean`).
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/CoreState.lean`, 249 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 529 lines\
+`Lanes/Services/Postgres/IO/CoreState.lean`, 255 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 544 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 191 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 54 lines
 
@@ -755,10 +760,18 @@ the store `main` chooses.
   - `Database.prepareSchema` runs migrations (`Postgres.prepare`) and checks declared tables/sequences before serving.
   - Nothing in an attempt throws once its `COMMIT` has been sent: a reply lost with its
     connection is answered `unknown`.
-- **Not tested:** On a core's loop: a connection lost after `COMMIT` is sent, the deadlines of
-  a request and of a connection that opens, the pool's refusal and a checkout that expires, a
-  fetch of ids that fails, and SCRAM. `LanesTests/PostgresCores.lean` runs only beside a PostgreSQL.
-  On tasks, no mutant covers these two.
+- **Tested (DST):** On a core's loop (`LanesTests/Sim/Postgres.lean`, deterministic over `SimWorld`
+  against an in-memory wire-protocol fake PostgreSQL server backed by `Sql.Op.exec`, running in
+  `lanesTest fast` with no external PostgreSQL): a connection lost after `COMMIT` is sent
+  (`Outcome.unknown`, never retried), the deadlines of a request (`timeout_ms` + out-of-band
+  `CancelRequest`, including blackholed cancel-socket reaping via `Core.wakeAt`) and of a
+  connection that opens (`connectTimeout_ms` + HA failover), the pool's refusal (`waiting_max`)
+  and a checkout that expires (`checkout_ms`), a fetch of ids (`DbM.freshId`) that fails (pre-tx,
+  in-tx, and `source = none`), stale prepared statements (`26000`), SCRAM-SHA-256 (valid + forged
+  signature rejection), and 30-seed concurrent swarm chaos checking continuous FD, pool, and
+  balance-conservation invariants with zero FD leaks on stop.
+- **Not tested:** Live-PostgreSQL loop tests (`LanesTests/PostgresCores.lean`) run only beside a
+  PostgreSQL. On tasks, no mutant covers these two.
   - `migrateOnce`'s advisory lock, which matters only when instances start at once.
   - The `ROLLBACK`. Without it the connection goes back in a failed transaction, which
     `Conn.reusable` refuses, so the pool closes it and no test can tell.
@@ -959,7 +972,7 @@ the store `main` chooses.
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
-`Lanes/Services/Postgres/EngineState.lean`, 211 lines\
+`Lanes/Services/Postgres/EngineState.lean`, 214 lines\
 `Lanes/Web/LiveState.lean`, 633 lines
 
 - **Does:** Pure state structures and step transitions extracted from the PostgreSQL engine loop

@@ -212,6 +212,12 @@ def nextDeadline {S : Type} (cfg : Client.Config) (clients : Std.HashMap Nat (Wa
 def nextRetryAt (retries : Array (Nat × Todo)) : Option Nat :=
   retries.foldl (fun earliest retry => some (min (earliest.getD retry.1) retry.1)) none
 
+/-- The earliest time an in-flight `CancelRequest` socket times out and must be reaped. -/
+def nextCancelDeadline (cancels : Std.HashMap UInt32 Wire.Cancel) : Option Nat :=
+  cancels.fold (init := none) fun at_ _ c =>
+    let t := c.deadline
+    some (min (at_.getD t) t)
+
 def collectStopFinishes {S : Type} (lines : List (Nat × LineOf S))
   (clients : List (Nat × (Want × Nat))) (retries : Array (Nat × Todo))
     (todo : Array Todo) : List (Job × Outcome Empty Empty) × Bool := Id.run do

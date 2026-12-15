@@ -150,6 +150,7 @@ structure Ops where
   write : UInt32 → ByteArray → USize → BaseIO UInt64
   shutdown : UInt32 → BaseIO Unit
   close : UInt32 → BaseIO Unit
+  connect : ByteArray → UInt16 → BaseIO UInt32
   accept : UInt32 → BaseIO UInt32
   peer : UInt32 → BaseIO ByteArray
   pipe : BaseIO UInt64
@@ -168,6 +169,7 @@ def Ops.real : Ops := {
   write := Loop.write
   shutdown := Loop.shutdown
   close := Loop.close
+  connect := Loop.connect
   accept := Loop.accept
   peer := Loop.peer
   pipe := Loop.pipe
