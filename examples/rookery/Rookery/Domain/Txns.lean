@@ -29,7 +29,8 @@ def older (a b : Auth.Rows.SessionRow) : Bool :=
 sessions are closed, so that a member logging in on one more device never finds every session
 taken. -/
 def openSessionTxn (at_s : Int64) (n : Name) : TxnM RookeryDb RookeryError SessionId := do
-  let id ← Auth.Rows.Sessions.createFresh RookeryDb.sessionsRef n.val at_s
+  let some id ← Auth.Rows.Sessions.createFresh RookeryDb.sessionsRef n.val at_s
+    | DbM.abort (.retry .idCollision)
   let open_ ← Auth.Rows.Sessions.ofUser RookeryDb.sessionsRef n.val (config.maxSessions + 1)
   let oldest := open_.mergeSort older
   (oldest.take (open_.length - config.maxSessions)).forM fun s =>
@@ -116,7 +117,8 @@ def postTxn (at_s : Int64) (n : Name) (body : Body) : TxnM RookeryDb RookeryErro
   match Window.step config n at_s win? with
   | none => return .rateLimited
   | some w =>
-    let id ← RookeryDb.postsRef.insertFresh fun id => { author := n, id, body, posted_s := at_s }
+    let some id ← RookeryDb.postsRef.insertFresh fun id => { author := n, id, body, posted_s := at_s }
+      | DbM.abort (.retry .idCollision)
     RookeryDb.windowsRef.upsert_ w
     return .posted id
 

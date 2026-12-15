@@ -183,9 +183,10 @@ def create {Db E : Type} [DbState Db] (ref : TableRef Db Int64 SessionRow)
     (id : Int64) (user : String) (now_s : Int64) : TxnM Db E Bool :=
   ref.insert { id, user, started_s := now_s, used_s := now_s }
 
-/-- Draw a fresh `Int64` id and create a session under it (`TableRef.insertFresh`). -/
+/-- Draw a fresh `Int64` id and create a session under it (`TableRef.insertFresh`), returning
+`some id` if inserted or `none` (without mutating `ref`) if the drawn id is already taken. -/
 def createFresh {Db E : Type} [DbState Db] (ref : TableRef Db Int64 SessionRow)
-    (user : String) (now_s : Int64) : TxnM Db E Int64 :=
+    (user : String) (now_s : Int64) : TxnM Db E (Option Int64) :=
   ref.insertFresh fun id => { id, user, started_s := now_s, used_s := now_s }
 
 /-- Close a session: its token lets nobody in again. -/

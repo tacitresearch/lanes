@@ -221,12 +221,14 @@ theorem wp_create {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow)
 
 theorem wp_createFresh {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow)
     (user : String) (now_s : Int64)
-    (post : Int64 → S → Prop) (m : Moment) (db : S) :
+    (post : Option Int64 → S → Prop) (m : Moment) (db : S) :
     (createFresh (E := E) ref user now_s).wp post m db ↔
       ∀ id : Int64,
         let row : SessionRow := { id, user, started_s := now_s, used_s := now_s }
-        if ref.clashes (ref.getMap db) row then post id db
-        else post id (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
+        if ref.clashes (ref.getMap db) row then post none db
+        else
+          let ins := (ref.getMap db).insert (ref.codec.keyOf row) row
+          post (if ins.1 then some id else none) (ref.setMap db ins.2) :=
   TableRef.wp_insertFresh _ _ _ _ _
 
 theorem wp_close {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow) (id : Int64)
@@ -287,22 +289,26 @@ theorem wpTotal_create {S E : Type} [DbState S] (ref : TableRef S Int64 SessionR
 
 theorem wpTotal_createFresh {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow)
     (user : String) (now_s : Int64)
-    (post : Int64 → S → Prop) (m : Moment) (db : S) :
+    (post : Option Int64 → S → Prop) (m : Moment) (db : S) :
     (createFresh (E := E) ref user now_s).wpTotal post m db ↔
       ∀ id : Int64,
         let row : SessionRow := { id, user, started_s := now_s, used_s := now_s }
-        if ref.clashes (ref.getMap db) row then post id db
-        else post id (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
+        if ref.clashes (ref.getMap db) row then post none db
+        else
+          let ins := (ref.getMap db).insert (ref.codec.keyOf row) row
+          post (if ins.1 then some id else none) (ref.setMap db ins.2) :=
   TableRef.wpTotal_insertFresh _ _ _ _ _
 
 theorem wpTotalFresh_createFresh {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow)
     (user : String) (now_s : Int64) (fresh : Int64 → S → Prop)
-    (post : Int64 → S → Prop) (m : Moment) (db : S) :
+    (post : Option Int64 → S → Prop) (m : Moment) (db : S) :
     (createFresh (E := E) ref user now_s).wpTotalFresh fresh post m db ↔
       ∀ id : Int64, fresh id db →
         let row : SessionRow := { id, user, started_s := now_s, used_s := now_s }
-        if ref.clashes (ref.getMap db) row then post id db
-        else post id (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
+        if ref.clashes (ref.getMap db) row then post none db
+        else
+          let ins := (ref.getMap db).insert (ref.codec.keyOf row) row
+          post (if ins.1 then some id else none) (ref.setMap db ins.2) :=
   TableRef.wpTotalFresh_insertFresh _ _ _ _ _ _
 
 theorem wpTotal_close {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow) (id : Int64)

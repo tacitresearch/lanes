@@ -18,11 +18,14 @@ def maxFollowed : Nat := 1000
 
 /-! ## What a command answers -/
 
-/-- Why a transaction met a row that another had changed: the same request again may
-pass, as the hash it met may have moved on. -/
+/-- Why a transaction met a row that another had changed or taken: the same request again may
+pass, as the hash or the id it met may have moved on. -/
 inductive Retry where
   /-- A log-in's stored hash changed after its password was checked against it (`logInTxn`). -/
   | staleHash
+  /-- A drawn id was rejected as already held (`TableRef.insertFresh` / `Sessions.createFresh`
+  returned `none`); the transaction aborts fail-closed without mutating state. -/
+  | idCollision
   deriving DecidableEq, Repr, Hashable
 
 /-- Why a transaction was rolled back, with nothing it wrote kept. A command answers every

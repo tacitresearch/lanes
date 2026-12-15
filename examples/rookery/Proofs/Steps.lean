@@ -188,6 +188,9 @@ theorem openSessionTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : N
   unfold openSessionTxn
   db_wp
   intro id
+  split
+  case h_2 => trivial
+  db_wp
   let row : Auth.Rows.SessionRow := { id, user := n, started_s := at_s, used_s := at_s }
   let db₁ := RookeryDb.sessionsRef.setMap db (db.sessions.insert id row).2
   have h1 : StepOk config n v db db₁ := insertSession_stepOk n id at_s h
@@ -282,7 +285,11 @@ private theorem postTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : 
     obtain ⟨hwn, hwle⟩ := Window.step_some hs
     dsimp only
     db_wp
-    refine fun id => ⟨⟨⟨fun k row hw => ?_, h.1.2⟩, fun k p hp => ?_, h.2.2⟩, fun _ ha => ha,
+    intro id
+    split
+    case h_2 => trivial
+    db_wp
+    refine ⟨⟨⟨fun k row hw => ?_, h.1.2⟩, fun k p hp => ?_, h.2.2⟩, fun _ ha => ha,
       { posts := fun k hk => ?_, windows := fun k hk => ?_ }⟩
     · rw [hwn, TableMap.get_upsert] at hw
       by_cases hkeq : k = n

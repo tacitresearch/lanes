@@ -115,14 +115,20 @@ def insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM
 def insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Unit :=
   .write rfl ⟨t.insertOp v, .of_table t (t.insert_sql_sound v)⟩ fun _ => .pure ()
 
-/-- Draw a fresh `Int64` identifier (`DbM.freshId`) and insert `mkRow id` into `t`, returning `id`.
-When `t` has no `UNIQUE` secondary indexes and the drawn id is unused in `t` (for example under
-`TableRef.KeysIn` / `TableRef.KeysBelow`), the insert never meets an existing key and stores
-`mkRow id` (`TableRef.insertFresh_never_collides`, `TableRef.wpTotalFresh_insertFresh_of_free`). -/
+/-- Draw a fresh `Int64` identifier (`DbM.freshId`) and insert `mkRow id` into `t`, returning
+`some id` if the row was inserted and `none` (leaving `t` unchanged) if the primary key is already
+present or a declared `UNIQUE` secondary index clashes.
+
+When `t` has no `UNIQUE` secondary indexes, every stored key of `t` lies in `issued`
+(`TableRef.KeysIn` / `TableRef.KeysBelow`), `keyId (t.codec.keyOf (mkRow id)) = id`, and the drawn
+`id` is outside `issued`, the insert never collides and always returns `some id`
+(`TableRef.insertFresh_never_collides`, `TableRef.insertFresh_never_collides_sql`,
+`TableRef.wpTotalFresh_insertFresh_of_free`). -/
 def insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (mkRow : Int64 → V) :
-    TxnM Db E Int64 :=
+    TxnM Db E (Option Int64) :=
   .freshIdK rfl fun id =>
-    .write rfl ⟨t.insertOp (mkRow id), .of_table t (t.insert_sql_sound (mkRow id))⟩ fun _ => .pure id
+    .write rfl ⟨t.insertOp (mkRow id), .of_table t (t.insert_sql_sound (mkRow id))⟩ fun ok =>
+      .pure (if ok then some id else none)
 
 /-- Insert or replace row by PK; returns `false` (no-op) if a declared `UNIQUE` secondary index
 would collide with another key. -/
