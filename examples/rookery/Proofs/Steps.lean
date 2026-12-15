@@ -64,17 +64,13 @@ private theorem failures_upsert_stepOk {config} {n : Name} {key : String} {db : 
 private theorem apiKeys_delete_stepOk {config} {v : Option String} {n : Name} {db : RookeryDb} (h : Valid.Get config db) (seq : Seq) :
     StepOk config n v db (RookeryDb.apiKeysRef.setMap db (db.apiKeys.deleteReturning (keyOf n seq)).2) :=
   ⟨h, fun _ ha => ha,
-   { apiKeys := fun k hk => by
-       simp only [RookeryDb.apiKeysRef_setMap]; rw [TableMap.get_deleteReturning_snd]
-       simp [beq_eq_false_iff_ne.mpr (hk seq)] }⟩
+   { apiKeys := fun k hk => by db_frame; simp [hk seq] }⟩
 
 private theorem apiKeys_insert_stepOk {config} {v : Option String} {n : Name} {db : RookeryDb} (h : Valid.Get config db)
     (seq : Seq) (e : IdempotencyKeys.Entry) (he : e.key = keyOf n seq) :
     StepOk config n v db (RookeryDb.apiKeysRef.setMap db (db.apiKeys.insert e.key e).2) :=
   ⟨h, fun _ ha => ha,
-   { apiKeys := fun k hk => by
-       simp only [RookeryDb.apiKeysRef_setMap]; rw [TableMap.get_insert_snd, he]
-       simp [beq_eq_false_iff_ne.mpr (hk seq)] }⟩
+   { apiKeys := fun k hk => by db_frame [he]; simp [hk seq] }⟩
 
 /-! ## Session, auth, and social transaction preservation via `db_wp` -/
 
@@ -87,9 +83,8 @@ private theorem close_stepOk {config} {v : Option String} (n : Name) (sid : Int6
     fun _ ha => ha,
     { sessionsFwd := fun k r hget hne => ?_
       sessionsBwd := fun _ _ hget _ => TableMap.get_deleteReturning_mem hget }⟩
-  simp only [RookeryDb.sessionsRef_setMap, RookeryDb.sessionsRef_getMap, TableMap.get_deleteReturning_snd]
   have hkne : k ≠ sid := fun heq => hne (hown r (heq ▸ hget))
-  simp [beq_eq_false_iff_ne.mpr hkne, hget]
+  db_frame; simp [hkne, hget]
 
 /-- A live session's row touched at `at_s` keeps the step, and the session still the member's. -/
 private theorem touch_stepOk {config} {v : Option String} (n : Name) (sid at_s : Int64) {db : RookeryDb}
