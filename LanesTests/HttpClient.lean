@@ -740,6 +740,7 @@ structure AttemptWorld where
   phase : AttemptPhase := .start
   now_ms : Nat := 0
   sends : Nat := 0
+  lastOutcome : Option ClientPool.Attempt.ExchangeOutcome := none
   deriving DecidableEq, Hashable
 
 inductive AttemptStep where
@@ -750,18 +751,19 @@ inductive AttemptStep where
   deriving DecidableEq, Repr, Hashable
 
 def AttemptWorld.applyAction (w : AttemptWorld) (st' : ClientPool.Attempt.State) (now' : Nat)
-    (sent : Bool) : ClientPool.Attempt.Action → AttemptWorld
+    (sent : Bool) (outcome : Option ClientPool.Attempt.ExchangeOutcome := none) :
+    ClientPool.Attempt.Action → AttemptWorld
   | .checkout _ | .discardAndCheckout _ =>
-    { st := st', phase := .awaitingCheckout, now_ms := now', sends := w.sends }
+    { st := st', phase := .awaitingCheckout, now_ms := now', sends := w.sends, lastOutcome := outcome }
   | .send _ =>
     { st := st', phase := .awaitingExchange, now_ms := now',
-      sends := w.sends + (if sent then 1 else 0) }
+      sends := w.sends + (if sent then 1 else 0), lastOutcome := outcome }
   | .succeed =>
-    { st := st', phase := .finished none, now_ms := now', sends := w.sends }
+    { st := st', phase := .finished none, now_ms := now', sends := w.sends, lastOutcome := outcome }
   | .fail why | .discardAndFail why =>
-    { st := st', phase := .finished (some why), now_ms := now', sends := w.sends }
+    { st := st', phase := .finished (some why), now_ms := now', sends := w.sends, lastOutcome := outcome }
   | .noop =>
-    { w with st := st', now_ms := now' }
+    { w with st := st', now_ms := now', lastOutcome := outcome }
 
 def AttemptWorld.times (now_ms : Nat) : List Nat :=
   ([now_ms, min 3 (now_ms + 1), 3]).eraseDups
@@ -772,22 +774,22 @@ def AttemptWorld.next (w : AttemptWorld) : List (AttemptStep × AttemptWorld) :=
   | .start =>
     (AttemptWorld.times w.now_ms).map fun t =>
       let (st', act) := ClientPool.Attempt.step w.st (.begin t)
-      (.begin t, w.applyAction st' t false act)
+      (.begin t, w.applyAction st' t false none act)
   | .awaitingCheckout =>
     let refusals := [Lanes.Pool.Refusal.full, .timeout, .unavailable].map fun why =>
       let (st', act) := ClientPool.Attempt.step w.st (.poolRefused why)
-      (.refused why, w.applyAction st' w.now_ms false act)
+      (.refused why, w.applyAction st' w.now_ms false none act)
     let checkouts := (AttemptWorld.times w.now_ms).flatMap fun t =>
       [(true, t), (true, 0), (false, t)].map fun (reusable, lastUsed) =>
         let (st', act) := ClientPool.Attempt.step w.st (.checkedOut reusable lastUsed t)
         let isSend := act matches .send _
-        (.checkedOut reusable lastUsed t, w.applyAction st' t isSend act)
+        (.checkedOut reusable lastUsed t, w.applyAction st' t isSend none act)
     refusals ++ checkouts
   | .awaitingExchange =>
     (AttemptWorld.times w.now_ms).flatMap fun t =>
       [ClientPool.Attempt.ExchangeOutcome.ok, .stale, .err .incomplete].map fun outcome =>
         let (st', act) := ClientPool.Attempt.step w.st (.exchangeResult outcome t)
-        (.exchanged outcome t, w.applyAction st' t false act)
+        (.exchanged outcome t, w.applyAction st' t false (some outcome) act)
 
 set_option compiler.extract_closed false in
 def attemptModelCheck (_ : Unit) :=
@@ -811,13 +813,15 @@ def attemptModelCheck (_ : Unit) :=
       .sometimes "safe method retries once on stale and succeeds" fun w =>
         w.st.isSafe && w.st.staleRetries == 1 && w.phase == .finished none,
       .sometimes "unsafe method fails immediately on stale without retrying" fun w =>
-        !w.st.isSafe && w.sends == 1 && w.phase == .finished (some .incomplete),
+        !w.st.isSafe && w.sends == 1 && w.lastOutcome == some .stale
+          && w.phase == .finished (some .incomplete),
       .sometimes "exhausting idle skip bound fails with noConnection" fun w =>
         w.phase == .finished (some .noConnection) && w.st.idleSkips == w.st.skip_max,
       .sometimes "deadline expiry terminates with timedOut" fun w =>
         w.phase == .finished (some .timedOut),
-      .sometimes "exchange completing at the deadline fails with timedOut" fun w =>
-        w.sends > 0 && w.st.deadline_ms ≤ w.now_ms && w.phase == .finished (some .timedOut) ]
+      .sometimes "ok exchange completing at or past the deadline fails with timedOut" fun w =>
+        w.sends > 0 && w.lastOutcome == some .ok && w.st.deadline_ms ≤ w.now_ms
+          && w.phase == .finished (some .timedOut) ]
 
 set_option compiler.extract_closed false in
 def clientPoolTests (_ : Unit) : List (String × Bool) :=
