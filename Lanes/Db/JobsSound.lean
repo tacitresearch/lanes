@@ -20,6 +20,22 @@ instance Payload.json_lawful {W : Type} [ToJson W] [FromJson W] [LawfulJson W] [
     (Payload.json : Payload W).Lawful :=
   ⟨Json.ofText?_text⟩
 
+/-- Exact wire-byte count of a `JobRow` on any standard jobs table (`key = 1`,
+`indexes = [byKey, byDue]`): `260` bytes of fixed fields and index overhead, three times the
+key's UTF-8 bytes (row plus two unique-index guard parameters), plus the encoded work and note. -/
+theorem JobRow.rowBytes_eq {t : Sql.Table} (hkey : t.key = 1)
+    (hidx : t.indexes = [byKey, byDue]) (r : JobRow) :
+    t.rowBytes (JobRow.toRow r) =
+      260 + 3 * r.key.utf8ByteSize + r.work.utf8ByteSize + r.note.utf8ByteSize := by
+  have hrow : JobRow.toRow r =
+      [.int r.id, .text r.key, .text r.work, .int r.due_ms, .int r.status, .int r.attempts,
+       .int r.lease, .int r.every_ms, .text r.note, .int r.created_at_ms, .int r.runs] := rfl
+  rw [hrow]
+  simp only [Sql.Table.rowBytes, Sql.Table.keyOf, hkey, hidx, byKey, byDue, Sql.Index.project,
+    Sql.Value.wireBytes, List.filter, List.map, List.take, List.getD, List.getElem?_cons_zero,
+    List.getElem?_cons_succ, List.sum_cons, List.sum_nil, Option.getD_some]
+  omega
+
 variable {S W : Type} [DbState S] (q : Queue S W)
 
 namespace Queue
@@ -1628,6 +1644,22 @@ theorem wpTotal_enqueueWithId {E : Type} (spec : EnqueueSpec W) (onErr : Enqueue
     Bool.false_eq_true, q.layout.keyOf_eq]
   rw [TableMap.insert_of_get_none (by exact hfree)]
   exact hpost
+
+/-- **A job fits when its key and encoded work fit within the row headroom.**
+For any standard jobs table (`key = 1`, `indexes = [byKey, byDue]`), bounding `j.key.utf8ByteSize`
+and `(q.payload.encode j.work).utf8ByteSize` discharges `Queue.fitsHeadroom` for a fresh job
+(`j.note = ""`). -/
+theorem fitsHeadroom_of_bounds {j : Job W} {kMax wMax : Nat}
+    (hk : j.key.utf8ByteSize ≤ kMax)
+    (hw : (q.payload.encode j.work).utf8ByteSize ≤ wMax)
+    (hnote : j.note = "" := by rfl)
+    (hfit : 260 + 3 * kMax + wMax ≤ Sql.Table.rowBytes_max - 800 := by decide)
+    (hkey : q.table.key = 1 := by rfl)
+    (hidx : q.table.indexes = [byKey, byDue] := by rfl) :
+    q.fitsHeadroom j = true := by
+  rw [q.fitsHeadroom_iff, JobRow.rowBytes_eq hkey hidx]
+  simp only [encodeJobRow, hnote, String.utf8ByteSize_empty]
+  omega
 
 /-! ## Enqueueing keeps the leases -/
 

@@ -257,6 +257,12 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Jobs.Queue.KeyIndexed.keyNoClash' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.KeyIndexed.keyNoClash
 
+/-- info: 'Lanes.Db.Jobs.JobRow.rowBytes_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.JobRow.rowBytes_eq
+
+/-- info: 'Lanes.Db.Jobs.Queue.fitsHeadroom_of_bounds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.fitsHeadroom_of_bounds
+
 -- Lanes.Db.IdempotencySound
 /-- info: 'Lanes.Db.IdempotencyKeys.once_replay' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.IdempotencyKeys.once_replay
