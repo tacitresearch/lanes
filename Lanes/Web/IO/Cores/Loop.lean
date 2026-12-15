@@ -891,9 +891,14 @@ def clock (core : Core) : BaseIO Unit := do
   if (← core.date.get).1 != wall / 1000 then
     core.date.set (wall / 1000, Conn.httpDate (wall / 1000 * 1000))
 
-/-- One iteration of a core's event loop. Returns `(events, nextTickAt, done)`. -/
-def stepOnce (core : Core) (events : ByteArray) (tickAt : Nat) :
-    BaseIO (ByteArray × Nat × Bool) := do
+/-- Outcome of one `Core.stepOnce` turn: either continue with the reusable event buffer and next
+scheduled tick timestamp (`tickAt`), or stop once halted, feed-ended, and holding zero sockets. -/
+inductive Turn where
+  | again (events : ByteArray) (tickAt : Nat)
+  | stop
+
+/-- One iteration of a core's event loop. -/
+def stepOnce (core : Core) (events : ByteArray) (tickAt : Nat) : BaseIO Turn := do
   let again ← core.again.modifyGet fun a => (a, #[])
   let now ← core.now_ms.get
   let behindWake := (← core.served.wakeAt).getD tickAt
@@ -921,17 +926,21 @@ def stepOnce (core : Core) (events : ByteArray) (tickAt : Nat) :
   let stopped ← core.stopped.get
   let feedEnded ← core.feedEnded.get
   let held ← core.held.get
-  return (events, tickAt, stopped && feedEnded && held == 0)
+  if stopped && feedEnded && held == 0 then
+    return .stop
+  else
+    return .again events tickAt
 
 /-- Wait for the core's sockets and drive readiness until stopped, feed ended, and all connections closed. -/
 def run (core : Core) : BaseIO Unit := do
   let mut events := ByteArray.emptyWithCapacity 2048
   let mut tickAt := 0
   repeat
-    let (ev, nextTick, done) ← core.stepOnce events tickAt
-    events := ev
-    tickAt := nextTick
-    if done then break
+    match ← core.stepOnce events tickAt with
+    | .again ev nextTick =>
+      events := ev
+      tickAt := nextTick
+    | .stop => break
 
 end Core
 

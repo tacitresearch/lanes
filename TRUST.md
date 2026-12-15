@@ -273,8 +273,8 @@ Assumed of every C file (`native/`):
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
 `Lanes/Web/IO/Cores/Offload.lean`, 214 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 96 lines\
-`Lanes/Web/IO/Cores/Acceptor.lean`, 133 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 1024 lines\
+`Lanes/Web/IO/Cores/Acceptor.lean`, 139 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 1033 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 180 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 72 lines\
 `native/loop.c`, 1283 lines

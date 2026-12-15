@@ -188,10 +188,11 @@ private def SimServer.stepAcceptor {n : Nat} (srv : SimServer n) : BaseIO Unit :
   if ← srv.accDone.get then return
   let ev ← srv.accEvents.get
   let more ← srv.accMore.get
-  let (ev', more', stopping) ← srv.acceptor.stepOnce ev more
-  srv.accEvents.set ev'
-  srv.accMore.set more'
-  if stopping then
+  match ← srv.acceptor.stepOnce ev more with
+  | .again ev' more' =>
+    srv.accEvents.set ev'
+    srv.accMore.set more'
+  | .stop =>
     srv.acceptor.finish
     srv.accDone.set true
 
@@ -199,9 +200,11 @@ private def SimServer.stepCore {n : Nat} (srv : SimServer n) (idx : Nat) : BaseI
   let some actorRef := srv.actors[idx]? | return
   let st ← actorRef.get
   if st.done then return
-  let (ev', nextTick, isDone) ← st.core.stepOnce st.events st.tickAt
-  actorRef.set { st with events := ev', tickAt := nextTick, «done» := isDone }
-  if isDone then
+  match ← st.core.stepOnce st.events st.tickAt with
+  | .again ev' nextTick =>
+    actorRef.set { st with events := ev', tickAt := nextTick }
+  | .stop =>
+    actorRef.set { st with «done» := true }
     srv.net.close st.core.loop
     Cores.releaseWake st.core.holders st.core.wake st.core.waker srv.net
     srv.net.close st.core.feed
@@ -428,8 +431,12 @@ def testStaleGenerationRecycledFd : IO (String × Bool) := do
   for _ in [0:6] do srv.stepRound "gen/b-accept"
   let fdB := (← SimWorld.getConn srv.world cidB).bind (·.fd)
   let sameFd := fdA.isSome && fdA == fdB
-  -- Now fire the delayed answer for Client A's request!
-  if let some fire ← delayedAnswer.get then fire
+  -- Now fire the delayed answer for Client A's request (fail if /slow never reached the handler!).
+  let capturedDelayed ← match ← delayedAnswer.get with
+    | some fire => do
+      fire
+      pure true
+    | none => pure false
   for _ in [0:6] do srv.stepRound "gen/stale-deliver"
   -- Client B sends /fast and reads its response.
   SimWorld.clientSend srv.world cidB (reqBytes "/fast")
@@ -441,35 +448,41 @@ def testStaleGenerationRecycledFd : IO (String × Bool) := do
   let noStale := respsB == #[(200, "FRESH-NEW-CLIENT")]
   let clean ← srv.stopAndVerifyClean "gen"
   return ("sim: delayed answer for recycled FD generation is dropped without leaking to new client",
-    aClosed && sameFd && noStale && clean)
+    aClosed && sameFd && capturedDelayed && noStale && clean)
 
-/-- Test 5: `EMFILE` (`maxFds` exhaustion → `Loop.unaccepted` → recovery) and full feed pipe
-refusal with count rollback (`Acceptor.settle`). -/
+/-- Test 5: `EMFILE` (`maxFds` exhaustion → `Loop.unaccepted` → backoff `tick_ms` → recovery)
+and full feed pipe refusal with count rollback (`Acceptor.settle`). -/
 def testEmfileAndPipeFull : IO (String × Bool) := do
   -- (a) EMFILE: 1 core + acceptor uses 7 base FDs (feed R/W, wake R/W, core loop, acc loop, listener).
   -- With maxFds = 9, at most 2 client sockets can be open simultaneously.
-  let srvCfg : ServerConfig := { connections_max := 8, tick_ms := 10 }
+  let srvCfg : ServerConfig := { connections_max := 8, tick_ms := 25 }
   let simCfg : SimConfig := { seed := 505, maxFds := 9 }
   let srv ← SimServer.start 1 simCfg srvCfg (simpleServed fun req =>
     .text s!"hi:{String.intercalate "/" req.path}")
   let c1 ← SimWorld.clientConnect srv.world srv.listener
   let _c2 ← SimWorld.clientConnect srv.world srv.listener
   let c3 ← SimWorld.clientConnect srv.world srv.listener
-  for _ in [0:8] do srv.stepRound "emfile/fill"
+  -- Step acceptor once: c1 and c2 are accepted, c3 hits EMFILE (Loop.unaccepted) and sets more=false.
+  srv.stepAcceptor
   let emfileHit := (← srv.world.get).emfileCount > 0
+  let noSpinAfterEmfile := !(← srv.accMore.get)
+  -- Step acceptor again while still at maxFds: it must pass tick_ms (not 0 busy-spin) to Loop.wait.
+  srv.stepAcceptor
+  let backedOffToTick := (← SimWorld.lastWaitTimeout srv.world srv.acceptor.loop) == some srvCfg.tick_ms
+  for _ in [0:6] do srv.stepRound "emfile/fill"
   -- Close c1 cleanly via Connection: close + FIN so an FD frees up.
   SimWorld.clientSend srv.world c1 (reqBytes "/1" (close := true))
   SimWorld.clientFin srv.world c1
   for _ in [0:12] do
     srv.stepRound "emfile/drain1"
     discard <| SimWorld.clientDrain srv.world c1 4096
-    srv.advanceIfIdle 10
+    srv.advanceIfIdle 25
   -- Now c3 should be accepted on the next tick and served!
   SimWorld.clientSend srv.world c3 (reqBytes "/3")
   for _ in [0:16] do
     srv.stepRound "emfile/recover"
     discard <| SimWorld.clientDrain srv.world c3 4096
-    srv.advanceIfIdle 10
+    srv.advanceIfIdle 25
   let resps3 := parseResponses ((← SimWorld.getConn srv.world c3).get!).clientReceived
   let recovered := resps3 == #[(200, "hi:3")]
   let cleanA ← srv.stopAndVerifyClean "emfile"
@@ -488,8 +501,8 @@ def testEmfileAndPipeFull : IO (String × Bool) := do
     | none => pure 0
   let rolledBack := dealtAfterRefusal == 1
   let cleanB ← srvB.stopAndVerifyClean "pipefull"
-  return ("sim: EMFILE backs off and recovers when FD closes, and full feed pipe rolls back dealt",
-    emfileHit && recovered && cleanA && pipeFullHit && rolledBack && cleanB)
+  return ("sim: EMFILE backs off to tick_ms and recovers when FD closes, and full feed pipe rolls back dealt",
+    emfileHit && noSpinAfterEmfile && backedOffToTick && recovered && cleanA && pipeFullHit && rolledBack && cleanB)
 
 /-! ## Multi-Core Seeded Swarm Chaos -/
 

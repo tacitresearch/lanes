@@ -326,6 +326,13 @@ def clientDrain (ref : IO.Ref SimWorld) (connId : Nat) (maxBytes : Nat) : BaseIO
 def getConn (ref : IO.Ref SimWorld) (connId : Nat) : BaseIO (Option SimConn) :=
   return (← ref.get).conns[connId]?
 
+/-- The most recent `timeout_ms` passed to `Loop.wait` on `loopFd`, if any. -/
+def lastWaitTimeout (ref : IO.Ref SimWorld) (loopFd : UInt32) : BaseIO (Option Nat) := do
+  let w ← ref.get
+  match (w.fds[loopFd.toNat]?).join with
+  | some (.epoll e) => return e.lastWaitTimeoutMs
+  | _ => return none
+
 /-- Minimum requested wait timeout across all currently open epoll loops, if any. -/
 def minRequestedWait (ref : IO.Ref SimWorld) : BaseIO (Option Nat) := do
   let w ← ref.get

@@ -80,15 +80,20 @@ def wake (a : Acceptor cores) : BaseIO Bool := do
       return false
   return true
 
+/-- Outcome of one `Acceptor.stepOnce` turn: either continue with the reusable event buffer and
+whether more connections may wait (`more`), or stop and close the listener and feed pipes. -/
+inductive Turn where
+  | again (events : ByteArray) (more : Bool)
+  | stop
+
 /-- One iteration of the acceptor loop: wait, check stopping phase, and accept up to `accepts_max`
-connections. Returns `(events, more, stopping)`. -/
-def stepOnce (a : Acceptor cores) (events : ByteArray) (more : Bool) :
-    BaseIO (ByteArray × Bool × Bool) := do
+connections. -/
+def stepOnce (a : Acceptor cores) (events : ByteArray) (more : Bool) : BaseIO Turn := do
   let events ← a.net.wait a.loop events (if more then 0 else clampUInt32 a.tick_ms)
   if (← a.phase.get) == .stopping then
-    return (events, more, true)
+    return .stop
   let more ← a.wake
-  return (events, more, false)
+  return .again events more
 
 /-- Close the acceptor's listener, feed write ends, and loop. -/
 def finish (a : Acceptor cores) : BaseIO Unit := do
@@ -103,10 +108,11 @@ def run (a : Acceptor cores) : BaseIO Unit := do
   let mut events := ByteArray.emptyWithCapacity 2048
   let mut more := false
   repeat
-    let (ev, m, stopping) ← a.stepOnce events more
-    events := ev
-    more := m
-    if stopping then break
+    match ← a.stepOnce events more with
+    | .again ev m =>
+      events := ev
+      more := m
+    | .stop => break
   a.finish
 
 /-- Open `cores` listening sockets bound to the same `(ipv4, port)` with `SO_REUSEPORT` when
