@@ -1,36 +1,79 @@
 import Lanes.Check
+import Lanes.Outside.ObjectStore
 import Shelf.Web
 
-/-! The shelf as `Check.Service.model` runs it, and the properties its model check searches.
-The proofs and the tests both import it; `Main` does not. -/
+/-! The shelf as `Check.Service.model` runs it, composed with `Outside.ObjectStore.server`, and the
+properties its model check searches. The proofs and the tests both import it; `Main` does not. -/
 
 namespace Shelf
 
 open Lanes Lanes.Db Lanes.Check Web
 
-/-- The router's commands as the store runs them. Its calls reach one outside, which answers
-each, whatever it asked, with what a store says of a file (`Head`) or not at all: a sign-in's
-call so answered is not answered. -/
+/-- What the shelf's service model sends to the outside: an object-store request (`head`, a
+browser's `granted` put, or an outside `put`/`delete`/`get`), or `none` for a sign-in call that the
+object store ignores. -/
+abbrev StoreCall := Option (Outside.ObjectStore.Request S3.Key Bytes)
+
+/-- What the object store answers in the shelf's service model: a `head` answer (`Head`), or an
+answer to a non-`head` object-store request (`stored`, `deleted`, `refused`). -/
+inductive StoreAnswer where
+  | head (head : Head)
+  | stored
+  | deleted
+  | refused
+  deriving DecidableEq, Repr, Hashable
+
+/-- Each `StoreAnswer` as `Outside.ObjectStore.Answer Bytes`. -/
+def StoreAnswer.modelled : StoreAnswer → Model.Rpc.Reply (Outside.ObjectStore.Answer Bytes)
+  | .head (.stored _) => .answer .present
+  | .head .missing => .answer .missing
+  | .stored => .answer .stored
+  | .deleted => .answer .deleted
+  | .refused => .answer .refused
+
+/-- The object store's state: open calls, settled outcomes, puts sent, objects read, and keys a
+`head` answered `present`. -/
+abbrev StoreState := Outside.ObjectStore.State S3.Key Bytes
+
+/-- The outside server: `Outside.ObjectStore.server` for object-store requests (`some req`),
+ignoring sign-in calls (`none`). -/
+def objectStore : Model.Rpc.Server StoreState StoreCall StoreAnswer Empty where
+  init := Outside.ObjectStore.server.init
+  receive d call :=
+    match call.request with
+    | some req => Outside.ObjectStore.server.receive d ⟨call.id, call.deadline_ms, req⟩
+    | none => d
+  answer d call a :=
+    (Outside.ObjectStore.server.read StoreAnswer.modelled).answer d call a
+
+/-- The router's commands as the store runs them. Its `head` calls reach `objectStore` under
+`Web.objectKey`; sign-in calls (`oauth`) are ignored by the object store. -/
 def routes (config : Config) :
-    Service.Routes ShelfDb ShelfError ShelfCmd Unit Head ShelfCall ShelfReply where
+    Service.Routes ShelfDb ShelfError ShelfCmd StoreCall StoreAnswer ShelfCall ShelfReply where
   cmd c := (cmdHandler config).run c
-  liftCall _ := ()
+  liftCall
+    | .head file => some (.head (objectKey file))
+    | .oauth _ => none
   projectReply
-    | .answer head => .answer (.head head)
-    | .unknown => .unknown
+    | .answer (.head head) => .answer (.head head)
+    | .answer .stored | .answer .deleted | .answer .refused | .unknown => .unknown
 
 /-- A request as a task: what `Web.router` decides for it, answered as `observe` reads the
 response. -/
 def route {R : Type} (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config)
     (observe : Http.Response → R) (request : Http.Request) :
-    Workflow ShelfDb ShelfError Unit Head R :=
+    Workflow ShelfDb ShelfError StoreCall StoreAnswer R :=
   (routes config).decide (router config s signIn) observe request
 
-/-- What the model runs: a request, or a prune of the pending uploads begun before `cutoff_ms`,
-as `writes`' prune task runs it. -/
+/-- What the model runs: an HTTP request, a prune of the pending uploads begun before `cutoff_ms`
+as `writes`' prune task runs it, a browser's upload through the signed form (`granted`, never
+answered to the shelf), or an outside write (`put` or `delete`) to the bucket. -/
 inductive Task where
   | request (request : Http.Request)
   | prune (cutoff_ms : Int64)
+  | upload (file : FileId) (bytes : Bytes)
+  | put (file : FileId) (bytes : Bytes)
+  | deleteObject (file : FileId)
   deriving DecidableEq, Hashable, Repr
 
 /-- How many uploads a prune took off: `0` when it did not commit. -/
@@ -39,33 +82,47 @@ def pruned : Db.Outcome ShelfError Nat → Nat
   | _ => 0
 
 /-- A task as the model runs it: a request through `route`, answered with its status; a prune,
-answered with how many uploads it took off (`pruned`). -/
+answered with how many uploads it took off (`pruned`); or an object-store call (`upload`, `put`,
+`deleteObject`). -/
 def Task.run (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config) :
-    Task → Workflow ShelfDb ShelfError Unit Head Nat
+    Task → Workflow ShelfDb ShelfError StoreCall StoreAnswer Nat
   | .request r => route config s signIn (·.status) r
   | .prune cutoff_ms => .txn (prunePending cutoff_ms) fun o => .done (pruned o)
+  | .upload file bytes => .call (some (.granted (objectKey file) bytes)) 0 fun _ => .done 0
+  | .put file bytes => .call (some (.put (objectKey file) bytes)) 0 fun _ => .done 0
+  | .deleteObject file => .call (some (.delete (objectKey file))) 0 fun _ => .done 0
 
-/-- The shelf as `Check.Service.model` runs it: each of `tasks` from the empty database, under
-`faults`. The outside takes every call and may give it any of `answers`, the right kind or not,
-or none (`Service.Faults.callUnknowns`). -/
+/-- The shelf as `Check.Service.model` runs it: each of `tasks` from the empty database, composed
+with `objectStore` (`Outside.ObjectStore.server`), under `faults`. -/
 def service (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config)
-    (tasks : List Task) (answers : List Head) (faults : Service.Faults := {}) :
-    Service.Setup Task ShelfDb ShelfError Unit Head Nat Unit Empty where
+    (tasks : List Task) (answers : List StoreAnswer) (faults : Service.Faults := {}) :
+    Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer Nat StoreState Empty where
   task := Task.run config s signIn
   db := ShelfDb.empty
   todo := tasks
-  outside := Model.Rpc.Server.any _ _
+  outside := objectStore
   answers _ _ := answers
   faults
 
 /-- A state of `service`'s runs. -/
-abbrev State := Service.State Task ShelfDb Head Nat Unit
+abbrev State := Service.State Task ShelfDb StoreAnswer Nat StoreState
 
-/-- What the model check searches for: `shelfInv` in every state, and states where a file is
-listed, a write is refused, the store's answer is not known and a pending upload is pruned, so
-that the search is seen to reach each. -/
+/-- Every upload recorded with a size was answered `present` by a `head`, so a `put` (or `granted`
+upload) was sent under its key. -/
+def storedHeldSent (s : State) : Bool :=
+  s.db.uploads.rows.all fun u =>
+    match u.state with
+    | .pending => true
+    | .stored _ =>
+      s.outside.held.contains (objectKey u.id) && s.outside.sent.any (·.1 == objectKey u.id)
+
+/-- What the model check searches for: `shelfInv` and `storedHeldSent` in every state, and states
+where a file is listed, a write is refused, the store's answer is not known and a pending upload is
+pruned, so that the search is seen to reach each. -/
 def properties (config : Config) : List (Check.Property State) :=
   [ (shelfInv config).always (·.db),
+    .always "every listed upload was answered present by a head, so a put was sent under its key"
+      storedHeldSent,
     .sometimes "a file is listed" fun s => s.db.uploads.rows.any (·.state matches .stored _),
     .sometimes "a write is refused" fun s => s.results.any (·.2 == 403),
     .sometimes "whether the store holds a file is not known" fun s => s.results.any (·.2 == 504),

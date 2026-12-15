@@ -5,8 +5,8 @@ import Shelf.Serve
 
 /-!
 The shelf the tests run: its settings, two members and their signed-in requests, and the model
-check of requests through `Web.router`, with a seeded bug it must catch. `Proofs/Checked.lean` imports
-it, so the theorems are of these runs.
+check of requests through `Web.router` composed with `Outside.ObjectStore.server`, with seeded
+bugs it must catch. `Proofs/Checked.lean` imports it, so the theorems are of these runs.
 -/
 
 namespace Shelf.Tests
@@ -79,7 +79,7 @@ def store (head : Option Head) : Nat → ShelfCall → Nat → Rpc.Reply ShelfRe
 def shelf (head : Option Head) : Loopback ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply :=
   Loopback.ofSchema (router config settings noSignIn) (cmdHandler config).run ShelfDb.empty (store head)
 
-/-! ## The model check: requests through `Web.router` -/
+/-! ## The model check: requests through `Web.router` composed with `Outside.ObjectStore.server` -/
 
 instance : DecidableEq State := Check.Service.instDecidableEqState
 instance : BEq State := instBEqOfDecidableEq
@@ -89,9 +89,9 @@ def bobDeletes : Request := post Routes.delete file1 () bob
 /-- Alice's delete of her own file. -/
 def aliceDeletes : Request := post Routes.delete file1 () alice
 
-/-- The requests the model check interleaves. -/
+/-- The requests that start concurrently with `begin` in `checked`. -/
 def requests : List Request :=
-  [post Routes.begin () () alice, post Routes.uploaded file1 () alice, bobDeletes, aliceDeletes]
+  [post Routes.begin () () alice, bobDeletes, aliceDeletes]
 
 /-- The seeded bug: a delete takes the file off whoever asks. -/
 def buggy : CmdHandler ShelfDb ShelfError ShelfCmd where
@@ -103,35 +103,100 @@ def buggy : CmdHandler ShelfDb ShelfError ShelfCmd where
       else return .refused
     | cmd => (cmdHandler config).run cmd
 
-/-- What the model check runs: alice begins an upload and lists it, bob deletes it, alice deletes
-it, and the pending uploads begun before `1` are pruned; with a crash and a call not answered, and
-the store answering that it holds the file or that it does not. -/
-def checked : Service.Setup Task ShelfDb ShelfError Unit Head Nat Unit Empty :=
-  service config settings noSignIn (requests.map .request ++ [.prune 1]) [.stored ⟨12, by decide⟩, .missing]
-    { crashes := 1, callUnknowns := 1 }
+/-- What the model check runs: alice begins an upload (and once `begin` returns `303`, her browser
+posts its bytes through the signed form via `Task.upload`, a `granted` put in
+`Outside.ObjectStore.server`, and posts `uploaded`), bob deletes it, alice deletes it, and the
+pending uploads begun before `1` are pruned; with a crash and a call not answered, and
+`Outside.ObjectStore.server` answering `head` with stored or missing. -/
+def checked : Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer Nat StoreState Empty :=
+  { service config settings noSignIn
+      (requests.map .request ++ [.prune 1])
+      [.head (.stored ⟨12, by decide⟩), .head .missing]
+      { crashes := 1, callUnknowns := 1 } with
+    keep := fun
+      | .upload .. | .put .. | .deleteObject _ => false
+      | .request r => r != post Routes.begin () () alice
+      | .prune _ => true
+    follow := fun x r =>
+      if x == .request (post Routes.begin () () alice) && r == 303 then
+        [.upload file1 ⟨12, by decide⟩, .request (post Routes.uploaded file1 () alice)]
+      else [] }
+
+/-- A focused scenario with an outside bucket delete and all store/call faults: alice begins an
+upload, her browser posts it (`granted`), alice lists it, and an outside client deletes the object
+in the bucket (`deleteObject`). -/
+def withBucketDelete :
+    Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer Nat StoreState Empty :=
+  service config settings noSignIn
+    [.request (post Routes.begin () () alice),
+     .upload file1 ⟨12, by decide⟩,
+     .request (post Routes.uploaded file1 () alice),
+     .deleteObject file1]
+    [.head (.stored ⟨12, by decide⟩), .head .missing, .deleted, .refused]
+    { crashes := 1, storeFails := 1, storeUnknowns := 1, callUnknowns := 1 }
 
 /-- The model check of `app` against `properties` and the two members' own. -/
-def search (app : Service.Setup Task ShelfDb ShelfError Unit Head Nat Unit Empty) :=
+def search (app : Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer Nat StoreState Empty) :=
   Check.search (Service.model app)
     (properties config ++
       [ .always "no request of bob's takes alice's file off" fun s => !s.results.contains (.request bobDeletes, 303),
         .sometimes "alice takes her file off" fun s => s.results.contains (.request aliceDeletes, 303) ])
-    { states_max := 250000 } Check.Service.Label.kind
+    { states_max := 350000 } Check.Service.Label.kind
 
 /-- The model check of `checked`. -/
 def modelCheck : IO Testing.Result := do
   let report := search checked
   return .check "shelf in the service model: an id is one member's, the shelf holds at most maxFiles \
-    uploads, and no request of another member's deletes a file, with a prune, a crash and a call \
-    not answered" report (report.render (fun _ => "") reprStr)
+    uploads, every listed upload was answered present by a head, and no request of another member's \
+    deletes a file, with a browser upload, a prune, a crash and a call not answered"
+    report (report.render (fun _ => "") reprStr)
 
-/-- The model check of `checked` with `buggy` for its commands: it must fail. -/
+/-- The model check of `withBucketDelete`: `storedHeldSent` holds across crashes, store faults,
+call unknowns, and an outside bucket delete, while a listed file can remain listed after its
+bucket object is deleted. -/
+def bucketDeleteCheck : IO Testing.Result := do
+  let report := Check.search (Service.model withBucketDelete)
+    [ (shelfInv config).always (·.db),
+      .always "every listed upload was answered present by a head, so a put was sent under its key"
+        storedHeldSent,
+      .sometimes "an upload is listed when put and head succeed" fun s =>
+        s.db.uploads.rows.any (·.state matches .stored _),
+      .sometimes "a listed upload stays listed even after an outside delete removes it from the bucket"
+        fun s =>
+          s.db.uploads.rows.any (·.state matches .stored _)
+            && (s.outside.settled.lookup (objectKey file1)).any (·.contains none) ]
+    { states_max := 250000 } Check.Service.Label.kind
+  return .check "shelf with Outside.ObjectStore: listed uploads were answered present by a head \
+    across crashes, store/call faults and an outside delete"
+    report (report.render (fun _ => "") reprStr)
+
+/-- The model check catches seeded bugs: (1) a delete that takes off whoever asks, and (2) an
+`uploaded` handler that lists a file without asking the object store (`head`). -/
 def seededCaught : IO (List (String × Bool)) := do
-  let routes : Service.Routes ShelfDb ShelfError ShelfCmd Unit Head ShelfCall ShelfReply :=
+  let routesBug : Service.Routes ShelfDb ShelfError ShelfCmd StoreCall StoreAnswer ShelfCall ShelfReply :=
     { routes config with cmd := fun c => buggy.run c }
-  let report := search { checked with task := fun
-    | .request r => routes.decide (router config settings noSignIn) (·.status) r
+  let deleteReport := search { checked with task := fun
+    | .request r => routesBug.decide (router config settings noSignIn) (·.status) r
     | t => checked.task t }
-  return [("shelf: the model check catches a delete that takes off whoever asks", !report.passed)]
+  -- Seeded bug: `uploaded` records a size directly without calling `head` on `objectStore`.
+  let noHeadApp : Service.Setup Task ShelfDb ShelfError StoreCall StoreAnswer Nat StoreState Empty :=
+    { service config settings noSignIn
+        [.request (post Routes.begin () () alice), .request (post Routes.uploaded file1 () alice)]
+        [.head (.stored ⟨12, by decide⟩), .head .missing]
+        {} with
+      task := fun
+        | .request r =>
+          if r == post Routes.uploaded file1 () alice then
+            .txn (seen alice file1 (.stored ⟨12, by decide⟩)) fun _ => .done 303
+          else route config settings noSignIn (·.status) r
+        | t => Task.run config settings noSignIn t }
+  let noHeadReport := Check.search (Service.model noHeadApp)
+    [.always "every listed upload was answered present by a head, so a put was sent under its key"
+      storedHeldSent]
+    { states_max := 50000 } Check.Service.Label.kind
+  return [
+    ("shelf: the model check catches a delete that takes off whoever asks", !deleteReport.passed),
+    ("shelf: the model check catches listing a file without a head check", !noHeadReport.passed)
+  ]
 
 end Shelf.Tests

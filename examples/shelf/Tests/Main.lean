@@ -365,5 +365,5 @@ def main (args : List String) : IO UInt32 :=
   Lanes.Testing.run args
     [ .build "the proofs and their axiom gate" ["Proofs.Axioms", "Proofs.Checked"],
       .tests [loopback, setupTests, live],
-      .checks [modelCheck],
+      .checks [modelCheck, bucketDeleteCheck],
       .tests [seededCaught] ]

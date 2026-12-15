@@ -1518,6 +1518,85 @@ theorem mountEndpoint_commandsHold (e : Endpoint S E Cmd U Env C A)
     RouteM.CommandsHold Allowed eff :=
   mountEndpoint_commandsHold_ctx sub e Allowed hrun fun rest fn auth' => hfn rest fn _ auth'
 
+/-- Any property `P` closed under `.done (.response _)`, `mapResponse`, and `.query` holds of a
+mounted endpoint's program whenever it holds of the underlying endpoint's matched handler. -/
+theorem mountEndpoint_holds (e : Endpoint S E Cmd U Env C A)
+    (P : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) → Prop)
+    (hd : ∀ resp, P (.done (.response resp)))
+    (hmap : ∀ f p, P p → P (p.mapResponse f))
+    (hquery : ∀ {β} (q : Db.QueryM S E β) k, (∀ o, P (k o)) → P (.query q k))
+    {cfg : TrustedProxyConfig} {r : Request}
+    {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    (hrun : (sub.mountEndpoint e).run cfg r = some eff)
+    (hfn : ∀ rest fn ctx auth',
+      e.match? { r with path := rest } = some fn → P (fn sub.formatError ctx auth')) :
+    P eff := by
+  unfold SubRouter.mountEndpoint at hrun
+  simp only [Option.map_eq_some_iff, Option.bind_eq_some_iff] at hrun
+  obtain ⟨fn, ⟨r', ⟨rest, _, rfl⟩, hm⟩, rfl⟩ := hrun
+  refine hmap _ _ ?_
+  have hrun' : ∀ auth', P (if (e.kind == .ws && !checkWsOrigin sub.auth ((e.policy.or sub.defaultPolicy).getD {}) r auth') = true
+      then .done (.response (sub.auth.onForbidden r))
+      else fn sub.formatError (sub.auth.context cfg r sub.env) auth') := fun auth' => by
+    split
+    · exact hd _
+    · exact hfn rest fn _ auth' hm
+  have hfin : ∀ auth', P (guard.finalize sub.auth ((e.policy.or sub.defaultPolicy).getD {})
+      (sub.auth.context cfg r sub.env)
+      (if (e.kind == .ws && !checkWsOrigin sub.auth ((e.policy.or sub.defaultPolicy).getD {}) r auth') = true
+        then .done (.response (sub.auth.onForbidden r))
+        else fn sub.formatError (sub.auth.context cfg r sub.env) auth')) := fun auth' =>
+    hmap _ _ (hrun' auth')
+  have hcheck : P (guard.checkAuth sub.auth e.auth ((e.policy.or sub.defaultPolicy).getD {}) e.authz
+      sub.formatError (sub.auth.context cfg r sub.env) (sub.auth.extract r)
+      fun auth' =>
+        if (e.kind == .ws && !checkWsOrigin sub.auth ((e.policy.or sub.defaultPolicy).getD {}) r auth') = true
+        then .done (.response (sub.auth.onForbidden r))
+        else fn sub.formatError (sub.auth.context cfg r sub.env) auth') := by
+    unfold guard.checkAuth
+    split
+    · exact hd _
+    · split
+      · exact hd _
+      · cases sub.auth.resolve with
+        | pure toUser =>
+          dsimp only
+          cases (sub.auth.extract r).bind (fun x => x.narrow toUser) with
+          | none => exact hfin none
+          | some a =>
+            dsimp only
+            split
+            · exact hfin (some a)
+            · exact hd _
+        | db q =>
+          dsimp only
+          split
+          · exact hfin none
+          · cases sub.auth.extract r with
+            | none => exact hfin none
+            | some raw =>
+              dsimp only
+              refine hquery _ _ fun o => ?_
+              unfold guard.afterDbCheck
+              cases o with
+              | ok res =>
+                cases res with
+                | none => dsimp only; cases e.auth <;> first | exact hd _ | exact hfin none
+                | some u =>
+                  dsimp only
+                  split
+                  · exact hfin _
+                  · exact hd _
+              | aborted _ => dsimp only; cases e.auth <;> first | exact hd _ | exact hfin none
+              | failed _ => dsimp only; cases e.auth <;> first | exact hd _ | exact hfin none
+              | unknown _ => dsimp only; cases e.auth <;> first | exact hd _ | exact hfin none
+  unfold guard
+  split
+  · split
+    · exact hd _
+    · exact hcheck
+  · exact hcheck
+
 /-- A mounted endpoint of `sub` verifies a request's credentials with `sub`'s scheme. -/
 @[simp] theorem verifyOk_mountEndpoint (e : Endpoint S E Cmd U Env C A) :
     (sub.mountEndpoint e).verifyOk = sub.auth.verifyOk := rfl
