@@ -1675,6 +1675,75 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Client.isSafeToRetry_mutating_false' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Client.isSafeToRetry_mutating_false
 
+-- Lanes.Web.Http.ClientPoolSound
+/-- info: 'Lanes.Http.ClientPool.Origins.size_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Origins.size_bounded
+
+/-- info: 'Lanes.Http.ClientPool.Origins.closed_rejects' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Origins.closed_rejects
+
+/-- info: 'Lanes.Http.ClientPool.Origins.closed_touch_rejects' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Origins.closed_touch_rejects
+
+/-- info: 'Lanes.Http.ClientPool.Origins.closed_stays' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Origins.closed_stays
+
+/-- info: 'Lanes.Http.ClientPool.Origins.lru_evicts_oldest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Origins.lru_evicts_oldest
+
+/-- info: 'Lanes.Http.ClientPool.Origins.acquire_fresh_admits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Origins.acquire_fresh_admits
+
+/-- info: 'Lanes.Http.ClientPool.Origins.touch_promotes_mru' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Origins.touch_promotes_mru
+
+/-- info: 'Lanes.Http.ClientPool.Origins.nodup_preserved' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Origins.nodup_preserved
+
+/-- info: 'Lanes.Http.ClientPool.Attempt.unsafe_never_retries' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.unsafe_never_retries
+
+/-- info: 'Lanes.Http.ClientPool.Attempt.unsafe_stale_fails' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.unsafe_stale_fails
+
+/-- info: 'Lanes.Http.ClientPool.Attempt.stale_retry_at_most_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.stale_retry_at_most_once
+
+/-- info: 'Lanes.Http.ClientPool.Attempt.second_stale_fails' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.second_stale_fails
+
+/-- info: 'Lanes.Http.ClientPool.Attempt.idle_skip_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.idle_skip_bounded
+
+/--
+info: 'Lanes.Http.ClientPool.Attempt.idle_skip_exhausted_terminates' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.idle_skip_exhausted_terminates
+
+/-- info: 'Lanes.Http.ClientPool.Attempt.deadline_begin_fails' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.deadline_begin_fails
+
+/-- info: 'Lanes.Http.ClientPool.Attempt.deadline_checkedOut_terminates' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.deadline_checkedOut_terminates
+
+/-- info: 'Lanes.Http.ClientPool.Attempt.deadline_stale_fails' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.deadline_stale_fails
+
+/-- info: 'Lanes.Http.ClientPool.Attempt.deadline_ok_fails' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.deadline_ok_fails
+
+/-- info: 'Lanes.Http.ClientPool.Attempt.ok_before_deadline_succeeds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.ok_before_deadline_succeeds
+
+/--
+info: 'Lanes.Http.ClientPool.Attempt.safe_retries_stale_once_and_succeeds' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms Lanes.Http.ClientPool.Attempt.safe_retries_stale_once_and_succeeds
+
 -- Lanes.Web.LiveStateSound
 /-- info: 'Lanes.Http.Live.StreamTable.startKey_postgres_watched_refused' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Http.Live.StreamTable.startKey_postgres_watched_refused

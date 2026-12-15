@@ -101,7 +101,7 @@ inductive Failure where
   | poolClosed
   /-- The pool could not open a connection to the origin, or had no fresh one to give. -/
   | noConnection
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hashable
 
 instance : ToString Failure where
   toString

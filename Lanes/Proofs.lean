@@ -58,6 +58,7 @@ public import Lanes.Web.Http.LiveWireSound
 public import Lanes.Web.LiveStateSound
 public import Lanes.Web.ServerConfigSound
 public import Lanes.Web.Http.ClientSound
+public import Lanes.Web.Http.ClientPoolSound
 public import Lanes.Web.Http.GateSound
 public import Lanes.Web.Http.ConnSound
 public import Lanes.Web.Http.Router.ServingSound
