@@ -30,14 +30,20 @@ def http (config : Http.Client.Config) (name : Jobs.KeyName) (transport : Transp
       { config with timeout_ms := min config.timeout_ms deadline_ms }
     return Http.Client.Failure.toReply response
 
-/-- Bind a pure `Mail.worker` to live HTTP delivery via `Mail.http`. -/
+/-- Build a `Mail.worker` and bind it to live HTTP delivery via `Mail.http` from a single
+`transport`, guaranteeing that request construction and response classification always use
+the exact same `Transport`. -/
 def boundWorker {S E : Type} [DbState S]
-    (w : App.Worker S E)
+    (queue : Jobs.Queue S Message)
     (config : Http.Client.Config) (name : Jobs.KeyName) (transport : Transport)
-    (hW : w.W = Message := by rfl)
-    (hA : w.A = Http.Response := by rfl) : App.BoundWorker S E :=
-  { worker := w
-    call := fun call deadline_ms =>
-      hA ▸ http config name transport (hW ▸ call) deadline_ms }
+    (jobs : Jobs.Config := {})
+    (attempt_ms : Nat := 10000)
+    (attempt_lt_lease : attempt_ms < jobs.lease_ms := by decide)
+    (onEnd : Jobs.Ending Message → TxnM S E Unit := fun _ => pure ())
+    (onAnswer : Jobs.Job Message → Http.Response → Jobs.Verdict → TxnM S E Unit :=
+      fun _ _ _ => pure ())
+    (poll_ms : Nat := 1000) : App.BoundWorker S E :=
+  { worker := worker queue transport jobs attempt_ms attempt_lt_lease onEnd onAnswer poll_ms
+    call := http config name transport }
 
 end Lanes.Mail

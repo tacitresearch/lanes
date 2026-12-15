@@ -34,8 +34,8 @@ theorem headerSafeChar_ne_nul {c : Char} (h : headerSafeChar c = true) : c ≠ '
 
 theorem Address.headerSafeChar_of_safeChar {c : Char} (h : Address.safeChar c = true) :
     headerSafeChar c = true := by
-  simp only [Address.safeChar, headerSafeChar, Bool.and_eq_true, decide_eq_true_eq,
-    bne_iff_ne] at h ⊢
+  simp only [Address.safeChar, headerSafeChar, Bool.and_eq_true, Bool.not_eq_true',
+    Bool.and_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, bne_iff_ne] at h ⊢
   omega
 
 /-- Every character of a valid `Address` is header-safe (no CR, LF, NUL, or control chars). -/

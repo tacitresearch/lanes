@@ -39,10 +39,17 @@ def headerSafeChar (c : Char) : Bool :=
 /-- Maximum UTF-8 byte length of an email address (RFC 5321 path limit: 254 octets). -/
 def Address.maxBytes : Nat := 254
 
-/-- A character allowed in an email address: no whitespace, no CR/LF/NUL, no ASCII control
-characters (`≤ 0x20` or `0x7F`). -/
+/-- Unicode `White_Space` code points beyond ASCII/C1 (RFC 5321 / Unicode PropList). -/
+def Address.isUnicodeWhitespace (c : Char) : Bool :=
+  let n := c.toNat
+  n == 0x00A0 || n == 0x1680 || (0x2000 ≤ n && n ≤ 0x200A)
+    || n == 0x2028 || n == 0x2029 || n == 0x202F || n == 0x205F || n == 0x3000
+
+/-- A character allowed in an email address: no ASCII or Unicode whitespace, no CR/LF/NUL,
+and no ASCII or C1 control characters (`≤ 0x20` or `0x7F..0x9F`). -/
 def Address.safeChar (c : Char) : Bool :=
-  c.toNat > 0x20 && c.toNat != 0x7F
+  c.toNat > 0x20 && !(0x7F ≤ c.toNat && c.toNat ≤ 0x9F)
+    && !c.isWhitespace && !Address.isUnicodeWhitespace c
 
 /-- Whether `cs` has exactly one `'@'`, with a non-empty local part before it and a
 non-empty domain part after it. -/

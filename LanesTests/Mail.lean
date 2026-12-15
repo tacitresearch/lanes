@@ -81,6 +81,8 @@ def tests : List (String × Bool) :=
     ("mail: Address rejects CRLF", (Address.parse? "alice@example.com\r\nBcc: eve@evil.com").isNone),
     ("mail: Address rejects NUL", (Address.parse? "alice@example.com\x00").isNone),
     ("mail: Address rejects DEL", (Address.parse? "alice@example.com\x7f").isNone),
+    ("mail: Address rejects Unicode NBSP", (Address.parse? "a\u00A0b@example.com").isNone),
+    ("mail: Address rejects C1 control", (Address.parse? "a\u0085b@example.com").isNone),
     ("mail: Address rejects overlong (>254 bytes)", (Address.parse? overlongAddr).isNone)
   ]
   let subjTests : List (String × Bool) := [
