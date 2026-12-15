@@ -142,16 +142,25 @@ In `subRouter`:
 And in `CounterView`, add a `<Form>` targeting `Routes.reset` with `csrf={.originOnly}` (every
 state-changing endpoint checks CSRF unless explicitly opted out).
 
-### Step C: Test first with `lake test`
+### Step C: Register `reset` in `Tests/Service.lean` and run `lake test`
 
-Run `lake test` before touching any proof:
+Before touching any proof, add `reset` to the model check and counterexample search in
+`Tests/Service.lean`:
+
+- In `checked`, append a `Web.Routes.reset.requests [()] [()] [[("origin", testOrigin)]]` entry so
+  `Check.Service` interleaves `POST /reset` alongside `increment` and `home` under crashes and
+  store faults.
+- In `searches`, widen `Find.Db.Problem` to run both `.increment` and `.reset` through
+  `(cmdHandler config).run` (for example, over `[true, false]` or a small request sum type with
+  `kinds := ["increment", "reset"]`).
+
+Then run `lake test`:
 
 ```bash
 lake test
 ```
 
-`Find.Db` and `Check.Service` automatically exercise your transactions and invariants. If you
-accidentally wrote `value := -1` in `reset`, `Find.Db` refutes the `Within` invariant in
+If you accidentally wrote `value := -1` in `reset`, `Find.Db` refutes the `Within` invariant in
 milliseconds and prints a minimal counterexample trace — long before you spend time on a proof.
 
 Add a route test in `Tests/Main.lean` using `Http.Loopback.session` and `Http.Route.formRequest` to
