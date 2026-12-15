@@ -46,8 +46,16 @@ theorem commands_isolated (config : Config) {R : Type} (cmd : ShelfCmd R) (m : M
       db_wp
       have hne : k ≠ (who, file) := fun heq => other (by simp [heq, ShelfCmd.MadeAs])
       simp [beq_eq_false_iff_ne.mpr hne]
-    -- Every other command, the sign-in's claim among them, writes no upload.
-    all_goals unfold cmdHandler; db_wp
+    case openSession who at_s =>
+      unfold cmdHandler openSession
+      db_wp
+      intro id; split <;> simp
+    case closeSession sid =>
+      unfold cmdHandler closeSession
+      db_wp
+    case claimOAuthState state expires_ms =>
+      unfold cmdHandler
+      db_wp
   exact DbM.wp_sound _ _ _ _ hwp ids i a db' i' h
 
 /-! ## What each request stores and answers -/
@@ -352,8 +360,110 @@ theorem cmd_preserves (config : Config) :
         bounded_le hbound _ (size_filter_le _ _ _),
         pendingBounded_le hpend _ fun mm => TableMap.countWhere_delete_le _ _ _⟩
     exact ⟨fun _ => h, fun _ => h⟩
-  -- Every other command, the sign-in's claim among them, writes no upload.
-  all_goals unfold cmdHandler; db_wp; exact ⟨hone, hbound, hpend⟩
+  case openSession who at_s =>
+    unfold cmdHandler openSession
+    db_wp
+    intro id; split
+    · exact ⟨hone, hbound, hpend⟩
+    · trivial
+  case closeSession sid =>
+    unfold cmdHandler closeSession
+    db_wp
+    exact ⟨hone, hbound, hpend⟩
+  case claimOAuthState state expires_ms =>
+    unfold cmdHandler
+    db_wp
+    exact ⟨hone, hbound, hpend⟩
+
+/-! ## Sessions -/
+
+/-- **Opening a session commits and stores a live row under every fresh id.** For every drawn id
+not already held in `db.sessions`, `openSession` commits (`DbM.wpTotalFresh`), storing a live
+session row for `who` at `at_s` and leaving `uploads` and `oauthStates` unchanged. -/
+theorem openSession_stores (who : Member) (at_s : Int64) {m : Moment} {db : ShelfDb} :
+    (openSession who at_s).wpTotalFresh (fun id d => d.sessions.get id = none)
+      (fun sid db' =>
+        db.sessions.get sid.val = none ∧
+        db'.sessions.get sid.val =
+          some { id := sid.val, user := who.key, started_s := at_s, used_s := at_s } ∧
+        (∀ k, k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
+        db'.uploads = db.uploads ∧ db'.oauthStates = db.oauthStates) m db := by
+  unfold openSession
+  rw [DbM.bind_eq, DbM.wpTotalFresh_bind, Auth.Rows.Sessions.wpTotalFresh_createFresh]
+  intro id hfresh
+  have hcl : ShelfDb.sessionsRef.clashes db.sessions
+      { id := id, user := who.key, started_s := at_s, used_s := at_s } = false := rfl
+  have hkey : ShelfDb.sessionsCodec.keyOf
+      { id := id, user := who.key, started_s := at_s, used_s := at_s } = id := rfl
+  have hc : db.sessions.contains id = false := by
+    rw [TableMap.contains_eq_isSome, hfresh]; rfl
+  change if ShelfDb.sessionsRef.clashes db.sessions _ then _ else _
+  rw [hcl]
+  simp only [ShelfDb.sessionsRef, hkey, TableMap.insert_eq, hc,
+    Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.wpTotalFresh_pure]
+  refine ⟨hfresh, by simp [TableMap.get_upsert], fun k hk => ?_, trivial, trivial⟩
+  simp [TableMap.get_upsert, beq_eq_false_iff_ne.mpr hk]
+
+/-- **Closing a session commits and removes its row**, leaving every other session, upload and
+sign-in state unchanged. -/
+theorem closeSession_commits (sid : SessionId) {m : Moment} {db : ShelfDb} :
+    (closeSession sid).wpTotal (fun _ db' =>
+      db'.sessions.get sid.val = none ∧
+      (∀ k, k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
+      db'.uploads = db.uploads ∧ db'.oauthStates = db.oauthStates) m db := by
+  unfold closeSession
+  rw [Auth.Rows.Sessions.wpTotal_close]
+  refine ⟨by simp, fun k hk => ?_, rfl, rfl⟩
+  simp [beq_eq_false_iff_ne.mpr hk]
+
+/-- **Closing a session immediately revokes it.** After `closeSession sid` commits on `db`, its
+row is gone from `db'.sessions`, every other session, upload and sign-in state is unchanged, and
+`Auth.Rows.Sessions.holder` returns `none` for `sid` at any timestamp `at_s`. -/
+theorem closeSession_revokes (config : Config) (sid : SessionId) (at_s : Int64)
+    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : ShelfDb}
+    (hclose : (closeSession sid).run m ids i db = .ok ((), db', i')) :
+    db'.sessions.get sid.val = none ∧
+    (∀ k, k ≠ sid.val → db'.sessions.get k = db.sessions.get k) ∧
+    db'.uploads = db.uploads ∧ db'.oauthStates = db.oauthStates ∧
+    (Auth.Rows.Sessions.holder (eff := .read) (E := ShelfError) config.sessions ShelfDb.sessionsRef
+      sid.val at_s).run m' ids' i₂ db' = .ok (none, db', i₂) := by
+  obtain ⟨_, db₂, _, hrun, hpost⟩ := DbM.wpTotal_sound _ _ _ _ (closeSession_commits sid) ids i
+  rw [hclose] at hrun
+  cases hrun
+  have href := (Auth.Rows.Sessions.close_refuses config.sessions ShelfDb.sessionsRef sid.val at_s
+    m m' ids ids' i i' i₂ hclose).2
+  exact ⟨hpost.1, hpost.2.1, hpost.2.2.1, hpost.2.2.2, href⟩
+
+/-- **The session prune keeps `ShelfInv`**: it writes only `sessions`. -/
+theorem pruneSessions_preserves (config : Config) (cutoff_ms : Int64) :
+    (pruneSessions cutoff_ms).Preserves (ShelfInv config) := by
+  intro m db ⟨hone, hbound, hpend⟩
+  unfold pruneSessions
+  db_wp
+  exact ⟨hone, hbound, hpend⟩
+
+/-- **The session prune takes off exactly the sessions begun before `cutoff_ms / 1000`**, leaving
+uploads and sign-in states unchanged. -/
+theorem pruneSessions_takes (cutoff_ms : Int64) {m : Moment} {db : ShelfDb} :
+    (pruneSessions cutoff_ms).wpTotal (fun _ db' =>
+      (∀ kv, kv ∈ db'.sessions.entries ↔
+        kv ∈ db.sessions.entries ∧ ¬ kv.2.started_s < cutoff_ms / 1000) ∧
+      db'.uploads = db.uploads ∧ db'.oauthStates = db.oauthStates) m db := by
+  unfold pruneSessions
+  db_wp
+  intro kv
+  simp only [TableMap.entries_deleteWhere, List.mem_filter]
+  have hlt : (sessionStarted.lt (cutoff_ms / 1000)).eval kv.2 =
+      decide (kv.2.started_s < cutoff_ms / 1000) := rfl
+  simp [hlt]
+
+/-- **Expired sessions are pruned**: `writes` holds `pruneSessions`, kept `config.session_s`,
+which the pruner runs (`Lanes.Db.IO.Prune`). -/
+theorem writes_prunes_sessions (config : Config) :
+    ∃ p ∈ (writes config).prunes,
+      p.retention_ms = config.session_s.val * 1000 ∧ p.run = pruneSessions :=
+  ⟨{ name := "prune.sessions", retention_ms := config.session_s.val * 1000, run := pruneSessions },
+    by simp [writes], rfl, rfl⟩
 
 /-- **The prune keeps an id one member's, the shelf at most `maxFiles` uploads, and each member at
 most `pendingMax` pending uploads**: it only takes uploads off. -/
@@ -405,7 +515,7 @@ theorem pendingPrune_spares (config : Config) {k : Member × FileId} {u : Upload
         (fun _ db' => db'.uploads.get k = db.uploads.get k) m db := by
   intro p hp
   simp only [writes, List.mem_cons, List.not_mem_nil, or_false] at hp
-  rcases hp with rfl | rfl
+  rcases hp with rfl | rfl | rfl
   · exact (Auth.Rows.OAuthStates.wpTotal_pruneBefore ShelfDb.oauthStatesRef _ _ _ _ _ m db).mpr rfl
   · simp only [prunePending]
     db_wp
@@ -418,6 +528,8 @@ theorem pendingPrune_spares (config : Config) {k : Member × FileId} {u : Upload
     have hlt : (uploads.col.begun_ms.lt (Int64.ofNat (now_ms - pendingRetention_ms config))).eval u =
         decide (u.begun_ms < Int64.ofNat (now_ms - pendingRetention_ms config)) := rfl
     simp [hget, hlt, hkeep]
+  · simp only [pruneSessions]
+    db_wp
 
 /-- The empty database, which the shelf starts from, has no upload. -/
 theorem first_keeps (config : Config) : ShelfInv config ShelfDb.empty :=
@@ -425,9 +537,9 @@ theorem first_keeps (config : Config) : ShelfInv config ShelfDb.empty :=
 
 /-- **An id is one member's, the shelf holds at most `maxFiles` uploads, and each member at most
 `pendingMax` pending uploads, in SQL.** Every raw database the store reaches, running as SQL any
-transaction the shelf writes (`writes`: its commands and the prunes of sign-in states and of
-pending uploads), stores a `ShelfDb` in which an id is one member's, at most `maxFiles` uploads
-are, and each member holds at most `pendingMax` pending uploads. -/
+transaction the shelf writes (`writes`: its commands and the prunes of sign-in states, pending
+uploads, and expired sessions), stores a `ShelfDb` in which an id is one member's, at most
+`maxFiles` uploads are, and each member holds at most `pendingMax` pending uploads. -/
 theorem shelfInv_always (config : Config) : (writes config).Always (ShelfInv config) := by
   refine App.Writes.always ShelfDb.stores_empty (first_keeps config)
     { commands := cmd_preserves config, workers := fun _ hw => (by cases hw), prunes := fun p hp => ?_ }
@@ -436,31 +548,40 @@ theorem shelfInv_always (config : Config) : (writes config).Always (ShelfInv con
   repeat' rcases hp with rfl | hp
   all_goals first
     | exact prunePending_preserves config
+    | exact pruneSessions_preserves config
     | exact fun cutoff =>
         DbM.preserves_of_writesOnly_one (Auth.Rows.OAuthStates.pruneBefore_writesOnly _ cutoff)
           (fun _ _ hinv => hinv)
 
 /-- **An id is one member's, the shelf holds at most `maxFiles` uploads, and each member at most
 `pendingMax` pending uploads, through the router.** In every state `Check.Service.model` reaches of
-any setup from the empty database whose every task is a request through `Web.router` (`route`), the
-prune of pending uploads, or an outside call (such as a browser's `granted` upload or an outside
-`put` or `delete`): under every interleaving of their steps, with crashes, store calls failed or
-not answered that commit late or never, and any answer of the outside or none. -/
+any setup from a database satisfying `ShelfInv config` whose every task is a request through
+`Web.router` (`route`), a prune of pending uploads or expired sessions, opening a session
+(`openSession`), or an outside call (such as a browser's `granted` upload or an outside `put` or
+`delete`): under every interleaving of their steps, with crashes, store calls failed or not
+answered that commit late or never, and any answer of the outside or none. -/
 theorem shelfInv_served {X R D OE : Type} [BEq X] (config : Config) (s : Web.Settings)
     (signIn : OAuth.SignIn.Config)
     (app : Service.Setup X ShelfDb ShelfError StoreCall StoreAnswer R D OE)
-    (hdb : app.db = ShelfDb.empty)
+    (hdb : ShelfInv config app.db)
     (htask : ∀ x, (∃ observe request, app.task x = route config s signIn observe request) ∨
       (∃ cutoff_ms, ∃ f : Db.Outcome ShelfError Nat → R,
         app.task x = .txn (prunePending cutoff_ms) fun o => .done (f o)) ∨
+      (∃ cutoff_ms, ∃ f : Db.Outcome ShelfError Nat → R,
+        app.task x = .txn (pruneSessions cutoff_ms) fun o => .done (f o)) ∨
+      (∃ who at_s, ∃ f : Db.Outcome ShelfError SessionId → R,
+        app.task x = .txn (openSession who at_s) fun o => .done (f o)) ∨
       ∃ req deadline_ms, ∃ f : Model.Rpc.Reply StoreAnswer → R,
         app.task x = .call req deadline_ms fun reply => .done (f reply))
     (htaskAt : app.taskAt = none := by rfl) :
     (Service.model app).toSpec.Invariant fun st => ShelfInv config st.db :=
-  Service.invariant app (hdb ▸ first_keeps config) (fun x => by
-    rcases htask x with ⟨observe, request, h⟩ | ⟨cutoff_ms, f, h⟩ | ⟨req, d, f, h⟩ <;> rw [h]
+  Service.invariant app hdb (fun x => by
+    rcases htask x with ⟨observe, request, h⟩ | ⟨cutoff_ms, f, h⟩ | ⟨cutoff_ms, f, h⟩ |
+      ⟨who, at_s, f, h⟩ | ⟨req, d, f, h⟩ <;> rw [h]
     · exact (routes config).task_preserves _ (cmd_preserves config) _
     · exact ⟨prunePending_preserves config cutoff_ms, fun _ => trivial⟩
+    · exact ⟨pruneSessions_preserves config cutoff_ms, fun _ => trivial⟩
+    · exact ⟨cmd_preserves config (.openSession who at_s), fun _ => trivial⟩
     · exact fun _ => trivial)
     (htaskAt := htaskAt)
 

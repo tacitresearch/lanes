@@ -215,12 +215,19 @@ MUTANTS = [
     ("shelf writes: pending uploads whose form has expired are never pruned",
      "examples/shelf/Shelf/Domain.lean",
      "  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,\n"
-     "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending }]",
-     "  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef]"),
+     "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending },\n"
+     "    { name := \"prune.sessions\", retention_ms := config.session_s.val * 1000, run := pruneSessions }]",
+     "  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,\n"
+     "    { name := \"prune.sessions\", retention_ms := config.session_s.val * 1000, run := pruneSessions }]"),
+    ("shelf writes: expired sessions are never pruned",
+     "examples/shelf/Shelf/Domain.lean",
+     "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending },\n"
+     "    { name := \"prune.sessions\", retention_ms := config.session_s.val * 1000, run := pruneSessions }]",
+     "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending }]"),
     ("shelf writes: a pending upload is pruned as soon as it is begun",
      "examples/shelf/Shelf/Domain.lean",
-     "retention_ms := pendingRetention_ms config, run := prunePending }]",
-     "retention_ms := 0, run := prunePending }]"),
+     "retention_ms := pendingRetention_ms config, run := prunePending },",
+     "retention_ms := 0, run := prunePending },"),
     ("shelf writes: a pending upload is pruned when its form expires, with no grace",
      "examples/shelf/Shelf/Domain.lean",
      "  (config.upload_s.val + config.prune_grace_s.val) * 1000",
@@ -229,13 +236,17 @@ MUTANTS = [
      "examples/shelf/Shelf/Domain.lean",
      "      Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms",
      "      Pure.pure true"),
+    ("shelf session: closeSession leaves the session row in the database",
+     "examples/shelf/Shelf/Domain.lean",
+     "  Auth.Rows.Sessions.close ShelfDb.sessionsRef sid.val",
+     "  return ()"),
     ("shelf route begin: an upload is begun as another member", "examples/shelf/Shelf/Web.lean",
-     "Http.HandlerM.cmd (.begin r.me.user)", "Http.HandlerM.cmd (.begin ⟨\"\", \"\"⟩)"),
+     "Http.HandlerM.cmd (.begin r.me.user.member)", "Http.HandlerM.cmd (.begin ⟨\"\", \"\"⟩)"),
     ("shelf route uploaded: an upload is listed as another member", "examples/shelf/Shelf/Web.lean",
-     "Http.HandlerM.cmd (.seen r.me.user r.captures head)",
+     "Http.HandlerM.cmd (.seen r.me.user.member r.captures head)",
      "Http.HandlerM.cmd (.seen ⟨\"\", \"\"⟩ r.captures head)"),
     ("shelf route delete: a file is deleted as another member", "examples/shelf/Shelf/Web.lean",
-     "Http.HandlerM.cmd (.delete r.me.user r.captures)",
+     "Http.HandlerM.cmd (.delete r.me.user.member r.captures)",
      "Http.HandlerM.cmd (.delete ⟨\"\", \"\"⟩ r.captures)"),
     ("shelf route uploaded: a store that gave no answer is said not to hold the file",
      "examples/shelf/Shelf/Web.lean",
@@ -245,24 +256,39 @@ MUTANTS = [
      "    formatError := faultPage\n    endpoints := [",
      "    formatError := faultPage\n    defaultPolicy := some { csrf := false }\n    endpoints := ["),
     ("shelf session: a request without a session is someone's", "examples/shelf/Shelf/Web.lean",
-     "  Auth.cookieScheme s.session s.keys s.origin Member.key (fun _ who => who) (.pure some)\n"
-     "    (onUnauthenticated := fun _ => .redirect (Routes.home.link ()))\n"
+     "  Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "    (fun now_s c => { user := { member := c.member, session := c.session }, at_s := Int64.ofNat now_s })\n"
+     "    (.db fun c _ => sessionUserQuery config c)\n"
+     "    (onUnauthenticated := fun _ => (Http.Response.redirect (Routes.home.link ())).setCookie s.session.clear)\n"
      "    (onForbidden := fun _ => page (Message \"Refused\" \"This form is stale or from another site: reload the shelf.\") 403)",
-     "  { Auth.cookieScheme s.session s.keys s.origin Member.key (fun _ who => who) (.pure some)\n"
-     "      (onUnauthenticated := fun _ => .redirect (Routes.home.link ()))\n"
-     "      (onForbidden := fun _ => page (Message \"Refused\" \"This form is stale or from another site: reload the shelf.\") 403)\n"
-     "    with verify := fun now_s req => some { cred := (s.session.read s.keys now_s req).getD ⟨\"\", \"\"⟩, source := .cookie \"\" } }"),
+     "  { (Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "      (fun now_s c => { user := { member := c.member, session := c.session }, at_s := Int64.ofNat now_s })\n"
+     "      (.db fun c _ => sessionUserQuery config c)\n"
+     "      (onUnauthenticated := fun _ => (Http.Response.redirect (Routes.home.link ())).setCookie s.session.clear)\n"
+     "      (onForbidden := fun _ => page (Message \"Refused\" \"This form is stale or from another site: reload the shelf.\") 403) :\n"
+     "      AuthScheme ShelfDb SessionUser ShelfError SessionCred)\n"
+     "    with verify := fun now_s _ => some { cred := { user := { member := ⟨\"\", \"\"⟩, session := ⟨0⟩ }, at_s := Int64.ofNat now_s }, source := .cookie \"\" } }"),
     ("shelf session: a form token is checked against no key", "examples/shelf/Shelf/Web.lean",
-     "  Auth.cookieScheme s.session s.keys s.origin Member.key (fun _ who => who) (.pure some)\n"
-     "    (onUnauthenticated := fun _ => .redirect (Routes.home.link ()))\n"
+     "  Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "    (fun now_s c => { user := { member := c.member, session := c.session }, at_s := Int64.ofNat now_s })\n"
+     "    (.db fun c _ => sessionUserQuery config c)\n"
+     "    (onUnauthenticated := fun _ => (Http.Response.redirect (Routes.home.link ())).setCookie s.session.clear)\n"
      "    (onForbidden := fun _ => page (Message \"Refused\" \"This form is stale or from another site: reload the shelf.\") 403)",
-     "  { Auth.cookieScheme s.session s.keys s.origin Member.key (fun _ who => who) (.pure some)\n"
-     "      (onUnauthenticated := fun _ => .redirect (Routes.home.link ()))\n"
-     "      (onForbidden := fun _ => page (Message \"Refused\" \"This form is stale or from another site: reload the shelf.\") 403)\n"
+     "  { (Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "      (fun now_s c => { user := { member := c.member, session := c.session }, at_s := Int64.ofNat now_s })\n"
+     "      (.db fun c _ => sessionUserQuery config c)\n"
+     "      (onUnauthenticated := fun _ => (Http.Response.redirect (Routes.home.link ())).setCookie s.session.clear)\n"
+     "      (onForbidden := fun _ => page (Message \"Refused\" \"This form is stale or from another site: reload the shelf.\") 403) :\n"
+     "      AuthScheme ShelfDb SessionUser ShelfError SessionCred)\n"
      "    with keys := none }"),
+    ("shelf session: a revoked session cookie is still accepted", "examples/shelf/Shelf/Web.lean",
+     "    (.db fun c _ => sessionUserQuery config c)",
+     "    (.pure fun c => some c.user)"),
+    ("shelf session: sign-out does not close the session in the database", "examples/shelf/Shelf/Web.lean",
+     "  let _ ← Http.HandlerM.cmd (.closeSession me.user.session)\n", ""),
     ("shelf session: signing out keeps the session's cookie", "examples/shelf/Shelf/Web.lean",
-     "        return (Http.Response.redirectFor r.request Routes.home ()).setCookie s.session.clear,",
-     "        return Http.Response.redirectFor r.request Routes.home (),"),
+     "  return (Http.Response.redirectFor req Routes.home ()).setCookie s.session.clear",
+     "  return Http.Response.redirectFor req Routes.home ()"),
     ("shelf member: two providers' members of one subject are one", "examples/shelf/Shelf/Web.lean",
      "def memberOf (who : OAuth.Identity) : Member := ⟨who.issuer, who.subject⟩",
      "def memberOf (who : OAuth.Identity) : Member := ⟨\"\", who.subject⟩"),
@@ -270,14 +296,14 @@ MUTANTS = [
      "  if admits config.members who then", "  if true then"),
     ("shelf route uploaded: the store is asked about an id the member has no upload under",
      "examples/shelf/Shelf/Web.lean",
-     "        let some _ ← Http.HandlerM.total (ShelfDb.uploadsRef.get (r.me.user, r.captures))\n"
+     "        let some _ ← Http.HandlerM.total (ShelfDb.uploadsRef.get (r.me.user.member, r.captures))\n"
      "          | return (Said.seen .notSeen).response r.request\n", ""),
     ("shelf route upload: an expired form is shown", "examples/shelf/Shelf/Web.lean",
      "    if begun_s + config.upload_s.val ≤ at_s then", "    if false then"),
     ("shelf route upload: a stored upload's form is shown again", "examples/shelf/Shelf/Web.lean",
      "  | some { state := .pending, begun_ms, .. } =>", "  | some { begun_ms, .. } =>"),
     ("shelf page: a member's page lists others' uploads the store does not hold", "examples/shelf/Shelf/Web.lean",
-     "(← Http.HandlerM.total (listed who.user))", "(← Http.HandlerM.total onShelf)"),
+     "(← Http.HandlerM.total (listed who.user.member))", "(← Http.HandlerM.total onShelf)"),
     ("shelf routes: delete is served where the listing is", "examples/shelf/Shelf/Web.lean",
      "def delete : Route FileId := .post (\"files\" /> file </ \"delete\")",
      "def delete : Route FileId := .post (\"files\" /> file </ \"uploaded\")"),
@@ -712,12 +738,6 @@ TESTED = {
     "shelf route uploaded: a store that gave no answer is said not to hold the file":
         "what a route answers each outcome with is a page and a status, checked by the Loopback "
         "tests; the theorems are of what the commands store and whom they are made as",
-    "shelf session: signing out keeps the session's cookie":
-        "a session is a sealed cookie, not a row: clearing it is a header of the answer, which the "
-        "Loopback test reads",
-    "shelf route uploaded: the store is asked about an id the member has no upload under":
-        "a call made in vain changes no state and no theorem states which calls a route makes: the "
-        "Loopback test asks for `409` with no store to answer, which a `HEAD` would make `504`",
     "shelf route upload: a stored upload's form is shown again":
         "which page a read shows is markup, which no theorem states: the Loopback test asks for "
         "`404` on a stored upload's page",

@@ -141,6 +141,18 @@ instance : ColumnValue UploadState :=
   .ofOption UploadState.bytes? UploadState.ofBytes?
     (by intro s; cases s <;> rfl) (by intro o; cases o <;> rfl)
 
+/-- A session's number, as its cookie and its commands name it. The library's sessions table keys
+its rows by the `Int64` itself (`Auth.Rows.SessionRow.id`), drawn by `DbM.freshId`. -/
+structure SessionId where
+  val : Int64
+  deriving DecidableEq, Hashable, Repr
+
+instance : ToJson SessionId := ⟨(toJson ·.val)⟩
+instance : FromJson SessionId := ⟨fun j => SessionId.mk <$> fromJson? j⟩
+instance : LawfulJson SessionId :=
+  ⟨fun a => show SessionId.mk <$> fromJson? (toJson a.val) = .ok a by rw [fromJson?_toJson_int64]; rfl⟩
+instance : PlainJson SessionId := ⟨fun a => toJson_plain a.val⟩
+
 /-- An upload, keyed by its uploader and its id, so that only a request made as its uploader
 names its key. Ids are unique across members (`begin` checks every upload's, by `byId`), since an
 id names the upload's file in the store all members share. -/
@@ -158,5 +170,6 @@ lanes_data structure Upload where
 lanes_data schema ShelfDb where
   uploads
   oauthStates : (Auth.Rows.OAuthStates.tableCodec {})
+  sessions : (Auth.Rows.Sessions.tableCodec {})
 
 end Shelf

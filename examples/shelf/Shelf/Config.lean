@@ -81,8 +81,13 @@ structure Config where
   link_s : SigV4.Expiry := ⟨3600, by decide⟩
   /-- How long the store has to say whether it holds a file. -/
   head_ms : HeadDeadline := ⟨5000, by decide⟩
-  /-- How long a session's cookie lets its member in. -/
+  /-- How long a session lasts before expiring. -/
   session_s : SessionLife := ⟨7 * 24 * 3600, by decide⟩
+
+/-- The sessions table's lifetime configuration: both idle and absolute lifetime are
+`Config.session_s`, matching the sealed cookie's expiry. -/
+def Config.sessions (config : Config) : Auth.Rows.Sessions.Config :=
+  { idle_s := config.session_s.val, absolute_s := config.session_s.val }
 
 /-- A provider the environment configures: its name as a path segment, and its client's id and
 secret. -/

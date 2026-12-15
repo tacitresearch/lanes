@@ -106,6 +106,16 @@ private theorem cmd_preserves_dbHeld (config : Config) {held : List S3.Key} {β 
     unfold cmdHandler
     db_wp
     exact ⟨hkeyed, hheld⟩
+  case openSession who at_s =>
+    unfold cmdHandler openSession
+    db_wp
+    intro id; split
+    · exact ⟨hkeyed, hheld⟩
+    · trivial
+  case closeSession sid =>
+    unfold cmdHandler closeSession
+    db_wp
+    exact ⟨hkeyed, hheld⟩
 
 private theorem prunePending_preserves_dbHeld (held : List S3.Key) (cutoff_ms : Int64) :
     (prunePending cutoff_ms).Preserves (DbHeld held) := by
@@ -121,6 +131,13 @@ private theorem prunePending_preserves_dbHeld (held : List S3.Key) (cutoff_ms : 
     have hmem := (TableMap.get_some_iff_mem _ _ _).mp hget
     rw [TableMap.entries_deleteWhere, List.mem_filter] at hmem
     exact hheld k u ((TableMap.get_some_iff_mem _ _ _).mpr hmem.1) bytes hst
+
+private theorem pruneSessions_preserves_dbHeld (held : List S3.Key) (cutoff_ms : Int64) :
+    (pruneSessions cutoff_ms).Preserves (DbHeld held) := by
+  intro m db ⟨hkeyed, hheld⟩
+  unfold pruneSessions
+  db_wp
+  exact ⟨hkeyed, hheld⟩
 
 /-! ## Workflow and route discipline -/
 
@@ -367,14 +384,15 @@ private theorem shelfSub_storedHeld (config : Config) (s : Web.Settings) :
   · -- signOut (write)
     exact Endpoint.write_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
       fun _ _ _ _ => by
-        dsimp only
-        simp only [HandlerM.answer_eq_answerAfter, HandlerM.answerAfter_pure]
-        trivial
+        dsimp only [Web.signOut]
+        simp only [HandlerM.answer_eq_answerAfter, HandlerM.bind_eq_andThen,
+          HandlerM.answerAfter_andThen_cmd, HandlerM.answerAfter_pure]
+        exact ⟨trivial, fun o => by cases o <;> trivial⟩
   · -- assets (static)
     exact Endpoint.static_holds _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
 
-/-- Any `OAuth.subRouter` endpoint mapped into `ShelfCall`/`ShelfReply` only issues `claimOAuthState`
-and returns `.response`, so it satisfies `RouteStoredHeld []`. -/
+/-- Any `OAuth.subRouter` endpoint mapped into `ShelfCall`/`ShelfReply` only issues
+`claimOAuthState` and `openSession` and returns `.response`, so it satisfies `RouteStoredHeld []`. -/
 private theorem signInSub_storedHeld (config : Config) (s : Web.Settings)
     (signIn : OAuth.SignIn.Config) :
     ∀ e ∈ (Web.signInSub config s signIn).endpoints, ∀ (r : Request) fn ctx auth,
@@ -388,7 +406,7 @@ private theorem signInSub_storedHeld (config : Config) (s : Web.Settings)
   let fromRep : Model.Rpc.Reply Web.ShelfReply → Model.Rpc.Reply OAuth.CallReply :=
     fun | .answer (.oauth r) => .answer r | .answer (.head _) | .unknown => .unknown
   refine OAuth.subRouter_holds _ _ _ _ _ _ _ _ _ (fun c => ShelfCmd.AllowedWith [] c)
-    (fun _ _ => ?_) (fun _ _ _ => ?_)
+    (fun _ _ => ?_) (fun _ who _ => ?_)
     (fun p => RouteStoredHeld [] ((p.mapCall Web.ShelfCall.oauth fromRep).map
       (RouteResult.mapCall Web.ShelfCall.oauth fromRep)))
     (fun _ => trivial)
@@ -406,7 +424,24 @@ private theorem signInSub_storedHeld (config : Config) (s : Web.Settings)
       | compute _ => exact hk _)
     e₀ he₀ r fn₀ ctx auth hm₀
   · trivial
-  · trivial
+  · unfold Web.signedIn
+    split
+    · simp only [HandlerM.bind_eq_andThen, HandlerM.run_andThen, HandlerM.run_cmd_eq]
+      refine ⟨trivial, fun o => ?_⟩
+      cases o with
+      | ok sid =>
+        dsimp only
+        rw [HandlerM.ofOutcome_ok]
+        change OAuth.AllCmds _
+          (match s.session.make s.keys _ config.session_s.val
+              { session := sid, member := Web.memberOf who } with
+            | some cookie => .done (Except.ok ((Response.redirect (Web.Routes.home.link ())).setCookie cookie))
+            | none => .done (Except.ok (Web.page (Web.Message "Not signed in" "This identity is too long for a session.") 422)))
+        split <;> exact trivial
+      | aborted _ => exact trivial
+      | failed _ => exact trivial
+      | unknown _ => exact trivial
+    · exact trivial
 
 /-- Every request through `Web.router` satisfies `StoredHeld []`. -/
 theorem route_storedHeld {R : Type} (config : Config) (s : Web.Settings)
@@ -494,9 +529,15 @@ private theorem objectStore_answer_open {d d' : StoreState} {call : Nat} {a : St
 
 /-! ## Task-by-task proof via `Service.Tasks.invariant_all` -/
 
+private theorem dbHeld_of_empty_uploads (held : List S3.Key) {db : ShelfDb}
+    (h : db.uploads = TableMap.empty) : DbHeld held db := by
+  refine ⟨fun k _ hg => ?_, fun k _ hg => ?_⟩
+  · rw [h, TableMap.get_empty] at hg; cases hg
+  · rw [h, TableMap.get_empty] at hg; cases hg
+
 private def serviceTasks {X R : Type}
     (app : Service.Setup X ShelfDb ShelfError StoreCall StoreAnswer R StoreState Empty)
-    (hdb : app.db = ShelfDb.empty)
+    (hdb : app.db.uploads = TableMap.empty)
     (houtside : app.outside = objectStore)
     (htaskAt : app.taskAt = none)
     (hinitTask : ∀ x, StoredHeld [] (app.task x)) :
@@ -514,8 +555,8 @@ private def serviceTasks {X R : Type}
   taskAt_none := htaskAt
   symm _ := trivial
   init := by
-    rw [hdb, houtside]
-    exact ⟨ObjectStore.sound_init, ObjectStore.heldSent_init, dbHeld_empty _,
+    rw [houtside]
+    exact ⟨ObjectStore.sound_init, ObjectStore.heldSent_init, dbHeld_of_empty_uploads _ hdb,
       fun _ h => by simp [objectStore] at h⟩
   begin := fun _ _ =>
     ⟨⟨StoredHeld.mono (fun _ h => by cases h) (hinitTask _), fun _ hc => by dsimp only at hc; cases hc⟩,
@@ -640,11 +681,15 @@ bucket is false: an outside `delete` may remove it after `head`. -/
 theorem listed_held_sent {X R : Type} [BEq X] [LawfulBEq X] (config : Config) (s : Web.Settings)
     (signIn : OAuth.SignIn.Config)
     (app : Service.Setup X ShelfDb ShelfError StoreCall StoreAnswer R StoreState Empty)
-    (hdb : app.db = ShelfDb.empty)
+    (hdb : app.db.uploads = TableMap.empty)
     (houtside : app.outside = objectStore)
     (htask : ∀ x, (∃ observe request, app.task x = route config s signIn observe request) ∨
       (∃ cutoff_ms, ∃ f : Db.Outcome ShelfError Nat → R,
         app.task x = .txn (prunePending cutoff_ms) fun o => .done (f o)) ∨
+      (∃ cutoff_ms, ∃ f : Db.Outcome ShelfError Nat → R,
+        app.task x = .txn (pruneSessions cutoff_ms) fun o => .done (f o)) ∨
+      (∃ who at_s, ∃ f : Db.Outcome ShelfError SessionId → R,
+        app.task x = .txn (openSession who at_s) fun o => .done (f o)) ∨
       ∃ req deadline_ms, ∃ f : Model.Rpc.Reply StoreAnswer → R,
         app.task x = .call req deadline_ms fun reply => .done (f reply))
     (htaskAt : app.taskAt = none := by rfl) :
@@ -655,9 +700,12 @@ theorem listed_held_sent {X R : Type} [BEq X] [LawfulBEq X] (config : Config) (s
           ∃ v, (Web.objectKey u.id, v) ∈ st.outside.sent := by
   have hinitTask : ∀ x, StoredHeld [] (app.task x) := by
     intro x
-    rcases htask x with ⟨observe, request, hx⟩ | ⟨cutoff_ms, f, hx⟩ | ⟨req, d, f, hx⟩ <;> rw [hx]
+    rcases htask x with ⟨observe, request, hx⟩ | ⟨cutoff_ms, f, hx⟩ | ⟨cutoff_ms, f, hx⟩ |
+      ⟨who, at_s, f, hx⟩ | ⟨req, d, f, hx⟩ <;> rw [hx]
     · exact route_storedHeld config s signIn observe request
     · exact ⟨fun held' _ => prunePending_preserves_dbHeld held' cutoff_ms, fun _ => trivial⟩
+    · exact ⟨fun held' _ => pruneSessions_preserves_dbHeld held' cutoff_ms, fun _ => trivial⟩
+    · exact ⟨fun held' _ => cmd_preserves_dbHeld config (.openSession who at_s) trivial, fun _ => trivial⟩
     · intro reply
       cases req with
       | none => trivial
