@@ -385,8 +385,9 @@ def cursor? {C : Type} : KeysetPage C → Option C
 end KeysetPage
 
 /-- A typed keyset pagination order over `t` with cursor type `C`. Owns both the uniform-direction
-`OrderBy` (`toOrderBy`) and the cursor constructors (`after`, `afterRow`, `cursorOfPage`), so a
-`scanKeyset` call cannot pair an order with mismatched cursor columns or direction. -/
+`OrderBy` (`toOrderBy`) and the cursor constructors (`after`, `atOrAfter`, `afterRow`,
+`atOrAfterRow`, `cursorOfPage`), guaranteeing that a `scanKeyset` call's SQL `ORDER BY` and
+keyset bound always share the same columns and direction. -/
 structure KeysetOrder {K V : Type} (t : TableCodec K V) (C : Type) where
   columns : List Nat
   order : Sql.Order
@@ -439,39 +440,49 @@ def toOrderBy {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) : Order
   sound a b := by
     rw [compareSpecs_uniform, ko.cursorOf_encode a, ko.cursorOf_encode b]
 
-def after {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) (c : C)
-    (inclusive : Bool := false) : KeysetCursor t where
-  bound := { columns := ko.columns, values := ko.encodeCursor c, order := ko.order, inclusive }
-  eval v := KeysetCursor.cmpMatches ko.order inclusive
+def after {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) (c : C) : KeysetCursor t where
+  bound := { columns := ko.columns, values := ko.encodeCursor c, order := ko.order, inclusive := false }
+  eval v := KeysetCursor.cmpMatches ko.order false
     (Sql.compareRows (ko.encodeCursor (ko.cursorOf v)) (ko.encodeCursor c))
   sound v := by
     simp only [Sql.KeysetBound.holds, KeysetCursor.cmpMatches, ko.cursorOf_encode v]
-    cases ko.order <;> cases inclusive <;> rfl
+    cases ko.order <;> rfl
 
-def afterRow {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) (row : V)
-    (inclusive : Bool := false) : KeysetCursor t :=
-  ko.after (ko.cursorOf row) inclusive
+def atOrAfter {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) (c : C) : KeysetCursor t where
+  bound := { columns := ko.columns, values := ko.encodeCursor c, order := ko.order, inclusive := true }
+  eval v := KeysetCursor.cmpMatches ko.order true
+    (Sql.compareRows (ko.encodeCursor (ko.cursorOf v)) (ko.encodeCursor c))
+  sound v := by
+    simp only [Sql.KeysetBound.holds, KeysetCursor.cmpMatches, ko.cursorOf_encode v]
+    cases ko.order <;> rfl
+
+def afterRow {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) (row : V) : KeysetCursor t :=
+  ko.after (ko.cursorOf row)
+
+def atOrAfterRow {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) (row : V) :
+    KeysetCursor t :=
+  ko.atOrAfter (ko.cursorOf row)
 
 def cursorOfPage {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) :
     KeysetPage C → Option (KeysetCursor t)
   | .first => none
-  | .after c => some (ko.after c false)
-  | .atOrAfter c => some (ko.after c true)
+  | .after c => some (ko.after c)
+  | .atOrAfter c => some (ko.atOrAfter c)
 
 theorem toOrderBy_specs_eq_after_bound {K V C : Type} {t : TableCodec K V}
-    (ko : KeysetOrder t C) (c : C) (inclusive : Bool := false) :
+    (ko : KeysetOrder t C) (c : C) :
     ko.toOrderBy.specs =
-      (ko.after c inclusive).bound.columns.map
-        fun col => { column := col, order := (ko.after c inclusive).bound.order } := rfl
+      (ko.after c).bound.columns.map
+        fun col => { column := col, order := (ko.after c).bound.order } := rfl
 
 theorem after_bound_columns {K V C : Type} {t : TableCodec K V}
-    (ko : KeysetOrder t C) (c : C) (inclusive : Bool := false) :
-    (ko.after c inclusive).bound.columns = ko.toOrderBy.specs.map (·.column) := by
+    (ko : KeysetOrder t C) (c : C) :
+    (ko.after c).bound.columns = ko.toOrderBy.specs.map (·.column) := by
   simp [after, toOrderBy, Function.comp_def]
 
 theorem after_bound_order {K V C : Type} {t : TableCodec K V}
-    (ko : KeysetOrder t C) (c : C) (inclusive : Bool := false) :
-    ∀ sp ∈ ko.toOrderBy.specs, sp.order = (ko.after c inclusive).bound.order := by
+    (ko : KeysetOrder t C) (c : C) :
+    ∀ sp ∈ ko.toOrderBy.specs, sp.order = (ko.after c).bound.order := by
   intro sp hsp
   simp only [toOrderBy, List.mem_map] at hsp
   rcases hsp with ⟨_, _, rfl⟩
@@ -479,7 +490,7 @@ theorem after_bound_order {K V C : Type} {t : TableCodec K V}
 
 theorem afterRow_eval_strict {K V C : Type} {t : TableCodec K V}
     (ko : KeysetOrder t C) (row v : V) :
-    (ko.afterRow row false).eval v = (ko.toOrderBy.cmp v row == .gt) := by
+    (ko.afterRow row).eval v = (ko.toOrderBy.cmp v row == .gt) := by
   simp only [afterRow, after, toOrderBy, KeysetCursor.cmpMatches]
   cases ko.order <;>
     cases Sql.compareRows (ko.encodeCursor (ko.cursorOf v)) (ko.encodeCursor (ko.cursorOf row)) <;>
@@ -487,8 +498,8 @@ theorem afterRow_eval_strict {K V C : Type} {t : TableCodec K V}
 
 theorem afterRow_eval_inclusive {K V C : Type} {t : TableCodec K V}
     (ko : KeysetOrder t C) (row v : V) :
-    (ko.afterRow row true).eval v = (ko.toOrderBy.cmp v row != .lt) := by
-  simp only [afterRow, after, toOrderBy, KeysetCursor.cmpMatches]
+    (ko.atOrAfterRow row).eval v = (ko.toOrderBy.cmp v row != .lt) := by
+  simp only [atOrAfterRow, atOrAfter, toOrderBy, KeysetCursor.cmpMatches]
   cases ko.order <;>
     cases Sql.compareRows (ko.encodeCursor (ko.cursorOf v)) (ko.encodeCursor (ko.cursorOf row)) <;>
     rfl

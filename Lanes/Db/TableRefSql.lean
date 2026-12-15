@@ -2282,7 +2282,7 @@ end TableRef
 
 theorem KeysetOrder.afterRow_eval_lt_iff {K V C : Type} {t : TableCodec K V}
     (ko : KeysetOrder t C) (row v : V) :
-    (ko.afterRow row false).eval v = true ↔ ko.toOrderBy.cmp row v = .lt := by
+    (ko.afterRow row).eval v = true ↔ ko.toOrderBy.cmp row v = .lt := by
   rw [ko.afterRow_eval_strict]
   simp only [KeysetOrder.toOrderBy, compareRows_swap (ko.encodeCursor (ko.cursorOf v))
     (ko.encodeCursor (ko.cursorOf row))]
@@ -2292,7 +2292,7 @@ theorem KeysetOrder.afterRow_eval_lt_iff {K V C : Type} {t : TableCodec K V}
 
 theorem KeysetOrder.afterRow_strict_before {K V C : Type} {t : TableCodec K V}
     (ko : KeysetOrder t C) (row v : V)
-    (h : (ko.afterRow row false).eval v = true) :
+    (h : (ko.afterRow row).eval v = true) :
     ko.toOrderBy.before row v = true ∧ ko.toOrderBy.before v row = false := by
   have hlt : ko.toOrderBy.cmp row v = .lt := (ko.afterRow_eval_lt_iff row v).mp h
   have hgt : ko.toOrderBy.cmp v row = .gt := by

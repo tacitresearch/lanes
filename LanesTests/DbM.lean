@@ -1220,14 +1220,14 @@ def testKeysetOrderAfterRow : Bool :=
   let ordDesc := KeysetOrder.of2 accounts.col.balance accounts.col.id .desc
     (·.balance) (·.id) AccountCursor.mk
   -- Ascending order: a4 (50,4), a1 (100,1), a3 (100,3), a2 (200,2)
-  let strictAsc := ordAsc.afterRow a1 false
-  let incAsc := ordAsc.afterRow a1 true
+  let strictAsc := ordAsc.afterRow a1
+  let incAsc := ordAsc.atOrAfterRow a1
   let evalAscOk :=
     !strictAsc.eval a4 && !strictAsc.eval a1 && strictAsc.eval a3 && strictAsc.eval a2 &&
     !incAsc.eval a4 && incAsc.eval a1 && incAsc.eval a3 && incAsc.eval a2
   -- Descending order: a2 (200,2), a3 (100,3), a1 (100,1), a4 (50,4)
-  let strictDesc := ordDesc.afterRow a3 false
-  let incDesc := ordDesc.afterRow a3 true
+  let strictDesc := ordDesc.afterRow a3
+  let incDesc := ordDesc.atOrAfterRow a3
   let evalDescOk :=
     !strictDesc.eval a2 && !strictDesc.eval a3 && strictDesc.eval a1 && strictDesc.eval a4 &&
     !incDesc.eval a2 && incDesc.eval a3 && incDesc.eval a1 && incDesc.eval a4
