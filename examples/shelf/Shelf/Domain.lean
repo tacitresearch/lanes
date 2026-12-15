@@ -44,7 +44,18 @@ inductive ShelfError where
   /-- The id drawn for an upload is one an upload of some member holds: the next try draws
   another. -/
   | idTaken
+  /-- A delete job's row leaves no headroom in its outbox queue. -/
+  | jobTooLarge
   deriving DecidableEq, Repr, Hashable
+
+/-- Why the delete job of an upload was not enqueued. -/
+def deleteJobError : Jobs.Queue.EnqueueError → ShelfError
+  | .idTaken => .idTaken
+  | .noHeadroom => .jobTooLarge
+
+/-- The object key an upload's file has in the store (`files/<id>`), also used as the
+idempotency key of its delete job in `ShelfDb.deletesQueue`. -/
+def deleteKey (file : FileId) : String := (S3.Key.numbered "files/" file.val.toUInt64).val
 
 /-- What a `begin` answers. -/
 inductive Begun where
@@ -68,7 +79,7 @@ inductive Head where
 inductive Seen where
   /-- The upload is on the shelf for every member to see. -/
   | listed
-  /-- The store does not hold the file, or the member began no such upload. -/
+  /-- The store does not hold the file, the member began no such upload, or it is already stored. -/
   | notSeen
   deriving DecidableEq, Repr, Hashable
 
@@ -118,18 +129,32 @@ def begin (maxFiles pendingMax : MaxFiles) (who : Member) : TxnM ShelfDb ShelfEr
   return .form id
 
 /-- The browser says it posted the file, and `head` is what the store answered when asked. The
-member's upload is listed only once the store said it holds the file; its owner and its id stay
-as they were. -/
+member's pending upload is listed only once the store said it holds the file; an upload already
+stored is refused without mutating, and its owner and its id stay as they were. -/
 def seen (who : Member) (file : FileId) : Head → TxnM ShelfDb ShelfError Seen
   | .stored bytes => do
-    if ← ShelfDb.uploadsRef.modify (who, file) ({ · with state := .stored bytes }) then
-      return .listed
-    else return .notSeen
+    match ← ShelfDb.uploadsRef.get (who, file) with
+    | some u =>
+      match u.state with
+      | .pending =>
+        if u.owner == who && u.id == file then
+          ShelfDb.uploadsRef.upsert_ { u with state := .stored bytes }
+          return .listed
+        else return .notSeen
+      | .stored _ => return .notSeen
+    | none => return .notSeen
   | .missing => return .notSeen
 
-/-- Take an upload off the shelf: only its uploader names its key, which starts with the member. -/
+/-- Take an upload off the shelf and enqueue an S3 `DELETE` job for its object key (`deleteKey`)
+in the same transaction: only its uploader names its key, which starts with the member. -/
 def delete (who : Member) (file : FileId) : TxnM ShelfDb ShelfError Deleted := do
-  if ← ShelfDb.uploadsRef.delete (who, file) then return .deleted
+  if ← ShelfDb.uploadsRef.delete (who, file) then
+    let now_ms ← DbM.nowMs
+    let _ ← ShelfDb.deletesQueue.enqueueWithId
+      { id := file.val, key := deleteKey file, work := { file }
+        due_ms := now_ms, created_at_ms := now_ms }
+      deleteJobError
+    return .deleted
   else return .refused
 
 /-- Take off the shelf every upload still pending that was begun before `cutoff_ms`: its form
@@ -157,6 +182,31 @@ def sessionStarted : Column ShelfDb.sessionsCodec Int64 :=
 expired and lets no one in. -/
 def pruneSessions (cutoff_ms : Int64) : TxnM ShelfDb ShelfError Nat :=
   ShelfDb.sessionsRef.deleteWhereCount (sessionStarted.lt (cutoff_ms / 1000))
+
+/-- What S3's answer to `DELETE` means for the outbox job: `200`/`204` (`.deleted`) or `404`
+(`.missing` or `.refused 404 _`) means the object is gone (`.ok`), while any other refusal is
+retried. -/
+def classifyDelete : S3.Answer → Jobs.Verdict
+  | .deleted | .missing => .ok
+  | .refused status code =>
+    if status == 404 then .ok
+    else .retry s!"s3 {status} {code}"
+  | _ => .retry "s3 unexpected answer"
+
+/-- The delete worker's lease: the outbox's tuning, how long an attempt waits, and
+`classifyDelete`. -/
+def Config.deleteLease (config : Config) : Lease.Config S3.Answer :=
+  { jobs := config.jobs, attempt_ms := config.attempt_ms
+    attempt_lt_lease := config.attempt_lt_lease, classify := classifyDelete }
+
+/-- The pure half of the S3 object-delete worker. `Serve.workers` pairs it with how it sends
+S3 `DELETE`, and `App.Config` checks that pairing against `writes` by `rfl`. -/
+def deleteWorker (config : Config) : App.Worker ShelfDb ShelfError where
+  W := DeleteJob
+  A := S3.Answer
+  queue := ShelfDb.deletesQueue
+  lease := config.deleteLease
+  poll_ms := config.poll_ms
 
 /-- What the shelf writes: the router's routes issue these, and the store runs them. -/
 lanes_data inductive ShelfCmd : Type → Type where
@@ -211,10 +261,11 @@ it, in milliseconds. -/
 def pendingRetention_ms (config : Config) : Nat :=
   (config.upload_s.val + config.prune_grace_s.val) * 1000
 
-/-- Everything the shelf writes with: its commands, and the tasks that prune sign-in states,
-pending uploads kept `pendingRetention_ms`, and expired sessions. -/
+/-- Everything the shelf writes with: its commands, its S3 object-delete worker, and the tasks
+that prune sign-in states, pending uploads kept `pendingRetention_ms`, and expired sessions. -/
 def writes (config : Config) : App.Writes ShelfDb ShelfError ShelfCmd where
   commands := cmdHandler config
+  workers := [deleteWorker config]
   prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,
     { name := "prune.uploads", retention_ms := pendingRetention_ms config, run := prunePending },
     { name := "prune.sessions", retention_ms := config.session_s.val * 1000, run := pruneSessions }]

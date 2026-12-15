@@ -81,6 +81,9 @@ def loopback : IO (List (String × Bool)) :=
     -- With no store to answer, an id bob has no upload under is refused before any `HEAD`.
     let notBegun ← peek fun lb => ({ lb with runCall := store none }.send (post Routes.uploaded file1 () bob)).2
     let listed ← fetch (post Routes.uploaded file1 () alice)
+    -- Calling `uploaded` again on an already-stored file refuses (409) without calling S3 `HEAD`
+    -- and without overwriting the stored size.
+    let listedAgain ← peek fun lb => ({ lb with runCall := store none }.send (post Routes.uploaded file1 () alice)).2
     let storedUpload ← fetch (Routes.upload.request file1 () (as alice))
     let alicePage ← fetch (Routes.home.request () () (as alice))
     let bobPage ← fetch (Routes.home.request () () (as bob))
@@ -88,6 +91,8 @@ def loopback : IO (List (String × Bool)) :=
     let wrongMethod ← fetch { Routes.delete.request file1 () (as alice) with method := .get }
     let noId ← fetch { post Routes.delete file1 () alice with path := ["files", "one", "delete"] }
     let deleted ← fetch (post Routes.delete file1 () alice)
+    let queuedDelete ← peek fun lb =>
+      (lb.db.deletes.get file1.val).any fun r => r.key == deleteKey file1
     let gone ← fetch (Routes.home.request () () (as alice))
     let signedOutAgain ← fetch (post Routes.signOut () () alice)
     -- A copied cookie of alice's is rejected immediately after sign-out; bob's session still works.
@@ -135,6 +140,8 @@ def loopback : IO (List (String × Bool)) :=
       ("shelf: an upload another member began is not theirs to list (409), with no call",
         notBegun.status == 409),
       ("shelf: a file the store holds is listed (303)", listed.status == 303),
+      ("shelf: calling uploaded on an already-stored file is refused (409), with no call",
+        listedAgain.status == 409),
       ("shelf: every member sees a listed file, with its size",
         lists bobPage file1 && shows (text bobPage) "12 bytes"),
       ("shelf: a listed file has no upload page (404)", storedUpload.status == 404),
@@ -144,6 +151,7 @@ def loopback : IO (List (String × Bool)) :=
       ("shelf: GET on a POST route is 405", wrongMethod.status == 405),
       ("shelf: an id that is no number is 404", noId.status == 404),
       ("shelf: its uploader deletes it (303)", deleted.status == 303),
+      ("shelf: deleting a file enqueues its S3 delete job in the outbox", queuedDelete),
       ("shelf: a deleted file is gone from the page", noForm gone Routes.delete file1 && listsNot gone file1),
       ("shelf: signing out sends home (303)", signedOutAgain.status == 303),
       ("shelf: signing out clears the session's cookie", clearsSession signedOutAgain),
@@ -311,10 +319,13 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
     { providers := [(provider.oidc "id", provider.client testOrigin "id")], key := noSignIn.key
       secure := false, http := { timeout_ms := 5000 } }
   let started ← OAuth.SignIn.start signIn
-  let config : Config := { config with maxFiles := ⟨100, by decide⟩, pendingMax := ⟨1, by decide⟩ }
+  let config : Config :=
+    { config with maxFiles := ⟨100, by decide⟩, pendingMax := ⟨1, by decide⟩, poll_ms := 50 }
+  let liveSetup : Setup := { testSetup with config, bucket := s3.bucket, creds }
   let start := App.start (writes config) (router config s signIn) store { port := 0 }
-    (opts := ({ call := performCall { testSetup with bucket := s3.bucket, creds } started } :
+    (opts := ({ call := performCall liveSetup started } :
       Http.RouterOptions ShelfCall ShelfReply))
+    (workers := Serve.workers liveSetup)
   let server ← start
   let a ← Browser.new server.port testOrigin (redirects := 2)
   let b ← Browser.new server.port testOrigin (redirects := 2)
@@ -336,6 +347,7 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   let (action, fields) := (uploadOf uploadPage).getD ("", [])
   let posted ← Testing.S3.postForm action fields "twelve bytes".toUTF8
   let listed ← a.submit uploadPage Routes.uploaded file ()
+  let listedAgain ← a.submit uploadPage Routes.uploaded file ()
   let seenByBob ← b.send Routes.home () ()
   let link := ((parse (text seenByBob)).bind (fileEntry · file)).bind (·.attr? "href")
   let fetched ← Testing.S3.follow (link.getD "") .get
@@ -368,6 +380,14 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
   let a := a.at again.port
   let afterRestart ← a.send Routes.home () ()
   let gone ← a.submit afterRestart Routes.delete file ()
+  -- Wait for the outbox delete worker to execute S3 DELETE on `files/<id>`.
+  let mut objectGone := false
+  for _ in [0:40] do
+    if (← S3.exchange s3.bucket creds (.head (objectKey file))) == some .missing then
+      objectGone := true
+      break
+    sleep (.ofNat 50)
+  let afterDeleteFetch ← Testing.S3.follow (link.getD "") .get
   -- Copy alice's session cookie into another browser before she signs out.
   let copiedVal ← a.cookie settings.session.cookieName
   let copied ← Browser.new again.port testOrigin (redirects := 0)
@@ -389,6 +409,7 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
     (s!"shelf {on}: a member signed in by the provider gets the upload's page", status uploadPage == 200),
     (s!"shelf {on}: the store takes the file the form posts", status posted == 204),
     (s!"shelf {on}: the store holds it, so it is listed", lists listed file && shows listed "12 bytes"),
+    (s!"shelf {on}: calling uploaded again on a stored file is refused (409)", status listedAgain == 409),
     (s!"shelf {on}: another member sees it", lists seenByBob file),
     (s!"shelf {on}: another member's link gets its bytes", fetched.map (·.body) == some "twelve bytes".toUTF8),
     (s!"shelf {on}: the store refuses a file over the policy's size", Testing.S3.code tooLarge == "EntityTooLarge"),
@@ -405,6 +426,8 @@ def flow (on : String) (store : Db.Store ShelfDb ShelfError) (s3 : Testing.S3.Fa
       hasForm afterRestart Routes.delete file),
     (s!"shelf {on}: its uploader deletes the file, and it is gone",
       status gone == 200 && noForm gone Routes.delete file && listsNot gone file),
+    (s!"shelf {on}: the delete worker removes the object from S3",
+      objectGone && status afterDeleteFetch == 404),
     (s!"shelf {on}: before sign-out, a copied session cookie accesses the shelf",
       status copiedBefore == 200 && hasForm copiedBefore Routes.begin ()),
     (s!"shelf {on}: after sign-out, the copied session cookie sees the signed-out page on GET /",

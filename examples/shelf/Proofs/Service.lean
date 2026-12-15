@@ -65,43 +65,43 @@ private theorem cmd_preserves_dbHeld (config : Config) {held : List S3.Key} {β 
       have hmem : Web.objectKey file ∈ held := hallow
       unfold cmdHandler seen
       db_wp
-      split
-      · exact ⟨nofun, fun _ => ⟨hkeyed, hheld⟩⟩
-      · rename_i v hv
-        split
-        · have hkeyv : (v.owner, v.id) = (who, file) := hkeyed (who, file) v hv
-          have hid : v.id = file := (Prod.mk.inj hkeyv).2
-          have hstep : DbHeld held
-              { db with uploads := db.uploads.upsert (who, file) { v with state := .stored bytes } } := by
-            refine ⟨?_, ?_⟩
-            · intro k u hget
-              rw [TableMap.get_upsert] at hget
-              split at hget
-              · next hk => cases hget; exact hkeyv.trans (beq_iff_eq.mp hk).symm
-              · exact hkeyed k u hget
-            · intro k u hget b hst
-              rw [TableMap.get_upsert] at hget
-              split at hget
-              · cases hget; simpa [hid] using hmem
-              · exact hheld k u hget b hst
-          exact ⟨fun _ => hstep, fun _ => hstep⟩
-        · exact ⟨nofun, fun _ => ⟨hkeyed, hheld⟩⟩
+      cases hv : db.uploads.get (who, file) with
+      | none => db_wp; exact ⟨hkeyed, hheld⟩
+      | some v =>
+        dsimp only
+        cases hst : v.state with
+        | stored _ => db_wp; exact ⟨hkeyed, hheld⟩
+        | pending =>
+          dsimp only
+          db_wp
+          refine ⟨fun hkey => ?_, fun _ => ⟨hkeyed, hheld⟩⟩
+          obtain ⟨hko, hki⟩ := (Bool.and_eq_true _ _).mp hkey
+          have hko : v.owner = who := beq_iff_eq.mp hko
+          have hki : v.id = file := beq_iff_eq.mp hki
+          refine ⟨?_, ?_⟩
+          · intro k u hget
+            rw [TableMap.get_upsert] at hget
+            split at hget
+            · next hk => cases hget; exact (beq_iff_eq.mp hk).symm
+            · exact hkeyed k u hget
+          · intro k u hget b hst'
+            rw [TableMap.get_upsert] at hget
+            split at hget
+            · cases hget; simpa [hki] using hmem
+            · exact hheld k u hget b hst'
   case delete who file =>
     unfold cmdHandler delete
     db_wp
-    have hstep : DbHeld held { db with uploads := db.uploads.delete (who, file) } := by
+    have hstep : DbHeld held { db with uploads := (db.uploads.deleteReturning (who, file)).2 } := by
       refine ⟨?_, ?_⟩
       · intro k u hget
-        rw [TableMap.get_delete] at hget
-        split at hget
-        · cases hget
-        · exact hkeyed k u hget
+        exact hkeyed k u (TableMap.get_deleteReturning_mem hget)
       · intro k u hget bytes hst
-        rw [TableMap.get_delete] at hget
-        split at hget
-        · cases hget
-        · exact hheld k u hget bytes hst
-    exact ⟨fun _ => hstep, fun _ => hstep⟩
+        exact hheld k u (TableMap.get_deleteReturning_mem hget) bytes hst
+    refine ⟨fun _ => ?_, fun _ => hstep⟩
+    refine ShelfDb.deletesQueue.wp_enqueueWithId _ _ _ m _ ?_ ?_
+    · dsimp only; intro _ _; exact hstep
+    · intro _ _; exact hstep
   case claimOAuthState state expires_ms =>
     unfold cmdHandler
     db_wp
@@ -353,24 +353,30 @@ private theorem shelfSub_storedHeld (config : Config) (s : Web.Settings) :
           | none =>
             simp only [HandlerM.answerAfter_pure]
             trivial
-          | some _ =>
-            simp only [HandlerM.answerAfter_andThen_call]
-            intro reply
-            cases reply with
-            | unknown =>
-              simp only [HandlerM.answerAfter_fail]
+          | some u =>
+            obtain ⟨_, _, st, _⟩ := u
+            cases st with
+            | stored _ =>
+              simp only [HandlerM.answerAfter_pure]
               trivial
-            | answer a' =>
-              cases a' with
-              | oauth _ =>
+            | pending =>
+              simp only [HandlerM.answerAfter_andThen_call]
+              intro reply
+              cases reply with
+              | unknown =>
                 simp only [HandlerM.answerAfter_fail]
                 trivial
-              | head hd =>
-                simp only [HandlerM.answerAfter_andThen_cmd, HandlerM.answerAfter_pure]
-                cases hd with
-                | missing => exact ⟨trivial, fun o => by cases o <;> trivial⟩
-                | stored bytes =>
-                  exact ⟨ObjectStore.mem_insertNew.mpr (.inl rfl), fun o => by cases o <;> trivial⟩
+              | answer a' =>
+                cases a' with
+                | oauth _ =>
+                  simp only [HandlerM.answerAfter_fail]
+                  trivial
+                | head hd =>
+                  simp only [HandlerM.answerAfter_andThen_cmd, HandlerM.answerAfter_pure]
+                  cases hd with
+                  | missing => exact ⟨trivial, fun o => by cases o <;> trivial⟩
+                  | stored bytes =>
+                    exact ⟨ObjectStore.mem_insertNew.mpr (.inl rfl), fun o => by cases o <;> trivial⟩
         | aborted _ => trivial
         | failed _ => trivial
         | unknown _ => trivial

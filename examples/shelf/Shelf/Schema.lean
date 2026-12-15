@@ -113,6 +113,13 @@ structure FileId where
 instance : Scalar FileId :=
   Scalar.ofIso FileId.val (fun i => some ⟨i⟩) (fun _ => rfl) (fun h => by cases h; rfl)
 
+instance : ToJson FileId := ⟨fun f => toJson f.val⟩
+instance : FromJson FileId := ⟨fun j => (fromJson? j : Except String Int64).map FileId.mk⟩
+instance : LawfulJson FileId := ⟨fun f => by
+  show Except.map _ (fromJson? (toJson f.val)) = _
+  rw [fromJson?_toJson]; rfl⟩
+instance : PlainJson FileId := ⟨fun f => toJson_plain f.val⟩
+
 /-- A file's size in bytes, as the store gives it: a column holds it exactly. -/
 abbrev Bytes := Fin (2 ^ 63)
 
@@ -167,9 +174,16 @@ lanes_data structure Upload where
   table uploads key owner, id
     index byId on id
 
+/-- The work of deleting a removed upload's object (`files/<id>`) from S3, as its job in the
+outbox holds it. -/
+lanes_data structure DeleteJob where
+  file : FileId
+  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
+
 lanes_data schema ShelfDb where
   uploads
   oauthStates : (Auth.Rows.OAuthStates.tableCodec {})
   sessions : (Auth.Rows.Sessions.tableCodec {})
+  deletes : Jobs.Queue DeleteJob
 
 end Shelf

@@ -316,6 +316,7 @@ def deleted : Deleted → Said
 /-- A domain abort: an id drawn twice is `503`, since the next try draws another and succeeds. -/
 def error : ShelfError → Refusal
   | .idTaken => ⟨503, "Not now", "No file was begun; try again."⟩
+  | .jobTooLarge => ⟨503, "Not now", "Could not queue file deletion; try again."⟩
 
 /-- A command's answer, said by `say`, or its domain abort. A store fault never reaches it: the
 endpoint answers `503` or `504` with `faultPage`. -/
@@ -403,8 +404,8 @@ def shelfSub (config : Config) (s : Settings) :
       .write "begin" Routes.begin .required fun r => do
         return (Said.outcome .begun (← Http.HandlerM.cmd (.begin r.me.user.member))).response r.request,
       .write "uploaded" Routes.uploaded .required fun r => do
-        -- No `HEAD` for an id the member has no upload under: `seen` would refuse it anyway.
-        let some _ ← Http.HandlerM.total (ShelfDb.uploadsRef.get (r.me.user.member, r.captures))
+        -- No `HEAD` for an id the member has no pending upload under: `seen` would refuse it anyway.
+        let some { state := .pending, .. } ← Http.HandlerM.total (ShelfDb.uploadsRef.get (r.me.user.member, r.captures))
           | return (Said.seen .notSeen).response r.request
         -- The store's answer decides; with none, whether it holds the file is not known (`504`).
         let .answer (.head head) ← Http.HandlerM.call (.head r.captures) config.head_ms.val
