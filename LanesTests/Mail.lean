@@ -61,9 +61,15 @@ private def mkResp (status : Nat) : Http.Response :=
 
 def tests : List (String × Bool) :=
   let overlongAddr := String.ofList (List.replicate 250 'a') ++ "@b.com"
+  let utf8Addr254 := String.ofList (List.replicate 124 'é') ++ "@b.com"
+  let utf8Addr255 := String.ofList (List.replicate 124 'é') ++ "a@b.com"
   let overlongSubj := String.ofList (List.replicate 999 'x')
   let addrTests : List (String × Bool) := [
     ("mail: Address accepts standard email", (Address.parse? "alice+tag@sub.example.com").isSome),
+    ("mail: Address accepts multibyte UTF-8 at 254 bytes",
+      utf8Addr254.utf8ByteSize == 254 && (Address.parse? utf8Addr254).isSome),
+    ("mail: Address rejects multibyte UTF-8 at 255 bytes",
+      utf8Addr255.utf8ByteSize == 255 && (Address.parse? utf8Addr255).isNone),
     ("mail: Address rejects empty", (Address.parse? "").isNone),
     ("mail: Address rejects missing @", (Address.parse? "alice.example.com").isNone),
     ("mail: Address rejects double @", (Address.parse? "a@b@c.com").isNone),
@@ -75,7 +81,7 @@ def tests : List (String × Bool) :=
     ("mail: Address rejects CRLF", (Address.parse? "alice@example.com\r\nBcc: eve@evil.com").isNone),
     ("mail: Address rejects NUL", (Address.parse? "alice@example.com\x00").isNone),
     ("mail: Address rejects DEL", (Address.parse? "alice@example.com\x7f").isNone),
-    ("mail: Address rejects overlong (>254)", (Address.parse? overlongAddr).isNone)
+    ("mail: Address rejects overlong (>254 bytes)", (Address.parse? overlongAddr).isNone)
   ]
   let subjTests : List (String × Bool) := [
     ("mail: Subject accepts UTF-8", (Subject.parse? "Confirm your email — résumé").isSome),
@@ -128,10 +134,24 @@ def tests : List (String × Bool) :=
         let c := t.call "k1" sampleTextMsg
         c.host == "127.0.0.1" && c.port == 8025 && c.scheme == .http
         && !(c.request.headers.any (·.1 == "Authorization"))
+    let customHeaderChecks := match Transport.httpJson? {
+        endpoint := "https://mail.example.com"
+        idempotencyHeader := "X-Request-Id"
+      } with
+      | none => false
+      | some t =>
+        let leaseCall : Lease.Call Message := { run := ⟨1, 0⟩, work := sampleTextMsg }
+        let name : Jobs.KeyName := ⟨"mail", by decide⟩
+        let expectedKey := leaseCall.run.sentKey name none
+        let c := Mail.prepareCall name t leaseCall
+        (("X-Request-Id", expectedKey) ∈ c.request.headers)
+        && !(c.request.headers.any (fun h => h.1.toLower == "idempotency-key"))
     [
       ("mail: Transport.httpJson? rejects invalid endpoint", badEndpoint),
       ("mail: Transport.httpJson? builds POST with key, bearer, and JSON body", callChecks),
       ("mail: Transport.httpJson? omits Authorization when bearerToken is none", noAuthChecks),
+      ("mail: Mail.prepareCall with custom idempotencyHeader adds no duplicate Idempotency-Key",
+        customHeaderChecks),
       ("mail: httpVerdict 200 is ok", verdictIsOk (Transport.httpVerdict (mkResp 200))),
       ("mail: httpVerdict 202 is ok", verdictIsOk (Transport.httpVerdict (mkResp 202))),
       ("mail: httpVerdict 408 is retry", verdictIsRetry (Transport.httpVerdict (mkResp 408))),
@@ -157,6 +177,18 @@ def tests : List (String × Bool) :=
       && st.server.queued == [(0, "reset")]
       && st.server.delivered == [(0, "reset")]
     | none => false
+  let acceptedNoRetryable := (srv.run [
+    .call ⟨0, 1000, ⟨some 6, "done"⟩⟩,
+    .reply 0 (.answer .accepted),
+    .call ⟨1, 1000, ⟨some 6, "done"⟩⟩,
+    .reply 1 (.answer .retryable)
+  ]).isNone
+  let rejectedNoRetryable := (srv.run [
+    .call ⟨0, 1000, ⟨some 6, "nope"⟩⟩,
+    .reply 0 (.answer .rejected),
+    .call ⟨1, 1000, ⟨some 6, "nope"⟩⟩,
+    .reply 1 (.answer .retryable)
+  ]).isNone
   let retryDedupRun := srv.run [
     .call ⟨0, 1000, ⟨some 7, "welcome"⟩⟩,
     .reply 0 .unknown,
@@ -209,6 +241,8 @@ def tests : List (String × Bool) :=
     ]).isNone
   let outsideTests : List (String × Bool) := [
     ("mail: Outside.Mail retryable is nonterminal and retry can accept", retryAfterTransientOk),
+    ("mail: Outside.Mail disallows retryable after accepted", acceptedNoRetryable),
+    ("mail: Outside.Mail disallows retryable after rejected", rejectedNoRetryable),
     ("mail: Outside.Mail deduplicates retry after unknown reply", retryDedupOk),
     ("mail: Outside.Mail blocks permanent rejection after silent delivery", deliverThenRejectBlocked),
     ("mail: Outside.Mail allows accepted replay after silent delivery", deliverThenAcceptAllowed),

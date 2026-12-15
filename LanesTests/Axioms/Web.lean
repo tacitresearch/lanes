@@ -1919,8 +1919,8 @@ info: 'Lanes.Http.ClientPool.Attempt.safe_retries_stale_once_and_succeeds' depen
 /-- info: 'Lanes.Mail.Subject.no_crlf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Mail.Subject.no_crlf
 
-/-- info: 'Lanes.Mail.Address.length_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Mail.Address.length_le
+/-- info: 'Lanes.Mail.Address.utf8ByteSize_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Address.utf8ByteSize_le
 
 /-- info: 'Lanes.Mail.Subject.length_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Mail.Subject.length_le

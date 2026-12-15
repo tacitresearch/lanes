@@ -53,8 +53,8 @@ theorem Address.no_crlf (a : Address) :
           fun h => headerSafeChar_ne_lf (a.headerSafe _ h) rfl,
           fun h => headerSafeChar_ne_nul (a.headerSafe _ h) rfl⟩
 
-/-- A valid `Address` has bounded length (`≤ Address.maxLen`). -/
-theorem Address.length_le (a : Address) : a.val.length ≤ Address.maxLen := by
+/-- A valid `Address` has bounded UTF-8 byte length (`≤ Address.maxBytes`). -/
+theorem Address.utf8ByteSize_le (a : Address) : a.val.utf8ByteSize ≤ Address.maxBytes := by
   have h := a.ok
   simp only [Address.valid, Bool.and_eq_true, decide_eq_true_eq] at h
   exact h.1.1.2

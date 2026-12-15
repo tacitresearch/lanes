@@ -36,8 +36,8 @@ control characters (`0x00..0x1F`, `0x7F`), making header injection unrepresentab
 def headerSafeChar (c : Char) : Bool :=
   c.toNat ≥ 0x20 && c.toNat != 0x7F
 
-/-- Maximum length of an email address (RFC 5321 path limit). -/
-def Address.maxLen : Nat := 254
+/-- Maximum UTF-8 byte length of an email address (RFC 5321 path limit: 254 octets). -/
+def Address.maxBytes : Nat := 254
 
 /-- A character allowed in an email address: no whitespace, no CR/LF/NUL, no ASCII control
 characters (`≤ 0x20` or `0x7F`). -/
@@ -52,14 +52,15 @@ def Address.hasLocalAndDomain (cs : List Char) : Bool :=
   | '@' :: domain => !localPart.isEmpty && !domain.isEmpty && !domain.contains '@'
   | _ => false
 
-/-- Whether `s` is a bounded, header-injection-safe email address (`local@domain`). -/
+/-- Whether `s` is a bounded (`≤ 254` UTF-8 octets), header-injection-safe email address
+(`local@domain`). -/
 def Address.valid (s : String) : Bool :=
-  !s.isEmpty && s.length ≤ Address.maxLen &&
+  !s.isEmpty && s.utf8ByteSize ≤ Address.maxBytes &&
   s.toList.all Address.safeChar &&
   Address.hasLocalAndDomain s.toList
 
 /-- A validated, header-injection-proof email address. Holds no CR, LF, NUL, control
-characters, or whitespace, and has bounded length (`≤ 254`). -/
+characters, or whitespace, and has bounded UTF-8 byte length (`≤ 254` octets). -/
 structure Address where
   val : String
   ok : Address.valid val = true
@@ -268,5 +269,12 @@ def worker {S E : Type} [DbState S]
   onEnd := onEnd
   onAnswer := onAnswer
   poll_ms := poll_ms
+
+/-- Build the outgoing `Http.Client.Call` for a `Lease.Call Message` under `name`, letting
+`transport` be the sole owner of how the idempotency key (`Run.sentKey name`) is placed in
+the request (avoiding duplicate `Idempotency-Key` headers). -/
+def prepareCall (name : Jobs.KeyName) (transport : Transport)
+    (call : Lease.Call Message) : Http.Client.Call :=
+  transport.call (call.run.sentKey name none) call.work
 
 end Lanes.Mail

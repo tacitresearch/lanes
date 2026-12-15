@@ -137,10 +137,10 @@ def server (K M : Type) [DecidableEq K] [DecidableEq M] :
           | .pending, .rejected =>
             some { d with slots := d.slots.set r.slot { slot with status := .rejected } }
           | .accepted, .accepted => some d
-          | .accepted, .retryable => some d
+          | .accepted, .retryable => none
           | .accepted, .rejected => none
           | .rejected, .rejected => some d
-          | .rejected, .retryable => some d
+          | .rejected, .retryable => none
           | .rejected, .accepted => none
   event d
     | .deliver slot msg =>
@@ -304,8 +304,6 @@ theorem sound_answer {d d' : State K M} {call : Nat} {a : Answer}
             obtain ⟨s, hs, hreq, hacc⟩ := h.2.2.2 sl msg hd
             have hne := slot_ne_of_delivered_pending h hslot hst hd
             exact ⟨s, by rw [List.getElem?_set_ne (Ne.symm hne)]; exact hs, hreq, hacc⟩
-        · subst ha; exact h
-        · subst ha; exact h
         · subst ha; exact h
         · subst ha; exact h
 
