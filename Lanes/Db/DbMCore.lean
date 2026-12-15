@@ -1228,6 +1228,135 @@ theorem keyOf_of_stored [BEq K] [LawfulBEq K] (t : TableRef Db K V) {db : Db}
     t.codec.keyOf v = k :=
   (t.keyed_of_stored h).get hg
 
+/-- Every key stored in `t` has its sequence identifier (`keyId k`) in `issued`.
+Any id outside `issued` is guaranteed unused in `t` (`KeysIn.get_none`), so `TableRef.insertFresh`
+never meets an existing key (`TableRef.insertFresh_never_collides`). Covers both monotonic
+sequences (`KeysBelow`, `issued x := x < bound`) and out-of-order block-allocated sequences
+(`Memory.idAt`, PostgreSQL/SQLite pool blocks). -/
+def KeysIn (t : TableRef Db K V) (keyId : K → Int64) (issued : Int64 → Prop) (db : Db) : Prop :=
+  (t.getMap db).EveryEntry fun k _ => issued (keyId k)
+
+/-- Sequence-ahead-of-keys: every key stored in `t` has `keyId k < bound`. -/
+abbrev KeysBelow (t : TableRef Db K V) (keyId : K → Int64) (bound : Int64) (db : Db) : Prop :=
+  t.KeysIn keyId (· < bound) db
+
+theorem keysIn_iff (t : TableRef Db K V) (keyId : K → Int64) (issued : Int64 → Prop) (db : Db) :
+    t.KeysIn keyId issued db ↔ (t.getMap db).EveryEntry fun k _ => issued (keyId k) := Iff.rfl
+
+theorem keysIn_empty (t : TableRef Db K V) (keyId : K → Int64) (issued : Int64 → Prop) {db : Db}
+    (h : t.getMap db = ∅) : t.KeysIn keyId issued db := by
+  intro kv hkv
+  rw [h] at hkv
+  cases hkv
+
+theorem KeysIn.mono {t : TableRef Db K V} {keyId : K → Int64} {issued issued' : Int64 → Prop}
+    {db : Db} (h : t.KeysIn keyId issued db) (hsub : ∀ x, issued x → issued' x) :
+    t.KeysIn keyId issued' db :=
+  fun kv hkv => hsub _ (h kv hkv)
+
+theorem KeysBelow.mono {t : TableRef Db K V} {keyId : K → Int64} {b b' : Int64} {db : Db}
+    (h : t.KeysBelow keyId b db) (hle : b ≤ b') : t.KeysBelow keyId b' db :=
+  KeysIn.mono h fun _ hx => by
+    rw [Int64.lt_iff_toInt_lt] at hx ⊢
+    rw [Int64.le_iff_toInt_le] at hle
+    omega
+
+/-- Any id not in `issued` is unused in `t`: no row is stored under any key `k` with `keyId k = id`. -/
+theorem KeysIn.get_none [BEq K] [LawfulBEq K] {t : TableRef Db K V} {keyId : K → Int64}
+    {issued : Int64 → Prop} {db : Db} (h : t.KeysIn keyId issued db)
+    {id : Int64} (hfresh : ¬ issued id) {k : K} (hk : keyId k = id) :
+    (t.getMap db).get k = none := by
+  cases hg : (t.getMap db).get k with
+  | none => rfl
+  | some v =>
+    have hi : issued (keyId k) := (TableMap.everyEntry_iff_get _ _).mp h k v hg
+    rw [hk] at hi
+    exact absurd hi hfresh
+
+/-- Any id `≥ bound` is unused in a table with `KeysBelow keyId bound`. -/
+theorem KeysBelow.get_none [BEq K] [LawfulBEq K] {t : TableRef Db K V} {keyId : K → Int64}
+    {bound : Int64} {db : Db} (h : t.KeysBelow keyId bound db)
+    {id : Int64} (hge : bound ≤ id) {k : K} (hk : keyId k = id) :
+    (t.getMap db).get k = none :=
+  KeysIn.get_none h (fun hlt => by
+    rw [Int64.lt_iff_toInt_lt] at hlt
+    rw [Int64.le_iff_toInt_le] at hge
+    omega) hk
+
+/-- **Stored-state sequence-ahead-of-keys**: if every raw SQL row of `t` in `raw` decodes to a
+key whose `keyId` lies in `issued`, then every typed state `db` stored by `raw` satisfies
+`t.KeysIn keyId issued db`. -/
+theorem keysIn_of_stores (t : TableRef Db K V) (keyId : K → Int64) (issued : Int64 → Prop)
+    {raw : Sql.State} {db : Db} (hstores : DbState.Stores raw db)
+    (hraw : ∀ r ∈ raw.rows t.name, ∀ k, t.codec.decodeKey (t.table.keyOf r) = some k → issued (keyId k)) :
+    t.KeysIn keyId issued db := by
+  have hrep := t.stores_get raw db hstores
+  intro kv hkv
+  have hmem_map : t.codec.toRow kv.2 ∈ (t.getMap db).entries.map (fun kv => t.codec.toRow kv.2) :=
+    List.mem_map.mpr ⟨kv, hkv, rfl⟩
+  have hmem_raw : t.codec.toRow kv.2 ∈ raw.rows t.name := hrep.rowsPerm.mem_iff.mpr hmem_map
+  have hkm : kv.1 = t.codec.keyOf kv.2 := hrep.keysMatch kv hkv
+  have hdec : t.codec.decodeKey (t.table.keyOf (t.codec.toRow kv.2)) = some kv.1 := by
+    rw [← t.codec.encodeKey_keyOf, ← hkm, t.codec.decodeKey_encodeKey]
+  exact hraw _ hmem_raw kv.1 hdec
+
+theorem KeysIn.of_upsert [BEq K] [LawfulBEq K] {t : TableRef Db K V} {keyId : K → Int64}
+    {issued issued' : Int64 → Prop} {db : Db} (h : t.KeysIn keyId issued db)
+    (hsub : ∀ x, issued x → issued' x) {k : K} (hk : issued' (keyId k)) (v : V) :
+    t.KeysIn keyId issued' (t.setMap db ((t.getMap db).upsert k v)) := by
+  rw [keysIn_iff, get_set, TableMap.everyEntry_iff_get]
+  intro k' v' hg
+  rw [TableMap.get_upsert] at hg
+  by_cases heq : k' = k
+  · subst heq; exact hk
+  · simp [heq] at hg
+    exact hsub _ ((TableMap.everyEntry_iff_get _ _).mp h k' v' hg)
+
+theorem KeysIn.of_insert [BEq K] [LawfulBEq K] {t : TableRef Db K V} {keyId : K → Int64}
+    {issued issued' : Int64 → Prop} {db : Db} (h : t.KeysIn keyId issued db)
+    (hsub : ∀ x, issued x → issued' x) {k : K} (hk : issued' (keyId k)) (v : V) :
+    t.KeysIn keyId issued' (t.setMap db ((t.getMap db).insert k v).2) := by
+  rw [keysIn_iff, get_set, TableMap.everyEntry_iff_get]
+  intro k' v' hg
+  rcases TableMap.get_insert_mem hg with ⟨rfl, _⟩ | hold
+  · exact hk
+  · exact hsub _ ((TableMap.everyEntry_iff_get _ _).mp h k' v' hold)
+
+theorem KeysIn.of_delete [BEq K] [LawfulBEq K] {t : TableRef Db K V} {keyId : K → Int64}
+    {issued : Int64 → Prop} {db : Db} (h : t.KeysIn keyId issued db) (k : K) :
+    t.KeysIn keyId issued (t.setMap db ((t.getMap db).deleteReturning k).2) := by
+  rw [keysIn_iff, get_set, TableMap.everyEntry_iff_get]
+  intro k' v' hg
+  exact (TableMap.everyEntry_iff_get _ _).mp h k' v' (TableMap.get_deleteReturning_mem hg)
+
+theorem KeysIn.of_deleteWhere [BEq K] [LawfulBEq K] {t : TableRef Db K V} {keyId : K → Int64}
+    {issued : Int64 → Prop} {db : Db} (h : t.KeysIn keyId issued db) (p : V → Bool) :
+    t.KeysIn keyId issued (t.setMap db ((t.getMap db).deleteWhere p).2) := by
+  rw [keysIn_iff, get_set, TableMap.everyEntry_iff_get]
+  intro k' v' hg
+  exact (TableMap.everyEntry_iff_get _ _).mp h k' v' (TableMap.get_deleteWhere_mem hg).1
+
+theorem KeysIn.of_update [BEq K] [LawfulBEq K] {t : TableRef Db K V} {keyId : K → Int64}
+    {issued : Int64 → Prop} {db : Db} (h : t.KeysIn keyId issued db) (k : K) (f : V → V) :
+    t.KeysIn keyId issued (t.setMap db ((t.getMap db).update k f).2) := by
+  rw [keysIn_iff, get_set, TableMap.everyEntry_iff_get]
+  intro k' v' hg
+  rw [TableMap.get_update_snd] at hg
+  by_cases heq : k' = k
+  · subst heq
+    simp only [beq_self_eq_true, ↓reduceIte] at hg
+    cases hget : (t.getMap db).get k' with
+    | none => simp [hget] at hg
+    | some v0 => exact (TableMap.everyEntry_iff_get _ _).mp h k' v0 hget
+  · simp [heq] at hg
+    exact (TableMap.everyEntry_iff_get _ _).mp h k' v' hg
+
+theorem KeysIn.of_disjoint {K₂ V₂ : Type} {t : TableRef Db K V} {t₂ : TableRef Db K₂ V₂}
+    [TableRef.Disjoint t t₂] {keyId : K → Int64} {issued : Int64 → Prop} {db : Db}
+    (h : t.KeysIn keyId issued db) (m : TableMap K₂ V₂) :
+    t.KeysIn keyId issued (t₂.setMap db m) := by
+  simpa [KeysIn, TableRef.get_set_other] using h
+
 /-! ### Unique secondary-index conflict helpers (collapse to `false` when no unique index exists) -/
 
 /-- Whether writing `v` into `m` would collide with another row's primary key on any declared

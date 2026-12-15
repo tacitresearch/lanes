@@ -864,3 +864,43 @@ import Lanes.Lib.Encoding.Json.PlainSound
 
 /-- info: 'Lanes.App.Writes.invariant_sql_after_migration_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.App.Writes.invariant_sql_after_migration_stored
+
+-- Lanes.Db.DbMCore
+/-- info: 'Lanes.Db.TableRef.KeysIn.get_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.KeysIn.get_none
+
+/-- info: 'Lanes.Db.TableRef.KeysBelow.get_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.KeysBelow.get_none
+
+/-- info: 'Lanes.Db.TableRef.keysIn_of_stores' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.keysIn_of_stores
+
+-- Lanes.Db.DbMSound
+/-- info: 'Lanes.Db.TableRef.wp_insertFresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.wp_insertFresh
+
+/-- info: 'Lanes.Db.TableRef.wpTotal_insertFresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.wpTotal_insertFresh
+
+/-- info: 'Lanes.Db.TableRef.wpResult_insertFresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.wpResult_insertFresh
+
+/-- info: 'Lanes.Db.TableRef.wpTotalFresh_insertFresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.wpTotalFresh_insertFresh
+
+/-- info: 'Lanes.Db.TableRef.wpTotalFresh_insertFresh_of_free' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.wpTotalFresh_insertFresh_of_free
+
+/-- info: 'Lanes.Db.TableRef.insertFresh_never_collides' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.insertFresh_never_collides
+
+/-- info: 'Lanes.Db.TableRef.insertFresh_never_collides_sql' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.insertFresh_never_collides_sql
+
+/-- info: 'Lanes.Db.TableRef.writesOnly_insertFresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.writesOnly_insertFresh
+
+-- Lanes.Db.Memory
+/-- info: 'Lanes.Db.Memory.idAt_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.idAt_inj
+

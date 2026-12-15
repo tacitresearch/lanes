@@ -18,14 +18,11 @@ def maxFollowed : Nat := 1000
 
 /-! ## What a command answers -/
 
-/-- Why a transaction met a row that another had changed or taken: the same request again may
-pass, as the hash or the id it met may have moved on. -/
+/-- Why a transaction met a row that another had changed: the same request again may
+pass, as the hash it met may have moved on. -/
 inductive Retry where
   /-- A log-in's stored hash changed after its password was checked against it (`logInTxn`). -/
   | staleHash
-  /-- A drawn id is held already (`DbM.freshId`): the store's sequence is not proved to draw
-  only free ones (`TRUST.md`). -/
-  | idCollision
   deriving DecidableEq, Repr, Hashable
 
 /-- Why a transaction was rolled back, with nothing it wrote kept. A command answers every

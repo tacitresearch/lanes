@@ -12,9 +12,9 @@ variable (config : Config)
 /-! ## What a command that draws an id commits, on any database
 
 `DbM.wpTotalFresh`: under the hypotheses the command commits, for every clock and every drawn id
-that no stored row of its kind holds, with the result and rows stated. A drawn id that a stored row
-holds aborts `.idCollision`, so `DbM.wpTotal`, which is for every id, holds of none of these on a
-database with such rows; that the store draws no such id is assumed, not proved (`TRUST.md`). -/
+that no stored row of its kind holds, with the result and rows stated (`TableRef.insertFresh` /
+`Auth.Rows.Sessions.createFresh`, which never abort and never collide when the sequence stays ahead
+of stored keys, `TableRef.insertFresh_never_collides`). -/
 
 /-- A member whose window takes one more post (`Window.step`), who posts under an id none of
 `n`'s posts holds, stores the post and the window counting it. -/
@@ -30,8 +30,7 @@ private theorem postTxn_commits (at_s : Int64) (n : Name) (body : Body) (m : Mom
   unfold postTxn
   db_wp [hme, hstep]
   refine ⟨fun hc => by simp at hc, fun _ id hfree => ?_⟩
-  simp only [TableMap.insert_of_get_none hfree, hwn, not_true_eq_false,
-    false_imp_iff, and_true, true_imp_iff]
+  simp only [TableMap.insert_of_get_none hfree, hwn]
   exact ⟨id, rfl, hfree, rfl⟩
 
 /-- **A signed-in member's post under the rate limit is stored under their account.** On any
@@ -137,8 +136,7 @@ private theorem openSessionTxn_commits (at_s : Int64) (n : Name) (m : Moment) {d
   unfold openSessionTxn
   db_wp
   intro id hnone
-  simp only [TableMap.insert_of_get_none hnone, Bool.not_true, Bool.false_eq_true, false_imp_iff, not_false_eq_true, true_imp_iff,
-    true_and]
+  simp only [TableMap.insert_of_get_none hnone]
   refine closeAll_commits _ _ _ m _ ⟨hnone, _, fun s hs => ?_, fun hroom => ?_, rfl⟩
   · obtain ⟨hk, huser⟩ := TableMap.mem_scanInOrder (List.mem_mergeSort.mp (List.mem_of_mem_take hs))
     exact ⟨beq_iff_eq.mp huser, hk⟩

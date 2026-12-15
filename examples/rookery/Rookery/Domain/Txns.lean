@@ -29,9 +29,7 @@ def older (a b : Auth.Rows.SessionRow) : Bool :=
 sessions are closed, so that a member logging in on one more device never finds every session
 taken. -/
 def openSessionTxn (at_s : Int64) (n : Name) : TxnM RookeryDb RookeryError SessionId := do
-  let id ← DbM.freshId
-  if !(← Auth.Rows.Sessions.create RookeryDb.sessionsRef id n.val at_s) then
-    DbM.abort (.retry .idCollision)
+  let id ← Auth.Rows.Sessions.createFresh RookeryDb.sessionsRef n.val at_s
   let open_ ← Auth.Rows.Sessions.ofUser RookeryDb.sessionsRef n.val (config.maxSessions + 1)
   let oldest := open_.mergeSort older
   (oldest.take (open_.length - config.maxSessions)).forM fun s =>
@@ -118,12 +116,9 @@ def postTxn (at_s : Int64) (n : Name) (body : Body) : TxnM RookeryDb RookeryErro
   match Window.step config n at_s win? with
   | none => return .rateLimited
   | some w =>
-    let id ← DbM.freshId
-    if ← RookeryDb.postsRef.insert { author := n, id, body, posted_s := at_s } then
-      RookeryDb.windowsRef.upsert_ w
-      return .posted id
-    else
-      DbM.abort (.retry .idCollision)
+    let id ← RookeryDb.postsRef.insertFresh fun id => { author := n, id, body, posted_s := at_s }
+    RookeryDb.windowsRef.upsert_ w
+    return .posted id
 
 /-- Delete `n`'s post `postId`; a post of another's is not `n`'s to delete. -/
 def deleteTxn (n : Name) (postId : PostId) : TxnM RookeryDb RookeryError ActReply := do

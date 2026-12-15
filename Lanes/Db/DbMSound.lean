@@ -2507,6 +2507,95 @@ theorem wpResult_modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef 
         simp [hc, wpResult_replaceReturning, hk', TableMap.updateReturning, hg]
     · simp [hk]
 
+/-- **`insertFresh` as a weakest precondition**: draws `id : Int64` and inserts `mkRow id` into `t`
+(leaving `db` unchanged on a unique-index or PK clash), returning `id`. -/
+theorem wp_insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (mkRow : Int64 → V)
+    (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
+    (t.insertFresh (E := E) mkRow).wp post m db ↔
+      ∀ id : Int64,
+        if t.clashes (t.getMap db) (mkRow id) then post id db
+        else post id (t.setMap db ((t.getMap db).insert (t.codec.keyOf (mkRow id)) (mkRow id)).2) := by
+  simp only [insertFresh, DbM.wp_freshIdK, DbM.wp_write, DbM.wp_pure, insertOp]
+  constructor <;> intro h id <;> (have hi := h id; cases hc : t.clashes (t.getMap db) (mkRow id) <;> simpa [hc] using hi)
+
+/-- **`insertFresh` as a total weakest precondition (it never aborts)**. -/
+theorem wpTotal_insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V)
+    (mkRow : Int64 → V) (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
+    (t.insertFresh (E := E) mkRow).wpTotal post m db ↔
+      ∀ id : Int64,
+        if t.clashes (t.getMap db) (mkRow id) then post id db
+        else post id (t.setMap db ((t.getMap db).insert (t.codec.keyOf (mkRow id)) (mkRow id)).2) := by
+  simp only [insertFresh, DbM.wpTotal_freshIdK, DbM.wpTotal_write, DbM.wpTotal_pure, insertOp]
+  constructor <;> intro h id <;> (have hi := h id; cases hc : t.clashes (t.getMap db) (mkRow id) <;> simpa [hc] using hi)
+
+/-- **`insertFresh` as a typed-outcome weakest precondition (it never aborts)**. -/
+theorem wpResult_insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V)
+    (mkRow : Int64 → V) (postOk : Int64 → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.insertFresh (E := E) mkRow).wpResult postOk postErr m db ↔
+      ∀ id : Int64,
+        if t.clashes (t.getMap db) (mkRow id) then postOk id db
+        else postOk id (t.setMap db ((t.getMap db).insert (t.codec.keyOf (mkRow id)) (mkRow id)).2) := by
+  simp only [insertFresh, DbM.wpResult_freshIdK, DbM.wpResult_write, DbM.wpResult_pure, insertOp]
+  constructor <;> intro h id <;> (have hi := h id; cases hc : t.clashes (t.getMap db) (mkRow id) <;> simpa [hc] using hi)
+
+/-- **`insertFresh` under `DbM.wpTotalFresh`**: draws an `id` satisfying `fresh id db` and inserts
+`mkRow id`. -/
+theorem wpTotalFresh_insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V)
+    (mkRow : Int64 → V) (fresh : Int64 → Db → Prop) (post : Int64 → Db → Prop)
+    (m : Moment) (db : Db) :
+    (t.insertFresh (E := E) mkRow).wpTotalFresh fresh post m db ↔
+      ∀ id : Int64, fresh id db →
+        if t.clashes (t.getMap db) (mkRow id) then post id db
+        else post id (t.setMap db ((t.getMap db).insert (t.codec.keyOf (mkRow id)) (mkRow id)).2) := by
+  simp only [insertFresh, DbM.wpTotalFresh_freshIdK, DbM.wpTotalFresh_write, DbM.wpTotalFresh_pure,
+    insertOp]
+  constructor <;> intro h id hf <;> (have hi := h id hf; cases hc : t.clashes (t.getMap db) (mkRow id) <;> simpa [hc] using hi)
+
+/-- **`insertFresh` on a table with no `UNIQUE` secondary index when `fresh` guarantees an unused
+key**: unconditionally stores `mkRow id` at `t.codec.keyOf (mkRow id)` with no collision branch. -/
+theorem wpTotalFresh_insertFresh_of_free {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V)
+    (mkRow : Int64 → V) (fresh : Int64 → Db → Prop) (post : Int64 → Db → Prop)
+    (m : Moment) (db : Db)
+    (hno : t.table.indexes.filter (·.unique) = [])
+    (hfree : ∀ id : Int64, fresh id db → (t.getMap db).get (t.codec.keyOf (mkRow id)) = none) :
+    (t.insertFresh (E := E) mkRow).wpTotalFresh fresh post m db ↔
+      ∀ id : Int64, fresh id db →
+        post id (t.setMap db ((t.getMap db).upsert (t.codec.keyOf (mkRow id)) (mkRow id))) := by
+  rw [wpTotalFresh_insertFresh]
+  constructor
+  · intro h id hf
+    have hi := h id hf
+    simp only [clashes_eq_false_of_no_unique hno, Bool.false_eq_true, ↓reduceIte,
+      TableMap.insert_of_get_none (hfree id hf)] at hi
+    exact hi
+  · intro h id hf
+    simp only [clashes_eq_false_of_no_unique hno, Bool.false_eq_true, ↓reduceIte,
+      TableMap.insert_of_get_none (hfree id hf)]
+    exact h id hf
+
+/-- **`TableRef.insertFresh` never collides with an existing key**: when `t` has no `UNIQUE`
+secondary index, every stored key of `t` has its sequence id in `issued` (`t.KeysIn keyId issued db`),
+and the drawn id `ids i` is outside `issued` (`¬ issued (ids i)`), `insertFresh` commits `ids i`
+and inserts `mkRow (ids i)` at its key without collision, advancing `KeysIn` to include `ids i`. -/
+theorem insertFresh_never_collides {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V)
+    (keyId : K → Int64) (mkRow : Int64 → V) (issued : Int64 → Prop)
+    (hno : t.table.indexes.filter (·.unique) = [])
+    (hkey : ∀ id, keyId (t.codec.keyOf (mkRow id)) = id)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db : Db}
+    (hkeys : t.KeysIn keyId issued db) (hfresh : ¬ issued (ids i)) :
+    let id := ids i
+    let db' := t.setMap db ((t.getMap db).upsert (t.codec.keyOf (mkRow id)) (mkRow id))
+    (t.insertFresh (E := E) mkRow).run m ids i db = .ok (id, db', i + 1) ∧
+      (t.getMap db').get (t.codec.keyOf (mkRow id)) = some (mkRow id) ∧
+      t.KeysIn keyId (fun x => issued x ∨ x = id) db' := by
+  have hnone : (t.getMap db).get (t.codec.keyOf (mkRow (ids i))) = none :=
+    hkeys.get_none hfresh (hkey (ids i))
+  refine ⟨?_, ?_, ?_⟩
+  · simp [insertFresh, DbM.run, insertOp, clashes_eq_false_of_no_unique hno,
+      TableMap.insert_of_get_none hnone]
+  · simp [TableMap.get_upsert]
+  · exact hkeys.of_upsert (fun _ hx => .inl hx) (.inr (hkey (ids i))) (mkRow (ids i))
+
 end TableRef
 
 /-! ## Table-handle write sets and frame lemmas (`TableHandle`, `DbM.WritesOnly`, `DbM.wp_frame`) -/
@@ -2778,6 +2867,16 @@ theorem writesOnly_insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V
     · exact .inl rfl
     · exact .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
 
+theorem writesOnly_insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V)
+    (mkRow : Int64 → V) {ws : List (TableHandle Db)}
+    (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
+    (t.insertFresh (E := E) mkRow).WritesOnly ws :=
+  fun id => ⟨fun db => by
+    simp only [insertOp]
+    split
+    · exact .inl rfl
+    · exact .inr ⟨⟨t⟩, hm, _, rfl⟩, fun _ => trivial⟩
+
 theorem writesOnly_upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     {ws : List (TableHandle Db)} (hm : ⟨t⟩ ∈ ws := by first | exact List.mem_cons_self | simp) :
     (t.upsert (E := E) v).WritesOnly ws :=
@@ -2957,6 +3056,8 @@ attribute [db_wp_simps]
   TableRef.wpResult_replace TableRef.wpResult_patch TableRef.wpResult_delete
   TableRef.wp_modify TableRef.wp_modifyReturning TableRef.wpTotal_modify
   TableRef.wpTotal_modifyReturning TableRef.wpResult_modify TableRef.wpResult_modifyReturning
+  TableRef.wp_insertFresh TableRef.wpTotal_insertFresh
+  TableRef.wpResult_insertFresh TableRef.wpTotalFresh_insertFresh
   TableRef.get_set TableRef.set_get TableRef.set_set
   TableRef.get_set_other TableRef.get_set_other_symm
   TableMap.isSome_deleteReturning_fst
@@ -3231,5 +3332,34 @@ theorem runQueryViaSql_eq_runQuery {S E α : Type} [DbState S]
       simp [hsql, Except.map]
 
 end DbM
+
+/-- **SQL-level `TableRef.insertFresh` collision-freedom**: on any raw SQL database `raw` storing
+`db` whose keys in `t` all lie in `issued` (`t.KeysIn keyId issued db`), when `t` has no `UNIQUE`
+secondary index, `ids i` is outside `issued`, and the encoded row is schema-valid, running
+`t.insertFresh mkRow` via `DbM.runViaSql` commits `ids i` and leaves a raw database `raw'` storing
+the updated typed state with `mkRow (ids i)` inserted and `KeysIn` advanced to include `ids i`. -/
+theorem TableRef.insertFresh_never_collides_sql {Db K V E : Type} [DbState Db] [BEq K] [LawfulBEq K]
+    (t : TableRef Db K V) (keyId : K → Int64) (mkRow : Int64 → V) (issued : Int64 → Prop)
+    (hno : t.table.indexes.filter (·.unique) = [])
+    (hkey : ∀ id, keyId (t.codec.keyOf (mkRow id)) = id)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {raw : Sql.State} {db : Db}
+    (hstores : DbState.Stores raw db)
+    (hkeys : t.KeysIn keyId issued db) (hfresh : ¬ issued (ids i))
+    (hvalid : (t.insertOp (mkRow (ids i))).sql.valid = true) :
+    let id := ids i
+    let db' := t.setMap db ((t.getMap db).upsert (t.codec.keyOf (mkRow id)) (mkRow id))
+    ∃ raw', (t.insertFresh (E := E) mkRow).runViaSql m ids i raw = .ok (id, raw', i + 1) ∧
+      DbState.Stores raw' db' ∧
+      (t.getMap db').get (t.codec.keyOf (mkRow id)) = some (mkRow id) ∧
+      t.KeysIn keyId (fun x => issued x ∨ x = id) db' := by
+  have ⟨hrun, hget, hkeys'⟩ :=
+    t.insertFresh_never_collides (E := E) keyId mkRow issued hno hkey m ids i hkeys hfresh
+  have href : (t.insertFresh (E := E) mkRow).refused m ids i db = false := by
+    simp [TableRef.insertFresh, DbM.refused, hvalid]
+  have hsim := DbM.runViaSql_eq_run (t.insertFresh (E := E) mkRow) m ids i db raw hstores
+  rw [href, hrun] at hsim
+  simp only [Bool.false_eq_true, ↓reduceIte] at hsim
+  obtain ⟨raw', hsql, hstores'⟩ := hsim
+  exact ⟨raw', hsql, hstores', hget, hkeys'⟩
 
 end Lanes.Db
