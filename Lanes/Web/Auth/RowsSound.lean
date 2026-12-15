@@ -890,7 +890,8 @@ theorem wp_store {S E : Type} [DbState S] (ref : TableRef S (String × String) O
         | none => 0
       let row : OAuthTokenRow := {
         provider, subject, refreshTokenEnc, accessTokenEnc, expiresAt_s, scope,
-        state := .active, updatedAt_s := now_s, version := nextVersion
+        state := .active, updatedAt_s := now_s, version := nextVersion,
+        refreshLeaseUntil_s := 0
       }
       if ref.clashes (ref.getMap db) row then post () db
       else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf row) row)) := by
@@ -910,7 +911,8 @@ theorem wpTotal_store {S E : Type} [DbState S] (ref : TableRef S (String × Stri
         | none => 0
       let row : OAuthTokenRow := {
         provider, subject, refreshTokenEnc, accessTokenEnc, expiresAt_s, scope,
-        state := .active, updatedAt_s := now_s, version := nextVersion
+        state := .active, updatedAt_s := now_s, version := nextVersion,
+        refreshLeaseUntil_s := 0
       }
       if ref.clashes (ref.getMap db) row then post () db
       else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf row) row)) := by
@@ -937,6 +939,63 @@ theorem wp_getActive {S E : Type} [DbState S] {eff : Effect}
   db_wp
   cases h : (ref.getMap db).get (provider, subject) <;> db_wp
 
+theorem wp_claimRefresh {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (now_s lease_s : Int64)
+    (post : ClaimRefreshResult → S → Prop) (m : Moment) (db : S) :
+    (claimRefresh (E := E) ref provider subject now_s lease_s).wp post m db ↔
+      match (ref.getMap db).get (provider, subject) with
+      | none => post .absent db
+      | some r =>
+        if r.state != .active then post .revoked db
+        else if now_s < r.refreshLeaseUntil_s then post (.inFlight r.refreshLeaseUntil_s) db
+        else
+          let next : OAuthTokenRow := {
+            r with
+            refreshLeaseUntil_s := now_s + lease_s
+            version := r.version + 1
+          }
+          if ref.clashes (ref.getMap db) next then post (.claimed next) db
+          else post (.claimed next)
+            (ref.setMap db ((ref.getMap db).update (ref.codec.keyOf next) (fun _ => next)).2) := by
+  unfold claimRefresh
+  db_wp
+  cases h : (ref.getMap db).get (provider, subject) with
+  | none => db_wp
+  | some r =>
+    dsimp only
+    split
+    · db_wp
+    · split <;> db_wp
+
+theorem wp_releaseRefreshLease {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64)
+    (post : CasResult → S → Prop) (m : Moment) (db : S) :
+    (releaseRefreshLease (E := E) ref provider subject expectedVersion).wp post m db ↔
+      match (ref.getMap db).get (provider, subject) with
+      | none => post .absent db
+      | some r =>
+        if r.state != .active then post .revoked db
+        else if r.version != expectedVersion then post .stale db
+        else
+          let next : OAuthTokenRow := {
+            r with
+            refreshLeaseUntil_s := 0
+            version := r.version + 1
+          }
+          if ref.clashes (ref.getMap db) next then post .applied db
+          else post .applied
+            (ref.setMap db ((ref.getMap db).update (ref.codec.keyOf next) (fun _ => next)).2) := by
+  unfold releaseRefreshLease
+  db_wp
+  cases h : (ref.getMap db).get (provider, subject) with
+  | none => db_wp
+  | some r =>
+    dsimp only
+    split
+    · db_wp
+    · split <;> db_wp
+
 theorem wp_rotate {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
     (provider subject : String) (expectedVersion : Int64)
     (newAccessTokenEnc : String) (newExpiresAt_s : Int64)
@@ -958,6 +1017,7 @@ theorem wp_rotate {S E : Type} [DbState S] (ref : TableRef S (String × String) 
             scope := newScope.orElse (fun _ => r.scope)
             updatedAt_s := now_s
             version := r.version + 1
+            refreshLeaseUntil_s := 0
           }
           if ref.clashes (ref.getMap db) next then post .applied db
           else post .applied (ref.setMap db ((ref.getMap db).update (ref.codec.keyOf next) (fun _ => next)).2) := by
@@ -989,6 +1049,7 @@ theorem wp_revoke {S E : Type} [DbState S] (ref : TableRef S (String × String) 
             state := .revoked
             updatedAt_s := now_s
             version := r.version + 1
+            refreshLeaseUntil_s := 0
           }
           if ref.clashes (ref.getMap db) next then post .applied db
           else post .applied (ref.setMap db ((ref.getMap db).update (ref.codec.keyOf next) (fun _ => next)).2) := by
@@ -1009,6 +1070,51 @@ theorem wp_delete {S E : Type} [DbState S] (ref : TableRef S (String × String) 
       post res.1.isSome (ref.setMap db res.2) := by
   unfold delete
   db_wp
+
+/-- **An active refresh lease blocks concurrent claims without mutating the row:** when
+`r.state = .active` and `now_s < r.refreshLeaseUntil_s`, `OAuthTokens.claimRefresh` returns
+`.inFlight r.refreshLeaseUntil_s` and leaves `db` untouched. -/
+theorem claimRefresh_inFlight_preserves {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (now_s lease_s : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db : S} {r : OAuthTokenRow}
+    (hrow : (ref.getMap db).get (provider, subject) = some r)
+    (hact : r.state = .active)
+    (hlease : now_s < r.refreshLeaseUntil_s) :
+    (claimRefresh (E := E) ref provider subject now_s lease_s).run m ids i db =
+      .ok (.inFlight r.refreshLeaseUntil_s, db, i) := by
+  unfold claimRefresh
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp [TableRef.get, TableRef.getOp, DbM.run, DbM.pure_eq, hrow, hact, hlease]
+
+/-- **Claiming a refresh lease on a revoked grant returns `.revoked` without modifying `db`.** -/
+theorem claimRefresh_preserves_revoked {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (now_s lease_s : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db : S} {r : OAuthTokenRow}
+    (hrow : (ref.getMap db).get (provider, subject) = some r)
+    (hrev : r.state = .revoked) :
+    (claimRefresh (E := E) ref provider subject now_s lease_s).run m ids i db =
+      .ok (.revoked, db, i) := by
+  unfold claimRefresh
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp [TableRef.get, TableRef.getOp, DbM.run, DbM.pure_eq, hrow, hrev]
+
+/-- **A stale `releaseRefreshLease` leaves a concurrently updated grant untouched:** when
+`r.state = .active` and `r.version ≠ expectedVersion`, `OAuthTokens.releaseRefreshLease` returns
+`.stale` without modifying `db`. -/
+theorem releaseRefreshLease_stale_preserves {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db : S} {r : OAuthTokenRow}
+    (hrow : (ref.getMap db).get (provider, subject) = some r)
+    (hact : r.state = .active)
+    (hstale : r.version ≠ expectedVersion) :
+    (releaseRefreshLease (E := E) ref provider subject expectedVersion).run m ids i db =
+      .ok (.stale, db, i) := by
+  unfold releaseRefreshLease
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp [TableRef.get, TableRef.getOp, DbM.run, DbM.pure_eq, hrow, hact, hstale]
 
 /-- **Rotating a revoked grant never resurrects it:** if the stored grant for `(provider, subject)`
 has `state = .revoked`, `OAuthTokens.rotate` returns `.revoked` and leaves the database unchanged. -/
@@ -1064,7 +1170,8 @@ def revokedRow (r : OAuthTokenRow) (now_s : Int64) : OAuthTokenRow :=
     expiresAt_s := 0
     state := .revoked
     updatedAt_s := now_s
-    version := r.version + 1 }
+    version := r.version + 1
+    refreshLeaseUntil_s := 0 }
 
 /-- **Revoking a matching active grant clears its tokens and marks it `.revoked`:** when the row is
 `.active`, matches `expectedVersion`, its key matches `(provider, subject)`, and there is no
@@ -1115,6 +1222,42 @@ theorem store_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × S
   refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
   intro prev
   exact DbM.writesOnly_bind (TableRef.writesOnly_upsert ref _) (fun _ => DbM.writesOnly_pure _ _)
+
+theorem claimRefresh_writesOnly {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (now_s lease_s : Int64) :
+    (claimRefresh (E := E) ref provider subject now_s lease_s).WritesOnly [⟨ref⟩] := by
+  unfold claimRefresh
+  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  intro r
+  cases r with
+  | none => exact DbM.writesOnly_pure _ _
+  | some row =>
+    dsimp only
+    split
+    · exact DbM.writesOnly_pure _ _
+    · split
+      · exact DbM.writesOnly_pure _ _
+      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
+        exact DbM.writesOnly_bind (TableRef.writesOnly_replace ref _) (fun _ => DbM.writesOnly_pure _ _)
+
+theorem releaseRefreshLease_writesOnly {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64) :
+    (releaseRefreshLease (E := E) ref provider subject expectedVersion).WritesOnly [⟨ref⟩] := by
+  unfold releaseRefreshLease
+  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  intro r
+  cases r with
+  | none => exact DbM.writesOnly_pure _ _
+  | some row =>
+    dsimp only
+    split
+    · exact DbM.writesOnly_pure _ _
+    · split
+      · exact DbM.writesOnly_pure _ _
+      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
+        exact DbM.writesOnly_bind (TableRef.writesOnly_replace ref _) (fun _ => DbM.writesOnly_pure _ _)
 
 theorem rotate_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
     (provider subject : String) (expectedVersion : Int64)

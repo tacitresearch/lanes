@@ -1005,7 +1005,52 @@ def refreshTests : List (String × Bool) :=
         && (db3.oauthTokens.get ("hub", "alice")).any (fun r =>
           r.state == .revoked && r.version == 2 && r.refreshTokenEnc == "" && r.accessTokenEnc == none)
         && (rotAfterRev.map (·.1)) == some .revoked
-        && (rotAfterRev.map (·.2)) == some db3) ]
+        && (rotAfterRev.map (·.2)) == some db3),
+    ("oauth refresh: OAuthTokens.claimRefresh enforces durable lease, allows expiry takeover, rejects revoked/absent, and releaseRefreshLease clears lease under CAS",
+      let claimAbsent := runStateTxn db0 (Auth.Rows.OAuthTokens.claimRefresh OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 1000 15)
+      let claim1 := runStateTxn db1 (Auth.Rows.OAuthTokens.claimRefresh OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 1000 15)
+      let dbClaimed := (claim1.map (·.2)).getD db1
+      let claimInFlight := runStateTxn dbClaimed (Auth.Rows.OAuthTokens.claimRefresh OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 1010 15)
+      let claimAtExpiry := runStateTxn dbClaimed (Auth.Rows.OAuthTokens.claimRefresh OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 1015 15)
+      let dbTakeover := (claimAtExpiry.map (·.2)).getD dbClaimed
+      let releaseStale := runStateTxn dbTakeover (Auth.Rows.OAuthTokens.releaseRefreshLease OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 1)
+      let releaseOk := runStateTxn dbTakeover (Auth.Rows.OAuthTokens.releaseRefreshLease OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 2)
+      let dbReleased := (releaseOk.map (·.2)).getD dbTakeover
+      let claimAfterRelease := runStateTxn dbReleased (Auth.Rows.OAuthTokens.claimRefresh OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 1016 15)
+      let dbClaimedAgain := (claimAfterRelease.map (·.2)).getD dbReleased
+      let rotClearsLease := runStateTxn dbClaimedAgain (Auth.Rows.OAuthTokens.rotate OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 4 encAt2 5000 (some encRt2) none 1017)
+      let dbAfterRot := (rotClearsLease.map (·.2)).getD dbClaimedAgain
+      let claimRevoked := runStateTxn db3 (Auth.Rows.OAuthTokens.claimRefresh OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 4000 15)
+      (claimAbsent.map (·.1)) == some .absent
+        && (match claim1 with
+            | some (.claimed r, _) => r.version == 1 && r.refreshLeaseUntil_s == 1015
+            | _ => false)
+        && (claimInFlight.map (·.1)) == some (.inFlight 1015)
+        && (claimInFlight.map (·.2)) == some dbClaimed
+        && (match claimAtExpiry with
+            | some (.claimed r, _) => r.version == 2 && r.refreshLeaseUntil_s == 1030
+            | _ => false)
+        && (releaseStale.map (·.1)) == some .stale && (releaseStale.map (·.2)) == some dbTakeover
+        && (releaseOk.map (·.1)) == some .applied
+        && (dbReleased.oauthTokens.get ("hub", "alice")).any (fun r =>
+            r.state == .active && r.version == 3 && r.refreshLeaseUntil_s == 0)
+        && (match claimAfterRelease with
+            | some (.claimed r, _) => r.version == 4 && r.refreshLeaseUntil_s == 1031
+            | _ => false)
+        && (rotClearsLease.map (·.1)) == some .applied
+        && (dbAfterRot.oauthTokens.get ("hub", "alice")).any (fun r =>
+            r.state == .active && r.version == 5 && r.refreshLeaseUntil_s == 0)
+        && (claimRevoked.map (·.1)) == some .revoked
+        && (claimRevoked.map (·.2)) == some db3) ]
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
@@ -1343,27 +1388,38 @@ def live : Async (List (String × Bool)) := do
         p.setRefreshMode .normal
         let call3 ← signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl
         let callsAfter3 ← p.refreshCalls.get
-        -- 3b. Concurrent refresh-token rotation race: two callers race on an expired grant while
-        --     the provider rotates refresh tokens; CAS prevents the loser from revoking the winner's grant
-        let rowBeforeRace := match ← (store.query "test.get_race" m0
-            (Auth.Rows.OAuthTokens.get OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
-          | .ok r => r
-          | _ => none
-        let _ ← match rowBeforeRace with
-          | some r => (store.txn "test.expire_race" m0
-              (Auth.Rows.OAuthTokens.store OAuthDummyDb.oauthTokensRef
-                r.provider r.subject r.refreshTokenEnc r.accessTokenEnc 0 r.scope 0)).block
-          | none => pure (.ok ())
+        -- 3b. Concurrent refresh-token rotation race (5 iterations): two callers race on an expired
+        --     grant while the provider rotates refresh tokens; the durable refresh lease ensures only
+        --     one caller hits the provider per race while the other waits and gets the fresh token
         p.setRefreshMode .rotate
-        let tRace1 ← IO.asTask (signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl)
-        let tRace2 ← IO.asTask (signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl)
-        let race1 ← IO.ofExcept tRace1.get
-        let race2 ← IO.ofExcept tRace2.get
-        let rowAfterRace := match ← (store.query "test.after_race" m0
-            (Auth.Rows.OAuthTokens.getActive OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
-          | .ok r => r
-          | _ => none
-        -- 4. Transient 503 on refresh must NOT revoke the stored grant
+        let mut raceAllOk := true
+        for _ in [:5] do
+          let rowBeforeRace := match ← (store.query "test.get_race" m0
+              (Auth.Rows.OAuthTokens.get OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+            | .ok r => r
+            | _ => none
+          let _ ← match rowBeforeRace with
+            | some r => (store.txn "test.expire_race" m0
+                (Auth.Rows.OAuthTokens.store OAuthDummyDb.oauthTokensRef
+                  r.provider r.subject r.refreshTokenEnc r.accessTokenEnc 0 r.scope 0)).block
+            | none => pure (.ok ())
+          let callsBefore ← p.refreshCalls.get
+          let tRace1 ← IO.asTask (signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl)
+          let tRace2 ← IO.asTask (signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl)
+          let race1 ← IO.ofExcept tRace1.get
+          let race2 ← IO.ofExcept tRace2.get
+          let callsAfter ← p.refreshCalls.get
+          let rowAfterRace := match ← (store.query "test.after_race" m0
+              (Auth.Rows.OAuthTokens.getActive OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+            | .ok r => r
+            | _ => none
+          let iterOk :=
+            (match race1 with | .ok r => r.status == 200 | _ => false)
+              && (match race2 with | .ok r => r.status == 200 | _ => false)
+              && callsAfter == callsBefore + 1
+              && rowAfterRace.any (fun r => r.state == .active && !r.refreshTokenEnc.isEmpty && r.refreshLeaseUntil_s == 0)
+          if !iterOk then raceAllOk := false
+        -- 4. Transient 503 on refresh must NOT revoke the stored grant and must release the lease
         let rowBefore503 := match ← (store.query "test.get_503" m0
             (Auth.Rows.OAuthTokens.get OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
           | .ok r => r
@@ -1402,13 +1458,11 @@ def live : Async (List (String × Bool)) := do
             status expiredUserResp == 401 && status expiredEmailsResp == 401),
           ("oauth live: callAsUser retries once on 401 after refreshing an invalidated access token",
             (match call3 with | .ok r => r.status == 200 | _ => false) && callsAfter3 == 2),
-          ("oauth live: concurrent refresh rotation race keeps grant active via CAS and both callers succeed",
-            (match race1 with | .ok r => r.status == 200 | _ => false)
-              && (match race2 with | .ok r => r.status == 200 | _ => false)
-              && rowAfterRace.any (fun r => r.state == .active && !r.refreshTokenEnc.isEmpty)),
-          ("oauth live: transient 503 during refresh returns refreshTransient and does NOT revoke stored grant",
+          ("oauth live: concurrent refresh rotation race (5 iterations) single-flights via durable lease and both callers succeed",
+            raceAllOk),
+          ("oauth live: transient 503 during refresh returns refreshTransient, releases lease, and does NOT revoke stored grant",
             (call503 matches .error (.refreshTransient _))
-              && rowAfter503.any (fun r => r.state == .active && !r.refreshTokenEnc.isEmpty)),
+              && rowAfter503.any (fun r => r.state == .active && !r.refreshTokenEnc.isEmpty && r.refreshLeaseUntil_s == 0)),
           ("oauth live: invalid_grant revokes stored grant, wipes tokens, and subsequent calls fail with noGrant",
             (callRevoked matches .error (.grantRevoked "invalid_grant"))
               && rowAfterRevoke.any (fun r => r.state == .revoked && r.refreshTokenEnc == "" && r.accessTokenEnc == none)
