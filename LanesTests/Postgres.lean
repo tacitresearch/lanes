@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Services.Postgres.Conn
 import Lanes.Services.Postgres.Attempt
 import Lanes.Services.Postgres.Script
-import Lanes.Services.Postgres.IO.CoreState
+import Lanes.Services.Postgres.CoreMachine
 import Lanes.Services.Postgres.IO.Core
 import Lanes.Lib.Crypto.Certificate
 import LanesTests.Live
@@ -321,12 +321,12 @@ def replyTests : List (String × Bool) :=
       let next : TargetSessionAttrs × Target := (.any, { host := "127.0.0.2", port := 5432, password := none })
       let client : Client.Config :=
         { host := "127.0.0.1", conn := cfg, timeout_ms := 3000, connectTimeout_ms := some 500 }
-      let lines (line : Wire.LineOf Unit) (use : Core.Use) :
-          Std.HashMap Nat (Core.LineOf Unit) :=
+      let lines (line : Wire.LineOf Unit) (use : Core.UseOf Unit Unit) :
+          Std.HashMap Nat (Core.LineOf Unit Unit Unit) :=
         Std.HashMap.emptyWithCapacity.insert 7 { wire := line, use }
-      let slow (line : Wire.LineOf Unit) (now : Nat) (use : Core.Use := .idle) :=
+      let slow (line : Wire.LineOf Unit) (now : Nat) (use : Core.UseOf Unit Unit := .idle) :=
         Core.collectSlowLines client now (lines line use)
-      let wake (line : Wire.LineOf Unit) (use : Core.Use := .idle) :=
+      let wake (line : Wire.LineOf Unit) (use : Core.UseOf Unit Unit := .idle) :=
         Core.nextDeadline client {} (lines line use)
       let opened := { dial with opened := true }
       slow dial 599 == [] && slow dial 600 == [7]
@@ -625,21 +625,19 @@ def psqlTests : IO (List (String × Bool)) := do
   let lanesMd5 := replayExact md5Config (← recorded "lanes-md5") [who]
   let lanesWrong := replayExact { scramConfig' (← lanesNonce "lanes-scram-wrong") with password := some ⟨"wrong"⟩ }
     (← recorded "lanes-scram-wrong") []
-  let rs1 ← IO.mkRef ({} : Db.CallFlow.RetryState)
-  let rs2 ← IO.mkRef ({} : Db.CallFlow.RetryState)
-  let mkJob (id : Runtime.ReqId) (rs : IO.Ref Db.CallFlow.RetryState) : Core.Job :=
-    { reqId := id, call := .counted "q"
-      startStep := pure (.done .dropped (pure ()))
-      onFinalFailure := fun _ => pure (), rstate := rs }
-  let j1 := mkJob 10 rs1
-  let j2 := mkJob 20 rs2
-  let items : Array Core.Todo :=
-    #[.pool (.opened 1), .start j1, .step j1 (.done .dropped (pure ())), .start j2,
-      .ended j1 .dropped (pure ())]
+  let mkJob (jobId : Nat) (reqId : Runtime.ReqId) : Core.JobOf Unit Unit :=
+    { id := jobId, reqId, call := .counted "q"
+      startStep := .done .dropped none
+      onFail := () }
+  let j1 := mkJob 1 10
+  let j2 := mkJob 2 20
+  let items : Array (Core.TodoOf Unit Unit) :=
+    #[.pool (.opened 1), .start j1, .step j1 (.done .dropped none), .start j2,
+      .ended j1 .dropped none]
   let filtered := Core.filterTodoForCancel 10 items
   let cancelFilterOk := filtered.size == 2
-    && (match filtered[0]? with | some (Core.Todo.pool (.opened 1)) => true | _ => false)
-    && (match filtered[1]? with | some (Core.Todo.start j) => j.reqId == 20 | _ => false)
+    && (match filtered[0]? with | some (Core.TodoOf.pool (.opened 1)) => true | _ => false)
+    && (match filtered[1]? with | some (Core.TodoOf.start j) => j.reqId == 20 | _ => false)
   -- A dropped attempt is tried again; of a call cancelled meanwhile it is the last.
   let flowCfg : Db.CallFlow.Config := {}
   let again := Db.CallFlow.decide (E := Unit) (A := Unit) flowCfg {} 0 0 .dropped
@@ -651,13 +649,13 @@ def psqlTests : IO (List (String × Bool)) := do
   -- `Core.cancel` on a core with a call waiting for a connection, one running on a line whose
   -- server gave a cancel key, one on a line that has none, and another request's call.
   let failed ← IO.mkRef (0 : Nat)
-  let mkCall (id : Runtime.ReqId) : BaseIO Core.Job := do
-    return { reqId := id, call := .counted "q", startStep := pure (.done .dropped (pure ()))
-             onFinalFailure := fun _ => failed.modify (· + 1), rstate := ← IO.mkRef {} }
-  let waitingJob ← mkCall 10
-  let keyedJob ← mkCall 10
-  let keylessJob ← mkCall 10
-  let otherJob ← mkCall 20
+  let mkCall (jobId : Nat) (id : Runtime.ReqId) : Core.JobOf (BaseIO Unit) Core.FailFn :=
+    { id := jobId, reqId := id, call := .counted "q", startStep := .done .dropped none
+      onFail := fun _ => failed.modify (· + 1) }
+  let waitingJob := mkCall 101 10
+  let keyedJob := mkCall 102 10
+  let keylessJob := mkCall 103 10
+  let otherJob := mkCall 104 20
   let clientCfg : Client.Config := { host := "127.0.0.1", sslmode := .disable, conn := { user := "u", database := "d" } }
   let place : Runtime.LoopPlace :=
     { index := 0, cores := 1, watch := fun _ => pure true, close := Loop.close
@@ -668,40 +666,48 @@ def psqlTests : IO (List (String × Bool)) := do
       target := { host := "127.0.0.1", port := 9, password := none }, want := .any, dialRest := []
       cfg := clientCfg.conn, conn := { backendKey := if keyed then some (1, 2) else none }, since_ms := 0
       opened := true }
-  let running (job : Core.Job) : Core.Use := .attempt job (fun _ => .done .dropped (pure ())) false 1
-  core.clients.modify (·.insert 1 (.attempt waitingJob .commit (fun _ => .done .dropped (pure ())) false, 1000))
-  core.lines.modify fun lines => ((lines.insert 7 { wire := wire true, use := running keyedJob }).insert 8
-    { wire := wire false, use := running keylessJob }).insert 9 { wire := wire true, use := running otherJob }
+  let running (job : Core.JobOf (BaseIO Unit) Core.FailFn) : Core.UseOf (BaseIO Unit) Core.FailFn :=
+    .attempt job (fun _ => .done .dropped none) false 1
+  core.state.modify fun st =>
+    let rstates := (((st.rstates.insert 101 {}).insert 102 {}).insert 103 {}).insert 104 {}
+    let clients := st.clients.insert 1 (.attempt waitingJob .commit (fun _ => .done .dropped none) false, 1000)
+    let lines := ((st.lines.insert 7 { wire := wire true, use := running keyedJob }).insert 8
+      { wire := wire false, use := running keylessJob }).insert 9 { wire := wire true, use := running otherJob }
+    { st with rstates, clients, lines }
   core.cancel 10
-  let sentCancel := !(← core.cancels.get).isEmpty
-  for (socket, _) in (← core.cancels.get).toList do Loop.close socket
-  let marked (job : Core.Job) : IO Bool := return (← job.rstate.get).cancelled
-  let retired (id : Nat) : IO Bool := return (← core.lines.get)[id]?.any (·.cancelled)
-  let marks ← [waitingJob, keyedJob, keylessJob, otherJob].mapM marked
+  let stAfterCancel ← core.state.get
+  let sentCancel := !stAfterCancel.cancels.isEmpty
+  for (socket, _) in stAfterCancel.cancels.toList do Loop.close socket
+  let marked (job : Core.JobOf (BaseIO Unit) Core.FailFn) : Bool :=
+    (stAfterCancel.rstates[job.id]?.map (·.cancelled)).getD false
+  let retired (id : Nat) : Bool := stAfterCancel.lines[id]?.any (·.cancelled)
+  let marks := [waitingJob, keyedJob, keylessJob, otherJob].map marked
   let cancelMarksOk := marks == [true, true, true, false]
   -- Retired exactly when a `CancelRequest` was started for it; never the line with no key, nor
   -- another request's.
-  let retires ← [7, 8, 9].mapM retired
+  let retires := [7, 8, 9].map retired
   let cancelRetiresOk := retires == [sentCancel, false, false]
-  core.ended waitingJob .dropped (pure ())
+  let ctx1 := Core.endedWithJitter core.cfg 0 0 waitingJob .dropped none { st := stAfterCancel }
+  for a in ctx1.acts do
+    if let .fail f o := a then f o
   let failedOnce ← failed.get
-  let retriesOnce ← core.retries.get
-  let endedOnce := failedOnce == 1 && retriesOnce.isEmpty
-  core.ended otherJob .dropped (pure ())
+  let endedOnce := failedOnce == 1 && ctx1.st.retries.isEmpty
+  let ctx2 := Core.endedWithJitter core.cfg 0 0 otherJob .dropped none { st := ctx1.st }
+  for a in ctx2.acts do
+    if let .fail f o := a then f o
   let failedTwice ← failed.get
-  let retriesTwice ← core.retries.get
-  let cancelEndsCoreOk := endedOnce && failedTwice == 1 && retriesTwice.size == 1
-  let twoLines : Std.HashMap Nat (Core.LineOf Tls.Session) :=
+  let cancelEndsCoreOk := endedOnce && failedTwice == 1 && ctx2.st.retries.size == 1
+  let twoLines : Std.HashMap Nat (Core.LineOf Tls.Session Unit Unit) :=
     (Std.HashMap.emptyWithCapacity.insert 7 { wire := wire true }).insert 8 { wire := wire true }
   let retireOk := (Core.retire [7] twoLines)[7]?.any (!·.poolable)
     && (Core.retire [7] twoLines)[8]?.any (!·.cancelled)
   let flag (s : Script Reply) : Option Bool :=
-    match Core.Step.ofScript (E := Empty) (fun _ => pure ()) false (.committed <$> s) with
+    match Core.StepOf.ofScript (D := Unit) (E := Empty) (fun _ => ()) false (.committed <$> s) with
     | .send _ _ mayCommit => some mayCommit
     | _ => none
   -- The flag of a script's second request, the first answered.
   let second (s : Script Reply) : Option Bool :=
-    match Core.Step.ofScript (E := Empty) (fun _ => pure ()) false (.committed <$> s) with
+    match Core.StepOf.ofScript (D := Unit) (E := Empty) (fun _ => ()) false (.committed <$> s) with
     | .send _ next _ =>
       (match next (.rows { columns := [], rows := [], tag := "" }) with
         | .send _ _ mayCommit => some mayCommit

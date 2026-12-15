@@ -696,8 +696,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/CoreState.lean`, 255 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 544 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 327 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 208 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 54 lines
 
@@ -972,19 +971,23 @@ the store `main` chooses.
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
+`Lanes/Services/Postgres/CoreMachine.lean`, 833 lines\
 `Lanes/Services/Postgres/EngineState.lean`, 214 lines\
 `Lanes/Web/LiveState.lean`, 633 lines
 
-- **Does:** Pure state structures and step transitions extracted from the PostgreSQL engine loop
-  and live-route server hub (`IO/` shells).
-- **Assumed:** Partial lemmas cover `ResolverMap` positive refcounts, `Wire` failover/probe step
-  helpers, and selected `StreamTable` guards (`Lanes/Services/Postgres/EngineStateSound.lean`,
-  `Lanes/Web/LiveStateSound.lean`), but full post-state `WellFormed` invariants (heap ordering,
-  `revokeSession`, `attachSub`/`removeSub`/`expireCandidates`) are not yet proved; they are
-  exercised by `LanesTests/PostgresStore.lean`, `LanesTests/PostgresCores.lean`, and
-  `LanesTests/LiveServe.lean`.
-- **Not tested:** Formal invariants over arbitrary interleavings of `EngineState` and
-  `LiveState` transitions.
+- **Does:** Pure state structures and step transitions extracted from the PostgreSQL core driver
+  (`Core.turn`), PostgreSQL engine loop (`Wire`), and live-route server hub (`IO/` shells).
+- **Assumed:** Partial lemmas cover `Core.turn` stop cleanup, cancel retirement, cancelled-job
+  no-retry, `moreReadable` immediate wakeup, and fail-closed `tryDrawLocalId`
+  (`Lanes/Services/Postgres/CoreMachineSound.lean`), `ResolverMap` positive refcounts, `Wire`
+  failover/probe step helpers, and selected `StreamTable` guards
+  (`Lanes/Services/Postgres/EngineStateSound.lean`, `Lanes/Web/LiveStateSound.lean`), but full
+  post-state `WellFormed` invariants (heap ordering, `revokeSession`,
+  `attachSub`/`removeSub`/`expireCandidates`) are not yet proved; they are exercised by
+  `LanesTests/Sim/Postgres.lean`, `LanesTests/PostgresStore.lean`, `LanesTests/PostgresCores.lean`,
+  and `LanesTests/LiveServe.lean`.
+- **Not tested:** Formal invariants over arbitrary interleavings of `CoreMachine`, `EngineState`,
+  and `LiveState` transitions.
 
 ### What pure code decides is not listed
 

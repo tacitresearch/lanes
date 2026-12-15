@@ -306,10 +306,21 @@ lanes_gate [
   Lanes.Postgres.Wire.classifyShake_failed
 ]
 
--- Lanes.Services.Postgres.IO.CoreState
+-- Lanes.Services.Postgres.CoreMachine
 lanes_gate [
   Lanes.Postgres.Core.afterCancel_no_retry,
   Lanes.Postgres.Core.afterCancel_done,
   Lanes.Postgres.Core.afterCancel_not,
   Lanes.Postgres.Core.LineOf.poolable_cancelled
+]
+
+-- Lanes.Services.Postgres.CoreMachineSound
+lanes_gate [
+  Lanes.Postgres.Core.wakeAt_moreReadable_immediate,
+  Lanes.Postgres.Core.tryDrawLocalId_no_source_fails_closed,
+  Lanes.Postgres.Core.applyDecision_done_retries,
+  Lanes.Postgres.Core.ended_cancelled_no_retry,
+  Lanes.Postgres.Core.endedWithJitter_cancelled_no_retry,
+  Lanes.Postgres.Core.turn_cancelStarted_retires_line,
+  Lanes.Postgres.Core.turn_stop_clears_state
 ]

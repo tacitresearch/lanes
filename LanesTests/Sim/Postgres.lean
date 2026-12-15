@@ -761,11 +761,12 @@ private def SimHarness.checkInvariants (h : SimHarness) (ctx : String) : BaseIO 
   let w ← h.world.get
   if w.openFds > w.cfg.maxFds then
     h.recordViolation s!"{ctx}: openFds ({w.openFds}) > maxFds ({w.cfg.maxFds})"
-  let ps ← h.core.poolState.get
-  if ps.size > h.core.policy.max then
-    h.recordViolation s!"{ctx}: poolState.size ({ps.size}) > policy.max ({h.core.policy.max})"
-  if ps.waiting.length > h.core.policy.waiting_max then
-    h.recordViolation s!"{ctx}: waiting ({ps.waiting.length}) > waiting_max ({h.core.policy.waiting_max})"
+  let st ← h.core.state.get
+  let ps := st.pool
+  if ps.size > h.core.cfg.policy.max then
+    h.recordViolation s!"{ctx}: poolState.size ({ps.size}) > policy.max ({h.core.cfg.policy.max})"
+  if ps.waiting.length > h.core.cfg.policy.waiting_max then
+    h.recordViolation s!"{ctx}: waiting ({ps.waiting.length}) > waiting_max ({h.core.cfg.policy.waiting_max})"
   let curTotal := totalBalance (← h.server.db.get)
   if curTotal != h.expectedTotal then
     h.recordViolation s!"{ctx}: balance conservation violated ({curTotal} ≠ {h.expectedTotal})"
@@ -785,7 +786,7 @@ private def SimHarness.stepOnce (h : SimHarness) (maxJumpMs : Nat := 50) (ctx : 
   h.checkInvariants ctx
   if srvDid || count > 0 then return true
   if ← SimWorld.hasPendingEvents h.world then return true
-  if !(← h.core.moreReadable.get).isEmpty then return true
+  if !(← h.core.state.get).moreReadable.isEmpty then return true
   let now ← SimWorld.now h.world
   let coreWake ← h.drv.wakeAt
   let srvWake ← h.server.nextDeliveryAt
@@ -812,13 +813,11 @@ private def SimHarness.stopAndCheckClean (h : SimHarness) : BaseIO Bool := do
   h.drv.stop
   h.net.close h.loopFd
   let w ← h.world.get
-  let cancels ← h.core.cancels.get
-  let lines ← h.core.lines.get
-  let clients ← h.core.clients.get
+  let st ← h.core.state.get
   let viol ← h.violation.get
   if w.openFds != 0 then
     h.recordViolation s!"stop: leaked {w.openFds} FDs"
-  return viol.isNone && w.openFds == 0 && cancels.isEmpty && lines.isEmpty && clients.isEmpty
+  return viol.isNone && w.openFds == 0 && st.cancels.isEmpty && st.lines.isEmpty && st.clients.isEmpty && st.rstates.isEmpty
 
 private def loopbackAddr : ByteArray := ByteArray.mk #[127, 0, 0, 1]
 
@@ -945,16 +944,16 @@ private def testRequestTimeoutAndCancelReap : IO Bool := do
   h2.drv.query 1 "read" { now_ms := 0 } (readBalance 1) fun o => r2.set (some o)
   -- Run until the line is opened and query is sent (at ~0 ms)
   let _ ← h2.runUntil (do
-    let ls ← h2.core.lines.get
+    let ls := (← h2.core.state.get).lines
     return ls.toList.any fun (_, l) => l.wire.opened) 100 10 "blackhole-open"
   -- Now blackhole new connections (so the out-of-band CancelRequest SYN hangs forever!)
   SimWorld.setConnectMode h2.world loopbackAddr 5432 .blackhole
   let done2 ← h2.runUntil (return (← r2.get).isSome) 400 50 "blackhole-timeout"
   -- Verify a blackholed cancel socket is now tracked AND `drv.wakeAt` returns `some _` (NOT `none`!)
-  let hasCancelBefore := !(← h2.core.cancels.get).isEmpty
+  let hasCancelBefore := !(← h2.core.state.get).cancels.isEmpty
   let wakeBefore ← h2.drv.wakeAt
   -- Now run until `core.cancels` is empty purely by following `drv.wakeAt`!
-  let reaped ← h2.runUntil (return (← h2.core.cancels.get).isEmpty) 400 250 "blackhole-reap"
+  let reaped ← h2.runUntil (return (← h2.core.state.get).cancels.isEmpty) 400 250 "blackhole-reap"
   let openAfterReap := (← h2.world.get).openFds
   let clean2 ← h2.stopAndCheckClean
   let partB := done2 && hasCancelBefore && wakeBefore.isSome && reaped && openAfterReap == 1 && clean2
@@ -993,7 +992,7 @@ private def testPoolRefusalAndCheckoutExpiry : IO Bool := do
   let r3 ← IO.mkRef (none : Option (Outcome String (Option Int64)))
   -- Submit q1 and wait until it holds the opened connection (busy = 1, waiting = 0).
   h.drv.query 1 "read" { now_ms := 0 } (readBalance 1) fun o => r1.set (some o)
-  let opened ← h.runUntil (do return (← h.core.poolState.get).busy.length == 1) 100 10 "pool-busy"
+  let opened ← h.runUntil (do return (← h.core.state.get).pool.busy.length == 1) 100 10 "pool-busy"
   -- Now submit q2 (enters the 1-slot wait queue, expires at checkout_ms = 200) and q3 (refused immediately!).
   h.drv.query 2 "read" { now_ms := 0 } (readBalance 2) fun o => r2.set (some o)
   h.drv.query 3 "read" { now_ms := 0 } (readBalance 3) fun o => r3.set (some o)
@@ -1087,7 +1086,7 @@ private def testStalePreparedAndChunkedMoreReadable : IO Bool := do
     for i in [0:count] do
       let word := h2.net.event events i.toUSize
       h2.drv.ready (word >>> 8).toUInt32 (word &&& 7)
-    if !(← h2.core.moreReadable.get).isEmpty then
+    if !(← h2.core.state.get).moreReadable.isEmpty then
       sawMoreReadable := true
       let now ← SimWorld.now h2.world
       sawImmediateWake := (← h2.drv.wakeAt) == some now
