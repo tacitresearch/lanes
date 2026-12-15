@@ -284,6 +284,114 @@ def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' : 
     fitsPattern := fun req hm => ep.fitsPattern req (by simpa using hm)
     matchPath_of_match := fun req hm => ep.matchPath_of_match req (by simpa using hm) }
 
+@[simp] theorem mapCall_match? {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' : Type}
+    (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A)
+    (ep : Endpoint S E Cmd U Env C A) (req : Request) :
+    (ep.mapCall toCall fromReply).match? req =
+      (ep.match? req).map fun fn fmt ctx auth =>
+        ((fn fmt ctx auth).mapCall toCall fromReply).map (·.mapCall toCall fromReply) := rfl
+
+/-- Any property `P` closed under `.done (.response _)` holds of an `Endpoint.read` route when it
+holds of the handler's program. -/
+theorem read_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
+    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+    (access : Access U)
+    (handle : In U Env α β access → ReadHandlerM.Of S E C A R)
+    (policy : Option RoutePolicy)
+    (hmethod : route.method = .get ∨ route.method = .head)
+    (P : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) → Prop)
+    (hd : ∀ resp, P (.done (.response resp)))
+    {req : Request}
+    {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
+      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    (hm : (read name route access handle policy hmethod).match? req = some fn)
+    (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U))
+    (hhandle : ∀ a b cap, access.resolve auth = .ok cap →
+      P ((HandlerM.answer (Cmd := Cmd) fmt ctx.request
+        (handle { ctx with captures := a, params := b, me := cap })).mapCmd (fun c => nomatch c))) :
+    P (fn fmt ctx auth) := by
+  simp only [read, Option.map_eq_some_iff] at hm
+  obtain ⟨⟨a, eb⟩, _, rfl⟩ := hm
+  dsimp only
+  cases hres : access.resolve auth with
+  | error err => rcases err with ⟨st, msg⟩; exact hd _
+  | ok cap =>
+    cases eb with
+    | error _ => exact hd _
+    | ok b => exact hhandle a b cap hres
+
+/-- Any property `P` closed under `.done (.response _)` holds of an `Endpoint.write` route when it
+holds of the handler's program. -/
+theorem write_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
+    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+    (access : Access U)
+    (handle : In U Env α β access → HandlerM.Of S E Cmd C A R)
+    (policy : Option RoutePolicy)
+    (hmethod : route.method ≠ .get ∧ route.method ≠ .head)
+    (P : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) → Prop)
+    (hd : ∀ resp, P (.done (.response resp)))
+    {req : Request}
+    {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
+      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    (hm : (write name route access handle policy hmethod).match? req = some fn)
+    (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U))
+    (hhandle : ∀ a b cap, access.resolve auth = .ok cap →
+      P (HandlerM.answer fmt ctx.request (handle { ctx with captures := a, params := b, me := cap }))) :
+    P (fn fmt ctx auth) := by
+  simp only [write, Option.map_eq_some_iff] at hm
+  obtain ⟨⟨a, eb⟩, _, rfl⟩ := hm
+  dsimp only
+  cases hres : access.resolve auth with
+  | error err => rcases err with ⟨st, msg⟩; exact hd _
+  | ok cap =>
+    cases eb with
+    | error _ => exact hd _
+    | ok b => exact hhandle a b cap hres
+
+/-- Any property `P` closed under `.done (.response _)` holds of an `Endpoint.writeGet` route when it
+holds of the handler's program. -/
+theorem writeGet_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
+    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+    (access : Access U)
+    (handle : In U Env α β access → HandlerM.Of S E Cmd C A R)
+    (policy : Option RoutePolicy)
+    (hmethod : route.method = .get)
+    (P : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) → Prop)
+    (hd : ∀ resp, P (.done (.response resp)))
+    {req : Request}
+    {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
+      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    (hm : (writeGet name route access handle policy hmethod).match? req = some fn)
+    (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U))
+    (hhandle : ∀ a b cap, access.resolve auth = .ok cap →
+      P (HandlerM.answer fmt ctx.request (handle { ctx with captures := a, params := b, me := cap }))) :
+    P (fn fmt ctx auth) := by
+  simp only [writeGet, Option.map_eq_some_iff] at hm
+  obtain ⟨⟨a, eb⟩, _, rfl⟩ := hm
+  dsimp only
+  cases hres : access.resolve auth with
+  | error err => rcases err with ⟨st, msg⟩; exact hd _
+  | ok cap =>
+    cases eb with
+    | error _ => exact hd _
+    | ok b => exact hhandle a b cap hres
+
+/-- Any property `P` closed under `.done (.response _)` holds of an `Endpoint.static` route. -/
+theorem static_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
+    (name : String) (assets : List Static.Asset)
+    (P : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) → Prop)
+    (hd : ∀ resp, P (.done (.response resp)))
+    {req : Request}
+    {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
+      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    (hm : (static (S := S) (E := E) (Cmd := Cmd) (U := U) (Env := Env) (C := C) (A := A)
+      name assets).match? req = some fn)
+    (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) :
+    P (fn fmt ctx auth) := by
+  simp only [static, Option.map_eq_some_iff] at hm
+  obtain ⟨_, _, rfl⟩ := hm
+  exact hd _
+
 /-- Every `Endpoint.read` route issues zero write commands, vacuously satisfying
 `RouteM.CommandsHold Allowed` for every predicate `Allowed`. -/
 theorem read_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}

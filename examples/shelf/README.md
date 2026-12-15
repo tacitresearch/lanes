@@ -168,9 +168,19 @@ router's route-agnostic `Shelf.Web.router_405_on_wrong_method` and the empty sta
   - `Shelf.Web.router_requires_session`: so is a write with no session.
   - `Shelf.Web.router_405_on_wrong_method`: a method a path does not take is answered `405`.
   - `Shelf.Web.home_shows`: a member's page is the files `listed` reads.
-- **Checked** (`Tests/Main.lean`, `Proofs/Checked.lean`): the model check runs a member's
-  upload, listing and delete, and another member's delete, through `Web.router` (`Shelf/Model.lean`),
-  and finds that no request of the other member's deletes the file; it catches a seeded delete
-  that takes the file off whoever asks. Pure `Loopback` tests cover every route's answers, and a
-  served test runs the whole flow, an identity that is not a member refused, against the test kit's fake OIDC provider and fake S3, in
-  memory and on PostgreSQL, the prunes of `writes` included.
+- **The object store** (`Proofs/Service.lean`, `Shelf/Model.lean`):
+  - `Shelf.listed_held_sent`: composed with `Outside.ObjectStore.server` (browser uploads through
+    the signed form modelled as `granted` puts, `POST /files/<id>/uploaded` as `head` requests,
+    alongside outside `put`s and `delete`s, crashes, store faults and unanswered calls), every
+    upload the shelf records with a size was answered `present` by a `head`, so a `put` was sent
+    under its key (`Outside.ObjectStore.HeldSent`). This does not claim every listed file is still
+    in the bucket: an outside `delete` can remove it after `head`.
+- **Checked** (`Tests/Main.lean`, `Tests/Service.lean`, `Proofs/Checked.lean`): the model check
+  runs a member's upload (`granted` put), listing (`head`), and delete, another member's delete,
+  prunes, and an outside bucket delete through `Web.router` composed with
+  `Outside.ObjectStore.server` (`Shelf/Model.lean`), witnessing that an upload is listed when put
+  and head succeed (and stays listed after an outside delete) and catching seeded bugs that delete
+  anyone's file or list a file without a `head` check. Pure `Loopback` tests cover every route's
+  answers, and a served test runs the whole flow, an identity that is not a member refused, against
+  the test kit's fake OIDC provider and fake S3, in memory and on PostgreSQL, the prunes of
+  `writes` included.

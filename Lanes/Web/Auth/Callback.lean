@@ -370,6 +370,134 @@ variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} (cfg : SignIn.Confi
     (subRouter cfg prefixSegs prefixClean name claimState onAbort onSignedIn onRefused
       formatError).cors = none := rfl
 
+/-- Every command anywhere in a `RouteM` tree (across all outcomes and replies) satisfies `Allowed`. -/
+def AllCmds {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A α : Type}
+    (Allowed : ∀ {β : Type}, Cmd β → Prop) : Http.RouteM.Of S E Cmd C A α → Prop
+  | .done _ => True
+  | .query _ k => ∀ o, AllCmds Allowed (k o)
+  | .watch _ k => ∀ o, AllCmds Allowed (k o)
+  | .txn c k => Allowed c ∧ ∀ o, AllCmds Allowed (k o)
+  | .call _ _ k => ∀ r, AllCmds Allowed (k r)
+  | .offload _ k => ∀ x, AllCmds Allowed (k x)
+
+/-- Every endpoint of `subRouter` issues only `claimState` and whatever commands `onSignedIn`
+issues, and ends only in `.done (.response _)` (never streams or WebSockets). -/
+theorem subRouter_holds (Allowed : ∀ {β : Type}, Cmd β → Prop)
+    (hclaim : ∀ s e, Allowed (claimState s e))
+    (honSignedIn : ∀ p id ctx, AllCmds Allowed (Http.HandlerM.run (onSignedIn p id ctx)))
+    (P : Http.RouteM.Of S E Cmd Call CallReply (Http.RouteResult S E Cmd Call CallReply) → Prop)
+    (hd : ∀ resp, P (.done (.response resp)))
+    (hquery : ∀ {β} (q : Db.QueryM S E β) k, (∀ o, P (k o)) → P (.query q k))
+    (hwatch : ∀ {β} (q : Db.QueryM S E β) k, (∀ o, P (k o)) → P (.watch q k))
+    (htxn : ∀ {β} (c : Cmd β) k, Allowed c → (∀ o, P (k o)) → P (.txn c k))
+    (hcall : ∀ req dl k, (∀ r, P (k r)) → P (.call req dl k))
+    (hoff : ∀ {β} (op : Http.OffloadOp β) k, (∀ x, P (k x)) → P (.offload op k)) :
+    ∀ e ∈ (subRouter cfg prefixSegs prefixClean name claimState onAbort onSignedIn onRefused
+      formatError).endpoints, ∀ r fn ctx auth, e.match? r = some fn →
+      P (fn formatError ctx auth) := by
+  have allBind : ∀ {α β : Type} {C A : Type}
+      (p : Http.RouteM.Of S E Cmd C A α) (k : α → Http.RouteM.Of S E Cmd C A β),
+      AllCmds Allowed p → (∀ a, AllCmds Allowed (k a)) → AllCmds Allowed (p.bind k) := by
+    intro α β C A p k hp hk
+    induction p with
+    | done a => exact hk a
+    | query _ _ ih => exact fun o => ih o (hp o)
+    | watch _ _ ih => exact fun o => ih o (hp o)
+    | txn _ _ ih => exact ⟨hp.1, fun o => ih o (hp.2 o)⟩
+    | call _ _ _ ih => exact fun r => ih r (hp r)
+    | offload _ _ ih => exact fun x => ih x (hp x)
+  have hbind : ∀ {α β : Type}
+      (m : Http.HandlerM.Of S E Cmd Call CallReply α)
+      (f : α → Http.HandlerM.Of S E Cmd Call CallReply β),
+      AllCmds Allowed (Http.HandlerM.run m) →
+      (∀ a, AllCmds Allowed (Http.HandlerM.run (f a))) →
+      AllCmds Allowed (Http.HandlerM.run (m >>= f)) := by
+    intro α β m f hm hf
+    rw [Http.HandlerM.run_bind]
+    exact allBind _ _ hm fun r => by cases r with | error _ => trivial | ok a => exact hf a
+  have liftRead : ∀ (fmt : Http.Request → Nat → String → Http.Response) (req : Http.Request)
+      (m : Http.ReadHandlerM.Of S E Call CallReply Http.Response),
+      P ((Http.HandlerM.answer (Cmd := Cmd) fmt req m).mapCmd (fun c => nomatch c)) := by
+    intro fmt req m
+    rw [Http.HandlerM.answer_eq]
+    suffices ∀ (e : Http.Effects)
+        (p : Http.RouteM.Of S E Db.NoCmd Call CallReply (Except Http.StoreFault Http.Response)),
+        P ((Http.HandlerM.bindFrom e p fun e' r => .done (Http.HandlerM.answered fmt req e' r)).mapCmd
+          (fun c => nomatch c)) from this .clean (Http.HandlerM.run m)
+    intro e p
+    induction p generalizing e with
+    | done a => cases a <;> exact hd _
+    | query _ _ ih => exact hquery _ _ fun o => ih o e
+    | watch _ _ ih => exact hwatch _ _ fun o => ih o e
+    | txn c _ => exact nomatch c
+    | call _ _ _ ih => exact hcall _ _ _ fun r => ih r _
+    | offload _ _ ih => exact hoff _ _ fun x => ih x e
+  have liftWrite : ∀ (fmt : Http.Request → Nat → String → Http.Response) (req : Http.Request)
+      (m : Http.HandlerM.Of S E Cmd Call CallReply Http.Response),
+      AllCmds Allowed (Http.HandlerM.run m) →
+      P (Http.HandlerM.answer fmt req m) := by
+    intro fmt req m hm'
+    rw [Http.HandlerM.answer_eq]
+    suffices ∀ (e : Http.Effects)
+        (p : Http.RouteM.Of S E Cmd Call CallReply (Except Http.StoreFault Http.Response)),
+        AllCmds Allowed p →
+        P (Http.HandlerM.bindFrom e p fun e' r => .done (Http.HandlerM.answered fmt req e' r)) from
+      this .clean (Http.HandlerM.run m) hm'
+    intro e p hp
+    induction p generalizing e with
+    | done a => cases a <;> exact hd _
+    | query _ _ ih => exact hquery _ _ fun o => ih o e (hp o)
+    | watch _ _ ih => exact hwatch _ _ fun o => ih o e (hp o)
+    | txn c _ ih => exact htxn c _ hp.1 fun o => ih o _ (hp.2 o)
+    | call _ _ _ ih => exact hcall _ _ _ fun r => ih r _ (hp r)
+    | offload _ _ ih => exact hoff _ _ fun x => ih x e (hp x)
+  have hmapCall : ∀ {α : Type} (p : Http.RouteM.Of S E Cmd Empty Empty α),
+      AllCmds Allowed p →
+      AllCmds Allowed (p.mapCall (Empty.elim (C := Call)) (fun (_ : Rpc.Reply CallReply) => .unknown)) := by
+    intro α p hp
+    induction p with
+    | done _ => trivial
+    | query _ _ ih => exact fun o => ih o (hp o)
+    | watch _ _ ih => exact fun o => ih o (hp o)
+    | txn _ _ ih => exact ⟨hp.1, fun o => ih o (hp.2 o)⟩
+    | call c _ _ => exact Empty.elim c
+    | offload _ _ ih => exact fun x => ih x (hp x)
+  intro e he r fn ctx auth hm
+  simp only [subRouter, List.mem_cons, List.not_mem_nil, or_false] at he
+  rcases he with rfl | rfl
+  · exact Http.Endpoint.read_holds _ _ _ _ _ _ P hd hm _ ctx auth fun _ _ _ _ => liftRead _ _ _
+  · exact Http.Endpoint.writeGet_holds _ _ _ _ _ _ P hd hm _ ctx auth fun _ _ _ _ =>
+      liftWrite _ _ _ (by
+        dsimp only
+        split
+        · exact trivial
+        · split
+          · exact trivial
+          · refine hbind _ _ (by
+              simp only [Http.HandlerM.run_monadLift, Http.RouteM.runCmd, Db.Workflow.Of.map_eq_bind]
+              exact ⟨hclaim _ _, fun _ => trivial⟩) fun o => ?_
+            cases o with
+            | aborted _ => exact trivial
+            | failed _ => exact trivial
+            | unknown _ => exact trivial
+            | ok b =>
+              cases b with
+              | false => exact trivial
+              | true =>
+                refine hbind _ _ (by simp [Http.HandlerM.run_call, AllCmds]) fun r => ?_
+                cases r with
+                | unknown => exact trivial
+                | answer res =>
+                  cases res with
+                  | error _ => exact trivial
+                  | ok id =>
+                    refine hbind _ _ (by
+                      rw [Http.HandlerM.run_monadLift, Db.Workflow.Of.map_eq_bind]
+                      exact allBind _ _ (hmapCall _ (honSignedIn _ id _)) fun _ => trivial) fun r' => ?_
+                    cases r' with
+                    | ok _ => exact trivial
+                    | error f => cases f <;> exact trivial)
+
 end SubRouterFields
 
 end Lanes.OAuth

@@ -99,3 +99,6 @@ or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Shelf.writes_prunes_pending' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shelf.writes_prunes_pending
+
+/-- info: 'Shelf.listed_held_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shelf.listed_held_sent

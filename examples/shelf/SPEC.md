@@ -68,19 +68,24 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Shelf.Config), (Shelf.writes config).Always (Shelf.ShelfInv config)
   ```
-- `Shelf.shelfInv_served`: **An id is one member's, and the shelf holds at most `maxFiles` uploads, through the router.** In every state `Check.Service.model` reaches of any setup from the empty database whose every task is a request through `Web.router` (`route`) or the prune of pending uploads: under every interleaving of their steps, with crashes, store calls failed or not answered that commit late or never, and any answer of the outside or none.
+- `Shelf.shelfInv_served`: **An id is one member's, and the shelf holds at most `maxFiles` uploads, through the router.** In every state `Check.Service.model` reaches of any setup from the empty database whose every task is a request through `Web.router` (`route`), the prune of pending uploads, or an outside call (such as a browser's `granted` upload or an outside `put` or `delete`): under every interleaving of their steps, with crashes, store calls failed or not answered that commit late or never, and any answer of the outside or none.
   ```lean
   ∀ {X R D OE : Type} [inst : BEq X] (config : Shelf.Config) (s : Shelf.Web.Settings)
     (signIn : Lanes.OAuth.SignIn.Config)
     (app :
-      Lanes.Check.Service.Setup X Shelf.ShelfDb Shelf.ShelfError Unit Shelf.Head R D OE),
+      Lanes.Check.Service.Setup X Shelf.ShelfDb Shelf.ShelfError Shelf.StoreCall
+        Shelf.StoreAnswer R D OE),
     app.db = Shelf.ShelfDb.empty →
       (∀ (x : X),
           (∃ observe request, app.task x = Shelf.route config s signIn observe request) ∨
-            ∃ cutoff_ms f,
-              app.task x =
-                Lanes.Db.Workflow.Of.txn (Shelf.prunePending cutoff_ms) fun o ↦
-                  Lanes.Db.Workflow.Of.done (f o)) →
+            (∃ cutoff_ms f,
+                app.task x =
+                  Lanes.Db.Workflow.Of.txn (Shelf.prunePending cutoff_ms) fun o ↦
+                    Lanes.Db.Workflow.Of.done (f o)) ∨
+              ∃ req deadline_ms f,
+                app.task x =
+                  Lanes.Db.Workflow.Of.call req deadline_ms fun reply ↦
+                    Lanes.Db.Workflow.Of.done (f reply)) →
         autoParam (app.taskAt = none) Shelf.shelfInv_served._auto_1 →
           (Lanes.Check.Service.model app).toSpec.Invariant fun st ↦ Shelf.ShelfInv config st.db
   ```
@@ -332,6 +337,36 @@ Commands (the top-level write transactions):
     ∃ p,
       p ∈ (Shelf.writes config).prunes ∧
         p.retention_ms = Shelf.pendingRetention_ms config ∧ p.run = Shelf.prunePending
+  ```
+- `Shelf.listed_held_sent`: **Every upload recorded with a size was answered present by a `head`, so a `put` was sent under its key.** In every state `Check.Service.model` reaches of any setup from the empty database against `objectStore` (`Outside.ObjectStore.server`) whose every task is a request through `Web.router` (`route`), the prune of pending uploads, or an outside call (a browser's `granted` upload, or an outside `put` or `delete`): under every interleaving of their steps, with crashes, restarts, database crashes, store calls failed or not answered that commit late or never, and outside calls refused or unanswered: every upload stored with a size has its object key in `st.outside.held` (a `head` answered `present`), and by `Outside.ObjectStore.HeldSent` some put was sent under that key (`st.outside.sent`). The stronger claim that the object is still in the bucket is false: an outside `delete` may remove it after `head`.
+  ```lean
+  ∀ {X R : Type} [inst : BEq X] [LawfulBEq X] (config : Shelf.Config) (s : Shelf.Web.Settings)
+    (signIn : Lanes.OAuth.SignIn.Config)
+    (app :
+      Lanes.Check.Service.Setup X Shelf.ShelfDb Shelf.ShelfError Shelf.StoreCall
+        Shelf.StoreAnswer R Shelf.StoreState Empty),
+    app.db = Shelf.ShelfDb.empty →
+      app.outside = Shelf.objectStore →
+        (∀ (x : X),
+            (∃ observe request, app.task x = Shelf.route config s signIn observe request) ∨
+              (∃ cutoff_ms f,
+                  app.task x =
+                    Lanes.Db.Workflow.Of.txn (Shelf.prunePending cutoff_ms) fun o ↦
+                      Lanes.Db.Workflow.Of.done (f o)) ∨
+                ∃ req deadline_ms f,
+                  app.task x =
+                    Lanes.Db.Workflow.Of.call req deadline_ms fun reply ↦
+                      Lanes.Db.Workflow.Of.done (f reply)) →
+          autoParam (app.taskAt = none) Shelf.listed_held_sent._auto_1 →
+            (Lanes.Check.Service.model app).toSpec.Invariant fun st ↦
+              Lanes.Outside.ObjectStore.HeldSent st.outside ∧
+                ∀ (k : Shelf.ShelfDb.uploadsCodec.KeyType)
+                  (u : Shelf.ShelfDb.uploadsCodec.RowType),
+                  st.db.uploads.get k = some u →
+                    ∀ (bytes : Shelf.Bytes),
+                      u.state = Shelf.UploadState.stored bytes →
+                        Shelf.Web.objectKey u.id ∈ st.outside.held ∧
+                          ∃ v, (Shelf.Web.objectKey u.id, v) ∈ st.outside.sent
   ```
 
 ## 5. The propositions those statements name

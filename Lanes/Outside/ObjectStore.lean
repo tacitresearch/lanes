@@ -317,4 +317,78 @@ theorem held_receive (d : State K V) (call : Rpc.Call (Request K V)) (hd : HeldS
   simp only [server]
   split <;> first | exact mem_insertNew.mpr (.inr hv) | exact hv
 
+theorem sound_init : Sound (server (K := K) (V := V)).init :=
+  ⟨by simp [server], by simp [server], by simp [server]⟩
+
+theorem heldSent_init : HeldSent (server (K := K) (V := V)).init :=
+  fun _ h => nomatch h
+
+@[simp] theorem init_open : (server (K := K) (V := V)).init.open_ = [] := rfl
+
+@[simp] theorem init_held : (server (K := K) (V := V)).init.held = [] := rfl
+
+@[simp] theorem receive_held (d : State K V) (call : Rpc.Call (Request K V)) :
+    (server.receive d call).held = d.held := rfl
+
+@[simp] theorem receive_open (d : State K V) (call : Rpc.Call (Request K V)) :
+    (server.receive d call).open_ = ⟨call.id, call.request, []⟩ :: d.open_ := rfl
+
+/-- `held` only grows across `server.answer`. -/
+theorem answer_held_subset {d d' : State K V} {call : Nat} {a : Answer V}
+    (h : server.answer d call a = some d') : ∀ k ∈ d.held, k ∈ d'.held := by
+  obtain ⟨-, hheld⟩ := answer_held d call a d' h
+  intro k hk
+  rcases hheld with hh | ⟨_, _, hh, -⟩
+  · exact hh ▸ hk
+  · exact hh ▸ mem_insertNew.mpr (.inr hk)
+
+/-- When a `head key` call is answered `present`, `key` is added to `held`. -/
+theorem answer_head_present {d d' : State K V} {call : Nat} {key : K}
+    (h : server.answer d call .present = some d')
+    (hreq : ∀ p ∈ d.open_, p.call = call → p.request = .head key) :
+    d'.held = insertNew key d.held := by
+  simp only [server, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨p, hfind, h⟩ := h
+  have hp : p ∈ d.open_ := List.mem_of_find?_eq_some hfind
+  have hcall : p.call = call := by simpa using List.find?_some hfind
+  have hpr : p.request = .head key := hreq p hp hcall
+  simp only [hpr] at h
+  split at h
+  · cases h; rfl
+  · simp at h
+
+/-- Every call still open after `server.answer` was already open with the same `call` id and `request`. -/
+theorem answer_open_mem {d d' : State K V} {call : Nat} {a : Answer V}
+    (h : server.answer d call a = some d') :
+    ∀ q ∈ d'.open_, ∃ p ∈ d.open_, q.call = p.call ∧ q.request = p.request := by
+  simp only [server, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨p, -, h⟩ := h
+  intro q hq
+  split at h
+  · cases h
+    simp only [State.settle, List.mem_map, List.mem_filter] at hq
+    obtain ⟨p', ⟨hp', -⟩, rfl⟩ := hq
+    split <;> exact ⟨p', hp', rfl, rfl⟩
+  · cases h
+    simp only [State.settle, List.mem_map, List.mem_filter] at hq
+    obtain ⟨p', ⟨hp', -⟩, rfl⟩ := hq
+    split <;> exact ⟨p', hp', rfl, rfl⟩
+  · split at h
+    · cases h; exact ⟨q, (List.mem_filter.mp hq).1, rfl, rfl⟩
+    · simp at h
+  · split at h
+    · cases h; exact ⟨q, (List.mem_filter.mp hq).1, rfl, rfl⟩
+    · simp at h
+  · cases h; exact ⟨q, (List.mem_filter.mp hq).1, rfl, rfl⟩
+  · split at h
+    · cases h; exact ⟨q, (List.mem_filter.mp hq).1, rfl, rfl⟩
+    · simp at h
+  · split at h
+    · cases h; exact ⟨q, (List.mem_filter.mp hq).1, rfl, rfl⟩
+    · simp at h
+  · cases h; exact ⟨q, (List.mem_filter.mp hq).1, rfl, rfl⟩
+  · simp at h
+  · cases h; exact ⟨q, hq, rfl, rfl⟩
+  · simp at h
+
 end Lanes.Outside.ObjectStore

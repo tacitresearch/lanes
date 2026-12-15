@@ -30,6 +30,20 @@ def Server.read {S Q A E R : Type} (server : Server S Q A E) (read : R → Reply
     | .unknown => some s
   event := server.event
 
+@[simp] theorem Server.read_init {S Q A E R : Type} (server : Server S Q A E) (read : R → Reply A) :
+    (server.read read).init = server.init := rfl
+
+@[simp] theorem Server.read_receive {S Q A E R : Type} (server : Server S Q A E)
+    (read : R → Reply A) (s : S) (call : Call Q) :
+    (server.read read).receive s call = server.receive s call := rfl
+
+@[simp] theorem Server.read_answer {S Q A E R : Type} (server : Server S Q A E)
+    (read : R → Reply A) (s : S) (call : Nat) (r : R) :
+    (server.read read).answer s call r =
+      match read r with
+      | .answer a => server.answer s call a
+      | .unknown => some s := rfl
+
 /-- Permissive stateless remote service model: accepts every call and allows any answer `a : A`
 (as well as `.unknown` timeouts/losses in `Server.step`) with no unsolicited events. -/
 def Server.any (Q A : Type) : Server Unit Q A Empty where

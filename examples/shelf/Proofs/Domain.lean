@@ -374,21 +374,26 @@ theorem shelfInv_always (config : Config) : (writes config).Always (ShelfInv con
 
 /-- **An id is one member's, and the shelf holds at most `maxFiles` uploads, through the
 router.** In every state `Check.Service.model` reaches of any setup from the empty database whose
-every task is a request through `Web.router` (`route`) or the prune of pending uploads: under
-every interleaving of their steps, with crashes, store calls failed or not answered that commit
-late or never, and any answer of the outside or none. -/
+every task is a request through `Web.router` (`route`), the prune of pending uploads, or an
+outside call (such as a browser's `granted` upload or an outside `put` or `delete`): under every
+interleaving of their steps, with crashes, store calls failed or not answered that commit late or
+never, and any answer of the outside or none. -/
 theorem shelfInv_served {X R D OE : Type} [BEq X] (config : Config) (s : Web.Settings)
-    (signIn : OAuth.SignIn.Config) (app : Service.Setup X ShelfDb ShelfError Unit Head R D OE)
+    (signIn : OAuth.SignIn.Config)
+    (app : Service.Setup X ShelfDb ShelfError StoreCall StoreAnswer R D OE)
     (hdb : app.db = ShelfDb.empty)
     (htask : ∀ x, (∃ observe request, app.task x = route config s signIn observe request) ∨
-      ∃ cutoff_ms, ∃ f : Db.Outcome ShelfError Nat → R,
-        app.task x = .txn (prunePending cutoff_ms) fun o => .done (f o))
+      (∃ cutoff_ms, ∃ f : Db.Outcome ShelfError Nat → R,
+        app.task x = .txn (prunePending cutoff_ms) fun o => .done (f o)) ∨
+      ∃ req deadline_ms, ∃ f : Model.Rpc.Reply StoreAnswer → R,
+        app.task x = .call req deadline_ms fun reply => .done (f reply))
     (htaskAt : app.taskAt = none := by rfl) :
     (Service.model app).toSpec.Invariant fun st => ShelfInv config st.db :=
   Service.invariant app (hdb ▸ first_keeps config) (fun x => by
-    rcases htask x with ⟨observe, request, h⟩ | ⟨cutoff_ms, f, h⟩ <;> rw [h]
+    rcases htask x with ⟨observe, request, h⟩ | ⟨cutoff_ms, f, h⟩ | ⟨req, d, f, h⟩ <;> rw [h]
     · exact (routes config).task_preserves _ (cmd_preserves config) _
-    · exact ⟨prunePending_preserves config cutoff_ms, fun _ => trivial⟩)
+    · exact ⟨prunePending_preserves config cutoff_ms, fun _ => trivial⟩
+    · exact fun _ => trivial)
     (htaskAt := htaskAt)
 
 end Shelf
