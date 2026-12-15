@@ -1605,11 +1605,23 @@ info: 'Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative' depe
 /-- info: 'Lanes.Http.Loopback.runProgram_read_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.runProgram_read_congr
 
+/-- info: 'Lanes.Http.Loopback.runProgram_liveRead_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.runProgram_liveRead_congr
+
 /-- info: 'Lanes.Http.Loopback.live_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.live_congr
 
 /-- info: 'Lanes.Http.Loopback.read_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.read_confidential
+
+/-- info: 'Lanes.Http.Loopback.liveRead_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.liveRead_confidential
+
+/-- info: 'Lanes.Http.Loopback.ReadQueriesAgree.handlerLive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.ReadQueriesAgree.handlerLive
+
+/-- info: 'Lanes.Http.Loopback.ReadQueriesAgree.handlerLiveTotal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Loopback.ReadQueriesAgree.handlerLiveTotal
 
 /-- info: 'Lanes.Http.Loopback.FaultsBy.runQuery_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Loopback.FaultsBy.runQuery_eq

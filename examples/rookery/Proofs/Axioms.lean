@@ -120,6 +120,9 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Rookery.Web.timeline_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.Web.timeline_confidential
 
+/-- info: 'Rookery.Web.home_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Rookery.Web.home_confidential
+
 /-- info: 'Rookery.Web.api_timeline_confidential' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Rookery.Web.api_timeline_confidential
 

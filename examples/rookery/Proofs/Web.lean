@@ -210,7 +210,8 @@ Each route's theorem gives `Loopback.read_confidential` the rows the route's que
 the browser's routes that read a credential, the row of the session the request's cookie names,
 which the scheme reads before the route (`Web.sessionUserQuery`). The two stores may fail or not answer a read, by one
 rule of the moment, the query and its outcome (`Loopback.FaultsBy`). `GET /` asks a live query,
-whose token carries the store's commit count, and has no theorem here. -/
+whose token carries the store's commit count, and is covered by `home_confidential` via
+`Loopback.liveRead_confidential`. -/
 
 /-- The browser's scheme reads the row of the cookie's session alone. -/
 private theorem sessionUserQuery_runQuery_congr (config : Config) (c : Web.SessionCred) (m : Moment)
@@ -429,22 +430,70 @@ private theorem timelineQuery_runQuery_congr (config : Config) (n : Name)
 
 /-- **What a member's timeline reads (`Rookery.Web.timeline_confidential`).** The query the home
 page asks, live, of a member's session (`watchTimelineQuery`) answers alike on any two databases
-that agree on that session's row and on the member's timeline (`SameTimeline`): their follow rows,
-and the posts of whom they follow and their own. Whatever else differs — `members`, `windows`,
-`failures`, `apiKeys`, every other session, every other account's follow rows and the posts of
-accounts the member does not follow — it answers the same. The page is live, which
-`Loopback.read_confidential` does not cover, so this is said of its query. -/
+that agree on that session's row and, when that session is open for the member at `at_s`, on the
+member's timeline (`SameTimeline`): their follow rows, and the posts of whom they follow and
+their own. When the session is not open for the member at `at_s`, the query's result depends only
+on that session's row, regardless of any follow or post rows. Whatever else differs — `members`,
+`windows`, `failures`, `apiKeys`, every other session, every other account's follow rows and the
+posts of accounts the member does not follow — it answers the same. -/
 theorem timeline_confidential (config : Config) (at_s : Int64) (n : Name)
     (sid : SessionId) (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb}
-    (hsession : db₁.sessions.get sid.val = db₂.sessions.get sid.val) (h : SameTimeline n db₁ db₂) :
+    (hsession : db₁.sessions.get sid.val = db₂.sessions.get sid.val)
+    (h : (Auth.Rows.Sessions.holder (E := Empty) config.sessions RookeryDb.sessionsRef sid.val at_s).runQuery
+      m db₁ = .ok (some n.val) → SameTimeline n db₁ db₂) :
     (watchTimelineQuery config at_s n sid cursor?).runQuery m db₁ =
       (watchTimelineQuery config at_s n sid cursor?).runQuery m db₂ := by
   unfold watchTimelineQuery
-  refine DbM.bind_runQuery_congr ?_ fun holder _ => ?_
+  refine DbM.bind_runQuery_congr ?_ fun holder hh => ?_
   · exact Auth.Rows.Sessions.holder_runQuery_congr _ RookeryDb.sessionsRef sid.val _ m hsession
   · split
-    · exact DbM.bind_runQuery_congr (timelineQuery_runQuery_congr config n cursor? m h) fun _ _ => rfl
+    · rename_i heq
+      have hopen : holder = some n.val := by simpa using heq
+      exact DbM.bind_runQuery_congr
+        (timelineQuery_runQuery_congr config n cursor? m (h (hopen ▸ hh))) fun _ _ => rfl
     · rfl
+
+/-- **Read confidentiality on `GET /` (`Rookery.Web.home_confidential`).** Across any two
+`Loopback` states serving `Web.router s` alike (`Loopback.Alike`) with the same commit count
+(`lb₁.commits = lb₂.commits`, so the rendered live token's version matches), whose stores may fail
+or not answer a read by one rule (`Loopback.FaultsBy`) — whatever else differs (`members`,
+`windows`, `failures`, `apiKeys`, every other session, every other account's follow rows, and the
+posts of accounts the member does not follow) — `Loopback.send` produces the exact same
+`Http.Response` if, for the member and session the request's cookie names (`AuthScheme.extract`),
+the databases agree on that session's row and on their timeline (`SameTimeline`). -/
+theorem home_confidential (s : Web.Settings)
+    (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd) (req : Http.Request)
+    (hmethod : req.method = Web.Routes.home.method := by rfl)
+    (hpath : req.path = Web.Routes.home.path.print () := by rfl)
+    (alike : Loopback.Alike (Web.router s) lb₁ lb₂ := by constructor <;> rfl)
+    (hcommits : lb₁.commits = lb₂.commits)
+    (rule : Loopback.FaultRule RookeryDb RookeryError := Loopback.neverFaults)
+    (faults₁ : lb₁.FaultsBy rule := by intro _ _ _; rfl)
+    (faults₂ : lb₂.FaultsBy rule := by intro _ _ _; rfl)
+    (hsee : ∀ raw : AuthenticatedAs Web.SessionCred,
+      (Web.browserAuth s).extract (Loopback.arriving lb₁.now_ms req) = some raw →
+      lb₁.db.sessions.get raw.user.user.session.val = lb₂.db.sessions.get raw.user.user.session.val ∧
+        SameTimeline raw.user.user.name lb₁.db lb₂.db) :
+    (lb₁.send req).2 = (lb₂.send req).2 := by
+  have hmem : (Web.browserSubRouter s).mountEndpoint
+      (.read "home" Web.Routes.home .optional Web.home) ∈
+      (Web.router s).endpoints :=
+    SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [Web.browserSubRouter])
+  refine Loopback.liveRead_confidential alike hcommits hmem () req hmethod hpath
+    (fun auth cursor? _ hauth hres => ?_)
+    (hscheme := fun q raw _ => browser_scheme_alike s faults₁ faults₂ _ (fun raw h => (hsee raw h).1) q raw)
+  cases hres
+  dsimp only [Web.home, AuthScheme.context_env, Web.browserSubRouter]
+  cases auth with
+  | none => exact Loopback.ReadQueriesAgree.handlerPure _
+  | some me =>
+    obtain ⟨raw, hraw, huser⟩ := browser_admits s faults₁ _ (hauth me rfl)
+    refine Loopback.ReadQueriesAgree.handlerLiveTotal _ _ _ ?_ fun res _ => by
+      cases res <;> exact Loopback.ReadQueriesAgree.handlerPure _
+    refine faults₁.runQuery_eq faults₂ _ _ ?_
+    rw [DbM.runQuery_mapError, DbM.runQuery_mapError, huser,
+      timeline_confidential s.config _ raw.user.user.name raw.user.user.session cursor? _
+        (hsee raw hraw).1 (fun _ => (hsee raw hraw).2)]
 
 /-- The API's scheme reads the row of the token's member alone. -/
 private theorem api_scheme_alike (s : Web.Settings)
