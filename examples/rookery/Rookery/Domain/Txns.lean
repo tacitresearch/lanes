@@ -166,7 +166,7 @@ def webActTxn (at_s : Int64) (n : Name) (sid : SessionId) (op : Action) :
 action under that `seq` aborts `.reusedSeq`. -/
 def apiChangeTxn (at_s : Int64) (n : Name) (m : Member) (seq : Seq) (op : Action) :
     TxnM RookeryDb RookeryError ActReply :=
-  apiKeysCodec.once (keyOf n seq) op.text (do
+  RookeryDb.apiKeysKeys.once (keyOf n seq) op.text (do
     let reply ← actTxn config at_s n op
     if m.lastSeq.val < seq.val then
       RookeryDb.apiKeysRef.delete_ (keyOf n m.lastSeq)

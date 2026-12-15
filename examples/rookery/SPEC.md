@@ -587,7 +587,7 @@ Commands (the top-level write transactions):
                                             { key := Rookery.keyOf n seq,
                                               requestHash := (Rookery.Action.post body).text,
                                               answer :=
-                                                Rookery.apiKeysCodec.payload.encode
+                                                Rookery.RookeryDb.apiKeysKeys.payload.encode
                                                   (Rookery.ActReply.posted id),
                                               created_at_ms := Int64.ofNat m.now_ms } ∧
                                         (∀ (k : String),
@@ -634,7 +634,7 @@ Commands (the top-level write transactions):
                                           { key := Rookery.keyOf n seq,
                                             requestHash := (Rookery.Action.follow whom).text,
                                             answer :=
-                                              Rookery.apiKeysCodec.payload.encode
+                                              Rookery.RookeryDb.apiKeysKeys.payload.encode
                                                 Rookery.ActReply.followed,
                                             created_at_ms := Int64.ofNat m.now_ms } ∧
                                       (∀ (k : String),
@@ -676,7 +676,8 @@ Commands (the top-level write transactions):
                                     { key := Rookery.keyOf n seq,
                                       requestHash := (Rookery.Action.delete postId).text,
                                       answer :=
-                                        Rookery.apiKeysCodec.payload.encode Rookery.ActReply.deleted,
+                                        Rookery.RookeryDb.apiKeysKeys.payload.encode
+                                          Rookery.ActReply.deleted,
                                       created_at_ms := Int64.ofNat m.now_ms } ∧
                                 (∀ (k : String),
                                     k ≠ Rookery.keyOf n seq →
@@ -715,7 +716,8 @@ Commands (the top-level write transactions):
                                   { key := Rookery.keyOf n seq,
                                     requestHash := (Rookery.Action.unfollow whom).text,
                                     answer :=
-                                      Rookery.apiKeysCodec.payload.encode Rookery.ActReply.unfollowed,
+                                      Rookery.RookeryDb.apiKeysKeys.payload.encode
+                                        Rookery.ActReply.unfollowed,
                                     created_at_ms := Int64.ofNat m.now_ms } ∧
                               (∀ (k : String),
                                   k ≠ Rookery.keyOf n seq →

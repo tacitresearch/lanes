@@ -67,9 +67,17 @@ lanes_data structure Order where
   deriving DecidableEq, Repr, Hashable
   table orders key id
 
+/-- What placing an order answers, and what its idempotency key records. -/
+lanes_data inductive Placed where
+  /-- The order is placed, with its charge. -/
+  | placed
+  /-- The order was placed already, under another key. -/
+  | refused
+  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
+
 lanes_data schema ShopDb where
   orders
-  charges : (Jobs.JobRow.tableCodec "charges")
-  placed : (IdempotencyKeys.Entry.tableCodec "placed")
+  charges : Queue Charge
+  placed : IdempotencyKeys Placed
 
 end Shop

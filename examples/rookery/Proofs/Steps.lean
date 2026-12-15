@@ -358,7 +358,7 @@ private theorem apiChangeTxn_stepOk {config} {v : Option String} (at_s : Int64) 
     (seq : Seq) (op : Action) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
     (apiChangeTxn config at_s n mem seq op).wp (fun _ db' => StepOk config n v db db') m db := by
   unfold apiChangeTxn
-  refine apiKeysCodec.wp_once (keyOf n seq) op.text _ _ _ m db
+  refine RookeryDb.apiKeysKeys.wp_once (keyOf n seq) op.text _ _ _ m db
     (fun _ _ _ _ _ => stepOk_refl n h) fun _ => ?_
   have hbody : (do
       let reply ← actTxn config at_s n op
@@ -374,9 +374,9 @@ private theorem apiChangeTxn_stepOk {config} {v : Option String} (at_s : Int64) 
           fun _ _ h₄ => by db_wp; exact stepOk_refl n h₄.1
     · simp only [hlt, ↓reduceIte]; db_wp; exact stepOk_refl n h₂.1
   refine DbM.wp_mono hbody fun code db₁ h₁ _ _ => ?_
-  rw [apiKeysCodec_ref, RookeryDb.apiKeysRef_getMap]
+  rw [RookeryDb.apiKeysKeys_ref, RookeryDb.apiKeysRef_getMap]
   exact stepOk_trans h₁ (apiKeys_insert_stepOk h₁.1 seq
-    { key := keyOf n seq, requestHash := op.text, answer := apiKeysCodec.payload.encode code,
+    { key := keyOf n seq, requestHash := op.text, answer := RookeryDb.apiKeysKeys.payload.encode code,
       created_at_ms := Int64.ofNat m.now_ms } rfl)
 
 /-- A command under a session keeps `StepOk` when its body does, from a database the session

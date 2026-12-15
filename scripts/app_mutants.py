@@ -300,7 +300,7 @@ MUTANTS = [
      "examples/payments/Shop/Domain.lean",
      "  s!\"{order.val.toInt}:{amount.val.toInt}\"", "  s!\"{order.val.toInt}:{(amount.val - amount.val).toInt}\""),
     ("payments place: the key is not recorded", "examples/payments/Shop/Domain.lean",
-     "  placed.once key.val (placeHash order amount)\n"
+     "  ShopDb.placedKeys.once key.val (placeHash order amount)\n"
      "    (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)\n"
      "    (.keyPayloadMismatch key)",
      "  (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)"),
@@ -517,7 +517,7 @@ MUTANTS = [
     ("rookery api: the number of the last change is not stored", "examples/rookery/Rookery/Domain/Txns.lean",
      "      RookeryDb.membersRef.replace_ { m with lastSeq := seq }\n", ""),
     ("rookery api: another action under a number used is answered as the first", "examples/rookery/Rookery/Domain/Txns.lean",
-     "  apiKeysCodec.once (keyOf n seq) op.text (do", "  apiKeysCodec.once (keyOf n seq) \"\" (do"),
+     "  RookeryDb.apiKeysKeys.once (keyOf n seq) op.text (do", "  RookeryDb.apiKeysKeys.once (keyOf n seq) \"\" (do"),
     ("rookery browser: no session cookie lets anyone in", "examples/rookery/Rookery/Web/Auth.lean",
      "    (s.session.read s.keys now_s req).map fun c =>",
      "    ((none : Option SessionClaim)).map fun c =>"),
@@ -548,7 +548,7 @@ MUTANTS = [
      "  DbM.both ((·.any (·.token.isSome)) <$> RookeryDb.membersRef.get n) (postsOf config n cursor?)"),
     ("rookery api: a change is recorded under another account's key",
      "examples/rookery/Rookery/Domain/Txns.lean",
-     "  apiKeysCodec.once (keyOf n seq) op.text (do", "  apiKeysCodec.once (keyOf ⟨\"root\", rfl⟩ seq) op.text (do"),
+     "  RookeryDb.apiKeysKeys.once (keyOf n seq) op.text (do", "  RookeryDb.apiKeysKeys.once (keyOf ⟨\"root\", rfl⟩ seq) op.text (do"),
 
     ("rookery csrf: the browser's forms are let through whatever their origin and token",
      "examples/rookery/Rookery/Web/Auth.lean",

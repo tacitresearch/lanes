@@ -20,6 +20,13 @@ instance Payload.json_lawful {W : Type} [ToJson W] [FromJson W] [LawfulJson W] [
     (Payload.json : Payload W).Lawful :=
   ⟨Json.ofText?_text⟩
 
+/-- A JSON-encoded queue's payload is lawful whenever `W` has `LawfulJson` and `PlainJson`. -/
+instance Queue.json_lawful {Db W : Type} [DbState Db] [ToJson W] [FromJson W]
+    [LawfulJson W] [PlainJson W]
+    (ref : TableRef Db Int64 JobRow) (layout : JobRow.Layout ref.codec) :
+    (Queue.json (W := W) ref layout).payload.Lawful :=
+  Payload.json_lawful
+
 /-- Exact wire-byte count of a `JobRow` on any standard jobs table (`key = 1`,
 `indexes = [byKey, byDue]`): `260` bytes of fixed fields and index overhead, three times the
 key's UTF-8 bytes (row plus two unique-index guard parameters), plus the encoded work and note. -/

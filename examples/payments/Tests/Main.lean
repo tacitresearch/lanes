@@ -233,7 +233,7 @@ def enqueueErrorTests : IO (List (String × Bool)) := pure <|
   let order : OrderId := ⟨5, by decide⟩
   let ran {α : Type} (t : TxnM ShopDb ShopError α) (db : ShopDb) :=
     t.run {} (fun _ => 0) 0 db
-  let strayCharge := match ran (charges.enqueueWithId
+  let strayCharge := match ran (ShopDb.chargesQueue.enqueueWithId
       { id := order.val, key := "stray", work := ⟨⟨9, by decide⟩, ⟨1, by decide⟩, 0⟩, due_ms := 0 }
       (chargeError order)) ShopDb.empty with
     | .ok (_, db, _) => some db
@@ -324,7 +324,7 @@ def startShop (pg : Postgres.Client.Config) (config : Shop.Config) (stripe : Str
     | _ => return none
   return .ok { db, running, rounds
                getOrder := fun id => read (ShopDb.ordersRef.get id)
-               getCharge := fun id => read do return (← ShopDb.chargesRef.get id.val).bind charges.decodeJobRow }
+               getCharge := fun id => read do return (← ShopDb.chargesRef.get id.val).bind ShopDb.chargesQueue.decodeJobRow }
 
 open Std.Async in
 /-- The shop on PostgreSQL beside the fake Stripe: charged once, through refusals, lost answers,

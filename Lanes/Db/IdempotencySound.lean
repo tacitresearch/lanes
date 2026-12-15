@@ -6,6 +6,7 @@ module
 
 public import Lanes.Db.Idempotency
 public import Lanes.Db.DbMSound
+public import Lanes.Lib.Encoding.Json.PlainSound
 
 /-!
 A run under a key that committed records its answer (`wp_once_recorded`), which makes every later
@@ -17,6 +18,14 @@ run under it, of any body, a no-op that answers the same (`wpTotal_once_recorded
 @[expose] public section
 
 namespace Lanes.Db.IdempotencyKeys
+
+/-- A JSON-encoded idempotency-keys table's payload is lawful whenever `A` has `LawfulJson` and
+`PlainJson`. -/
+instance json_lawful {Db A : Type} [DbState Db] [ToJson A] [FromJson A]
+    [LawfulJson A] [PlainJson A]
+    (ref : TableRef Db String Entry) (layout : Entry.Layout ref.codec) :
+    (IdempotencyKeys.json (A := A) ref layout).payload.Lawful :=
+  ⟨Json.ofText?_text⟩
 
 variable {S A : Type} [DbState S] (k : IdempotencyKeys S A)
 
