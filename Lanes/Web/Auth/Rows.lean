@@ -348,7 +348,7 @@ structure SingleUseTokenRow where
   tokenHash : String
   purpose : String
   subject : String
-  payload : String := ""
+  payload : Option String := none
   expiresAt_s : Int64
   deriving DecidableEq, Repr, Hashable
 
@@ -365,17 +365,21 @@ def table (cfg : Config := {}) : TableCodec String SingleUseTokenRow where
              columns := [{ name := "token_hash", ty := .text },
                          { name := "purpose", ty := .text },
                          { name := "subject", ty := .text },
-                         { name := "payload", ty := .text },
+                         { name := "payload", ty := .text, nullable := true },
                          { name := "expires_at_s", ty := .int }],
              indexes := [byExpires] }
-  toRow r := [.text r.tokenHash, .text r.purpose, .text r.subject, .text r.payload, .int r.expiresAt_s]
+  toRow r := [.text r.tokenHash, .text r.purpose, .text r.subject,
+              r.payload.elim .null .text, .int r.expiresAt_s]
   ofRow
+    | [.text tokenHash, .text purpose, .text subject, .null, .int expiresAt_s] =>
+      some { tokenHash, purpose, subject, payload := none, expiresAt_s }
     | [.text tokenHash, .text purpose, .text subject, .text payload, .int expiresAt_s] =>
-      some { tokenHash, purpose, subject, payload, expiresAt_s }
+      some { tokenHash, purpose, subject, payload := some payload, expiresAt_s }
     | _ => none
-  ofRow_toRow _ := rfl
+  ofRow_toRow r := by rcases r with ⟨_, _, _, p, _⟩; cases p <;> rfl
   toRow_of_ofRow {r s} h := by
     split at h
+    · cases h; rfl
     · cases h; rfl
     · cases h
   encodeKey k := [.text k]
@@ -399,7 +403,7 @@ def colExpires {K : Type} {t : TableCodec K SingleUseTokenRow}
 /-- Issue a single-use token under `tokenHash` with exclusive expiry `expiresAt_s`.
 Returns `true` if inserted, or `false` if a row with `tokenHash` already exists. -/
 def issue {Db E : Type} [DbState Db] (ref : TableRef Db String SingleUseTokenRow)
-    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : String := "") :
+    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : Option String := none) :
     TxnM Db E Bool :=
   ref.insert { tokenHash, purpose, subject, payload, expiresAt_s }
 

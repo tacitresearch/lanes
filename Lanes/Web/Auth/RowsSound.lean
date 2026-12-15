@@ -593,7 +593,7 @@ namespace SingleUseTokens
     (tableCodec cfg).keyOf r = r.tokenHash := rfl
 
 theorem wp_issue {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
-    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : String := "")
+    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : Option String := none)
     (post : Bool → S → Prop) (m : Moment) (db : S) :
     (issue (E := E) ref tokenHash purpose subject expiresAt_s payload).wp post m db ↔
       let row : SingleUseTokenRow := { tokenHash, purpose, subject, payload, expiresAt_s }
@@ -603,7 +603,7 @@ theorem wp_issue {S E : Type} [DbState S] (ref : TableRef S String SingleUseToke
   TableRef.wp_insert _ _ _ _ _
 
 theorem wpTotal_issue {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
-    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : String := "")
+    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : Option String := none)
     (post : Bool → S → Prop) (m : Moment) (db : S) :
     (issue (E := E) ref tokenHash purpose subject expiresAt_s payload).wpTotal post m db ↔
       let row : SingleUseTokenRow := { tokenHash, purpose, subject, payload, expiresAt_s }
@@ -683,7 +683,7 @@ theorem wpTotal_pruneBefore {S E : Type} [DbState S] (ref : TableRef S String Si
   TableRef.wpTotal_deleteWhereCount _ _ _ _ _
 
 instance {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
-    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : String) :
+    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : Option String) :
     DbM.NoDraw (issue (E := E) ref tokenHash purpose subject expiresAt_s payload) :=
   ⟨fun _ _ _ _ => by unfold issue; db_wp⟩
 
@@ -802,7 +802,7 @@ theorem pruneBefore_preserves_unexpired {S E : Type} [DbState S]
 
 /-- `SingleUseTokens.issue` writes only through `ref`, leaving every disjoint table unchanged. -/
 theorem issue_writesOnly {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
-    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : String := "") :
+    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : Option String := none) :
     (issue (E := E) ref tokenHash purpose subject expiresAt_s payload).WritesOnly [⟨ref⟩] :=
   TableRef.writesOnly_insert ref { tokenHash, purpose, subject, payload, expiresAt_s }
 

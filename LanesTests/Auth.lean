@@ -487,17 +487,22 @@ def singleUseTokenTests : List (String × Bool) :=
   let start : AuthTestDb := {}
   let flow : Except String (Bool × Bool × Option Rows.SingleUseTokenRow × Option Rows.SingleUseTokenRow ×
       Option Rows.SingleUseTokenRow × Option Rows.SingleUseTokenRow × Option Rows.SingleUseTokenRow ×
-      Nat × Bool × Bool) := do
-    let (ok1, db1) ← runAuth (Rows.SingleUseTokens.issue ref "h1" "password-reset" "ada" 1000 "p1") start
-    let (dup, db2) ← runAuth (Rows.SingleUseTokens.issue ref "h1" "password-reset" "ada" 1000 "p1") db1
+      Option Rows.SingleUseTokenRow × Option Rows.SingleUseTokenRow × Nat × Bool × Bool) := do
+    let (ok1, db1) ← runAuth (Rows.SingleUseTokens.issue ref "h1" "password-reset" "ada" 1000 (some "p1")) start
+    let (dup, db2) ← runAuth (Rows.SingleUseTokens.issue ref "h1" "password-reset" "ada" 1000 (some "p1")) db1
     -- Wrong purpose returns none and does not consume the token
     let (wrongPurp, db3) ← runAuth (Rows.SingleUseTokens.claim ref "h1" "email-verify" 500) db2
     -- Valid claim returns the row and deletes it
     let (claimed, db4) ← runAuth (Rows.SingleUseTokens.claim ref "h1" "password-reset" 999) db3
     -- Second claim fails
     let (second, db5) ← runAuth (Rows.SingleUseTokens.claim ref "h1" "password-reset" 999) db4
+    -- Explicit empty payload (`some ""`) is distinct from absent payload (`none`)
+    let (_, db5a) ← runAuth (Rows.SingleUseTokens.issue ref "hEmpty" "email-verify" "ada" 1000 (some "")) db5
+    let (claimedEmpty, db5b) ← runAuth (Rows.SingleUseTokens.claim ref "hEmpty" "email-verify" 500) db5a
+    let (_, db5c) ← runAuth (Rows.SingleUseTokens.issue ref "hNone" "email-verify" "ada" 1000 none) db5b
+    let (claimedNone, db5d) ← runAuth (Rows.SingleUseTokens.claim ref "hNone" "email-verify" 500) db5c
     -- Expired token at exact boundary (now_s == expiresAt_s) and past expiry fails
-    let (_, db6) ← runAuth (Rows.SingleUseTokens.issue ref "h2" "email-verify" "bob" 1000) db5
+    let (_, db6) ← runAuth (Rows.SingleUseTokens.issue ref "h2" "email-verify" "bob" 1000) db5d
     let (atExp, db7) ← runAuth (Rows.SingleUseTokens.claim ref "h2" "email-verify" 1000) db6
     let (_, db8) ← runAuth (Rows.SingleUseTokens.issue ref "h3" "email-verify" "carol" 1000) db7
     let (pastExp, db9) ← runAuth (Rows.SingleUseTokens.claim ref "h3" "email-verify" 1001) db8
@@ -506,14 +511,21 @@ def singleUseTokenTests : List (String × Bool) :=
     let (_, db11) ← runAuth (Rows.SingleUseTokens.issue ref "eq" "reset" "b" 1000) db10
     let (_, db12) ← runAuth (Rows.SingleUseTokens.issue ref "fresh" "reset" "c" 1500) db11
     let (pruned, db13) ← runAuth (Rows.SingleUseTokens.pruneBefore ref 1000) db12
-    return (ok1, dup, wrongPurp, claimed, second, atExp, pastExp, pruned,
+    return (ok1, dup, wrongPurp, claimed, second, claimedEmpty, claimedNone, atExp, pastExp, pruned,
       db13.singleUseTokens.contains "old",
       db13.singleUseTokens.contains "eq" && db13.singleUseTokens.contains "fresh")
-  [ ("single-use tokens: issue once, wrong purpose leaves intact, claim once, reject replay & expiry, prune",
+  let codec := Rows.SingleUseTokens.table {}
+  let rNone : Rows.SingleUseTokenRow := { tokenHash := "k", purpose := "p", subject := "s", payload := none, expiresAt_s := 10 }
+  let rEmpty : Rows.SingleUseTokenRow := { tokenHash := "k", purpose := "p", subject := "s", payload := some "", expiresAt_s := 10 }
+  [ ("single-use tokens: issue once, wrong purpose leaves intact, claim once, optional payload distinct from empty, reject replay & expiry, prune",
       match flow with
-      | .ok (true, false, none, some row, none, none, none, 1, false, true) =>
+      | .ok (true, false, none, some row, none, some rowEmpty, some rowNone, none, none, 1, false, true) =>
         row.tokenHash == "h1" && row.purpose == "password-reset" && row.subject == "ada"
-          && row.payload == "p1" && row.expiresAt_s == 1000
+          && row.payload == some "p1" && row.expiresAt_s == 1000
+          && rowEmpty.payload == some "" && rowNone.payload == none
+          && codec.ofRow (codec.toRow rNone) == some rNone
+          && codec.ofRow (codec.toRow rEmpty) == some rEmpty
+          && codec.toRow rNone != codec.toRow rEmpty
       | _ => false) ]
 
 def totpTests : List (String × Bool) :=
@@ -532,6 +544,8 @@ def totpTests : List (String × Bool) :=
       (2000000000,  "69279037", "90698825", "38618901"),
       (20000000000, "65353130", "77737706", "47863826") ]
   let defaultCfg : Totp.Config := {}
+  let maxCfg : Totp.Config :=
+    { digits := 8, window := 10, digits_max := by decide, window_max := by decide }
   let baseStep := 1000
   let baseTime := baseStep * 30 + 15
   let codeMinus2 := Totp.codeForStep defaultCfg secretSha1 (baseStep - 2)
@@ -539,6 +553,10 @@ def totpTests : List (String × Bool) :=
   let codeNow    := Totp.codeForStep defaultCfg secretSha1 baseStep
   let codePlus1  := Totp.codeForStep defaultCfg secretSha1 (baseStep + 1)
   let codePlus2  := Totp.codeForStep defaultCfg secretSha1 (baseStep + 2)
+  let codeMaxLo  := Totp.codeForStep maxCfg secretSha1 (baseStep - 10)
+  let codeMaxHi  := Totp.codeForStep maxCfg secretSha1 (baseStep + 10)
+  let codeMaxOutLo := Totp.codeForStep maxCfg secretSha1 (baseStep - 11)
+  let codeMaxOutHi := Totp.codeForStep maxCfg secretSha1 (baseStep + 11)
   [ ("totp: RFC 6238 Appendix B SHA-1 test vectors (6/6)",
       rfcVectors.all fun (t, exp1, _, _) => Totp.codeAt cfg1 secretSha1 t == exp1),
     ("totp: RFC 6238 Appendix B SHA-256 test vectors (6/6)",
@@ -552,6 +570,12 @@ def totpTests : List (String × Bool) :=
         && Totp.verify defaultCfg secretSha1 baseTime codeMinus2 == none
         && Totp.verify defaultCfg secretSha1 baseTime codePlus2 == none
         && Totp.verify defaultCfg secretSha1 baseTime "000000" == none),
+    ("totp: Config bounds digits_max (8) and window_max (10) accept at boundary and reject one past",
+      codeMaxLo.length == 8 && codeMaxHi.length == 8
+        && Totp.verify maxCfg secretSha1 baseTime codeMaxLo == some (baseStep - 10)
+        && Totp.verify maxCfg secretSha1 baseTime codeMaxHi == some (baseStep + 10)
+        && Totp.verify maxCfg secretSha1 baseTime codeMaxOutLo == none
+        && Totp.verify maxCfg secretSha1 baseTime codeMaxOutHi == none),
     ("totp: replay guard rejects same and earlier steps once lastUsedStep is recorded, accepts next",
       Totp.verify defaultCfg secretSha1 baseTime codeNow (some baseStep) == none
         && Totp.verify defaultCfg secretSha1 baseTime codeMinus1 (some baseStep) == none
