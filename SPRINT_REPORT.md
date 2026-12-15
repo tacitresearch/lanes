@@ -8,6 +8,8 @@ Autonomous engineering sprint branched off `main`. **Nothing has been pushed or 
 
 - **PR #1250 (`#1182`)** — *test: fix macOS live CI flakes in TLS 600-request loop and DNS deadline bounds.* Fixed two concrete test bugs: `Peer.until` looping `[0:256]` for 600 pipelined TLS responses (raised to `4096`), and `deadlineTest` asserting `90 ≤ lookup_ms < 2000` on a 100 ms libuv timer (now tracks `slowDone` directly with 200 ms deadline and `[100, 4000)` bounds). CI green + Codex LGTM.
 - **PR #1249 (`#1237`)** — *ci: run examples PostgreSQL tests in PR CI and include shelf in nightly services.* Enabled `scripts/with-postgres` + `LANES_REQUIRE=postgres` for `services` (`payments`, `shelf`) and `web` (`chat`, `site`) in PR CI, and added `examples/shelf` to nightly `services.yml`. CI green (including `macos-test`, `windows`, `examples (services/web)`) + Codex LGTM.
+- **PR #1251 (`#1239` Part 2a)** — *feat(static): add `Asset.fingerprinted` with content-hashed URLs and serving proofs.* Added 16-hex-char (64-bit) SHA-256 content-hashed URLs (`fingerprintOf`, `fingerprintSegment`, `fingerprintPath`, `Asset.fingerprinted` via retained `Asset.immutable`), 4 axiom-gated theorems, unit tests, and docs. Addressed both Codex P1 review findings (retained `Asset.immutable` for externally fingerprinted assets; qualified 64-bit SHA-256 truncation in docstring). CI green + Codex LGTM.
+- **PR #1252 (`#1241` Item C)** — *feat(route): accept optional `query` on `Route.get`/etc. and remove separate params combinator.* Added optional `(query : Query β := by exact .unit)` to `Route.get`/`head`/`post`/`put`/`patch`/`delete`/`options`/`catchAllGet`, deleted the parallel params combinator, updated `examples/rookery`, tests, and docs. CI green + Codex LGTM.
 
 ---
 
