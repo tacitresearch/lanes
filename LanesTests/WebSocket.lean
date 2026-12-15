@@ -639,6 +639,59 @@ def echoLive : Async (List (String × Bool)) := do
   return [("websocket live: 101 upgrade, initial frames, and bidirectional text frame over Cores/Loop", ok)]
 
 open Std Std.Async in
+/-- Verify per-endpoint `WebSocket.Session.Config` is preserved onto `WsLine.cfg` after upgrade
+(regression test for `Loop.answer` dropping `wsCfg` on `WsLine` construction). -/
+def configLive : Async (List (String × Bool)) := do
+  let cfgRouter : Http.Router Unit String Db.NoCmd :=
+    let sub : Http.SubRouter Unit String Db.NoCmd := {
+      name := "cfg"
+      auth := { origin := some "http://ws.test" }
+      endpoints := [
+        .ws "frag" (.get (.seg "frag")) .anon
+          (onConnect := fun _ => return .accept () [])
+          (onMessage := fun _ _ msg => return .reply () [msg])
+          (config := { frame_max := 125 })
+      ] }
+    Http.Router.of [sub.mount]
+  let mem ← Db.Memory.Database.new
+  let store := mem.store Unit String
+  let server ← Http.serve (Http.Site.serve cfgRouter store (fun c => nomatch c))
+    { port := 0, cores := 1, tick_ms := 20 }
+  let ok ← try
+    let sock ← TCP.Socket.Client.mk
+    sock.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["frag"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", "http://ws.test")]
+    let body := String.ofList (List.replicate 300 'a')
+    sock.send (reqWire ++ masked .text body.toUTF8)
+    let mut buf := ByteArray.empty
+    for _ in [0:20] do
+      let done := match splitHead buf with
+        | some (_, rest) => (framesOf rest).any (·.fin)
+        | none => false
+      if done then break
+      let chunk? ← Async.race (sock.recv? 4096) (do Async.sleep 1000; return none)
+      match chunk? with
+      | some b => buf := buf ++ b
+      | none => break
+    try sock.shutdown catch _ => pure ()
+    pure <| match splitHead buf with
+      | some (head, rest) =>
+        let fs := framesOf rest
+        let joined := fs.foldl (fun (acc : ByteArray) (f : Frame) => acc ++ f.payload) .empty
+        head.startsWith "HTTP/1.1 101"
+          && fs.length == 3
+          && fs.all (·.payload.size ≤ 125)
+          && fs.map (·.opcode) == [.text, .continuation, .continuation]
+          && fs.map (·.fin) == [false, false, true]
+          && joined == body.toUTF8
+      | none => false
+  finally
+    server.stop
+    mem.close
+  return [("websocket live: Endpoint.ws Session.Config is honored by Cores/Loop (frame_max := 125)", ok)]
+
+open Std Std.Async in
 /-- `feedRouter` served on the store in memory, with two sockets: the row one posts is answered to
 it, sent to the other by `watch`, and sent to a third that connects after by `onConnect`. -/
 def feedLive : Async (List (String × Bool)) := do
@@ -1037,7 +1090,7 @@ def topicRaceLive : Async (List (String × Bool)) := do
     ("websocket live topic race: concurrent topic poll during in-flight onMessage echo delivers row once", echoDedupOk) ]
 
 def live : Std.Async.Async (List (String × Bool)) :=
-  return (← echoLive) ++ (← feedLive) ++ (← topicFanOutLive) ++ (← topicRaceLive)
+  return (← echoLive) ++ (← configLive) ++ (← feedLive) ++ (← topicFanOutLive) ++ (← topicRaceLive)
 
 def tests : List (String × Bool) :=
   frameTests ++ sessionTests ++ crlfTests ++ endpointWsTests ++ wsFaultTests ++ feedWsTests ++
