@@ -65,9 +65,9 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Shop.Config), (Shop.writes config).Preserves Shop.ShopInv
   ```
-- `Shop.writes_stepPreserves_paid`: Each component of `Shop.writes` keeps `.paid` orders and their amounts monotonic (`PaidMonotonic`) from every `ShopInv` state.
+- `Shop.writes_stepPreserves_paid`: Each component of `Shop.writes` keeps `.paid` orders and their amounts monotonic (`PaidMonotonic`) from every stored `ShopInv` state.
   ```lean
-  ∀ (config : Shop.Config), (Shop.writes config).StepPreserves Shop.ShopInv Shop.PaidMonotonic
+  ∀ (config : Shop.Config), (Shop.writes config).StepPreservesStored Shop.ShopInv Shop.PaidMonotonic
   ```
 - `Shop.paid_step_sql`: Every single SQL store step of the shop satisfies `PaidMonotonic` between its pre- and post-state `ShopDb` representations.
   ```lean
@@ -470,9 +470,9 @@ Commands (the top-level write transactions):
           (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
       fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
   ```
-- `Shop.ShopInv`: The shop's invariant: every charge row is keyed by its order and runs once, every order has its charge, and every order is stored under its own id.
+- `Shop.ShopInv`: The shop's invariant: every charge row is stored under its own id with any decoded job non-recurring (`every_ms = 0`) and keyed by its order (`AllKeyed`), and every order has a matching charge (`Charged`).
   ```lean
-  fun db ↦ Shop.AllKeyed db ∧ Shop.Charged db ∧ Shop.OrdersKeyed db
+  fun db ↦ Shop.AllKeyed db ∧ Shop.Charged db
   ```
 - `Shop.PaidMonotonic`: Once an order reaches `.paid`, no transaction ever deletes it, changes its `.paid` status, or alters its `amount`.
   ```lean
@@ -528,10 +528,6 @@ Commands (the top-level write transactions):
           r ∈ db.charges.get id.val ∧
             ∃ j, j ∈ Shop.charges.decodeJobRow r ∧ j.id = id.val ∧ j.work.order = id)
       db.orders
-  ```
-- `Shop.OrdersKeyed`: Every order of `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`). Every state a database stores has it (`TableRef.keyed_of_stores`), but the preservation proofs quantify over every typed state, so it is a conjunct of `ShopInv` until a preservation may assume a stored pre-state (known-limit #1207).
-  ```lean
-  fun db ↦ Shop.ShopDb.ordersRef.Keyed db
   ```
 - `Shop.Web.Signed`: Whether Stripe signed `req`: it has a `Stripe-Signature`, which names a time within `tolerance_s` of when the request arrived, and one of its `v1` signatures is the HMAC of that time and the body with the endpoint's secret.
   ```lean

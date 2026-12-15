@@ -852,6 +852,25 @@ instance : DbState Unit where
   Stores _ _ := True
   stores_clearUnlogged _ := trivial
 
+namespace DbState
+
+/-- A typed database state that some raw SQL database stores (`∃ raw, DbState.Stores raw s`).
+Every state a served application reaches through SQL is stored, and every stored state has every
+table keyed by its primary key (`TableRef.keyed_of_stored`). -/
+def Stored {S : Type} [DbState S] (s : S) : Prop :=
+  ∃ raw : Sql.State, DbState.Stores raw s
+
+theorem Stored.of_stores {S : Type} [DbState S] {raw : Sql.State} {s : S}
+    (h : DbState.Stores raw s) : Stored s :=
+  ⟨raw, h⟩
+
+theorem Stored.clearUnlogged {S : Type} [DbState S] {s : S}
+    (h : Stored s) : Stored (DbState.clearUnlogged s) :=
+  let ⟨raw, hr⟩ := h
+  ⟨raw.clearUnlogged (DbState.schema S), DbState.stores_clearUnlogged hr⟩
+
+end DbState
+
 structure ReadSpec (Db β : Type) where
   sql : Sql.Op
   decode : Sql.Result → Except String β
@@ -1198,6 +1217,16 @@ theorem keyed_of_stores (t : TableRef Db K V) {raw : Sql.State} {db : Db}
 theorem Keyed.get [BEq K] [LawfulBEq K] {t : TableRef Db K V} {db : Db} (h : t.Keyed db)
     {k : K} {v : V} (hg : (t.getMap db).get k = some v) : t.codec.keyOf v = k :=
   (TableMap.everyEntry_iff_get _ _).mp h k v hg
+
+/-- **Every stored state is keyed**: `keyed_of_stores` without naming the raw database. -/
+theorem keyed_of_stored (t : TableRef Db K V) {db : Db} (h : DbState.Stored db) : t.Keyed db :=
+  let ⟨_, hr⟩ := h; t.keyed_of_stores hr
+
+/-- A row a stored state holds in `t` under `k` has the key `k`. -/
+theorem keyOf_of_stored [BEq K] [LawfulBEq K] (t : TableRef Db K V) {db : Db}
+    (h : DbState.Stored db) {k : K} {v : V} (hg : (t.getMap db).get k = some v) :
+    t.codec.keyOf v = k :=
+  (t.keyed_of_stored h).get hg
 
 /-! ### Unique secondary-index conflict helpers (collapse to `false` when no unique index exists) -/
 
