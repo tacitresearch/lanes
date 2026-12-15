@@ -470,6 +470,11 @@ def testOncePrune : Bool :=
     | _ => false
   prunedOk
 
+structure AccountCursor where
+  balance : Int64
+  id : Int64
+  deriving DecidableEq, Repr
+
 def sqlParityReadTxn : QueryM LedgerDb String (Option Account × Bool × List Account × Nat × Bool ×
     List Account × List Account × Int64 × Option Int64 × Option Int64 × Option (Int64 × Nat)) := do
   let a := LedgerDb.accountsRef
@@ -481,8 +486,9 @@ def sqlParityReadTxn : QueryM LedgerDb String (Option Account × Bool × List Ac
   let cnt ← a.countWhere wFiltered
   let ex ← a.existsWhere ((accounts.col.name.ilike "ali%").and (accounts.col.balance.lt 200))
   let keysetOrd := KeysetOrder.of2 accounts.col.balance accounts.col.id .asc
+    (·.balance) (·.id) AccountCursor.mk
   let scanned ← a.scanWhere (accounts.col.tag.isNotNull.and (accounts.col.name.ne "Cara")) keysetOrd.toOrderBy 10
-  let paged ← a.scanKeyset WhereClause.true_ keysetOrd (some ((50 : Int64), (3 : Int64))) 2
+  let paged ← a.scanKeyset WhereClause.true_ keysetOrd (.after { balance := 50, id := 3 }) 2
   let tot ← a.sumWhere (accounts.col.id.anyOf [1, 2, 4]) accounts.col.balance
   let mn ← a.minWhere accounts.col.tag.isNotNull accounts.col.balance
   let mx ← a.maxWhere (WhereClause.not accounts.col.tag.isNull) accounts.col.balance
@@ -1210,7 +1216,9 @@ def testKeysetOrderAfterRow : Bool :=
   let a4 : Account := { id := 4, name := "Dan", balance := 50, tag := none }
   let db : LedgerDb := { accounts := TableMap.ofList [(1, a1), (2, a2), (3, a3), (4, a4)] }
   let ordAsc := KeysetOrder.of2 accounts.col.balance accounts.col.id .asc
+    (·.balance) (·.id) AccountCursor.mk
   let ordDesc := KeysetOrder.of2 accounts.col.balance accounts.col.id .desc
+    (·.balance) (·.id) AccountCursor.mk
   -- Ascending order: a4 (50,4), a1 (100,1), a3 (100,3), a2 (200,2)
   let strictAsc := ordAsc.afterRow a1 false
   let incAsc := ordAsc.afterRow a1 true
@@ -1223,16 +1231,19 @@ def testKeysetOrderAfterRow : Bool :=
   let evalDescOk :=
     !strictDesc.eval a2 && !strictDesc.eval a3 && strictDesc.eval a1 && strictDesc.eval a4 &&
     !incDesc.eval a2 && incDesc.eval a3 && incDesc.eval a1 && incDesc.eval a4
-  -- Page-chaining via cursorOf through TableRef.scanKeyset
+  -- Page-chaining via cursorOf and KeysetPage through TableRef.scanKeyset
   let m : Moment := { now_ms := 0, seed := 0 }
-  let p1 := (LedgerDb.accountsRef.scanKeyset (E := String) .true_ ordDesc none 2).runQuery m db
+  let p1 := (LedgerDb.accountsRef.scanKeyset (E := String) .true_ ordDesc .first 2).runQuery m db
   let pagingOk := match p1 with
     | .ok [r1, r2] =>
       let p2 := (LedgerDb.accountsRef.scanKeyset (E := String) .true_ ordDesc
-        (some (ordDesc.cursorOf r2)) 2).runQuery m db
-      match p2 with
-      | .ok [r3, r4] => r1 == a2 && r2 == a3 && r3 == a1 && r4 == a4
-      | _ => false
+        (.after (ordDesc.cursorOf r2)) 2).runQuery m db
+      let p2Inc := (LedgerDb.accountsRef.scanKeyset (E := String) .true_ ordDesc
+        (.atOrAfter (ordDesc.cursorOf r2)) 2).runQuery m db
+      match p2, p2Inc with
+      | .ok [r3, r4], .ok [i1, i2] =>
+        r1 == a2 && r2 == a3 && r3 == a1 && r4 == a4 && i1 == a3 && i2 == a1
+      | _, _ => false
     | _ => false
   evalAscOk && evalDescOk && pagingOk
 

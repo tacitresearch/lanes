@@ -360,9 +360,33 @@ def cmpMatches (order : Sql.Order) (inclusive : Bool) (ord : Ordering) : Bool :=
 
 end KeysetCursor
 
+/-- Where a keyset-paginated scan starts: from the first page, strictly after a cursor, or at/after
+a cursor. Makes `(none, inclusive := true)` unrepresentable by construction. -/
+inductive KeysetPage (C : Type) where
+  | first
+  | after (cursor : C)
+  | atOrAfter (cursor : C)
+  deriving DecidableEq, Repr, Hashable
+
+namespace KeysetPage
+
+def ofAfter? {C : Type} : Option C → KeysetPage C
+  | none => .first
+  | some c => .after c
+
+def ofAtOrAfter? {C : Type} : Option C → KeysetPage C
+  | none => .first
+  | some c => .atOrAfter c
+
+def cursor? {C : Type} : KeysetPage C → Option C
+  | .first => none
+  | .after c | .atOrAfter c => some c
+
+end KeysetPage
+
 /-- A typed keyset pagination order over `t` with cursor type `C`. Owns both the uniform-direction
-`OrderBy` (`toOrderBy`) and the cursor constructors (`after`, `afterRow`), so a `scanKeyset` call
-cannot pair an order with mismatched cursor columns or direction. -/
+`OrderBy` (`toOrderBy`) and the cursor constructors (`after`, `afterRow`, `cursorOfPage`), so a
+`scanKeyset` call cannot pair an order with mismatched cursor columns or direction. -/
 structure KeysetOrder {K V : Type} (t : TableCodec K V) (C : Type) where
   columns : List Nat
   order : Sql.Order
@@ -380,24 +404,30 @@ def of1 {K V β : Type} {t : TableCodec K V} [Scalar β] (c₁ : Column t β)
   cursorOf v := c₁.get v
   cursorOf_encode v := by simp only [List.map_cons, List.map_nil, c₁.get_encode]
 
-def of2 {K V β₁ β₂ : Type} {t : TableCodec K V} [Scalar β₁] [Scalar β₂]
-    (c₁ : Column t β₁) (c₂ : Column t β₂)
-    (order : Sql.Order := .asc) : KeysetOrder t (β₁ × β₂) where
+def of2 {K V β₁ β₂ C : Type} {t : TableCodec K V} [Scalar β₁] [Scalar β₂]
+    (c₁ : Column t β₁) (c₂ : Column t β₂) (order : Sql.Order := .asc)
+    (p₁ : C → β₁) (p₂ : C → β₂) (mk : β₁ → β₂ → C)
+    (hp₁ : ∀ a b, p₁ (mk a b) = a := by intro _ _; rfl)
+    (hp₂ : ∀ a b, p₂ (mk a b) = b := by intro _ _; rfl) : KeysetOrder t C where
   columns := [c₁.index, c₂.index]
   order
-  encodeCursor | (v₁, v₂) => [c₁.encode v₁, c₂.encode v₂]
-  cursorOf v := (c₁.get v, c₂.get v)
-  cursorOf_encode v := by simp only [List.map_cons, List.map_nil, c₁.get_encode, c₂.get_encode]
+  encodeCursor c := [c₁.encode (p₁ c), c₂.encode (p₂ c)]
+  cursorOf v := mk (c₁.get v) (c₂.get v)
+  cursorOf_encode v := by
+    simp only [List.map_cons, List.map_nil, hp₁, hp₂, c₁.get_encode, c₂.get_encode]
 
-def of3 {K V β₁ β₂ β₃ : Type} {t : TableCodec K V} [Scalar β₁] [Scalar β₂] [Scalar β₃]
-    (c₁ : Column t β₁) (c₂ : Column t β₂) (c₃ : Column t β₃)
-    (order : Sql.Order := .asc) : KeysetOrder t (β₁ × β₂ × β₃) where
+def of3 {K V β₁ β₂ β₃ C : Type} {t : TableCodec K V} [Scalar β₁] [Scalar β₂] [Scalar β₃]
+    (c₁ : Column t β₁) (c₂ : Column t β₂) (c₃ : Column t β₃) (order : Sql.Order := .asc)
+    (p₁ : C → β₁) (p₂ : C → β₂) (p₃ : C → β₃) (mk : β₁ → β₂ → β₃ → C)
+    (hp₁ : ∀ a b c, p₁ (mk a b c) = a := by intro _ _ _; rfl)
+    (hp₂ : ∀ a b c, p₂ (mk a b c) = b := by intro _ _ _; rfl)
+    (hp₃ : ∀ a b c, p₃ (mk a b c) = c := by intro _ _ _; rfl) : KeysetOrder t C where
   columns := [c₁.index, c₂.index, c₃.index]
   order
-  encodeCursor | (v₁, v₂, v₃) => [c₁.encode v₁, c₂.encode v₂, c₃.encode v₃]
-  cursorOf v := (c₁.get v, c₂.get v, c₃.get v)
+  encodeCursor c := [c₁.encode (p₁ c), c₂.encode (p₂ c), c₃.encode (p₃ c)]
+  cursorOf v := mk (c₁.get v) (c₂.get v) (c₃.get v)
   cursorOf_encode v := by
-    simp only [List.map_cons, List.map_nil, c₁.get_encode, c₂.get_encode, c₃.get_encode]
+    simp only [List.map_cons, List.map_nil, hp₁, hp₂, hp₃, c₁.get_encode, c₂.get_encode, c₃.get_encode]
 
 def toOrderBy {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) : OrderBy t where
   specs := ko.columns.map fun col => { column := col, order := ko.order }
@@ -421,6 +451,12 @@ def after {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) (c : C)
 def afterRow {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) (row : V)
     (inclusive : Bool := false) : KeysetCursor t :=
   ko.after (ko.cursorOf row) inclusive
+
+def cursorOfPage {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) :
+    KeysetPage C → Option (KeysetCursor t)
+  | .first => none
+  | .after c => some (ko.after c false)
+  | .atOrAfter c => some (ko.after c true)
 
 theorem toOrderBy_specs_eq_after_bound {K V C : Type} {t : TableCodec K V}
     (ko : KeysetOrder t C) (c : C) (inclusive : Bool := false) :
@@ -1247,15 +1283,15 @@ def scanWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
   eval db := (t.getMap db).scanInOrder w.eval order.before limit
 
 def scanKeysetOp {C : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (order : KeysetOrder t.codec C) (after? : Option C) (limit : Nat)
-    (inclusive : Bool := false) : ReadSpec Db (List V) where
+    (order : KeysetOrder t.codec C) (page : KeysetPage C := .first)
+    (limit : Nat := Sql.Scan.limit_max) : ReadSpec Db (List V) where
   sql := .scan
     { table := t.table, where_ := w.sql,
-      keyset := after?.map fun c => (order.after c inclusive).bound,
+      keyset := (order.cursorOfPage page).map (·.bound),
       orderBy := order.toOrderBy.specs, limit }
   decode := decodeRowList t.codec
-  eval db := (t.getMap db).scanKeyset w.eval order.toOrderBy.before after?
-    (fun c v => (order.after c inclusive).eval v) limit
+  eval db := (t.getMap db).scanKeyset w.eval order.toOrderBy.before
+    (order.cursorOfPage page) (fun c v => c.eval v) limit
 
 def sumWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64) : ReadSpec Db Int64 where

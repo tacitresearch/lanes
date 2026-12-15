@@ -64,10 +64,10 @@ def scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t
   .read ⟨t.scanWhereOp w order limit, .of_table t (t.scanWhere_sql_sound w order limit)⟩ .pure
 
 def scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (order : KeysetOrder t.codec C) (after? : Option C) (limit : Nat)
-    (inclusive : Bool := false) : DbM eff Db E (List V) :=
-  .read ⟨t.scanKeysetOp w order after? limit inclusive,
-    .of_table t (t.scanKeyset_sql_sound w order after? limit inclusive)⟩ .pure
+    (order : KeysetOrder t.codec C) (page : KeysetPage C := .first)
+    (limit : Nat := Sql.Scan.limit_max) : DbM eff Db E (List V) :=
+  .read ⟨t.scanKeysetOp w order page limit,
+    .of_table t (t.scanKeyset_sql_sound w order page limit)⟩ .pure
 
 def sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64)

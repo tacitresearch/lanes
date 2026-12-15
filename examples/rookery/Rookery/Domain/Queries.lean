@@ -10,8 +10,9 @@ open Lanes Lanes.Db Lanes.Db.DbM
 variable (config : Config)
 
 /-- The order feeds show posts in: newest first, then by number. -/
-def postOrder : KeysetOrder posts (Int64 × Int64) :=
+def postOrder : KeysetOrder posts TimelineCursor :=
   KeysetOrder.of2 posts.col.posted_s posts.col.id .desc
+    (·.before_s) (·.before_id) TimelineCursor.mk
 
 /-- The password hash stored for `n`, if `n` has an account. -/
 def storedHashQuery (n : Name) : QueryM RookeryDb Empty (Option PasswordHash) := do
@@ -24,8 +25,8 @@ def bearerQuery {E : Type} (n : Name) (token : Generation) : QueryM RookeryDb E 
 /-- A page of `n`'s posts, newest first, after `cursor?`. -/
 def postsOf (n : Name) (cursor? : Option TimelineCursor := none) :
     QueryM RookeryDb Empty (List Post) :=
-  RookeryDb.postsRef.scanKeyset (posts.col.author.eq n) postOrder
-    (cursor?.map fun c => (c.before_s, c.before_id)) config.timelineMax
+  RookeryDb.postsRef.scanKeyset (posts.col.author.eq n) postOrder (.ofAfter? cursor?)
+    config.timelineMax
 
 /-- A page of `n`'s timeline, newest first, after `cursor?`: the posts of `n` and of whom `n`
 follows. -/
@@ -33,8 +34,8 @@ def timelineQuery (n : Name) (cursor? : Option TimelineCursor := none) :
     QueryM RookeryDb Empty (List Post) := do
   let following ← RookeryDb.followsRef.scanWhere (follows.col.follower.eq n) .pk maxFollowed
   let authors := n :: following.map (·.followee)
-  RookeryDb.postsRef.scanKeyset (posts.col.author.anyOf authors) postOrder
-    (cursor?.map fun c => (c.before_s, c.before_id)) config.timelineMax
+  RookeryDb.postsRef.scanKeyset (posts.col.author.anyOf authors) postOrder (.ofAfter? cursor?)
+    config.timelineMax
 
 /-- What `n`'s profile shows: whether `n` has an account, and its posts. Of the member's row it
 reads only that it is there, so nothing of its hash, token or API counter reaches a profile. -/
