@@ -208,7 +208,7 @@ Commands (the top-level write transactions):
     req.method.isMutating = true →
       (req.sameOrigin s.origin = false ∨
           ∃ who,
-            s.session? (req.arrived_ms / 1000) req = some who ∧
+            s.session.read s.keys (req.arrived_ms / 1000) req = some who ∧
               ∀ (tok : String),
                 ((Shelf.Web.shelfAuth s).csrf Shelf.Member).supplied? req = some tok →
                   Lanes.Auth.checkForm s.keys who.key tok = false) →
@@ -225,12 +225,12 @@ Commands (the top-level write transactions):
               Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response resp) ∧
             resp.status = 405
   ```
-- `Shelf.Web.router_requires_session`: **Every state-changing request needs a session**: whatever its path, a request of a mutating method whose session cookie seals no member at its arrival (`Settings.session?`) is answered without a query, a transaction or a call.
+- `Shelf.Web.router_requires_session`: **Every state-changing request needs a session**: whatever its path, a request of a mutating method whose session cookie seals no member at its arrival (`Settings.session`) is answered without a query, a transaction or a call.
   ```lean
   ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (signIn : Lanes.OAuth.SignIn.Config)
     (req : Lanes.Http.Request),
     req.method.isMutating = true →
-      s.session? (req.arrived_ms / 1000) req = none →
+      s.session.read s.keys (req.arrived_ms / 1000) req = none →
         Lanes.Db.Workflow.Of.isDone ((Shelf.Web.router config s signIn).decide req) = true
   ```
 - `Shelf.Web.home_shows`: **The page shows every file the store holds**: run in `Loopback` on any database, the page's handler for a member ends in a response, not a store fault, and that response is the shelf's page for the member with the files `listed` reads for the member from the database.

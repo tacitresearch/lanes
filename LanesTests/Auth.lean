@@ -223,6 +223,7 @@ def hashTests : List (String × Bool) :=
 private structure AuthTestDb where
   failures : Db.TableMap String Rows.AttemptsRow := {}
   sessions : Db.TableMap Int64 Rows.SessionRow := {}
+  singleUseTokens : Db.TableMap String Rows.SingleUseTokenRow := {}
   deriving DecidableEq
 
 private instance : Db.DbState AuthTestDb := .vacuous _
@@ -241,6 +242,17 @@ private def sessionsRef (cfg : Rows.Sessions.Config) : Db.TableRef AuthTestDb In
   codec := Rows.Sessions.tableCodec cfg
   getMap := (·.sessions)
   setMap := fun db m => { db with sessions := m }
+  get_set _ _ := rfl
+  set_get _ := rfl
+  set_set _ _ _ := rfl
+  stores_get _ _ h := h.elim
+  stores_set _ _ _ _ h _ _ _ := h.elim
+
+private def singleUseTokensRef (cfg : Rows.SingleUseTokens.Config := {}) :
+    Db.TableRef AuthTestDb String Rows.SingleUseTokenRow where
+  codec := Rows.SingleUseTokens.tableCodec cfg
+  getMap := (·.singleUseTokens)
+  setMap := fun db m => { db with singleUseTokens := m }
   get_set _ _ := rfl
   set_get _ := rfl
   set_set _ _ _ := rfl
@@ -470,7 +482,115 @@ def sealedTests : List (String × Bool) :=
         && (sealedSession true).clear.maxAge_s == some 0 && (sealedSession true).clear.value == ""
         && (sealedSession true).clear.name == "__Host-session") ]
 
+def singleUseTokenTests : List (String × Bool) :=
+  let ref := singleUseTokensRef {}
+  let start : AuthTestDb := {}
+  let flow : Except String (Bool × Bool × Option Rows.SingleUseTokenRow × Option Rows.SingleUseTokenRow ×
+      Option Rows.SingleUseTokenRow × Option Rows.SingleUseTokenRow × Option Rows.SingleUseTokenRow ×
+      Nat × Bool × Bool) := do
+    let (ok1, db1) ← runAuth (Rows.SingleUseTokens.issue ref "h1" "password-reset" "ada" 1000 "p1") start
+    let (dup, db2) ← runAuth (Rows.SingleUseTokens.issue ref "h1" "password-reset" "ada" 1000 "p1") db1
+    -- Wrong purpose returns none and does not consume the token
+    let (wrongPurp, db3) ← runAuth (Rows.SingleUseTokens.claim ref "h1" "email-verify" 500) db2
+    -- Valid claim returns the row and deletes it
+    let (claimed, db4) ← runAuth (Rows.SingleUseTokens.claim ref "h1" "password-reset" 999) db3
+    -- Second claim fails
+    let (second, db5) ← runAuth (Rows.SingleUseTokens.claim ref "h1" "password-reset" 999) db4
+    -- Expired token at exact boundary (now_s == expiresAt_s) and past expiry fails
+    let (_, db6) ← runAuth (Rows.SingleUseTokens.issue ref "h2" "email-verify" "bob" 1000) db5
+    let (atExp, db7) ← runAuth (Rows.SingleUseTokens.claim ref "h2" "email-verify" 1000) db6
+    let (_, db8) ← runAuth (Rows.SingleUseTokens.issue ref "h3" "email-verify" "carol" 1000) db7
+    let (pastExp, db9) ← runAuth (Rows.SingleUseTokens.claim ref "h3" "email-verify" 1001) db8
+    -- Prune removes expiresAt_s < cutoff_s and keeps expiresAt_s >= cutoff_s
+    let (_, db10) ← runAuth (Rows.SingleUseTokens.issue ref "old" "reset" "a" 999) db9
+    let (_, db11) ← runAuth (Rows.SingleUseTokens.issue ref "eq" "reset" "b" 1000) db10
+    let (_, db12) ← runAuth (Rows.SingleUseTokens.issue ref "fresh" "reset" "c" 1500) db11
+    let (pruned, db13) ← runAuth (Rows.SingleUseTokens.pruneBefore ref 1000) db12
+    return (ok1, dup, wrongPurp, claimed, second, atExp, pastExp, pruned,
+      db13.singleUseTokens.contains "old",
+      db13.singleUseTokens.contains "eq" && db13.singleUseTokens.contains "fresh")
+  [ ("single-use tokens: issue once, wrong purpose leaves intact, claim once, reject replay & expiry, prune",
+      match flow with
+      | .ok (true, false, none, some row, none, none, none, 1, false, true) =>
+        row.tokenHash == "h1" && row.purpose == "password-reset" && row.subject == "ada"
+          && row.payload == "p1" && row.expiresAt_s == 1000
+      | _ => false) ]
+
+def totpTests : List (String × Bool) :=
+  -- Official RFC 6238 Appendix B test vectors (T0 = 0, X = 30, 8 digits)
+  let secretSha1   := "12345678901234567890".toUTF8
+  let secretSha256 := "12345678901234567890123456789012".toUTF8
+  let secretSha512 := "1234567890123456789012345678901234567890123456789012345678901234".toUTF8
+  let cfg1   : Totp.Config := { algorithm := .sha1,   digits := 8, period_s := 30, window := 1 }
+  let cfg256 : Totp.Config := { algorithm := .sha256, digits := 8, period_s := 30, window := 1 }
+  let cfg512 : Totp.Config := { algorithm := .sha512, digits := 8, period_s := 30, window := 1 }
+  let rfcVectors : List (Nat × String × String × String) :=
+    [ (59,          "94287082", "46119246", "90693936"),
+      (1111111109,  "07081804", "68084774", "25091201"),
+      (1111111111,  "14050471", "67062674", "99943326"),
+      (1234567890,  "89005924", "91819424", "93441116"),
+      (2000000000,  "69279037", "90698825", "38618901"),
+      (20000000000, "65353130", "77737706", "47863826") ]
+  let defaultCfg : Totp.Config := {}
+  let baseStep := 1000
+  let baseTime := baseStep * 30 + 15
+  let codeMinus2 := Totp.codeForStep defaultCfg secretSha1 (baseStep - 2)
+  let codeMinus1 := Totp.codeForStep defaultCfg secretSha1 (baseStep - 1)
+  let codeNow    := Totp.codeForStep defaultCfg secretSha1 baseStep
+  let codePlus1  := Totp.codeForStep defaultCfg secretSha1 (baseStep + 1)
+  let codePlus2  := Totp.codeForStep defaultCfg secretSha1 (baseStep + 2)
+  [ ("totp: RFC 6238 Appendix B SHA-1 test vectors (6/6)",
+      rfcVectors.all fun (t, exp1, _, _) => Totp.codeAt cfg1 secretSha1 t == exp1),
+    ("totp: RFC 6238 Appendix B SHA-256 test vectors (6/6)",
+      rfcVectors.all fun (t, _, exp256, _) => Totp.codeAt cfg256 secretSha256 t == exp256),
+    ("totp: RFC 6238 Appendix B SHA-512 test vectors (6/6)",
+      rfcVectors.all fun (t, _, _, exp512) => Totp.codeAt cfg512 secretSha512 t == exp512),
+    ("totp: verify accepts codes at -window, 0, +window and rejects at -(window+1) and +(window+1)",
+      Totp.verify defaultCfg secretSha1 baseTime codeMinus1 == some (baseStep - 1)
+        && Totp.verify defaultCfg secretSha1 baseTime codeNow == some baseStep
+        && Totp.verify defaultCfg secretSha1 baseTime codePlus1 == some (baseStep + 1)
+        && Totp.verify defaultCfg secretSha1 baseTime codeMinus2 == none
+        && Totp.verify defaultCfg secretSha1 baseTime codePlus2 == none
+        && Totp.verify defaultCfg secretSha1 baseTime "000000" == none),
+    ("totp: replay guard rejects same and earlier steps once lastUsedStep is recorded, accepts next",
+      Totp.verify defaultCfg secretSha1 baseTime codeNow (some baseStep) == none
+        && Totp.verify defaultCfg secretSha1 baseTime codeMinus1 (some baseStep) == none
+        && Totp.verify defaultCfg secretSha1 baseTime codePlus1 (some baseStep) == some (baseStep + 1)),
+    ("totp: Base32 secret round-trip (unpadded and padded)",
+      Totp.decodeSecret (Totp.encodeSecret secretSha1) == some secretSha1
+        && Totp.decodeSecret (Base32.encode .std secretSha1) == some secretSha1) ]
+
+def schemeTests : List (String × Bool) :=
+  let cookie := sealedSession true
+  let cScheme : AuthScheme AuthTestDb String String :=
+    Auth.cookieScheme cookie keys "https://example.test" id (fun _ u => u) (.pure some)
+  let made := cookie.make keys 100 60 "ada"
+  let cReq : Request :=
+    { method := .get, path := [], arrived_ms := 120_000,
+      headers := (made.map fun c => ("cookie", s!"{c.name}={c.value}")).toList }
+  let cExpReq : Request := { cReq with arrived_ms := 160_000 }
+  let apiBox : Auth.Box String := ⟨{ name := "tests-bearer" }⟩
+  let bScheme : AuthScheme AuthTestDb String String :=
+    Auth.bearerScheme apiBox keys (fun _ u => u) (.pure some)
+  let tok := apiBox.box keys 200 "bot1"
+  let bReq : Request :=
+    { method := .get, path := [], arrived_ms := 150_000,
+      headers := (tok.map fun t => ("authorization", s!"Bearer {t}")).toList }
+  let bExpReq : Request := { bReq with arrived_ms := 200_000 }
+  [ ("scheme: cookieScheme extracts sealed cookie, sets .cookie source and CSRF token, rejects expired",
+      match cScheme.authenticate cReq with
+      | some a =>
+        a.user == "ada" && a.source == .cookie "ada" && Auth.checkForm keys "ada" a.csrfToken
+          && (cScheme.authenticate cExpReq).isNone
+      | none => false),
+    ("scheme: bearerScheme extracts Authorization Bearer box, sets .header source, rejects expired",
+      match bScheme.authenticate bReq with
+      | some a =>
+        a.user == "bot1" && a.source == .header && (bScheme.authenticate bExpReq).isNone
+      | none => false) ]
+
 def tests : List (String × Bool) :=
   sealedTests ++ cookieTests ++ tokenTests ++ loginTests ++ hashTests ++ rowTests ++ holderTests
+    ++ singleUseTokenTests ++ totpTests ++ schemeTests
 
 end LanesTests.Auth

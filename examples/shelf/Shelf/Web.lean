@@ -84,10 +84,6 @@ computer signs out. -/
 def Settings.session (s : Settings) : Http.SealedCookie Member :=
   { box := sessionBox, name := "shelf-session", secure := s.secure, lifetime := .browserSession }
 
-/-- The member a request's session cookie seals, if it is good at `now_s`. -/
-def Settings.session? (s : Settings) (now_s : Nat) (req : Http.Request) : Option Member :=
-  s.session.read s.keys now_s req
-
 /-! ## The store -/
 
 /-- The key an upload's file has in the store: `files/` and the id's number, as `Int64` bits. -/
@@ -224,15 +220,13 @@ def Refusal.page (r : Refusal) : Http.Response := Web.page (Message r.title r.te
 
 /-! ## The session's check -/
 
-/-- The member of a request's session (`Settings.session?`). A request without one is signed out:
+/-- The member of a request's session (`Settings.session`). A request without one is signed out:
 a write is sent home (`onUnauthenticated`). The router checks each write's CSRF token against the
 member's session (`keys`) and its origin against the shelf's (`origin`). -/
-def shelfAuth (s : Settings) : AuthScheme ShelfDb Member ShelfError where
-  verify now_s req := (s.session? now_s req).map fun who => { cred := who, source := .cookie who.key }
-  keys := some s.keys
-  origin := some s.origin
-  onUnauthenticated _ := .redirect (Routes.home.link ())
-  onForbidden _ := page (Message "Refused" "This form is stale or from another site: reload the shelf.") 403
+def shelfAuth (s : Settings) : AuthScheme ShelfDb Member ShelfError :=
+  Auth.cookieScheme s.session s.keys s.origin Member.key (fun _ who => who) (.pure some)
+    (onUnauthenticated := fun _ => .redirect (Routes.home.link ()))
+    (onForbidden := fun _ => page (Message "Refused" "This form is stale or from another site: reload the shelf.") 403)
 
 /-! ## What the routes answer -/
 

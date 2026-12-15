@@ -142,6 +142,48 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Auth.Rows.Sessions.holder_runQuery_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.holder_runQuery_congr
 
+/-- info: 'Lanes.Auth.Rows.SingleUseTokens.claim_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.SingleUseTokens.claim_once
+
+/-- info: 'Lanes.Auth.Rows.SingleUseTokens.claim_expired' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.SingleUseTokens.claim_expired
+
+/--
+info: 'Lanes.Auth.Rows.SingleUseTokens.pruneBefore_preserves_unexpired' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms Lanes.Auth.Rows.SingleUseTokens.pruneBefore_preserves_unexpired
+
+/-- info: 'Lanes.Auth.Rows.SingleUseTokens.issue_writesOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.SingleUseTokens.issue_writesOnly
+
+/-- info: 'Lanes.Auth.Rows.SingleUseTokens.claim_writesOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.SingleUseTokens.claim_writesOnly
+
+/-- info: 'Lanes.Auth.Rows.SingleUseTokens.pruneBefore_writesOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.SingleUseTokens.pruneBefore_writesOnly
+
+-- Lanes.Web.Auth.Scheme
+/-- info: 'Lanes.Auth.cookieScheme_viaCookie' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.cookieScheme_viaCookie
+
+/-- info: 'Lanes.Auth.bearerScheme_viaHeader' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.bearerScheme_viaHeader
+
+-- Lanes.Web.Auth.TotpSound
+/-- info: 'Lanes.Auth.Totp.verify_in_window' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Totp.verify_in_window
+
+/-- info: 'Lanes.Auth.Totp.verify_step_strictly_advances' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Totp.verify_step_strictly_advances
+
+/-- info: 'Lanes.Auth.Totp.verify_codeAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Totp.verify_codeAt
+
+/-- info: 'Lanes.Auth.Totp.decodeSecret_encodeSecret' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Totp.decodeSecret_encodeSecret
+
 -- Lanes.Web.Auth.Token
 /-- info: 'Lanes.Auth.verify_sign' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.verify_sign
