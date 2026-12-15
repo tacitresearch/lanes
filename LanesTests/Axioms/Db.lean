@@ -162,6 +162,15 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.Change.touches_shares_bucket' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Change.touches_shares_bucket
 
+/-- info: 'Lanes.Db.Sql.Op.exec_scanFilter_eq_of_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sql.Op.exec_scanFilter_eq_of_disjoint
+
+/-- info: 'Lanes.Db.Sql.Op.exec_countFilter_eq_of_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sql.Op.exec_countFilter_eq_of_disjoint
+
+/-- info: 'Lanes.Db.Sql.Op.exec_existsFilter_eq_of_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sql.Op.exec_existsFilter_eq_of_disjoint
+
 -- Lanes.Db.Jobs
 /-- info: 'Lanes.Db.Jobs.Run.key_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Run.key_inj
@@ -539,6 +548,18 @@ import Lanes.Lib.Encoding.Json.PlainSound
 
 /-- info: 'Lanes.Db.TableRef.scanKeyset_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableRef.scanKeyset_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.countFilter_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.countFilter_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.existsFilter_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.existsFilter_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.scanFilter_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.scanFilter_sql_sound
+
+/-- info: 'Lanes.Db.TableRef.scanKeysetFilter_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableRef.scanKeysetFilter_sql_sound
 
 /-- info: 'Lanes.Db.KeysetOrder.toOrderBy_specs_eq_after_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.KeysetOrder.toOrderBy_specs_eq_after_bound

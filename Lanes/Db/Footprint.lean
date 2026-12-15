@@ -88,20 +88,38 @@ def Sql.Table.only (t : Table) (rows : List Row) (key : Row) : Option Row :=
   | _ => none
 
 /-- Flatten a conjunctive `Sql.Where` (no `OR`/`NOT`) into column conditions for `Span.range`. -/
-private def Sql.Where.conjuncts? : Sql.Where → Option (List (Nat × Sql.Cond))
+def Sql.Where.conjuncts? : Sql.Where → Option (List (Nat × Sql.Cond))
   | .true_ => some []
   | .atom n c => some [(n, c)]
   | .and a b => do return (← a.conjuncts?) ++ (← b.conjuncts?)
   | .or .. | .not _ => none
 
+/-- Span for a `Sql.Where` over `table`: a `.range` when conjunctive and non-empty, else `.wholeTable`. -/
+def Sql.Where.spanFor (table : String) (w : Sql.Where) : Span :=
+  match w.conjuncts? with
+  | some cs => if cs.isEmpty then .wholeTable table else .range table cs
+  | none => .wholeTable table
+
+/-- Spans of every subquery table referenced by a `Sql.Filter`. -/
+def Sql.Filter.subSpans : Sql.Filter → List Span
+  | .base _ => []
+  | .inSubquery _ sub => [Sql.Where.spanFor sub.table.name sub.where_]
+  | .and a b | .or a b => a.subSpans ++ b.subSpans
+  | .not f => f.subSpans
+
 /-- Read footprint `Span`s covered by a `Sql.Op` (shared by PostgreSQL, SQLite, and Memory drivers).
 Reads yield exact `.key`/`.range`/`.wholeTable` spans. -/
-@[no_expose] def Sql.Op.spans : Sql.Op → List Span
+def Sql.Op.spans : Sql.Op → List Span
   | .get t k => [.key t.name k]
   | .scan s | .count s =>
     match s.keyset, s.where_.conjuncts? with
     | none, some cs => [.range s.table.name cs]
     | some _, _ | none, none => [.wholeTable s.table.name]
+  | .scanFilter s f | .countFilter s f | .existsFilter s f =>
+    let outer := match s.keyset with
+      | none => Sql.Where.spanFor s.table.name s.where_
+      | some _ => .wholeTable s.table.name
+    outer :: f.subSpans
   | .exists_ s | .aggregate s _ _ => [.wholeTable s.table.name]
   | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
   | .delete .. | .deleteWhere .. => []
@@ -148,7 +166,8 @@ def Sql.Op.returned (db : Sql.State) : Sql.Op → List Row
   | .deleteWhere t _ where_ =>
     let sc : Sql.Scan := { table := t, where_ }
     (db.rows t.name).filter sc.matches
-  | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate ..
+  | .get .. | .scan _ | .count _ | .exists_ _
+  | .scanFilter _ _ | .countFilter _ _ | .existsFilter _ _ | .aggregate ..
   | .insert .. | .upsert .. | .update .. => []
 
 /-- The changes one `Sql.Op` made (shared by the PostgreSQL, SQLite and memory drivers), from its
@@ -159,7 +178,8 @@ def Sql.Op.changes (old : Table → Row → Option Change) (o : Sql.Op) (res : S
   let before (t : Table) (k : Row) : Change := Change.before t (old t k) k
   if !res.wrote then [] else
   match o with
-  | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate .. => []
+  | .get .. | .scan _ | .count _ | .exists_ _
+  | .scanFilter _ _ | .countFilter _ _ | .existsFilter _ _ | .aggregate .. => []
   | .insert t r => [Change.ofRow t r]
   | .upsert t r | .update t r _ => [Change.ofRow t r, before t (t.keyOf r)]
   | .patch t k _ _ =>
@@ -183,11 +203,12 @@ def Sql.Op.changes (old : Table → Row → Option Change) (o : Sql.Op) (res : S
 @[no_expose] def Seen.after (s : Seen) (o : Sql.Op) (res : Sql.Result) (returned : List Row) : Seen :=
   match o with
   | .get t _ => ((res.returned.map (Seen.entry t)) ++ s).take Seen.seen_max
-  | .scan sc => ((res.returned.map (Seen.entry sc.table)) ++ s).take Seen.seen_max
+  | .scan sc | .scanFilter sc _ => ((res.returned.map (Seen.entry sc.table)) ++ s).take Seen.seen_max
   | .insert t r | .upsert t r | .update t r _ =>
     if res.wrote then (Seen.entry t r :: s).take Seen.seen_max else s
   | .patch t _ _ _ | .updateWhere t _ _ _ => (returned.map (Seen.entry t) ++ s).take Seen.seen_max
-  | .count _ | .exists_ _ | .aggregate .. | .delete .. | .deleteWhere .. => s
+  | .count _ | .exists_ _ | .countFilter _ _ | .existsFilter _ _
+  | .aggregate .. | .delete .. | .deleteWhere .. => s
 
 /-- `db'` differs from `db` only in rows some change covers: the same tables, and in each the
 same rows no change covers, in the same order. -/

@@ -29,13 +29,14 @@ def postsOf (n : Name) (cursor? : Option TimelineCursor := none) :
     config.timelineMax
 
 /-- A page of `n`'s timeline, newest first, after `cursor?`: the posts of `n` and of whom `n`
-follows. -/
+follows, in one SQL semi-join query. -/
 def timelineQuery (n : Name) (cursor? : Option TimelineCursor := none) :
-    QueryM RookeryDb Empty (List Post) := do
-  let following ← RookeryDb.followsRef.scanWhere (follows.col.follower.eq n) .pk maxFollowed
-  let authors := n :: following.map (·.followee)
-  RookeryDb.postsRef.scanKeyset (posts.col.author.anyOf authors) postOrder (.ofAfter? cursor?)
-    config.timelineMax
+    QueryM RookeryDb Empty (List Post) :=
+  RookeryDb.postsRef.scanKeysetFilter
+    ((QueryFilter.ofWhere (posts.col.author.eq n)).or
+      (QueryFilter.inSubquery posts.col.author RookeryDb.followsRef follows.col.followee
+        (follows.col.follower.eq n)))
+    postOrder (.ofAfter? cursor?) config.timelineMax
 
 /-- What `n`'s profile shows: whether `n` has an account, and its posts. Of the member's row it
 reads only that it is there, so nothing of its hash, token or API counter reaches a profile. -/

@@ -1542,6 +1542,29 @@ theorem wp_scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V) (w : Whe
       post ((t.getMap db).scanKeyset w.eval order.toOrderBy.before
         (order.cursorOfPage page) (fun c v => c.eval v) limit) db := .rfl
 
+theorem wp_countFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (post : Nat → Db → Prop) (m : Moment) (db : Db) :
+    (t.countFilter (eff := eff) (E := E) f).wp post m db ↔
+      post ((t.getMap db).countWhere (f.eval db)) db := .rfl
+
+theorem wp_existsFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (post : Bool → Db → Prop) (m : Moment) (db : Db) :
+    (t.existsFilter (eff := eff) (E := E) f).wp post m db ↔
+      post ((t.getMap db).existsWhere (f.eval db)) db := .rfl
+
+theorem wp_scanFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (order : OrderBy t.codec) (limit : Nat)
+    (post : List V → Db → Prop) (m : Moment) (db : Db) :
+    (t.scanFilter (eff := eff) (E := E) f order limit).wp post m db ↔
+      post ((t.getMap db).scanInOrder (f.eval db) order.before limit) db := .rfl
+
+theorem wp_scanKeysetFilter {eff : Effect} {E C : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (order : KeysetOrder t.codec C) (page : KeysetPage C) (limit : Nat)
+    (post : List V → Db → Prop) (m : Moment) (db : Db) :
+    (t.scanKeysetFilter (eff := eff) (E := E) f order page limit).wp post m db ↔
+      post ((t.getMap db).scanKeyset (f.eval db) order.toOrderBy.before
+        (order.cursorOfPage page) (fun c v => c.eval v) limit) db := .rfl
+
 
 theorem wp_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64)
@@ -1721,6 +1744,30 @@ theorem wpTotal_scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V)
       post ((t.getMap db).scanKeyset w.eval order.toOrderBy.before
         (order.cursorOfPage page) (fun c v => c.eval v) limit) db := .rfl
 
+theorem wpTotal_countFilter {eff : Effect} {E : Type} (t : TableRef Db K V)
+    (f : QueryFilter t) (post : Nat → Db → Prop) (m : Moment) (db : Db) :
+    (t.countFilter (eff := eff) (E := E) f).wpTotal post m db ↔
+      post ((t.getMap db).countWhere (f.eval db)) db := .rfl
+
+theorem wpTotal_existsFilter {eff : Effect} {E : Type} (t : TableRef Db K V)
+    (f : QueryFilter t) (post : Bool → Db → Prop) (m : Moment) (db : Db) :
+    (t.existsFilter (eff := eff) (E := E) f).wpTotal post m db ↔
+      post ((t.getMap db).existsWhere (f.eval db)) db := .rfl
+
+theorem wpTotal_scanFilter {eff : Effect} {E : Type} (t : TableRef Db K V)
+    (f : QueryFilter t) (order : OrderBy t.codec) (limit : Nat)
+    (post : List V → Db → Prop) (m : Moment) (db : Db) :
+    (t.scanFilter (eff := eff) (E := E) f order limit).wpTotal post m db ↔
+      post ((t.getMap db).scanInOrder (f.eval db) order.before limit) db := .rfl
+
+theorem wpTotal_scanKeysetFilter {eff : Effect} {E C : Type} (t : TableRef Db K V)
+    (f : QueryFilter t) (order : KeysetOrder t.codec C)
+    (page : KeysetPage C) (limit : Nat)
+    (post : List V → Db → Prop) (m : Moment) (db : Db) :
+    (t.scanKeysetFilter (eff := eff) (E := E) f order page limit).wpTotal post m db ↔
+      post ((t.getMap db).scanKeyset (f.eval db) order.toOrderBy.before
+        (order.cursorOfPage page) (fun c v => c.eval v) limit) db := .rfl
+
 
 theorem wpTotal_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
     (w : WhereClause t.codec) (col : Column t.codec Int64)
@@ -1880,6 +1927,32 @@ theorem wpTotal_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClau
     (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.scanKeyset (eff := eff) (E := E) w order page limit).wpResult postOk postErr m db ↔
       postOk ((t.getMap db).scanKeyset w.eval order.toOrderBy.before
+        (order.cursorOfPage page) (fun c v => c.eval v) limit) db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_countFilter {eff : Effect} {E : Type} (t : TableRef Db K V)
+    (f : QueryFilter t)
+    (postOk : Nat → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.countFilter (eff := eff) (E := E) f).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).countWhere (f.eval db)) db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_existsFilter {eff : Effect} {E : Type} (t : TableRef Db K V)
+    (f : QueryFilter t)
+    (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.existsFilter (eff := eff) (E := E) f).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).existsWhere (f.eval db)) db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_scanFilter {eff : Effect} {E : Type} (t : TableRef Db K V)
+    (f : QueryFilter t) (order : OrderBy t.codec) (limit : Nat)
+    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.scanFilter (eff := eff) (E := E) f order limit).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).scanInOrder (f.eval db) order.before limit) db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_scanKeysetFilter {eff : Effect} {E C : Type}
+    (t : TableRef Db K V) (f : QueryFilter t) (order : KeysetOrder t.codec C)
+    (page : KeysetPage C) (limit : Nat)
+    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.scanKeysetFilter (eff := eff) (E := E) f order page limit).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).scanKeyset (f.eval db) order.toOrderBy.before
         (order.cursorOfPage page) (fun c v => c.eval v) limit) db := .rfl
 
 @[simp, db_wp_simps] theorem wpResult_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
@@ -2088,6 +2161,20 @@ instance noDraw_scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V) (w 
     (order : KeysetOrder t.codec C) (page : KeysetPage C) (limit : Nat) :
     DbM.NoDraw (t.scanKeyset (eff := eff) (E := E) w order page limit) := ⟨fun _ _ _ _ => .rfl⟩
 
+instance noDraw_countFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t) :
+    DbM.NoDraw (t.countFilter (eff := eff) (E := E) f) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_existsFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t) :
+    DbM.NoDraw (t.existsFilter (eff := eff) (E := E) f) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_scanFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (order : OrderBy t.codec) (limit : Nat) :
+    DbM.NoDraw (t.scanFilter (eff := eff) (E := E) f order limit) := ⟨fun _ _ _ _ => .rfl⟩
+
+instance noDraw_scanKeysetFilter {eff : Effect} {E C : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (order : KeysetOrder t.codec C) (page : KeysetPage C) (limit : Nat) :
+    DbM.NoDraw (t.scanKeysetFilter (eff := eff) (E := E) f order page limit) := ⟨fun _ _ _ _ => .rfl⟩
+
 instance noDraw_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue) :
     DbM.NoDraw (t.sumWhere (eff := eff) (E := E) w col henc) := ⟨fun _ _ _ _ => .rfl⟩
@@ -2192,6 +2279,28 @@ instance noDraw_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClau
       .ok ((t.getMap db).scanKeyset w.eval order.toOrderBy.before
         (order.cursorOfPage page) (fun c v => c.eval v) limit) := rfl
 
+@[simp] theorem countFilter_runQuery {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (m : Moment) (db : Db) :
+    (t.countFilter (eff := .read) (E := E) f).runQuery m db =
+      .ok ((t.getMap db).countWhere (f.eval db)) := rfl
+
+@[simp] theorem existsFilter_runQuery {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (m : Moment) (db : Db) :
+    (t.existsFilter (eff := .read) (E := E) f).runQuery m db =
+      .ok ((t.getMap db).existsWhere (f.eval db)) := rfl
+
+@[simp] theorem scanFilter_runQuery {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (order : OrderBy t.codec) (limit : Nat) (m : Moment) (db : Db) :
+    (t.scanFilter (eff := .read) (E := E) f order limit).runQuery m db =
+      .ok ((t.getMap db).scanInOrder (f.eval db) order.before limit) := rfl
+
+@[simp] theorem scanKeysetFilter_runQuery {E C : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (order : KeysetOrder t.codec C) (page : KeysetPage C) (limit : Nat)
+    (m : Moment) (db : Db) :
+    (t.scanKeysetFilter (eff := .read) (E := E) f order page limit).runQuery m db =
+      .ok ((t.getMap db).scanKeyset (f.eval db) order.toOrderBy.before
+        (order.cursorOfPage page) (fun c v => c.eval v) limit) := rfl
+
 theorem get_congr {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (m : Moment) {db₁ db₂ : Db} (h : (t.getMap db₁).get k = (t.getMap db₂).get k) :
     (t.get (eff := .read) (E := E) k).runQuery m db₁ =
@@ -2225,6 +2334,49 @@ theorem scanWhere_congr {E : Type} (t : TableRef Db K V) (w : WhereClause t.code
     (t.scanWhere (eff := .read) (E := E) w order limit).runQuery m db₁ =
       (t.scanWhere (eff := .read) (E := E) w order limit).runQuery m db₂ := by
   simp [TableMap.scanInOrder_eq_of_filter_eq _ _ h]
+
+theorem countFilter_congr {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (m : Moment) {db₁ db₂ : Db}
+    (hf : ∀ v, f.eval db₁ v = f.eval db₂ v)
+    (h : (t.getMap db₁).filter (f.eval db₁) = (t.getMap db₂).filter (f.eval db₂)) :
+    (t.countFilter (eff := .read) (E := E) f).runQuery m db₁ =
+      (t.countFilter (eff := .read) (E := E) f).runQuery m db₂ := by
+  have heq : f.eval db₁ = f.eval db₂ := funext hf
+  rw [← heq] at h
+  simp [← heq, TableMap.countWhere_eq_of_filter_eq h]
+
+theorem existsFilter_congr {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (m : Moment) {db₁ db₂ : Db}
+    (hf : ∀ v, f.eval db₁ v = f.eval db₂ v)
+    (h : (t.getMap db₁).filter (f.eval db₁) = (t.getMap db₂).filter (f.eval db₂)) :
+    (t.existsFilter (eff := .read) (E := E) f).runQuery m db₁ =
+      (t.existsFilter (eff := .read) (E := E) f).runQuery m db₂ := by
+  have heq : f.eval db₁ = f.eval db₂ := funext hf
+  rw [← heq] at h
+  simp [← heq, TableMap.existsWhere_eq_of_filter_eq h]
+
+theorem scanFilter_congr {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (order : OrderBy t.codec) (limit : Nat) (m : Moment) {db₁ db₂ : Db}
+    (hf : ∀ v, f.eval db₁ v = f.eval db₂ v)
+    (h : (t.getMap db₁).filter (f.eval db₁) = (t.getMap db₂).filter (f.eval db₂)) :
+    (t.scanFilter (eff := .read) (E := E) f order limit).runQuery m db₁ =
+      (t.scanFilter (eff := .read) (E := E) f order limit).runQuery m db₂ := by
+  have heq : f.eval db₁ = f.eval db₂ := funext hf
+  rw [← heq] at h
+  simp [← heq, TableMap.scanInOrder_eq_of_filter_eq _ _ h]
+
+theorem scanKeysetFilter_congr {E C : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (order : KeysetOrder t.codec C) (page : KeysetPage C) (limit : Nat)
+    (m : Moment) {db₁ db₂ : Db}
+    (hf : ∀ v, f.eval db₁ v = f.eval db₂ v)
+    (h : (t.getMap db₁).filter (f.eval db₁) = (t.getMap db₂).filter (f.eval db₂)) :
+    (t.scanKeysetFilter (eff := .read) (E := E) f order page limit).runQuery m db₁ =
+      (t.scanKeysetFilter (eff := .read) (E := E) f order page limit).runQuery m db₂ := by
+  have heq : f.eval db₁ = f.eval db₂ := funext hf
+  rw [← heq] at h
+  simp only [scanKeysetFilter_runQuery, ← heq]
+  refine congrArg Except.ok (TableMap.scanKeyset_eq_of_filter_eq _ _ _ _ ?_)
+  rw [TableMap.filter_and, TableMap.filter_and, h]
 
 /-- **`modify` as a weakest precondition**: with no row at `k`, `false` and the database as
 it was; with row `v`, `true` and `f v` stored at `k` when `f v` keeps its key and clashes with no
@@ -2779,6 +2931,8 @@ attribute [db_wp_simps]
   DbM.wp_liftTotal DbM.wpTotal_liftTotal DbM.wpResult_liftTotal
   TableRef.wp_get TableRef.wp_contains TableRef.wp_getMany TableRef.wp_countWhere
   TableRef.wp_existsWhere TableRef.wp_scanWhere TableRef.wp_scanKeyset
+  TableRef.wp_countFilter TableRef.wp_existsFilter TableRef.wp_scanFilter
+  TableRef.wp_scanKeysetFilter
   TableRef.wp_sumWhere TableRef.wp_minWhere TableRef.wp_maxWhere TableRef.wp_avgWhere
   TableRef.wp_insert TableRef.wp_insert_ TableRef.wp_upsert TableRef.wp_upsert_
   TableRef.wp_replace TableRef.wp_replace_ TableRef.wp_replaceReturning
@@ -2789,6 +2943,8 @@ attribute [db_wp_simps]
   TableRef.wpTotal_get TableRef.wpTotal_contains TableRef.wpTotal_getMany
   TableRef.wpTotal_countWhere TableRef.wpTotal_existsWhere TableRef.wpTotal_scanWhere
   TableRef.wpTotal_scanKeyset
+  TableRef.wpTotal_countFilter TableRef.wpTotal_existsFilter TableRef.wpTotal_scanFilter
+  TableRef.wpTotal_scanKeysetFilter
   TableRef.wpTotal_sumWhere TableRef.wpTotal_minWhere TableRef.wpTotal_maxWhere
   TableRef.wpTotal_avgWhere TableRef.wpTotal_insert TableRef.wpTotal_insert_
   TableRef.wpTotal_upsert TableRef.wpTotal_upsert_

@@ -127,9 +127,43 @@ def exhaustive : Bool × Bool × Bool := Id.run do
               && !touches [.update posts (row id a)] (ofAuthor b) d
   return (ok, changedOne, precise)
 
+def followsTbl : Table :=
+  { name := "follows", key := 2,
+    columns := [{ name := "follower", ty := .int }, { name := "followee", ty := .int }] }
+
+def semiJoinTests : List (String × Bool) :=
+  let d0 : Sql.State :=
+    ((Sql.State.empty [posts, followsTbl]).setRows posts.name [row 1 5, row 2 6]).setRows
+      followsTbl.name [[.int 10, .int 5]]
+  let subFor (who : Int64) : Sql.Subquery :=
+    { table := followsTbl, col := 1, where_ := .atom 0 (.eq (.int who)) }
+  let timelineOp : Sql.Op :=
+    .scanFilter { table := posts, limit := 10 }
+      (.or (.base (.atom 1 (.eq (.int 10)))) (.inSubquery 1 (subFor 10)))
+  let outerRangeOp : Sql.Op :=
+    .countFilter { table := posts, where_ := .atom 1 (.eq (.int 5)), limit := 0 }
+      (.inSubquery 1 (subFor 10))
+  let existsOp : Sql.Op :=
+    .existsFilter { table := posts, limit := 1 } (.inSubquery 1 (subFor 10))
+  let follow10 : List Sql.Op := [.insert followsTbl [.int 10, .int 6]]
+  let follow20 : List Sql.Op := [.insert followsTbl [.int 20, .int 6]]
+  let post5 : List Sql.Op := [.insert posts (row 3 5)]
+  let post6 : List Sql.Op := [.insert posts (row 4 6)]
+  [ ("footprint: scanFilter/existsFilter touches matching inner-table range and outer table, not unrelated inner rows",
+      touches follow10 timelineOp d0
+        && !touches follow20 timelineOp d0
+        && touches post6 timelineOp d0
+        && touches follow10 existsOp d0
+        && !touches follow20 existsOp d0),
+    ("footprint: countFilter with conjunctive outer where_ uses range span on both outer and inner tables",
+      touches post5 outerRangeOp d0
+        && !touches post6 outerRangeOp d0
+        && touches follow10 outerRangeOp d0
+        && !touches follow20 outerRangeOp d0) ]
+
 def tests : List (String × Bool) :=
   let (ok, changed, precise) := exhaustive
-  unitTests ++
+  unitTests ++ semiJoinTests ++
     [(s!"footprint: on each of {dbs.length} databases, every Sql.Op write that touches none of a query's "
         ++ "spans leaves its answer unchanged, and some write changes one", ok && changed),
      (s!"footprint: on each of {dbs.length} databases, an insert touches no lookup of another author, and "

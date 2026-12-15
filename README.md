@@ -207,7 +207,7 @@ A property of a deployed app is only as strong as its weakest link (`TRUST.md`):
   the build when stale.
 - **Tested or assumed, not proved:** The IO shell, TLS, database drivers, C bindings, and unproved
   pure modules like SQL text generation — locked to
-  about 15,000 lines as `lake exe lanes stats` prints it
+  about 16,000 lines as `lake exe lanes stats` prints it
   in `TRUST.md`. SQL semantics and protocol codecs are differentially tested against PostgreSQL
   16/17/18, SQLite, Redis, Moto/S3, Go, and Python (`oracles/README.md`), and nightly mutation runs
   (`scripts/mutants.py`) verify tests and proofs fail closed.

@@ -69,6 +69,25 @@ def scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V) (w : WhereClaus
   .read ⟨t.scanKeysetOp w order page limit,
     .of_table t (t.scanKeyset_sql_sound w order page limit)⟩ .pure
 
+def countFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t) :
+    DbM eff Db E Nat :=
+  .read ⟨t.countFilterOp f, .of_stores (t.countFilter_sql_sound f)⟩ .pure
+
+def existsFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t) :
+    DbM eff Db E Bool :=
+  .read ⟨t.existsFilterOp f, .of_stores (t.existsFilter_sql_sound f)⟩ .pure
+
+def scanFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (order : OrderBy t.codec := .pk) (limit : Nat := Sql.Scan.limit_max) :
+    DbM eff Db E (List V) :=
+  .read ⟨t.scanFilterOp f order limit, .of_stores (t.scanFilter_sql_sound f order limit)⟩ .pure
+
+def scanKeysetFilter {eff : Effect} {E C : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (order : KeysetOrder t.codec C) (page : KeysetPage C := .first)
+    (limit : Nat := Sql.Scan.limit_max) : DbM eff Db E (List V) :=
+  .read ⟨t.scanKeysetFilterOp f order page limit,
+    .of_stores (t.scanKeysetFilter_sql_sound f order page limit)⟩ .pure
+
 def sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64)
     (henc : col.encode = ColumnValue.toValue := by rfl) : DbM eff Db E Int64 :=

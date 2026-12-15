@@ -100,14 +100,14 @@ def opTxn (o : Sql.Op) : TxnM Sql.State String String :=
         sql := o
         decode := fun res => .ok (reprStr res)
         eval := fun db =>
-          let (r, rows') := o.onRows (db.rows o.table.name)
+          let (r, rows') := o.onState db
           (reprStr (o.toResult r), db.setRows o.table.name rows') }) .pure
     else
       DbM.read (.vacuous {
         sql := o
         decode := fun res => .ok (reprStr res)
         eval := fun db =>
-          let (r, _) := o.onRows (db.rows o.table.name)
+          let (r, _) := o.onState db
           reprStr (o.toResult r) }) .pure
   else DbM.abort "invalid op"
 

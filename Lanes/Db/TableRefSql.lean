@@ -688,6 +688,11 @@ def ReadSpec.SqlSoundOrFails {S α : Type} (R : S → Sql.State → Prop) (op : 
     (op.fails s = true → ∃ e, op.sql.exec raw = .error e) ∧
     (op.fails s = false → ∃ res, op.sql.exec raw = .ok (res, raw) ∧ op.decode res = .ok (op.eval s))
 
+theorem ReadSpec.Sound.of_stores {S α : Type} [DbState S]
+    {op : ReadSpec S α} (h : op.sql.valid = true → op.SqlSound (fun s raw => DbState.Stores raw s))
+    (hf : ∀ s, op.fails s = false := by intro _; rfl) : op.Sound :=
+  fun raw s hr hv => ⟨fun h1 => by simp [hf s] at h1, fun _ => h hv s raw hr⟩
+
 theorem ReadSpec.Sound.of_table {S K V α : Type} [DbState S] (t : TableRef S K V)
     {op : ReadSpec S α} (h : op.sql.valid = true → op.SqlSound t.Represents)
     (hf : ∀ s, op.fails s = false := by intro _; rfl) : op.Sound :=
@@ -705,7 +710,7 @@ theorem WriteSpec.Sound.of_table {S K V α : Type} [DbState S] (t : TableRef S K
   rw [hset] at hr' ⊢
   exact t.stores_set raw raw' s m' hr (by simpa [TableRef.Represents] using hr') hholds hrows
 
-/-! ### All 24 primitive `TableRef.*_sql_sound` theorems (exact equality, zero `hnoclash`) -/
+/-! ### Primitive `TableRef.*_sql_sound` theorems (exact equality, zero `hnoclash`) -/
 
 namespace TableRef
 
@@ -715,9 +720,10 @@ variable {S K V : Type} [DbState S]
 
 private theorem sqlOp_exec_of_valid {o : Sql.Op} {raw : Sql.State}
     (hv : o.valid = true) (hh : raw.holds o.table.name = true)
-    (hov : o.overflows (raw.rows o.table.name) = false := by rfl) :
-    o.exec raw = .ok (o.toResult (o.onRows (raw.rows o.table.name)).1,
-      if o.writes then raw.setRows o.table.name (o.onRows (raw.rows o.table.name)).2 else raw) := by
+    (hov : o.overflows (raw.rows o.table.name) = false := by rfl)
+    (hextra : o.extraTables.all (fun t => raw.holds t.name) = true := by rfl) :
+    o.exec raw = .ok (o.toResult (o.onState raw).1,
+      if o.writes then raw.setRows o.table.name (o.onState raw).2 else raw) := by
   cases o <;> simp_all [Sql.Op.exec, Sql.Op.apply, Except.map]
 
 private theorem sqlOp_exec_of_overflows {o : Sql.Op} {raw : Sql.State}
@@ -1385,6 +1391,141 @@ theorem scanKeyset_sql_sound {C : Type} (t : TableRef S K V) (w : WhereClause t.
     cases page <;> simpa [scanKeysetOp, decodeRowList, sc, TableMap.scanKeyset,
       KeysetOrder.cursorOfPage] using h
 
+private theorem richScan_matchesFilter_toRow {t : TableRef S K V} (f : QueryFilter t)
+    (after? : Option (KeysetCursor t.codec)) (order : OrderBy t.codec) (limit : Nat)
+    {s : S} {raw : Sql.State} (hr : DbState.Stores raw s) (v : V) :
+    ({ table := t.table, keyset := after?.map (·.bound),
+       orderBy := order.specs, limit } : Sql.Scan).matchesFilter f.sql raw
+      (t.codec.toRow v) =
+      (f.eval s v && match after? with | none => true | some c => c.eval v) := by
+  simp only [Sql.Scan.matchesFilter, Sql.Scan.matches, Sql.Where.holds, Bool.true_and,
+    f.sound raw s hr v]
+  cases after? with
+  | none => simp
+  | some c => simp [c.sound, Bool.and_comm]
+
+private theorem filter_perm_queryFilter {t : TableRef S K V} {s : S} {raw : Sql.State}
+    (hr : DbState.Stores raw s) (f : QueryFilter t)
+    (after? : Option (KeysetCursor t.codec)) (order : OrderBy t.codec) (limit : Nat) :
+    let sc : Sql.Scan :=
+      { table := t.table, keyset := after?.map (·.bound),
+        orderBy := order.specs, limit }
+    let pred v := f.eval s v && match after? with | none => true | some c => c.eval v
+    (raw.rows t.name |>.filter (sc.matchesFilter f.sql raw)).Perm
+      (((t.getMap s).filter pred).map t.codec.toRow) := by
+  intro sc pred
+  have hrep := t.stores_get raw s hr
+  have h1 := hrep.rowsPerm.filter (sc.matchesFilter f.sql raw)
+  have h2 : (((t.getMap s).entries.map fun kv => t.codec.toRow kv.2).filter
+        (sc.matchesFilter f.sql raw)) =
+      (((t.getMap s).filter pred).map t.codec.toRow) := by
+    simp only [TableMap.filter]
+    generalize (t.getMap s).entries = l
+    induction l with
+    | nil => rfl
+    | cons kv rest ih =>
+      simp only [List.map_cons, List.filter_cons]
+      have hm : sc.matchesFilter f.sql raw (t.codec.toRow kv.2) = pred kv.2 :=
+        richScan_matchesFilter_toRow f after? order limit hr kv.2
+      rw [hm]
+      cases pred kv.2 <;> simp only [↓reduceIte, Bool.false_eq_true, List.map_cons, ih]
+  rw [h2] at h1
+  exact h1
+
+/-- SQL soundness of `TableRef.countFilterOp`. -/
+theorem countFilter_sql_sound (t : TableRef S K V) (f : QueryFilter t)
+    (hvalid : (t.countFilterOp f).sql.valid = true) :
+    (t.countFilterOp f).SqlSound (fun s raw => DbState.Stores raw s) := by
+  intro s raw hr
+  let sc : Sql.Scan := { table := t.table, limit := 0 }
+  refine ⟨.count ((raw.rows t.name).filter (sc.matchesFilter f.sql raw)).length, ?_, ?_⟩
+  · rw [sqlOp_exec_of_valid hvalid
+      (by simpa [countFilterOp, Sql.Op.table] using (t.stores_get raw s hr).holds)
+      (hextra := by simpa [countFilterOp, Sql.Op.extraTables] using f.holdsSub raw s hr)]
+    rfl
+  · simp only [countFilterOp, decodeCount, TableMap.countWhere]
+    have hfp := filter_perm_queryFilter hr f none .pk 0
+    have hlen := hfp.length_eq
+    simp only [List.length_map, TableMap.filter, Bool.and_true] at hlen
+    exact congrArg Except.ok hlen
+
+/-- SQL soundness of `TableRef.existsFilterOp`. -/
+theorem existsFilter_sql_sound (t : TableRef S K V) (f : QueryFilter t)
+    (hvalid : (t.existsFilterOp f).sql.valid = true) :
+    (t.existsFilterOp f).SqlSound (fun s raw => DbState.Stores raw s) := by
+  intro s raw hr
+  let sc : Sql.Scan := { table := t.table, limit := 1 }
+  refine ⟨.bool ((raw.rows t.name).any (sc.matchesFilter f.sql raw)), ?_, ?_⟩
+  · rw [sqlOp_exec_of_valid hvalid
+      (by simpa [existsFilterOp, Sql.Op.table] using (t.stores_get raw s hr).holds)
+      (hextra := by simpa [existsFilterOp, Sql.Op.extraTables] using f.holdsSub raw s hr)]
+    rfl
+  · simp only [existsFilterOp, decodeBool, TableMap.existsWhere]
+    rw [(t.stores_get raw s hr).rowsPerm.any_eq, List.any_map]
+    congr 1
+    generalize (t.getMap s).entries = l
+    induction l with
+    | nil => rfl
+    | cons kv rest ih =>
+      simp only [List.any_cons, Function.comp_apply, sc, Sql.Scan.matchesFilter, Sql.Scan.matches,
+        Sql.Where.holds, Option.all_none, Bool.and_true, Bool.true_and, f.sound raw s hr, ih]
+
+private theorem scanFilterCore_sql_sound (t : TableRef S K V) (f : QueryFilter t)
+    (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat)
+    {s : S} {raw : Sql.State} (hr : DbState.Stores raw s) :
+    let sc : Sql.Scan :=
+      { table := t.table, keyset := after?.map (·.bound),
+        orderBy := order.specs, limit }
+    let pred v := f.eval s v && match after? with | none => true | some c => c.eval v
+    decodeRows t.codec (sc.runFilter f.sql raw (raw.rows t.name)) =
+      .ok ((t.getMap s).scanInOrder pred order.before limit) := by
+  intro sc pred
+  have hrep := t.stores_get raw s hr
+  have hfp := filter_perm_queryFilter hr f after? order limit
+  have hnd_sub : (((t.getMap s).filter pred).map fun v => t.table.keyOf (t.codec.toRow v)).Nodup := by
+    have hsub : ((t.getMap s).filter pred).Sublist ((t.getMap s).entries.map Prod.snd) := by
+      simp only [TableMap.filter]
+      exact List.filter_sublist.map Prod.snd
+    exact (keys_nodup_toRow hrep).sublist (hsub.map _)
+  have hms := mergeSort_richScan_map_toRow sc order rfl rfl hfp hnd_sub
+  simp only [Sql.Scan.runFilter, TableMap.scanInOrder]
+  rw [hms, ← List.map_take, decodeRows_map_toRow]
+
+/-- SQL soundness of `TableRef.scanFilterOp`. -/
+theorem scanFilter_sql_sound (t : TableRef S K V) (f : QueryFilter t)
+    (order : OrderBy t.codec := .pk) (limit : Nat := Scan.limit_max)
+    (hvalid : (t.scanFilterOp f order limit).sql.valid = true) :
+    (t.scanFilterOp f order limit).SqlSound (fun s raw => DbState.Stores raw s) := by
+  intro s raw hr
+  let sc : Sql.Scan := { table := t.table, orderBy := order.specs, limit }
+  refine ⟨.rows (sc.runFilter f.sql raw (raw.rows t.name)), ?_, ?_⟩
+  · rw [sqlOp_exec_of_valid hvalid
+      (by simpa [scanFilterOp, Sql.Op.table] using (t.stores_get raw s hr).holds)
+      (hextra := by simpa [scanFilterOp, Sql.Op.extraTables] using f.holdsSub raw s hr)]
+    rfl
+  · have h := scanFilterCore_sql_sound t f order none limit hr
+    simpa [scanFilterOp, decodeRowList, sc] using h
+
+/-- SQL soundness of `TableRef.scanKeysetFilterOp`. -/
+theorem scanKeysetFilter_sql_sound {C : Type} (t : TableRef S K V) (f : QueryFilter t)
+    (order : KeysetOrder t.codec C) (page : KeysetPage C := .first)
+    (limit : Nat := Scan.limit_max)
+    (hvalid : (t.scanKeysetFilterOp f order page limit).sql.valid = true) :
+    (t.scanKeysetFilterOp f order page limit).SqlSound (fun s raw => DbState.Stores raw s) := by
+  intro s raw hr
+  let sc : Sql.Scan :=
+    { table := t.table,
+      keyset := (order.cursorOfPage page).map (·.bound),
+      orderBy := order.toOrderBy.specs, limit }
+  refine ⟨.rows (sc.runFilter f.sql raw (raw.rows t.name)), ?_, ?_⟩
+  · rw [sqlOp_exec_of_valid hvalid
+      (by simpa [scanKeysetFilterOp, Sql.Op.table] using (t.stores_get raw s hr).holds)
+      (hextra := by simpa [scanKeysetFilterOp, Sql.Op.extraTables] using f.holdsSub raw s hr)]
+    rfl
+  · have h := scanFilterCore_sql_sound t f order.toOrderBy (order.cursorOfPage page) limit hr
+    cases page <;> simpa [scanKeysetFilterOp, decodeRowList, sc, TableMap.scanKeyset,
+      KeysetOrder.cursorOfPage] using h
+
 private theorem agg_vals_perm (t : TableRef S K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue)
     {s : S} {raw : Sql.State} (hr : t.Represents s raw) :
@@ -1562,7 +1703,7 @@ theorem insert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
     hvalid (by simpa [insertOp, Sql.Op.table] using hr.holds)
   by_cases hclash : t.clashes (t.getMap s) v = true
   · refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hexec]; simp [insertOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
+    · rw [hexec]; simp [insertOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes, Sql.Op.table,
         hany, hcl, hclash]
     · simp [insertOp, decodeBool, hclash]
     · simp [insertOp, hclash]
@@ -1578,7 +1719,7 @@ theorem insert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
     cases hc : (t.getMap s).contains (t.codec.keyOf v) with
     | true =>
       refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [insertOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
+      · rw [hexec]; simp [insertOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes, Sql.Op.table,
           hany, hcl, hclashF, hc]
       · simp [insertOp, decodeBool, hclashF, TableMap.insert, hc]
       · simp [insertOp, hclashF, TableMap.insert, hc]
@@ -1595,7 +1736,7 @@ theorem insert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
       let m' := (t.getMap s).upsert (t.codec.keyOf v) v
       let rows' := t.table.insertSorted (t.codec.toRow v) (raw.rows t.name)
       refine ⟨.bool true, raw.setRows t.name rows', m', ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [insertOp, rows', Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+      · rw [hexec]; simp [insertOp, rows', Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes,
           Sql.Op.table, hany, hcl, hclashF, hc]
       · simp [insertOp, decodeBool, hclashF, TableMap.insert, hc]
       · simp [insertOp, hclashF, TableMap.insert, hc, m']
@@ -1622,7 +1763,7 @@ theorem upsert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
     hvalid (by simpa [upsertOp, Sql.Op.table] using hr.holds)
   by_cases hclash : t.clashes (t.getMap s) v = true
   · refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hexec]; simp [upsertOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
+    · rw [hexec]; simp [upsertOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes, Sql.Op.table,
         hcl, hclash]
     · simp [upsertOp, decodeBool, hclash]
     · simp [upsertOp, hclash]
@@ -1639,7 +1780,7 @@ theorem upsert_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
       (t.table.without (t.table.keyOf (t.codec.toRow v)) (raw.rows t.name))
     refine ⟨.bool true, raw.setRows t.name rows',
       (t.getMap s).upsert (t.codec.keyOf v) v, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hexec]; simp [upsertOp, rows', Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+    · rw [hexec]; simp [upsertOp, rows', Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes,
         Sql.Op.table, hcl, hclashF]
     · simp [upsertOp, decodeBool, hclashF]
     · simp [upsertOp, hclashF]
@@ -1672,7 +1813,7 @@ theorem replace_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
     hvalid (by simpa [replaceOp, Sql.Op.table] using hr.holds)
   by_cases hclash : t.clashes (t.getMap s) v = true
   · refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hexec]; simp [replaceOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
+    · rw [hexec]; simp [replaceOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes, Sql.Op.table,
         hany, hcl, hclash]
     · simp [replaceOp, decodeBool, hclash]
     · simp [replaceOp, hclash]
@@ -1690,7 +1831,7 @@ theorem replace_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
       have hc : (t.getMap s).contains (t.codec.keyOf v) = false := by
         simp [TableMap.contains, hget]
       refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [replaceOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
+      · rw [hexec]; simp [replaceOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes, Sql.Op.table,
           hany, hcl, hclashF, hc]
       · simp [replaceOp, decodeBool, hclashF, TableMap.update, TableMap.updateReturning, hget]
       · simp [replaceOp, hclashF, TableMap.update, TableMap.updateReturning, hget]
@@ -1710,7 +1851,7 @@ theorem replace_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v : V)
         if t.table.hasKey (t.table.keyOf (t.codec.toRow v)) x then t.codec.toRow v else x
       refine ⟨.bool true, raw.setRows t.name rows',
         (t.getMap s).upsert (t.codec.keyOf v) v, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [replaceOp, rows', Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+      · rw [hexec]; simp [replaceOp, rows', Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes,
           Sql.Op.table, hany, hcl, hclashF, hc]
       · simp [replaceOp, decodeBool, hclashF, TableMap.update, TableMap.updateReturning, hget]
       · simp [replaceOp, hclashF, TableMap.update, TableMap.updateReturning, hget]
@@ -1741,7 +1882,7 @@ theorem replaceReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v
     (by simpa [replaceReturningOp, Sql.Op.table] using hr.holds)
   by_cases hclash : t.clashes (t.getMap s) v = true
   · refine ⟨.row none, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hexec]; simp [replaceReturningOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+    · rw [hexec]; simp [replaceReturningOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes,
         Sql.Op.table, hany, hcl, hclash]
     · simp [replaceReturningOp, decodeOptRow, hclash]
     · simp [replaceReturningOp, hclash]
@@ -1759,7 +1900,7 @@ theorem replaceReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v
       have hc : (t.getMap s).contains (t.codec.keyOf v) = false := by
         simp [TableMap.contains, hget]
       refine ⟨.row none, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [replaceReturningOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+      · rw [hexec]; simp [replaceReturningOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes,
           Sql.Op.table, hany, hcl, hclashF, hc]
       · simp [replaceReturningOp, decodeOptRow, hclashF, TableMap.updateReturning, hget]
       · simp [replaceReturningOp, hclashF, TableMap.updateReturning, hget]
@@ -1779,7 +1920,7 @@ theorem replaceReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (v
         if t.table.hasKey (t.table.keyOf (t.codec.toRow v)) x then t.codec.toRow v else x
       refine ⟨.row (some (t.codec.toRow v)), raw.setRows t.name rows',
         (t.getMap s).upsert (t.codec.keyOf v) v, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [replaceReturningOp, rows', Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+      · rw [hexec]; simp [replaceReturningOp, rows', Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes,
           Sql.Op.table, hany, hcl, hclashF, hc]
       · simp [replaceReturningOp, decodeOptRow, decodeRow, t.codec.ofRow_toRow, hclashF,
           TableMap.updateReturning, hget, Except.map]
@@ -1810,7 +1951,7 @@ theorem patch_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
   | none =>
     rw [hget] at hfind
     refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hexec]; simp [patchOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table, hfind]
+    · rw [hexec]; simp [patchOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes, Sql.Op.table, hfind]
     · simp [patchOp, decodeBool, patchMap, hget]
     · simp [patchOp, patchMap, hget]
     · simp only [patchOp, patchMap, hget, TableRef.set_get]
@@ -1826,7 +1967,7 @@ theorem patch_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
     have hcl := clashes_raw_eq hr (sets.apply old)
     by_cases hclash : t.clashes (t.getMap s) (sets.apply old) = true
     · refine ⟨.bool false, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [patchOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
+      · rw [hexec]; simp [patchOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes, Sql.Op.table,
           hfind, sets.sound, hcl, hclash]
       · simp [patchOp, decodeBool, patchMap, hget, hclash]
       · simp [patchOp, patchMap, hget, hclash]
@@ -1846,7 +1987,7 @@ theorem patch_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
         exact hr.keysMatch (k, old) ((TableMap.get_some_iff_mem (t.getMap s) k old).mp hget)
       refine ⟨.bool true, raw.setRows t.name rows', (t.getMap s).upsert k (sets.apply old),
         ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [patchOp, rows', Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
+      · rw [hexec]; simp [patchOp, rows', Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes, Sql.Op.table,
           hfind, sets.sound, hcl, hclashF]
       · simp [patchOp, decodeBool, patchMap, hget, hclashF]
       · simp [patchOp, patchMap, hget, hclashF]
@@ -1875,7 +2016,7 @@ theorem patchReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k :
   | none =>
     rw [hget] at hfind
     refine ⟨.row none, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hexec]; simp [patchReturningOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
+    · rw [hexec]; simp [patchReturningOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes, Sql.Op.table,
         hfind]
     · simp [patchReturningOp, decodeOptRow, patchMap, hget]
     · simp [patchReturningOp, patchMap, hget]
@@ -1892,7 +2033,7 @@ theorem patchReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k :
     have hcl := clashes_raw_eq hr (sets.apply old)
     by_cases hclash : t.clashes (t.getMap s) (sets.apply old) = true
     · refine ⟨.row none, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [patchReturningOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+      · rw [hexec]; simp [patchReturningOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes,
           Sql.Op.table, hfind, sets.sound, hcl, hclash]
       · simp [patchReturningOp, decodeOptRow, patchMap, hget, hclash]
       · simp [patchReturningOp, patchMap, hget, hclash]
@@ -1912,7 +2053,7 @@ theorem patchReturning_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k :
         exact hr.keysMatch (k, old) ((TableMap.get_some_iff_mem (t.getMap s) k old).mp hget)
       refine ⟨.row (some (t.codec.toRow (sets.apply old))), raw.setRows t.name rows',
         (t.getMap s).upsert k (sets.apply old), ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [hexec]; simp [patchReturningOp, rows', Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes,
+      · rw [hexec]; simp [patchReturningOp, rows', Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes,
           Sql.Op.table, hfind, sets.sound, hcl, hclashF]
       · simp [patchReturningOp, decodeOptRow, decodeRow, t.codec.ofRow_toRow, patchMap, hget,
           hclashF, Except.map]
@@ -2009,7 +2150,7 @@ theorem updateWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
   by_cases hclash : t.updateWhereClashes (t.getMap s) w sets = true
   · refine ⟨.rows [], raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hexec]
-      simp only [updateWhereOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table, ↓reduceIte]
+      simp only [updateWhereOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes, Sql.Op.table, ↓reduceIte]
       change Except.ok (Sql.Result.rows (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then updated else []),
           raw.setRows t.name (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then nextRows else raw.rows t.name)) = _
       rw [hok_eq, hclash]; rfl
@@ -2044,7 +2185,7 @@ theorem updateWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     refine ⟨.rows updated, raw.setRows t.name nextRows,
       ((t.getMap s).updateWhere w.eval sets.apply).2, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hexec]
-      simp only [updateWhereOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table, ↓reduceIte]
+      simp only [updateWhereOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes, Sql.Op.table, ↓reduceIte]
       change Except.ok (Sql.Result.rows (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then updated else []),
           raw.setRows t.name (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then nextRows else raw.rows t.name)) = _
       rw [hok_eq, hclashF]; rfl
@@ -2078,7 +2219,7 @@ theorem updateWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
   by_cases hclash : t.updateWhereClashes (t.getMap s) w sets = true
   · refine ⟨.count 0, raw.setRows t.name (raw.rows t.name), t.getMap s, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hexec]
-      simp only [updateWhereCountOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
+      simp only [updateWhereCountOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes, Sql.Op.table,
         ↓reduceIte]
       change Except.ok (Sql.Result.count (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then updated else []).length,
           raw.setRows t.name (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then nextRows else raw.rows t.name)) = _
@@ -2101,7 +2242,7 @@ theorem updateWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
     refine ⟨.count updated.length, raw.setRows t.name nextRows,
       ((t.getMap s).updateWhere w.eval sets.apply).2, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hexec]
-      simp only [updateWhereCountOp, Sql.Op.toResult, Sql.Op.onRows, Sql.Op.writes, Sql.Op.table,
+      simp only [updateWhereCountOp, Sql.Op.toResult, Sql.Op.onState, Sql.Op.writes, Sql.Op.table,
         ↓reduceIte]
       change Except.ok (Sql.Result.count (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then updated else []).length,
           raw.setRows t.name (if (!(updated.any fun r => t.table.clashes nextRows r)) = true then nextRows else raw.rows t.name)) = _

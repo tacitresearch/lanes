@@ -581,23 +581,44 @@ private theorem timelineQuery_runQuery_congr (config : Config) (n : Name)
     (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb} (h : SameTimeline n db₁ db₂) :
     (timelineQuery config n cursor?).runQuery m db₁ = (timelineQuery config n cursor?).runQuery m db₂ := by
   unfold timelineQuery
-  refine DbM.bind_runQuery_congr ?_ fun following hf => ?_
-  · exact congrArg Except.ok
-      (TableMap.scanInOrder_eq_of_filter_eq (p := fun f : Follow => f.follower == n) _ _ h.follows)
-  · have hfollowing : db₁.follows.scanInOrder (fun f : Follow => f.follower == n)
-        (OrderBy.pk (t := RookeryDb.followsCodec)).before maxFollowed = following := Except.ok.inj hf
-    have hposts := h.posts (n :: following.map (·.followee)) fun a ha => by
-      rcases List.mem_cons.mp ha with rfl | ha
-      · exact .inl rfl
-      · obtain ⟨f, hfm, rfl⟩ := List.mem_map.mp ha
-        exact .inr ⟨f, List.mem_mergeSort.mp (List.mem_of_mem_take (hfollowing ▸ hfm)), rfl⟩
-    let keyset? := postOrder.cursorOfPage (.ofAfter? cursor?)
-    change Except.ok (db₁.posts.scanKeyset (fun p => (n :: following.map (·.followee)).contains p.author)
-        postOrder.toOrderBy.before keyset? (fun c v => c.eval v) config.timelineMax) =
-      Except.ok (db₂.posts.scanKeyset (fun p => (n :: following.map (·.followee)).contains p.author)
-        postOrder.toOrderBy.before keyset? (fun c v => c.eval v) config.timelineMax)
-    refine congrArg Except.ok (TableMap.scanKeyset_eq_of_filter_eq _ _ _ _ ?_)
-    rw [TableMap.filter_and, TableMap.filter_and, hposts]
+  let authors (db : RookeryDb) : List Name := n :: (db.follows.filter (·.follower == n)).map (·.followee)
+  have heval : ∀ (db : RookeryDb) (p : Post),
+      ((QueryFilter.ofWhere (t := RookeryDb.postsRef) (posts.col.author.eq n)).or
+        (QueryFilter.inSubquery posts.col.author RookeryDb.followsRef follows.col.followee
+          (follows.col.follower.eq n))).eval db p = (authors db).contains p.author := by
+    intro db p
+    apply Bool.eq_iff_iff.mpr
+    rw [List.contains_iff_mem]
+    change ((p.author == n || db.follows.existsWhere fun iv =>
+        (iv.follower == n) && (p.author == iv.followee)) = true) ↔ p.author ∈ authors db
+    simp only [Bool.or_eq_true, TableMap.existsWhere_iff, Bool.and_eq_true, authors,
+      List.mem_cons, List.mem_map, TableMap.mem_filter]
+    constructor
+    · rintro (h | ⟨k, fl, hget, hfol, hfe⟩)
+      · exact .inl (beq_iff_eq.mp h)
+      · exact .inr ⟨fl, ⟨⟨k, hget⟩, hfol⟩, (beq_iff_eq.mp hfe).symm⟩
+    · rintro (h | ⟨fl, ⟨⟨k, hget⟩, hfol⟩, hfe⟩)
+      · exact .inl (beq_iff_eq.mpr h)
+      · exact .inr ⟨k, fl, hget, hfol, beq_iff_eq.mpr hfe.symm⟩
+  have hauthors : authors db₁ = authors db₂ := by
+    dsimp only [authors]
+    rw [h.follows]
+  refine TableRef.scanKeysetFilter_congr _ _ _ _ _ m
+    (fun p => by rw [heval db₁ p, heval db₂ p, hauthors]) ?_
+  have hpred₁ : ((QueryFilter.ofWhere (t := RookeryDb.postsRef) (posts.col.author.eq n)).or
+      (QueryFilter.inSubquery posts.col.author RookeryDb.followsRef follows.col.followee
+        (follows.col.follower.eq n))).eval db₁ = fun p => (authors db₁).contains p.author :=
+    funext (heval db₁)
+  have hpred₂ : ((QueryFilter.ofWhere (t := RookeryDb.postsRef) (posts.col.author.eq n)).or
+      (QueryFilter.inSubquery posts.col.author RookeryDb.followsRef follows.col.followee
+        (follows.col.follower.eq n))).eval db₂ = fun p => (authors db₁).contains p.author :=
+    funext fun p => by rw [heval db₂ p, hauthors]
+  rw [hpred₁, hpred₂]
+  exact h.posts (authors db₁) fun a ha => by
+    rcases List.mem_cons.mp ha with rfl | ha
+    · exact .inl rfl
+    · obtain ⟨f, hfm, rfl⟩ := List.mem_map.mp ha
+      exact .inr ⟨f, hfm, rfl⟩
 
 /-- **What a member's timeline reads (`Rookery.Web.timeline_confidential`).** The query the home
 page asks, live, of a member's session (`watchTimelineQuery`) answers alike on any two databases

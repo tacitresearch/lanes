@@ -1322,6 +1322,99 @@ def keyInWhere {K V : Type} (c : TableCodec K V) (ks : List K) : Sql.Where :=
     | [] => .not .true_
     | k :: rest => rest.foldl (fun acc k' => .or acc (keyMatch k')) (keyMatch k)
 
+end TableRef
+
+/-- A typed outer-row filter over `t` supporting both `WhereClause` predicates and uncorrelated
+semi-join subqueries (`QueryFilter.inSubquery`). Carries its lowerable `Sql.Filter` AST, its pure
+Lean evaluator `eval : Db → V → Bool`, and the proved soundness invariant tying `sql.holds` on any
+raw state storing `db` to `eval db`. -/
+structure QueryFilter {Db K V : Type} [DbState Db] (t : TableRef Db K V) where
+  sql : Sql.Filter
+  eval : Db → V → Bool
+  sound : ∀ raw (db : Db), DbState.Stores raw db → ∀ v, sql.holds raw (t.codec.toRow v) = eval db v
+  holdsSub : ∀ raw (db : Db), DbState.Stores raw db → sql.subTables.all (fun sub => raw.holds sub.name) = true
+
+namespace QueryFilter
+
+def ofWhere {Db K V : Type} [DbState Db] {t : TableRef Db K V} (w : WhereClause t.codec) :
+    QueryFilter t where
+  sql := .base w.sql
+  eval _ v := w.eval v
+  sound _ _ _ v := w.sound v
+  holdsSub _ _ _ := rfl
+
+def and {Db K V : Type} [DbState Db] {t : TableRef Db K V} (a b : QueryFilter t) :
+    QueryFilter t where
+  sql := .and a.sql b.sql
+  eval db v := a.eval db v && b.eval db v
+  sound raw db hr v := by simp [Sql.Filter.holds, a.sound raw db hr v, b.sound raw db hr v]
+  holdsSub raw db hr := by
+    simp [Sql.Filter.subTables, a.holdsSub raw db hr, b.holdsSub raw db hr]
+
+def or {Db K V : Type} [DbState Db] {t : TableRef Db K V} (a b : QueryFilter t) :
+    QueryFilter t where
+  sql := .or a.sql b.sql
+  eval db v := a.eval db v || b.eval db v
+  sound raw db hr v := by simp [Sql.Filter.holds, a.sound raw db hr v, b.sound raw db hr v]
+  holdsSub raw db hr := by
+    simp [Sql.Filter.subTables, a.holdsSub raw db hr, b.holdsSub raw db hr]
+
+def not {Db K V : Type} [DbState Db] {t : TableRef Db K V} (f : QueryFilter t) :
+    QueryFilter t where
+  sql := .not f.sql
+  eval db v := !(f.eval db v)
+  sound raw db hr v := by simp [Sql.Filter.holds, f.sound raw db hr v]
+  holdsSub raw db hr := f.holdsSub raw db hr
+
+/-- Typed semi-join: `outerCol IN (SELECT innerCol FROM inner WHERE innerWhere)`.
+Both columns share the same non-null `Scalar β` type and encoding (`ColumnValue.toValue`). -/
+def inSubquery {Db K₁ V₁ K₂ V₂ β : Type} [DbState Db] [Scalar β] [BEq β] [LawfulBEq β]
+    {outer : TableRef Db K₁ V₁} (outerCol : Column outer.codec β)
+    (inner : TableRef Db K₂ V₂) (innerCol : Column inner.codec β)
+    (innerWhere : WhereClause inner.codec := .true_)
+    (hOuter : outerCol.encode = ColumnValue.toValue := by rfl)
+    (hInner : innerCol.encode = ColumnValue.toValue := by rfl) : QueryFilter outer where
+  sql := .inSubquery outerCol.index
+    { table := inner.table, col := innerCol.index, where_ := innerWhere.sql }
+  eval db v := (inner.getMap db).existsWhere fun iv =>
+    innerWhere.eval iv && (outerCol.get v == innerCol.get iv)
+  sound raw db hr v := by
+    have hrep := inner.stores_get raw db hr
+    have hnn : (Scalar.toValue (outerCol.get v) != Sql.Value.null) = true :=
+      bne_iff_ne.mpr (Scalar.toValue_ne_null _)
+    simp only [Sql.Filter.holds, outerCol.get_encode, hOuter, ColumnValue.toValue_scalar,
+      hnn, Bool.true_and, TableMap.existsWhere]
+    rw [hrep.rowsPerm.any_eq, List.any_map]
+    congr 1
+    funext kv
+    simp only [Function.comp_apply, innerWhere.sound, innerCol.get_encode, hInner,
+      ColumnValue.toValue_scalar, val_compare_eq_iff, Scalar.toValue_beq]
+  holdsSub raw db hr := by
+    simp [Sql.Filter.subTables, (inner.stores_get raw db hr).holds]
+
+section Eval
+variable {Db K V : Type} [DbState Db] {t : TableRef Db K V} (w : WhereClause t.codec)
+  (a b : QueryFilter t) (db : Db) (v : V)
+@[simp] theorem ofWhere_eval : (ofWhere (t := t) w).eval db v = w.eval v := rfl
+@[simp] theorem and_eval : (a.and b).eval db v = (a.eval db v && b.eval db v) := rfl
+@[simp] theorem or_eval : (a.or b).eval db v = (a.eval db v || b.eval db v) := rfl
+@[simp] theorem not_eval : a.not.eval db v = !(a.eval db v) := rfl
+@[simp] theorem inSubquery_eval {K₂ V₂ β : Type} [Scalar β] [BEq β] [LawfulBEq β]
+    (outerCol : Column t.codec β) (inner : TableRef Db K₂ V₂) (innerCol : Column inner.codec β)
+    (innerWhere : WhereClause inner.codec)
+    (hOuter : outerCol.encode = ColumnValue.toValue)
+    (hInner : innerCol.encode = ColumnValue.toValue) :
+    (inSubquery (outer := t) outerCol inner innerCol innerWhere hOuter hInner).eval db v =
+      (inner.getMap db).existsWhere fun iv =>
+        innerWhere.eval iv && (outerCol.get v == innerCol.get iv) := rfl
+end Eval
+
+end QueryFilter
+
+namespace TableRef
+
+variable {Db K V : Type} [DbState Db]
+
 /-! ### Read operations (`ReadOp`) -/
 
 def getOp [BEq K] (t : TableRef Db K V) (k : K) : ReadSpec Db (Option V) where
@@ -1375,6 +1468,33 @@ def scanKeysetOp {C : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
       orderBy := order.toOrderBy.specs, limit }
   decode := decodeRowList t.codec
   eval db := (t.getMap db).scanKeyset w.eval order.toOrderBy.before
+    (order.cursorOfPage page) (fun c v => c.eval v) limit
+
+def countFilterOp (t : TableRef Db K V) (f : QueryFilter t) : ReadSpec Db Nat where
+  sql := .countFilter { table := t.table, limit := 0 } f.sql
+  decode := decodeCount t.name
+  eval db := (t.getMap db).countWhere (f.eval db)
+
+def existsFilterOp (t : TableRef Db K V) (f : QueryFilter t) : ReadSpec Db Bool where
+  sql := .existsFilter { table := t.table, limit := 1 } f.sql
+  decode := decodeBool t.name
+  eval db := (t.getMap db).existsWhere (f.eval db)
+
+def scanFilterOp (t : TableRef Db K V) (f : QueryFilter t)
+    (order : OrderBy t.codec := .pk) (limit : Nat := Sql.Scan.limit_max) : ReadSpec Db (List V) where
+  sql := .scanFilter { table := t.table, orderBy := order.specs, limit } f.sql
+  decode := decodeRowList t.codec
+  eval db := (t.getMap db).scanInOrder (f.eval db) order.before limit
+
+def scanKeysetFilterOp {C : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (order : KeysetOrder t.codec C) (page : KeysetPage C := .first)
+    (limit : Nat := Sql.Scan.limit_max) : ReadSpec Db (List V) where
+  sql := .scanFilter
+    { table := t.table,
+      keyset := (order.cursorOfPage page).map (·.bound),
+      orderBy := order.toOrderBy.specs, limit } f.sql
+  decode := decodeRowList t.codec
+  eval db := (t.getMap db).scanKeyset (f.eval db) order.toOrderBy.before
     (order.cursorOfPage page) (fun c v => c.eval v) limit
 
 def sumWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)

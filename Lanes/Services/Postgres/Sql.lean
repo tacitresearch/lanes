@@ -583,6 +583,18 @@ private def sqlWhereSql (t : Table) (pre : String := "") : Sql.Where → Build S
   -- Wrap in COALESCE(..., FALSE) so SQL three-valued NOT matches 2-valued `Sql.Where.holds` on NULLs.
   | .not w => do return s!"NOT COALESCE(({← sqlWhereSql t pre w}), FALSE)"
 
+/-- Lower `Sql.Filter` to two-valued PostgreSQL boolean SQL. -/
+private def sqlFilterSql (t : Table) : Sql.Filter → Build String
+  | .base w => sqlWhereSql t "" w
+  | .inSubquery col sub => do
+    let innerWhere ← match sub.where_ with
+      | .true_ => pure ""
+      | w => do pure s!" WHERE {← sqlWhereSql sub.table "" w}"
+    return s!"COALESCE({colName t col} IN (SELECT {colName sub.table sub.col} FROM {quote sub.table.name}{innerWhere}), FALSE)"
+  | .and a b => do return s!"({← sqlFilterSql t a} AND {← sqlFilterSql t b})"
+  | .or a b => do return s!"({← sqlFilterSql t a} OR {← sqlFilterSql t b})"
+  | .not f => do return s!"NOT COALESCE(({← sqlFilterSql t f}), FALSE)"
+
 private def keysetSql (t : Table) (pre : String) (kb : KeysetBound) : Build String := do
   let lhs := ", ".intercalate (kb.columns.map fun n => s!"{pre}{colName t n}")
   let rhs ← (kb.columns.zip kb.values).mapM fun (n, v) => arg (colTy t n) v
@@ -602,6 +614,13 @@ private def richWhereParts (t : Table) (where_ : Sql.Where)
     | none => pure []
     | some kb => do pure [← keysetSql t pre kb]
   return extra ++ ks
+
+private def richFilterParts (t : Table) (where_ : Sql.Where) (keyset : Option KeysetBound)
+    (filter : Sql.Filter) : Build (List String) := do
+  let base ← richWhereParts t where_ keyset
+  match filter with
+  | .base .true_ => pure base
+  | f => do pure (base ++ [← sqlFilterSql t f])
 
 private def richOrderLimitSql (s : Sql.Scan) : Build String := do
   let explicit := s.orderBy.map fun sp =>
@@ -629,7 +648,7 @@ private def patchUniqueGuards (t : Table) (setsWithArgs : List (Nat × String)) 
     s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o WHERE NOT ({sameKey}) AND ({sameIdx}))"
 
 /-- Guard bulk `UPDATE ... WHERE` against unique secondary-index collisions (both against unchanged
-rows and between two updated rows), matching `Sql.Op.onRows` and SQLite's `noClashUpdateWhere`. -/
+rows and between two updated rows), matching `Sql.Op.onState` and SQLite's `noClashUpdateWhere`. -/
 private def noClashUpdateWhere (t : Table) (where_ : Sql.Where)
     (eff : List (Nat × Value)) : Build (List String) :=
   let touched := t.indexes.filter fun i => i.unique && i.columns.any fun n => eff.any (·.1 == n)
@@ -658,6 +677,15 @@ private def sqlOpSql : Sql.Op → Build String
     return s!"SELECT COUNT(*)::text FROM {quote s.table.name}{whereClause parts}"
   | .exists_ s => do
     let parts ← richWhereParts s.table s.where_ s.keyset
+    return s!"SELECT 1 FROM {quote s.table.name}{whereClause parts} LIMIT 1"
+  | .scanFilter s f => do
+    let parts ← richFilterParts s.table s.where_ s.keyset f
+    return selectSql s.table parts (← richOrderLimitSql s)
+  | .countFilter s f => do
+    let parts ← richFilterParts s.table s.where_ s.keyset f
+    return s!"SELECT COUNT(*)::text FROM {quote s.table.name}{whereClause parts}"
+  | .existsFilter s f => do
+    let parts ← richFilterParts s.table s.where_ s.keyset f
     return s!"SELECT 1 FROM {quote s.table.name}{whereClause parts} LIMIT 1"
   | .aggregate s fn col => do
     let parts ← richWhereParts s.table s.where_ s.keyset
@@ -723,13 +751,13 @@ def sqlOpAnswer : Sql.Op → Rows → Option Sql.Result
     | [] => some (.row none)
     | [row] => (decodeRow t row).map (fun d => .row (some d))
     | _ :: _ :: _ => none
-  | .scan s, r =>
+  | .scan s, r | .scanFilter s _, r =>
     if r.rows.length ≤ s.limit then (r.rows.mapM (decodeRow s.table)).map .rows else none
-  | .count _, r =>
+  | .count _, r | .countFilter _ _, r =>
     match r.rows with
     | [[some n]] => n.toNat?.map .count
     | [] | [[]] | [[none]] | [_ :: _ :: _] | _ :: _ :: _ => none
-  | .exists_ _, r =>
+  | .exists_ _, r | .existsFilter _ _, r =>
     match r.rows with
     | [] => some (.bool false)
     | [_] => some (.bool true)
