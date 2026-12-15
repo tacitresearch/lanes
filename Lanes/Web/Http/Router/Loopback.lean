@@ -204,6 +204,7 @@ structure WsConn (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
   prog : WsProgram S E Cmd C A
   state : prog.State
+  subCursor : Option Int64 := none
   closed : Bool := false
   closeCode : Option Nat := none
   closeReason : String := ""
@@ -232,7 +233,12 @@ def connectWs {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     | none =>
       let (lb', res) := lb.runProgram routed.program
       match res with
-      | .ws wsProg => (lb', .ok ({ prog := wsProg, state := wsProg.init }, wsProg.initialSend))
+      | .ws wsProg =>
+        let initSubCursor := match wsProg.watch with
+          | .topic tw => some tw.initCursor
+          | .none | .perSocket _ => none
+        (lb', .ok ({ prog := wsProg, state := wsProg.init, subCursor := initSubCursor },
+          wsProg.initialSend))
       | other =>
         let (lb'', resp) := lb'.runProgram (other.answer lb'.streamChunks_max)
         (lb'', .error resp)
@@ -246,7 +252,17 @@ def WsConn.send {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
   else
     let (lb', step) := lb.runProgram (conn.prog.onMessage conn.state msg)
     match step with
-    | .reply state' frames => (lb', { conn with state := state' }, frames)
+    | .reply state' frames =>
+      let subCursor' := match conn.prog.watch with
+        | .topic tw =>
+          match tw.cursorOf state' with
+          | some c =>
+            some (match conn.subCursor with
+              | some prev => if prev < c then c else prev
+              | none => c)
+          | none => conn.subCursor
+        | .none | .perSocket _ => conn.subCursor
+      (lb', { conn with state := state', subCursor := subCursor' }, frames)
     | .close code reason frames =>
       (lb', { conn with closed := true, closeCode := some code, closeReason := reason }, frames)
 
@@ -257,11 +273,106 @@ def WsConn.pollWatch {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Typ
     WsConn S E Cmd C A × List WebSocket.Message :=
   if conn.closed then (conn, [])
   else match conn.prog.watch with
-    | none => (conn, [])
-    | some w =>
+    | .none => (conn, [])
+    | .perSocket w =>
       match lb.runQuery lb.moment lb.db (w conn.state) with
       | .ok (state', frames) => ({ conn with state := state' }, frames)
       | .aborted _ | .failed _ | .unknown _ => (conn, [])
+    | .topic tw =>
+      let cur := conn.subCursor.getD tw.initCursor
+      match lb.runQuery lb.moment lb.db (tw.poll cur) with
+      | .ok batches =>
+        let (cur', state', revFrames) := batches.foldl (fun (c, st, acc) b =>
+          if c < b.cursor then
+            (b.cursor, tw.advance st b.cursor, acc ++ b.frames)
+          else (c, st, acc)) (cur, conn.state, [])
+        ({ conn with state := state', subCursor := some cur' }, revFrames)
+      | .aborted _ | .failed _ | .unknown _ => (conn, [])
+
+/-- Poll all topic-watched WebSocket connections in `conns` using `WsTopic.Hub`, executing each
+distinct `(endpoint, topic)` `poll` query at most once across all connections. Returns
+`(hub', conns', deliveredFramesPerConn, queriesExecuted)`. -/
+def pollTopic {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (lb : Loopback S E Cmd C A) (cfg : WsTopic.Config) (hub : WsTopic.Hub)
+    (conns : List (WsConn S E Cmd C A)) :
+    WsTopic.Hub × List (WsConn S E Cmd C A) × List (List WebSocket.Message) × Nat :=
+  let rec joinAll (idx : Nat) (hub : WsTopic.Hub)
+      (polls : List (WsTopic.TopicKey × (Int64 → QueryM S E (List WsTopicBatch))))
+      (acts : List WsTopic.Action) :
+      List (WsConn S E Cmd C A) →
+      WsTopic.Hub × List (WsTopic.TopicKey × (Int64 → QueryM S E (List WsTopicBatch))) ×
+        List WsTopic.Action
+    | [] => (hub, polls, acts)
+    | conn :: rest =>
+      match conn.prog.watch with
+      | .topic tw =>
+        let key : WsTopic.TopicKey := (conn.prog.name, tw.topic)
+        if conn.closed then
+          let (hub', _) := hub.leave key idx
+          joinAll (idx + 1) hub' polls acts rest
+        else
+          let cur := conn.subCursor.getD tw.initCursor
+          let alreadyIn := match hub.topic? key with
+            | some t => (t.subCursor? idx).isSome
+            | none => false
+          let (hub', newActs) :=
+            if alreadyIn then (hub.advanceSub key idx cur, [])
+            else hub.join cfg key idx cur
+          let polls' :=
+            if !(polls.any fun p => p.1 == key) && (hub'.topic? key).isSome then
+              polls ++ [(key, tw.poll)]
+            else polls
+          joinAll (idx + 1) hub' polls' (acts ++ newActs) rest
+      | .none | .perSocket _ => joinAll (idx + 1) hub polls acts rest
+  let (hub1, polls, joinActs) := joinAll 0 hub [] [] conns
+  let (hub2, pollActs, queriesRun) := polls.foldl
+    (fun (h, accActs, qCount) (key, pollFn) =>
+      match h.topic? key with
+      | none => (h, accActs, qCount)
+      | some t =>
+        match lb.runQuery lb.moment lb.db (pollFn t.headCursor) with
+        | .ok batches =>
+          let (h', acts) := h.applyPoll cfg key batches
+          (h', accActs ++ acts, qCount + 1)
+        | .aborted _ | .failed _ | .unknown _ => (h, accActs, qCount + 1))
+    (hub1, joinActs, 0)
+  let applyAct (connsArr : Array (WsConn S E Cmd C A))
+      (outArr : Array (List WebSocket.Message)) (act : WsTopic.Action) :
+      Array (WsConn S E Cmd C A) × Array (List WebSocket.Message) :=
+    match act with
+    | .push subId c frames =>
+      if h : subId < connsArr.size then
+        let conn := connsArr[subId]
+        if conn.closed then (connsArr, outArr)
+        else
+          let conn' := match conn.prog.watch with
+            | .topic tw =>
+              let cur' := match conn.subCursor with
+                | some prev => if prev < c then c else prev
+                | none => c
+              { conn with state := tw.advance conn.state c, subCursor := some cur' }
+            | .none | .perSocket _ => conn
+          let outArr' :=
+            if h2 : subId < outArr.size then outArr.set subId (outArr[subId] ++ frames)
+            else outArr
+          (connsArr.set subId conn', outArr')
+      else (connsArr, outArr)
+    | .lagged subId =>
+      if h : subId < connsArr.size then
+        let conn := connsArr[subId]
+        (connsArr.set subId
+          { conn with closed := true, closeCode := some 1012, closeReason := "lagged" }, outArr)
+      else (connsArr, outArr)
+    | .full subId =>
+      if h : subId < connsArr.size then
+        let conn := connsArr[subId]
+        (connsArr.set subId
+          { conn with closed := true, closeCode := some 1013, closeReason := "topics full" }, outArr)
+      else (connsArr, outArr)
+  let (connsArr', outArr') := pollActs.foldl
+    (fun (cs, os) act => applyAct cs os act)
+    (conns.toArray, Array.replicate conns.length [])
+  (hub2, connsArr'.toList, outArr'.toList, queriesRun)
 
 end Loopback
 

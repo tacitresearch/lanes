@@ -238,7 +238,7 @@ def decode (l : Limits) (bytes : ByteArray) (masked : Option Bool := none) (sofa
 inductive Message where
   | text (s : String)
   | binary (b : ByteArray)
-  deriving Repr
+  deriving DecidableEq, Repr
 
 /-- A close code a peer may send (§7.4): not 1004, 1005, 1006 or 1015, nor one unassigned below 3000. -/
 def validCode (c : Nat) : Bool :=

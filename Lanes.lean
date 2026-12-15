@@ -119,6 +119,7 @@ public import Lanes.Web.Http.Static
 public import Lanes.Web.Http.Stream
 public import Lanes.Web.Http.Streaming
 public import Lanes.Web.Http.TrustedProxy
+public import Lanes.Web.Http.WsTopic
 public import Lanes.Web.Http.Waiting
 public import Lanes.Web.Http.Wire
 public import Lanes.Web.Http.WireSpec

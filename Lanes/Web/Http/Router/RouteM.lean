@@ -25,6 +25,7 @@ public import Lanes.Web.Http.Static
 public import Lanes.Web.Http.TrustedProxy
 public import Lanes.Web.Http.WebSocketSession
 public import Lanes.Web.Http.Wire
+public import Lanes.Web.Http.WsTopic
 
 /-!
 # Handlers and live pages: `HandlerM`, `<Live>`
@@ -300,16 +301,33 @@ inductive WsStep (σ : Type) where
       (send : List WebSocket.Message := [])
   deriving Repr
 
+/-- Shared topic-level watch configuration carried by an accepted `WsProgram`.
+`poll` receives only the current topic cursor (closing over `env` and `topic` only, never `r.me`
+or `r.request`). -/
+structure WsTopicWatch (S : Type) [DbState S] (E : Type) (State : Type) where
+  topic : String
+  initCursor : Int64
+  poll : Int64 → QueryM S E (List WsTopicBatch)
+  advance : State → Int64 → State := fun s _ => s
+  cursorOf : State → Option Int64 := fun _ => none
+
+/-- How an accepted `WsProgram` watches for database updates. -/
+inductive WsWatchProgram (S : Type) [DbState S] (E : Type) (State : Type) where
+  | none
+  | perSocket (watch : State → QueryM S E (State × List WebSocket.Message))
+  | topic (watch : WsTopicWatch S E State)
+
 /-- Type-erased stateless WebSocket session program returned once an upgrade is accepted. -/
 structure WsProgram (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
+  name : String := "ws"
   State : Type
   init : State
   initialSend : List WebSocket.Message := []
   protocol : Option String := none
   config : WebSocket.Session.Config := {}
   onMessage : State → WebSocket.Message → RouteM.Of S E Cmd C A (WsStep State)
-  watch : Option (State → QueryM S E (State × List WebSocket.Message)) := none
+  watch : WsWatchProgram S E State := .none
 
 namespace WsProgram
 
@@ -317,6 +335,7 @@ namespace WsProgram
 def mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
     {C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β)
     (p : WsProgram S E Cmd C A) : WsProgram S E Cmd' C A where
+  name := p.name
   State := p.State
   init := p.init
   initialSend := p.initialSend
@@ -329,6 +348,7 @@ def mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Typ
 def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type}
     (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A)
     (p : WsProgram S E Cmd C A) : WsProgram S E Cmd C' A' where
+  name := p.name
   State := p.State
   init := p.init
   initialSend := p.initialSend
@@ -336,6 +356,30 @@ def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type}
   config := p.config
   onMessage s msg := (p.onMessage s msg).mapCall toCall fromReply
   watch := p.watch
+
+@[simp] theorem mapCmd_name {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
+    {C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β) (p : WsProgram S E Cmd C A) :
+    (p.mapCmd f).name = p.name := rfl
+
+@[simp] theorem mapCmd_State {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
+    {C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β) (p : WsProgram S E Cmd C A) :
+    (p.mapCmd f).State = p.State := rfl
+
+@[simp] theorem mapCmd_watch {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
+    {C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β) (p : WsProgram S E Cmd C A) :
+    (p.mapCmd f).watch = p.watch := rfl
+
+@[simp] theorem mapCall_name {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type}
+    (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) (p : WsProgram S E Cmd C A) :
+    (p.mapCall toCall fromReply).name = p.name := rfl
+
+@[simp] theorem mapCall_State {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type}
+    (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) (p : WsProgram S E Cmd C A) :
+    (p.mapCall toCall fromReply).State = p.State := rfl
+
+@[simp] theorem mapCall_watch {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type}
+    (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) (p : WsProgram S E Cmd C A) :
+    (p.mapCall toCall fromReply).watch = p.watch := rfl
 
 end WsProgram
 

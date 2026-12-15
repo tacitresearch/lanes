@@ -39,4 +39,19 @@ def checkWsOrigin {S U E Cred : Type} [DbState S] (scheme : AuthScheme S U E Cre
     else
       true
 
+/-- How an `Endpoint.ws` route watches for database updates:
+- `.none`: no server-initiated watch polling;
+- `.perSocket`: runs a per-socket read-only query on each announcement round (`O(sockets)` DB queries);
+- `.topic`: coalesces one read-only `poll` query per `(endpoint, topic)` per core (`O(topics)` DB
+  queries) and fans out cursor-stamped `WsTopicBatch` frames in memory. `poll` receives only
+  `(env, topic, cursor)` and never `r.me` or `r.request` (type-level cross-tenant isolation). -/
+inductive WsWatch (S : Type) [DbState S] (E U Env α β : Type) (access : Access U) (σ : Type) where
+  | none
+  | perSocket (watch : In U Env α β access → σ → QueryM S E (σ × List WebSocket.Message))
+  | topic
+      (subscribe : In U Env α β access → σ → String × Int64)
+      (poll : Env → String → Int64 → QueryM S E (List WsTopicBatch))
+      (advance : σ → Int64 → σ := fun s _ => s)
+      (cursorOf : σ → Option Int64 := fun _ => none)
+
 end Lanes.Http
