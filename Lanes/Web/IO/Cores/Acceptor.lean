@@ -35,6 +35,7 @@ structure Acceptor (cores : Nat) where
   log : Log.Logger := {}
   /-- Connections accepted in one wake, at most. -/
   accepts_max : Nat
+  net : Loop.Ops := .real
 
 namespace Acceptor
 
@@ -43,7 +44,7 @@ variable {cores : Nat}
 private def unacceptedLog_ms : Nat := 10000
 
 def accept (a : Acceptor cores) : BaseIO Accepted := do
-  let socket ← Loop.accept a.listener
+  let socket ← a.net.accept a.listener
   return if socket == Loop.failed then .none
     else if socket == Loop.unaccepted then .failed
     else .socket socket
@@ -53,16 +54,16 @@ def enter (a : Acceptor cores) (socket : UInt32) : BaseIO Unit := do
   match decide a.connections_max held.toList with
   | .refuse =>
     a.ops.refused
-    Loop.close socket
+    a.net.close socket
   | .hand core =>
     let feed := a.feeds[(core.cast (by simp) : Fin cores)]
     let dealt := offered (← feed.dealt.get)
     feed.dealt.set dealt
-    let settled := settle dealt (← Loop.give feed.pipe socket)
+    let settled := settle dealt (← a.net.give feed.pipe socket)
     if settled.refuse then
       feed.dealt.set settled.dealt
       a.ops.refused
-      Loop.close socket
+      a.net.close socket
 
 /-- Accept what waits, at most `accepts_max` connections: whether more may wait. -/
 def wake (a : Acceptor cores) : BaseIO Bool := do
@@ -72,12 +73,28 @@ def wake (a : Acceptor cores) : BaseIO Bool := do
     | .sleep => return false
     | .report =>
       a.ops.unaccepted
-      let now_ms ← IO.monoMsNow
+      let now_ms ← a.net.monoMsNow
       if logs unacceptedLog_ms (← a.logged_ms.get) now_ms then
         a.logged_ms.set (some now_ms)
         a.log.log .error "the system could not give the server a connection"
       return false
   return true
+
+/-- One iteration of the acceptor loop: wait, check stopping phase, and accept up to `accepts_max`
+connections. Returns `(events, more, stopping)`. -/
+def stepOnce (a : Acceptor cores) (events : ByteArray) (more : Bool) :
+    BaseIO (ByteArray × Bool × Bool) := do
+  let events ← a.net.wait a.loop events (if more then 0 else clampUInt32 a.tick_ms)
+  if (← a.phase.get) == .stopping then
+    return (events, more, true)
+  let more ← a.wake
+  return (events, more, false)
+
+/-- Close the acceptor's listener, feed write ends, and loop. -/
+def finish (a : Acceptor cores) : BaseIO Unit := do
+  a.net.close a.listener
+  for feed in a.feeds do a.net.close feed.pipe
+  a.net.close a.loop
 
 /-- Accept at each wake, at most `tick_ms` apart, until the server stops, which is looked at
 before each wake's `accepts_max` connections. Then no connection is taken, and each core finds
@@ -86,12 +103,11 @@ def run (a : Acceptor cores) : BaseIO Unit := do
   let mut events := ByteArray.emptyWithCapacity 2048
   let mut more := false
   repeat
-    events ← Loop.wait a.loop events (if more then 0 else clampUInt32 a.tick_ms)
-    if (← a.phase.get) == .stopping then break
-    more ← a.wake
-  Loop.close a.listener
-  for feed in a.feeds do Loop.close feed.pipe
-  Loop.close a.loop
+    let (ev, m, stopping) ← a.stepOnce events more
+    events := ev
+    more := m
+    if stopping then break
+  a.finish
 
 /-- Open `cores` listening sockets bound to the same `(ipv4, port)` with `SO_REUSEPORT` when
 supported (Linux/macOS). Returns `none` on platforms without `SO_REUSEPORT` (e.g. Windows/`wepoll`),
