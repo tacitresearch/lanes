@@ -49,7 +49,7 @@ def expect (settings : Settings) (client : Client) (key : Hmac.Key) (t : Ticket)
     (maxAge_s : Option Nat := none) (allowedAcrs : List String := []) : IdToken.Expect :=
   { issuers, clientId := client.id, nonce := (t.grant key).nonce, now_s := now_ms / 1000,
     skew_s := settings.skew_s, maxAge_s, allowedAcrs,
-    atHash := match access with | some a => .ifPresent a.reveal | none => .ignore }
+    atHash := match access with | some a => .ifPresent a | none => .ignore }
 
 def known (settings : Settings) (client : Client) (key : Hmac.Key) (t : Ticket) (now_ms : Nat)
     (issuers : List String) (keys : List Jose.Jwk) (token : Jose.Compact)

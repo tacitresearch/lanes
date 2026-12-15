@@ -6,6 +6,7 @@ module
 
 public import Lanes.Web.Auth.Jose
 public import Lanes.Lib.Crypto.Sha512
+public import Lanes.Data.Secret
 
 /-!
 An OpenID Connect ID token (OpenID Connect Core §2, §3.1.3.6, §3.1.3.7): a JWS whose claims say
@@ -121,14 +122,15 @@ def atHash (alg : Jose.Alg) (accessToken : String) : String :=
     | .eddsa => (Sha512.hash accessToken.toUTF8).extract 0 32
   Base64.encode .rawUrl half
 
-/-- How the `at_hash` claim (OpenID Connect Core §3.1.3.6) is checked against an access token. -/
+/-- How the `at_hash` claim (OpenID Connect Core §3.1.3.6) is checked against an access token.
+Carries `Secret` so `Repr` never prints the access token. -/
 inductive AtHashCheck where
   /-- Do not check `at_hash`. -/
   | ignore
-  /-- If `at_hash` is present in the ID token, it must match `atHash alg accessToken`. -/
-  | ifPresent (accessToken : String)
-  /-- `at_hash` must be present in the ID token and match `atHash alg accessToken`. -/
-  | required (accessToken : String)
+  /-- If `at_hash` is present in the ID token, it must match `atHash alg accessToken.reveal`. -/
+  | ifPresent (accessToken : Secret)
+  /-- `at_hash` must be present in the ID token and match `atHash alg accessToken.reveal`. -/
+  | required (accessToken : Secret)
   deriving DecidableEq, Repr
 
 /-- What a token must say to be accepted now. -/
@@ -220,8 +222,8 @@ structure Accepted (x : Expect) (c : Claims) (alg : Jose.Alg := .rs256) : Prop w
   acr : x.allowedAcrs ≠ [] → ∃ a, c.acr = some a ∧ a ∈ x.allowedAcrs
   atHash : match x.atHash with
     | .ignore => True
-    | .ifPresent tok => ∀ h, c.atHash = some h → h = IdToken.atHash alg tok
-    | .required tok => c.atHash = some (IdToken.atHash alg tok)
+    | .ifPresent tok => ∀ h, c.atHash = some h → h = IdToken.atHash alg tok.reveal
+    | .required tok => c.atHash = some (IdToken.atHash alg tok.reveal)
   nonce : c.nonce = some x.nonce
 
 def authTimeOk (x : Expect) (c : Claims) : Bool :=
@@ -271,16 +273,16 @@ def atHashOk (x : Expect) (c : Claims) (alg : Jose.Alg) : Bool :=
   match x.atHash, c.atHash with
   | .ignore, _ => true
   | .ifPresent _, none => true
-  | .ifPresent tok, some h => Bytes.same h.toUTF8 (IdToken.atHash alg tok).toUTF8
+  | .ifPresent tok, some h => Bytes.same h.toUTF8 (IdToken.atHash alg tok.reveal).toUTF8
   | .required _, none => false
-  | .required tok, some h => Bytes.same h.toUTF8 (IdToken.atHash alg tok).toUTF8
+  | .required tok, some h => Bytes.same h.toUTF8 (IdToken.atHash alg tok.reveal).toUTF8
 
 private theorem atHashOk_eq_true {x : Expect} {c : Claims} {alg : Jose.Alg} :
     atHashOk x c alg = true ↔
       match x.atHash with
       | .ignore => True
-      | .ifPresent tok => ∀ h, c.atHash = some h → h = IdToken.atHash alg tok
-      | .required tok => c.atHash = some (IdToken.atHash alg tok) := by
+      | .ifPresent tok => ∀ h, c.atHash = some h → h = IdToken.atHash alg tok.reveal
+      | .required tok => c.atHash = some (IdToken.atHash alg tok.reveal) := by
   unfold atHashOk
   cases hx : x.atHash with
   | ignore => simp

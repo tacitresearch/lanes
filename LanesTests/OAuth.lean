@@ -524,8 +524,8 @@ def claimTests : List (String × Bool) :=
       let tok := "jHkWEdUXMU1BwAsC4vtUsZwnNvTIxEl0z9K3vx5KF0Y"
       let h256 := IdToken.atHash .rs256 tok
       let h512 := IdToken.atHash .eddsa tok
-      let xOpt : IdToken.Expect := { expect with atHash := .ifPresent tok }
-      let xReq : IdToken.Expect := { expect with atHash := .required tok }
+      let xOpt : IdToken.Expect := { expect with atHash := .ifPresent ⟨tok⟩ }
+      let xReq : IdToken.Expect := { expect with atHash := .required ⟨tok⟩ }
       -- OIDC Core §3.1.3.8 / RFC 7515: SHA-256 left-128-bit base64url of jHkWEd... is 77QmUPtjPfzWtF2AnpK9RQ
       h256 == "77QmUPtjPfzWtF2AnpK9RQ"
         && IdToken.atHash .es256 tok == h256 && IdToken.atHash .ps256 tok == h256
@@ -538,7 +538,9 @@ def claimTests : List (String × Bool) :=
         && checked { claims with atHash := some "wrong" } xReq == some .atHash
         && (IdToken.check xReq { claims with atHash := some h512 } .eddsa).toOption.isSome
         && (IdToken.check xReq { claims with atHash := some h256 } .eddsa matches .error .atHash)
-        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"at_hash\":1}").isNone),
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"at_hash\":1}").isNone
+        && ((reprStr (IdToken.AtHashCheck.ifPresent ⟨tok⟩)).splitOn tok).length == 1
+        && ((reprStr (IdToken.AtHashCheck.required ⟨tok⟩)).splitOn tok).length == 1),
     ("id token: a display name is of 1 to 64 allowed characters",
       (DisplayName.of? "Ada").isSome && (DisplayName.of? "").isNone
         && (DisplayName.of? "a\nb").isNone && (DisplayName.of? "a\u2066b").isNone
