@@ -30,7 +30,9 @@ namespace Lanes.Http
 
 open Lanes.Runtime (ReqId)
 
-/-- One cursor-stamped batch of WebSocket frames returned by a shared topic watch query. -/
+/-- One cursor-stamped batch of WebSocket frames returned by a shared topic watch query.
+Each `WsTopicBatch` represents one indivisible cursor position: all of its `frames` are retained,
+delivered, or evicted together as a single unit at `cursor`. -/
 structure WsTopicBatch where
   cursor : Int64
   frames : List WebSocket.Message
