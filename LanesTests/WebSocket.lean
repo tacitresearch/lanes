@@ -332,10 +332,210 @@ def feedRouter : Http.Router FeedDb String FeedCmd :=
             -- It may have committed: say nothing, and `watch` sends the row if it did.
             | .unknown _ => return .reply cursor []
           | .binary _ => return .close 1003 "text frames only")
-        (watch := some fun _ cursor => do
+        (watch := .perSocket fun _ cursor => do
           return feedMessages cursor (← feedAfter cursor))
     ] }
   Http.Router.of [sub.mount]
+
+/-! ### Coalesced topic watch (`WsTopic`, `WsWatch.topic`, `Loopback.pollTopic`, and live O(1) fan-out) -/
+
+/-- Pure unit tests for `WsTopic.Topic` and `WsTopic.Hub`: monotonicity, MVCC snapshot skew,
+ring/bytes eviction, lagged `1012`, `topics_max` `1013`, and last-subscriber cleanup. -/
+def wsTopicUnitTests : List (String × Bool) :=
+  open Http.WsTopic in
+  let b (c : Int64) (s : String) : Http.WsTopicBatch := { cursor := c, frames := [.text s] }
+  let keyA : TopicKey := ("feed", "roomA")
+  let keyB : TopicKey := ("feed", "roomB")
+  let cfg : Config := { topics_max := 2, ring_max := 3, batch_max := 8, ringBytes_max := 100 }
+  -- 1. Monotonicity: stale/duplicate/out-of-order batches are ignored
+  let t0 := Topic.init 1 5
+  let (t1, a1) := t0.applyPoll cfg [b 4 "old", b 5 "dup", b 7 "seven", b 6 "backwards", b 9 "nine"]
+  let monoOk := t1.headCursor == 9
+    && a1 == [.push 1 7 [.text "seven"], .push 1 9 [.text "nine"]]
+    && t1.subCursor? 1 == some 9
+  -- 2. MVCC snapshot skew: subscriber 2 joins at cursor 6 (between 5 and 9), gets only 7 & 9;
+  --    subscriber 3 joins at cursor 10 (ahead of head 9), gets nothing on join, skips 10 on poll, gets 11.
+  let (t2, j2) := t1.join 2 6
+  let (t3, j3) := t2.join 3 10
+  let (_, p4) := t3.applyPoll cfg [b 10 "ten", b 11 "eleven"]
+  let skewOk := j2 == [.push 2 7 [.text "seven"], .push 2 9 [.text "nine"]]
+    && j3.isEmpty
+    && (p4.contains (.push 1 10 [.text "ten"]))
+    && (p4.contains (.push 1 11 [.text "eleven"]))
+    && !(p4.contains (.push 3 10 [.text "ten"]))
+    && (p4.contains (.push 3 11 [.text "eleven"]))
+  -- 3. Ring count eviction & lagged 1012:
+  let cfgSmall : Config := { topics_max := 2, ring_max := 2, batch_max := 16, ringBytes_max := 1000 }
+  let tl0 := Topic.init 10 0
+  let (tl1, _) := tl0.join 11 0
+  -- Advance 10 to 3, leave 11 at 0, then push 4 batches so floor advances past 0
+  let tl2 := tl1.advanceSub 10 3
+  let (tl3, al3) := tl2.applyPoll cfgSmall [b 1 "a", b 2 "b", b 3 "c", b 4 "d"]
+  let (_, jLag) := tl3.join 12 1
+  let lagCountOk := tl3.ring.length ≤ 2 && tl3.floorCursor == 2
+    && al3.contains (.lagged 11)
+    && al3.contains (.push 10 4 [.text "d"])
+    && !(al3.contains (.push 10 3 [.text "c"]))
+    && jLag == [.lagged 12]
+  -- 4. Ring bytes eviction:
+  let cfgBytes : Config := { topics_max := 2, ring_max := 10, batch_max := 16, ringBytes_max := 6 }
+  let tb0 := Topic.init 20 0
+  let (tb1, ab1) := tb0.applyPoll cfgBytes [b 1 "1234", b 2 "5678"]
+  let bytesOk := ringBytes tb1.ring ≤ 6 && tb1.ring.length == 1 && tb1.floorCursor == 1
+    && ab1 == [.lagged 20]
+  -- 5. Ring frame count eviction (empty frames at & one past `ringFrames_max`):
+  let cfgFrames : Config := { topics_max := 2, ring_max := 10, batch_max := 16, ringBytes_max := 1000, ringFrames_max := 3 }
+  let emptyBatch (c : Int64) (n : Nat) : Http.WsTopicBatch :=
+    { cursor := c, frames := List.replicate n (.text "") }
+  let tf0 := Topic.init 30 0
+  let (tf1, af1) := tf0.applyPoll cfgFrames [emptyBatch 1 2, emptyBatch 2 1]
+  let (tf2, af2) := tf1.applyPoll cfgFrames [emptyBatch 3 1]
+  let (tf3, af3) := tf0.applyPoll cfgFrames [emptyBatch 1 2, emptyBatch 2 2]
+  let framesOk := ringFrames tf1.ring == 3 && tf1.floorCursor == 0 && af1.length == 2
+    && ringFrames tf2.ring == 2 && tf2.floorCursor == 1 && af2 == [.push 30 3 [.text ""]]
+    && ringFrames tf3.ring == 2 && tf3.floorCursor == 1 && af3 == [.lagged 30]
+  -- 6. Hub topics_max (1013) & last-subscriber cleanup:
+  let h0 := Hub.empty
+  let (h1, hj1) := h0.join { cfg with topics_max := 1 } keyA 1 0
+  let (h2, hj2) := h1.join { cfg with topics_max := 1 } keyB 2 0
+  let (h3, erased) := h2.leave keyA 1
+  let (h4, hj4) := h3.join { cfg with topics_max := 1 } keyB 2 0
+  let hubOk := hj1.isEmpty && hj2 == [.full 2] && erased && (h3.topic? keyA).isNone
+    && hj4.isEmpty && (h4.topic? keyB).isSome
+  [ ("ws topic: monotonicity filters stale and out-of-order batches", monoOk),
+    ("ws topic: MVCC snapshot skew replays only > initCursor and skips already-seen cursors", skewOk),
+    ("ws topic: ring_max eviction advances floorCursor and emits lagged (1012)", lagCountOk),
+    ("ws topic: ringBytes_max eviction bounds payload bytes and emits lagged", bytesOk),
+    ("ws topic: ringFrames_max bounds empty-frame count at and one past bound", framesOk),
+    ("ws topic: Hub enforces topics_max (1013) and erases topic when last subscriber leaves", hubOk) ]
+
+/-- Multi-room topic-watched feed router: `GET /topic/:room` subscribes to `room` using
+`WsWatch.topic`, coalescing `poll` per `(endpoint, room)` and deduplicating `onMessage` via `cursorOf`. -/
+def topicFeedRouter : Http.Router FeedDb String FeedCmd :=
+  let sub : Http.SubRouter FeedDb String FeedCmd := {
+    name := "topicSub"
+    auth := { origin := some "http://ws.test" }
+    endpoints := [
+      .ws "topicFeed" (.get (Http.Path.pre "topic" Http.Path.slug)) .anon
+        (onConnect := fun r => do
+          let room := r.captures.text
+          match ← Http.HandlerM.query (feedAfter 0) with
+          | .ok rows =>
+            let roomRows := rows.filter fun row => row.body.startsWith (room ++ ":")
+            let cursor := (rows.getLast?.map (·.id)).getD 0
+            let msgs := roomRows.map fun row => WebSocket.Message.text s!"{row.id}:{row.body}"
+            return .accept cursor msgs
+          | .error _ => return .reject (.text "The feed cannot be read.\n" 500))
+        (onMessage := fun r cursor msg => do
+          let room := r.captures.text
+          match msg with
+          | .text body =>
+            match ← Http.RouteM.runCmd (FeedCmd.post s!"{room}:{body}") with
+            | .ok row =>
+              match ← Http.RouteM.runQuery (feedAfter cursor) with
+              | .ok rows =>
+                let roomRows := rows.filter fun x => x.body.startsWith (room ++ ":")
+                let cursor' := (rows.getLast?.map (·.id)).getD row.id
+                let msgs := roomRows.map fun x => WebSocket.Message.text s!"{x.id}:{x.body}"
+                return .reply cursor' msgs
+              | .aborted _ | .failed _ | .unknown _ => return .reply cursor []
+            | .aborted _ | .failed _ => return .reply cursor [.text "not posted"]
+            | .unknown _ => return .reply cursor []
+          | .binary _ => return .close 1003 "text frames only")
+        (watch := .topic
+          (subscribe := fun r cursor => { topic := r.captures.text, initCursor := cursor })
+          (poll := fun _ room cursor => do
+            let rows ← feedAfter cursor
+            return rows.map fun row =>
+              let frames :=
+                if row.body.startsWith (room ++ ":") then [.text s!"{row.id}:{row.body}"]
+                else []
+              { cursor := row.id, frames })
+          (advance := fun _ c => c)
+          (cursorOf := fun c => some c))
+    ] }
+  Http.Router.of [sub.mount]
+
+/-- Pure `Loopback.pollTopic` tests: 10 sockets → 1 DB query; 2 topics → isolated; `onMessage` dedup;
+removing/reordering connections between `pollTopic` calls preserves stable `WsConn.id` identity. -/
+def loopbackTopicTests : List (String × Bool) :=
+  let wsReq (room : String) : Http.Request :=
+    { method := .get, path := ["topic", room]
+      headers := [("upgrade", "websocket"), ("connection", "Upgrade"),
+        ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="), ("sec-websocket-version", "13"),
+        ("origin", "http://ws.test")] }
+  let lb0 := Http.Loopback.ofSchema topicFeedRouter feedHandler.run FeedDb.empty
+  -- Connect 10 sockets to room "alpha" and join them to the topic hub (as `onAttached` does)
+  let (lb, alphaConns) := (List.range 10).foldl (fun (lb, acc) _ =>
+    match lb.connectWs (wsReq "alpha") with
+    | (lb', .ok (c, _)) => (lb', acc ++ [c])
+    | (lb', .error _) => (lb', acc)) (lb0, [])
+  let (hub0, alphaConns, _, _) :=
+    lb.pollTopic {} Http.WsTopic.Hub.empty alphaConns
+  -- Socket 0 posts "hello" via onMessage (which sends "1:alpha:hello" directly to socket 0 and advances its cursor)
+  let (lb, alphaConns, reply0) := match alphaConns with
+    | c0 :: rest =>
+      let (lb', c0', r0) := c0.send lb (.text "hello")
+      (lb', c0' :: rest, r0)
+    | [] => (lb, [], [])
+  -- Poll all 10 sockets via Loopback.pollTopic: MUST execute only 1 DB query!
+  let (hub1, alphaConns1, frames1, qCount1) :=
+    lb.pollTopic {} hub0 alphaConns
+  let texts (ms : List WebSocket.Message) : List String :=
+    ms.filterMap fun | .text s => some s | .binary _ => none
+  let fanOutOk := alphaConns1.length == 10
+    && qCount1 == 1
+    && texts reply0 == ["1:alpha:hello"]
+    -- Socket 0 already received row 1 via onMessage so pollTopic must NOT duplicate it!
+    && (frames1.head?.map texts) == some []
+    -- Sockets 1..9 all receive row 1 from the single shared poll!
+    && (frames1.tail.all fun fs => texts fs == ["1:alpha:hello"])
+  -- Connect 2 sockets on room "beta", join them, then post a message in "beta"
+  let (lb, betaConns) := (List.range 2).foldl (fun (lb, acc) _ =>
+    match lb.connectWs (wsReq "beta") with
+    | (lb', .ok (c, _)) => (lb', acc ++ [c])
+    | (lb', .error _) => (lb', acc)) (lb, [])
+  let (hub1b, allConns1, _, _) :=
+    lb.pollTopic {} hub1 (alphaConns1 ++ betaConns)
+  let alphaConns1 := allConns1.take 10
+  let betaConns := allConns1.drop 10
+  let (lb, betaConns, _) := match betaConns with
+    | b0 :: rest =>
+      let (lb', b0', r0) := b0.send lb (.text "world")
+      (lb', b0' :: rest, r0)
+    | [] => (lb, [], [])
+  let (_, _, frames2, qCount2) :=
+    lb.pollTopic {} hub1b (alphaConns1 ++ betaConns)
+  let isoOk := qCount2 == 2
+    -- Alpha sockets receive NO frames from beta's message
+    && ((frames2.take 10).all fun fs => fs.isEmpty)
+    -- Beta socket 0 already got row 2 from onMessage; beta socket 1 gets it from poll
+    && ((frames2.drop 10).map texts == [[], ["2:beta:world"]])
+  -- Regression: removing connection 0 between `pollTopic` calls must NOT cause connection 1
+  -- (now at index 0) to inherit connection 0's advanced cursor or miss frames.
+  let lbR0 := Http.Loopback.ofSchema topicFeedRouter feedHandler.run FeedDb.empty
+  let (lbR1, rConns) := (List.range 3).foldl (fun (lb, acc) _ =>
+    match lb.connectWs (wsReq "gamma") with
+    | (lb', .ok (c, _)) => (lb', acc ++ [c])
+    | (lb', .error _) => (lb', acc)) (lbR0, [])
+  let (hubR0, rConns, _, _) := lbR1.pollTopic {} Http.WsTopic.Hub.empty rConns
+  let (lbR2, rRest) := match rConns with
+    | c0 :: rest =>
+      -- c0 posts row 1 (advancing c0's cursor to 1), then c0 disconnects (removed from list!)
+      let (lb', _, _) := c0.send lbR1 (.text "after-drop")
+      (lb', rest.reverse)
+    | [] => (lbR1, [])
+  let (hubR1, _, rFrames, rQ) := lbR2.pollTopic {} hubR0 rRest
+  -- Dropping all remaining connections reconciles them out and erases the topic from `hub`
+  let (hubR2, _, _, rQEmpty) := lbR2.pollTopic {} hubR1 []
+  let removeOk := rQ == 1
+    && rFrames.map texts == [["1:gamma:after-drop"], ["1:gamma:after-drop"]]
+    && (hubR1.topic? ("topicFeed", "gamma")).map (·.subs.length) == some 2
+    && rQEmpty == 0
+    && (hubR2.topic? ("topicFeed", "gamma")).isNone
+  [ ("ws loopback pollTopic: 10 sockets on 1 topic run 1 DB query and dedup sender's onMessage", fanOutOk),
+    ("ws loopback pollTopic: 2 topics run 2 isolated DB queries with no cross-topic leakage", isoOk),
+    ("ws loopback pollTopic: removing/reordering connections preserves stable WsConn.id and cleans up hub", removeOk) ]
 
 def feedWsTests : List (String × Bool) :=
   let wsReq : Http.Request :=
@@ -479,10 +679,368 @@ def feedLive : Async (List (String × Bool)) := do
     ("websocket live on a table: watch sends the row to a socket that did not post it", pushed),
     ("websocket live on a table: a socket that connects after is sent the row by onConnect", late)]
 
+open Std Std.Async in
+/-- Live O(1) fan-out test: 20 concurrent TCP WebSocket clients on one coalesced topic on
+`cores := 1` all receive a committed row with O(1) watch queries (not 20), and after all 20
+clients disconnect subsequent commits execute 0 watch queries. -/
+def topicFanOutLive : Async (List (String × Bool)) := do
+  let mem ← Db.Memory.Database.new
+  let .ok () ← mem.declareSchema FeedDb.schema
+    | mem.close; return [("websocket live topic fan-out: schema declared", false)]
+  let store := mem.store FeedDb String [lanes_ws_feed.table.name]
+  let watchCount ← IO.mkRef 0
+  let baseBackend := store.backend.mapCmd fun c => (Lanes.CmdKind.cmdKind c, feedHandler.run c)
+  let countingBackend : Db.Backend FeedDb String FeedCmd := {
+    State := baseBackend.State
+    openCore := baseBackend.openCore
+    driver := fun h =>
+      let d := baseBackend.driver h
+      { d with
+        query := fun id kind m q k => do
+          if kind == "topicFeed.watch" then
+            watchCount.modify (· + 1)
+          d.query id kind m q k } }
+  let server ← Http.serve
+    (Http.Site.serveBackend topicFeedRouter countingBackend
+      (opts := { announcements := some mem.announcements }))
+    { port := 0, cores := 1, tick_ms := 20 }
+  let reqWire := WebSocket.upgradeWire "127.0.0.1" ["topic", "lobby"] "dGhlIHNhbXBsZSBub25jZQ=="
+    [("Origin", "http://ws.test")]
+  let nClients := 20
+  let clients ← IO.mkRef (#[] : Array (TCP.Socket.Client × ByteArray))
+  let (allReceived, o1Queries, zeroAfterClose) ← try
+    -- 1. Connect 20 clients and wait for every 101 upgrade
+    let mut arr : Array (TCP.Socket.Client × ByteArray) := #[]
+    let mut allUpgraded := true
+    for _ in [0:nClients] do
+      let sock ← TCP.Socket.Client.mk
+      sock.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+      sock.send reqWire
+      let (buf, head, _) ← recvTexts sock (fun _ => true)
+      if !head.startsWith "HTTP/1.1 101" then allUpgraded := false
+      arr := arr.push (sock, buf)
+    clients.set arr
+    -- Wait one tick so all onAttached callbacks have joined the topic, then reset counter
+    Async.sleep 50
+    watchCount.set 0
+    -- 2. Commit a row via client 0's onMessage
+    if let some (sock0, _) := arr[0]? then
+      sock0.send (masked .text "broadcast".toUTF8)
+    let mut recvOk := allUpgraded
+    for (sock, buf) in arr do
+      let (_, _, texts) ← recvTexts sock (·.length ≥ 1) buf
+      if texts != ["1:lobby:broadcast"] then recvOk := false
+    let queriesDuringFanOut ← watchCount.get
+    -- O(1) fan-out: at most a handful of polls (1 per announcement/tick), strictly far below nClients (20)
+    let o1Ok := queriesDuringFanOut ≥ 1 && queriesDuringFanOut ≤ 4
+    -- 3. Disconnect all 20 clients and verify 0 watch queries on subsequent commits
+    for (sock, _) in arr do
+      try sock.shutdown catch _ => pure ()
+    clients.set #[]
+    Async.sleep 150
+    watchCount.set 0
+    let _ ← Lanes.block (store.txn "direct.post" (← Moment.read) (postRow "lobby:after-close"))
+    Async.sleep 150
+    let queriesAfterClose ← watchCount.get
+    pure (recvOk, o1Ok, queriesAfterClose == 0)
+  finally
+    for (sock, _) in ← clients.get do
+      try sock.shutdown catch _ => pure ()
+    server.stop
+    mem.close
+  return [
+    ("websocket live topic fan-out: all 20 concurrent clients receive the committed frame", allReceived),
+    ("websocket live topic fan-out: 20 clients trigger O(1) watch queries instead of O(clients)", o1Queries),
+    ("websocket live topic fan-out: 0 watch queries run after all clients disconnect", zeroAfterClose) ]
+
+open Std Std.Async in
+/-- Deterministic live tests for `Serve.lean` topic concurrency & cleanup:
+1. Topic poll finishes WHILE async `onMessage` is in flight: `pendingTopicCursorRef` merges the
+   newer topic cursor into `stateRef` so a subsequent `onMessage` sees cursor `1` (not stale `0`).
+2. `onMessage` finishes BEFORE a held topic poll completes: `advanceSub` prevents duplicate echo.
+3. Lagged eviction (`1012`) immediately calls `driver.cancel` for the evicted socket's `ReqId`. -/
+def topicRaceLive : Async (List (String × Bool)) := do
+  -- Router where `"ping"` runs a read query and reports its current cursor without advancing it,
+  -- while `"post"` commits a row and advances its cursor (exercising `cursorOf`).
+  let raceRouter : Http.Router FeedDb String FeedCmd :=
+    let sub : Http.SubRouter FeedDb String FeedCmd := {
+      name := "raceSub"
+      auth := { origin := some "http://ws.test" }
+      endpoints := [
+        .ws "topicRace" (.get (Http.Path.pre "race" Http.Path.slug)) .anon
+          (onConnect := fun _ => return .accept (0 : Int64) [])
+          (onMessage := fun _ cursor msg => do
+            match msg with
+            | .text "ping" =>
+              let _ ← Http.RouteM.runQuery (feedAfter cursor)
+              return .reply cursor [.text s!"seen:{cursor}"]
+            | .text body =>
+              match ← Http.RouteM.runCmd (FeedCmd.post body) with
+              | .ok row => return .reply row.id [.text s!"{row.id}:{row.body}"]
+              | .aborted _ | .failed _ | .unknown _ => return .reply cursor []
+            | .binary _ => return .close 1003 "text frames only")
+          (watch := .topic
+            (subscribe := fun r cursor => { topic := r.captures.text, initCursor := cursor })
+            (poll := fun _ _ cursor => do
+              let rows ← feedAfter cursor
+              return rows.map fun row =>
+                { cursor := row.id, frames := [.text s!"{row.id}:{row.body}"] })
+            (advance := fun _ c => c)
+            (cursorOf := fun c => some c))
+      ] }
+    Http.Router.of [sub.mount]
+  -- Case 1: topic poll finishes WHILE `onMessage` ("ping") is in flight
+  let order1Ok ← do
+    let mem ← Db.Memory.Database.new
+    let .ok () ← mem.declareSchema FeedDb.schema | mem.close; pure false
+    let store := mem.store FeedDb String [lanes_ws_feed.table.name]
+    let heldPing ← IO.mkRef (none : Option (BaseIO Unit))
+    let holdNextPing ← IO.mkRef true
+    let baseBackend := store.backend.mapCmd fun c => (Lanes.CmdKind.cmdKind c, feedHandler.run c)
+    let raceBackend : Db.Backend FeedDb String FeedCmd := {
+      State := baseBackend.State
+      openCore := baseBackend.openCore
+      driver := fun h =>
+        let d := baseBackend.driver h
+        { d with
+          query := fun id kind m q k => do
+            if kind == "topicRace.ws" then
+              if ← holdNextPing.modifyGet fun b => (b, false) then
+                d.query id kind m q fun out => do
+                  heldPing.set (some (k out))
+              else
+                d.query id kind m q k
+            else if kind == "topicRace.watch" then
+              d.query id kind m q fun out => do
+                k out
+                -- Release held `onMessage` AFTER topic poll pushed cursor 1
+                if let some resume ← heldPing.modifyGet fun r => (r, none) then
+                  resume
+            else
+              d.query id kind m q k } }
+    let server ← Http.serve
+      (Http.Site.serveBackend raceRouter raceBackend
+        (opts := { announcements := some mem.announcements }))
+      { port := 0, cores := 1, tick_ms := 20 }
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["race", "r1"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", "http://ws.test")]
+    try
+      let sock ← TCP.Socket.Client.mk
+      sock.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+      sock.send reqWire
+      let (buf, head, _) ← recvTexts sock (fun _ => true)
+      Async.sleep 40
+      -- Start async `onMessage` ("ping"); its query callback is held until topic poll runs
+      sock.send (masked .text "ping".toUTF8)
+      Async.sleep 40
+      -- Commit row 1 directly so `topicRace.watch` runs while "ping" is in flight
+      let _ ← Lanes.block (store.txn "direct.post" (← Moment.read) (postRow "from-topic"))
+      let (buf, _, texts1) ← recvTexts sock (·.length ≥ 2) buf
+      -- Now send a second "ping": its `stateRef` MUST have been merged to cursor 1!
+      sock.send (masked .text "ping".toUTF8)
+      let (_, _, texts2) ← recvTexts sock (·.length ≥ 3) buf
+      try sock.shutdown catch _ => pure ()
+      pure (head.startsWith "HTTP/1.1 101"
+        && texts1 == ["seen:0", "1:from-topic"]
+        && texts2 == ["seen:0", "1:from-topic", "seen:1"])
+    finally
+      server.stop
+      mem.close
+  -- Case 2: `onMessage` ("post") completes BEFORE a held topic poll finishes (no duplicate echo)
+  let order2Ok ← do
+    let mem ← Db.Memory.Database.new
+    let .ok () ← mem.declareSchema FeedDb.schema | mem.close; pure false
+    let store := mem.store FeedDb String [lanes_ws_feed.table.name]
+    let heldWatch ← IO.mkRef (none : Option (BaseIO Unit))
+    let holdNextWatch ← IO.mkRef true
+    let baseBackend := store.backend.mapCmd fun c => (Lanes.CmdKind.cmdKind c, feedHandler.run c)
+    let raceBackend : Db.Backend FeedDb String FeedCmd := {
+      State := baseBackend.State
+      openCore := baseBackend.openCore
+      driver := fun h =>
+        let d := baseBackend.driver h
+        { d with
+          query := fun id kind m q k => do
+            if kind == "topicRace.watch" then
+              if ← holdNextWatch.modifyGet fun b => (b, false) then
+                d.query id kind m q fun out => do
+                  heldWatch.set (some (k out))
+              else
+                d.query id kind m q k
+            else
+              d.query id kind m q k } }
+    let server ← Http.serve
+      (Http.Site.serveBackend raceRouter raceBackend
+        (opts := { announcements := some mem.announcements }))
+      { port := 0, cores := 1, tick_ms := 20 }
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["race", "r2"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", "http://ws.test")]
+    try
+      let sock ← TCP.Socket.Client.mk
+      sock.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+      sock.send reqWire
+      let (buf, head, _) ← recvTexts sock (fun _ => true)
+      Async.sleep 40
+      sock.send (masked .text "mine".toUTF8)
+      let (buf, _, texts1) ← recvTexts sock (·.length ≥ 1) buf
+      -- Release the held watch poll after `onMessage` already finished and advanced subCursor to 1
+      if let some resume ← heldWatch.modifyGet fun r => (r, none) then resume
+      Async.sleep 60
+      sock.send (masked .text "ping".toUTF8)
+      let (_, _, texts2) ← recvTexts sock (·.length ≥ 2) buf
+      try sock.shutdown catch _ => pure ()
+      pure (head.startsWith "HTTP/1.1 101"
+        && texts1 == ["1:mine"]
+        && texts2 == ["1:mine", "seen:1"])
+    finally
+      server.stop
+      mem.close
+  -- Case 3: lagged eviction (`1012`) calls `driver.cancel` for the evicted socket's `ReqId`
+  let lagCancelOk ← do
+    let mem ← Db.Memory.Database.new
+    let .ok () ← mem.declareSchema FeedDb.schema | mem.close; pure false
+    let store := mem.store FeedDb String [lanes_ws_feed.table.name]
+    let pingReqId ← IO.mkRef (none : Option Lanes.Runtime.ReqId)
+    let cancelled ← IO.mkRef ([] : List Lanes.Runtime.ReqId)
+    let baseBackend := store.backend.mapCmd fun c => (Lanes.CmdKind.cmdKind c, feedHandler.run c)
+    let cancelBackend : Db.Backend FeedDb String FeedCmd := {
+      State := baseBackend.State
+      openCore := baseBackend.openCore
+      driver := fun h =>
+        let d := baseBackend.driver h
+        { d with
+          query := fun id kind m q k => do
+            if kind == "topicRace.ws" then
+              pingReqId.set (some id)
+              -- Keep the query in flight so eviction must cancel `id`
+              pure ()
+            else
+              d.query id kind m q k
+          cancel := fun id => do
+            cancelled.modify (id :: ·)
+            d.cancel id } }
+    let server ← Http.serve
+      (Http.Site.serveBackend raceRouter cancelBackend
+        (opts := { announcements := some mem.announcements, wsTopics := { ring_max := 1 } }))
+      { port := 0, cores := 1, tick_ms := 20 }
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["race", "r3"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", "http://ws.test")]
+    try
+      let sock ← TCP.Socket.Client.mk
+      sock.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+      sock.send reqWire
+      let (_, head, _) ← recvTexts sock (fun _ => true)
+      Async.sleep 40
+      -- Start an in-flight `onMessage` query on this socket
+      sock.send (masked .text "ping".toUTF8)
+      Async.sleep 40
+      -- Commit 2 rows in one burst so `ring_max := 1` advances `floorCursor` to 1 > subCursor 0
+      let _ ← Lanes.block (store.txn "direct.post" (← Moment.read) (do
+        let _ ← postRow "row1"
+        postRow "row2"))
+      Async.sleep 120
+      let reqId? ← pingReqId.get
+      let cIds ← cancelled.get
+      try sock.shutdown catch _ => pure ()
+      pure (head.startsWith "HTTP/1.1 101"
+        && match reqId? with | some rid => cIds.contains rid | none => false)
+    finally
+      server.stop
+      mem.close
+  -- Case 4: in-flight `onMessage` commits a row and echoes it while a concurrent topic poll sees
+  -- that same row BEFORE `onMessage` finishes: deferred batch must be deduplicated so the client
+  -- receives the row EXACTLY ONCE!
+  let echoDedupOk ← do
+    let mem ← Db.Memory.Database.new
+    let .ok () ← mem.declareSchema FeedDb.schema | mem.close; pure false
+    let store := mem.store FeedDb String [lanes_ws_feed.table.name]
+    let echoRouter : Http.Router FeedDb String FeedCmd :=
+      let sub : Http.SubRouter FeedDb String FeedCmd := {
+        name := "echoSub"
+        auth := { origin := some "http://ws.test" }
+        endpoints := [
+          .ws "topicEcho" (.get (Http.Path.pre "echo" Http.Path.slug)) .anon
+            (onConnect := fun _ => return .accept (0 : Int64) [])
+            (onMessage := fun _ cursor msg => do
+              match msg with
+              | .text "ping" => return .reply cursor [.text s!"seen:{cursor}"]
+              | .text body =>
+                match ← Http.RouteM.runCmd (FeedCmd.post body) with
+                | .ok row =>
+                  -- Post-commit read kept in flight while topic poll runs!
+                  let _ ← Http.RouteM.runQuery (feedAfter cursor)
+                  return .reply row.id [.text s!"{row.id}:{row.body}"]
+                | .aborted _ | .failed _ | .unknown _ => return .reply cursor []
+              | .binary _ => return .close 1003 "text frames only")
+            (watch := .topic
+              (subscribe := fun r cursor => { topic := r.captures.text, initCursor := cursor })
+              (poll := fun _ _ cursor => do
+                let rows ← feedAfter cursor
+                return rows.map fun row =>
+                  { cursor := row.id, frames := [.text s!"{row.id}:{row.body}"] })
+              (advance := fun _ c => c)
+              (cursorOf := fun c => some c))
+        ] }
+      Http.Router.of [sub.mount]
+    let heldPostRead ← IO.mkRef (none : Option (BaseIO Unit))
+    let holdNextPostRead ← IO.mkRef true
+    let baseBackend := store.backend.mapCmd fun c => (Lanes.CmdKind.cmdKind c, feedHandler.run c)
+    let dedupBackend : Db.Backend FeedDb String FeedCmd := {
+      State := baseBackend.State
+      openCore := baseBackend.openCore
+      driver := fun h =>
+        let d := baseBackend.driver h
+        { d with
+          query := fun id kind m q k => do
+            if kind == "topicEcho.ws" then
+              if ← holdNextPostRead.modifyGet fun b => (b, false) then
+                d.query id kind m q fun out => do
+                  heldPostRead.set (some (k out))
+              else
+                d.query id kind m q k
+            else if kind == "topicEcho.watch" then
+              d.query id kind m q fun out => do
+                k out
+                -- Release held `onMessage` AFTER topic poll saw row 1 and deferred it
+                if let some resume ← heldPostRead.modifyGet fun r => (r, none) then
+                  resume
+            else
+              d.query id kind m q k } }
+    let server ← Http.serve
+      (Http.Site.serveBackend echoRouter dedupBackend
+        (opts := { announcements := some mem.announcements }))
+      { port := 0, cores := 1, tick_ms := 20 }
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["echo", "r4"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", "http://ws.test")]
+    try
+      let sock ← TCP.Socket.Client.mk
+      sock.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+      sock.send reqWire
+      let (buf, head, _) ← recvTexts sock (fun _ => true)
+      Async.sleep 40
+      sock.send (masked .text "once".toUTF8)
+      let (buf, _, texts1) ← recvTexts sock (·.length ≥ 1) buf
+      Async.sleep 60
+      sock.send (masked .text "ping".toUTF8)
+      let (_, _, texts2) ← recvTexts sock (·.length ≥ 2) buf
+      try sock.shutdown catch _ => pure ()
+      pure (head.startsWith "HTTP/1.1 101"
+        && texts1 == ["1:once"]
+        && texts2 == ["1:once", "seen:1"])
+    finally
+      server.stop
+      mem.close
+  return [
+    ("websocket live topic race: topic advance during in-flight onMessage is merged into stateRef", order1Ok),
+    ("websocket live topic race: onMessage completing before topic poll deduplicates echo", order2Ok),
+    ("websocket live topic race: lagged eviction (1012) cancels in-flight driver query for socket", lagCancelOk),
+    ("websocket live topic race: concurrent topic poll during in-flight onMessage echo delivers row once", echoDedupOk) ]
+
 def live : Std.Async.Async (List (String × Bool)) :=
-  return (← echoLive) ++ (← feedLive)
+  return (← echoLive) ++ (← feedLive) ++ (← topicFanOutLive) ++ (← topicRaceLive)
 
 def tests : List (String × Bool) :=
-  frameTests ++ sessionTests ++ crlfTests ++ endpointWsTests ++ wsFaultTests ++ feedWsTests
+  frameTests ++ sessionTests ++ crlfTests ++ endpointWsTests ++ wsFaultTests ++ feedWsTests ++
+    wsTopicUnitTests ++ loopbackTopicTests
 
 end LanesTests.WebSocket

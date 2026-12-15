@@ -135,7 +135,7 @@ def AnswersFaults : Kind → Prop
   | .ws =>
     ∀ {α β γ σ : Type} (name : String) (route : Route α β) (access : Access U)
       (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A (WsStep σ))
-      (watch : Option (In U Env α β access → σ → QueryM S E (σ × List WebSocket.Message)))
+      (watch : WsWatch S E U Env α β access σ)
       (policy : Option RoutePolicy) (config : WebSocket.Session.Config) (hm : route.method = .get)
       (req : Request) (a : α) (b : β) (formatError : Request → Nat → String → Response)
       (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) (cap : access.Cap) (key : String)

@@ -25,6 +25,16 @@ private structure WsActive where
   onAttached : BaseIO Unit
   deliver : Nat → WebSocket.Session.Incoming → BaseIO Unit
   pollWatch : BaseIO Unit
+  onClosed : BaseIO Unit
+
+/-- Per-core IO entry for one active coalesced WebSocket topic `(endpoint, topic)`, kept in
+`Type 0` like `WsActive` and `Shell.sources`. -/
+private structure TopicEntry where
+  reqId : ReqId
+  runPoll : ReqId → Int64 → (Option (List WsTopicBatch) → BaseIO Unit) → BaseIO Unit
+  deliver : Std.HashMap ReqId (WsTopicBatch → BaseIO Unit) := {}
+  inFlight : Bool := false
+  pendingPoll : Bool := false
 
 /-- What a core of a router server holds in IO beside `Serving.State`: its store driver, the work
 it sent off the core by request, the sources of the streams it holds, and active WebSocket cursors. -/
@@ -41,6 +51,12 @@ private structure Shell (S E : Type) [DbState S] (Cmd : Type → Type v) (C A : 
   sources : IO.Ref (Std.HashMap ReqId (BaseIO Serving.Stepped))
   /-- Active upgraded WebSocket connections on this core, keyed by their upgrade `ReqId`. -/
   ws : IO.Ref (Std.HashMap ReqId WsActive)
+  /-- Pure bounded topic hub for `WsWatch.topic` subscriptions on this core. -/
+  wsTopics : IO.Ref WsTopic.Hub
+  /-- Per-topic synthetic `ReqId`, `poll` runner, subscriber delivery callbacks, and single-flight flags. -/
+  topicMeta : IO.Ref (Std.HashMap WsTopic.TopicKey TopicEntry)
+  /-- Monotonic counter for synthetic per-core topic `ReqId`s disjoint from socket `ReqId`s. -/
+  nextTopicId : IO.Ref Nat
   /-- Monotonic announcement counter bumped by `opts.announcements` to trigger WS `watch` queries. -/
   wsEpoch : IO.Ref Nat
   lastWsEpoch : IO.Ref Nat
@@ -54,6 +70,87 @@ private def Shell.moment (sh : Shell S E Cmd C A) : BaseIO Moment := do
     | .ok s => s
     | .error _ => 0
   return { now_ms := now, seed }
+
+/-- Allocate a synthetic per-core `ReqId` disjoint from normal connection `ReqId`s so that
+disconnecting one subscriber never cancels the shared topic watch query. -/
+private def Shell.allocTopicReqId (sh : Shell S E Cmd C A) : BaseIO ReqId := do
+  let seq ← sh.nextTopicId.modifyGet fun n => (n, n + 1)
+  return (1 <<< 61) + sh.place.index * Lanes.Runtime.idSpan + seq
+
+/-- Cancel any in-flight store query and offloaded work for socket `id`. Idempotent. -/
+private def Shell.cancelWs (sh : Shell S E Cmd C A) (id : ReqId) : BaseIO Unit := do
+  sh.driver.cancel id
+  if let some cancel ← sh.away.modifyGet fun m => (m[id]?, m.erase id) then cancel
+
+private def Shell.performTopicActions (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey)
+    (acts : List WsTopic.Action) : BaseIO Unit := do
+  for act in acts do
+    match act with
+    | .push subId c frames =>
+      if (← sh.ws.get).contains subId then
+        if let some entry := (← sh.topicMeta.get)[key]? then
+          if let some deliverBatch := entry.deliver[subId]? then
+            deliverBatch { cursor := c, frames }
+    | .lagged subId =>
+      sh.topicMeta.modify fun m =>
+        match m[key]? with
+        | some entry => m.insert key { entry with deliver := entry.deliver.erase subId }
+        | none => m
+      sh.ws.modify (·.erase subId)
+      sh.cancelWs subId
+      sh.place.wsPush subId (.close 1012 "lagged")
+    | .full subId =>
+      sh.ws.modify (·.erase subId)
+      sh.cancelWs subId
+      sh.place.wsPush subId (.close 1013 "topics full")
+
+private def Shell.leaveTopic (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey) (id : ReqId) :
+    BaseIO Unit := do
+  let erased ← sh.wsTopics.modifyGet fun hub =>
+    let (hub', erased) := hub.leave key id
+    (erased, hub')
+  if erased then
+    if let some entry ← sh.topicMeta.modifyGet fun m => (m[key]?, m.erase key) then
+      sh.driver.cancel entry.reqId
+  else
+    sh.topicMeta.modify fun m =>
+      match m[key]? with
+      | some entry => m.insert key { entry with deliver := entry.deliver.erase id }
+      | none => m
+
+/-- Run one shared single-flight `poll` query for topic `key` on this core. -/
+private partial def Shell.pollTopic (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey) :
+    BaseIO Unit := do
+  let some entry := (← sh.topicMeta.get)[key]? | return
+  let some topic := (← sh.wsTopics.get).topic? key | return
+  if entry.inFlight then
+    sh.topicMeta.modify fun m =>
+      match m[key]? with
+      | some cur => m.insert key { cur with pendingPoll := true }
+      | none => m
+    return
+  sh.topicMeta.modify fun m =>
+    match m[key]? with
+    | some cur => m.insert key { cur with inFlight := true, pendingPoll := false }
+    | none => m
+  entry.runPoll entry.reqId topic.headCursor fun batches? => do
+    if !(← sh.topicMeta.get).contains key then return
+    if let some batches := batches? then
+      let acts ← sh.wsTopics.modifyGet fun hub =>
+        let (hub', acts) := hub.applyPoll sh.opts.wsTopics key batches
+        (acts, hub')
+      sh.performTopicActions key acts
+      if ((← sh.wsTopics.get).topic? key).isNone then
+        if let some m ← sh.topicMeta.modifyGet fun mp => (mp[key]?, mp.erase key) then
+          sh.driver.cancel m.reqId
+        return
+    let repoll ← sh.topicMeta.modifyGet fun m =>
+      match m[key]? with
+      | some cur =>
+        (cur.pendingPoll, m.insert key { cur with inFlight := false, pendingPoll := false })
+      | none => (false, m)
+    if repoll then
+      sh.pollTopic key
 
 /-- Run `work` off the core for `id`, cancellable until it is told. -/
 private def Shell.offload {γ : Type} (sh : Shell S E Cmd C A) (id : ReqId) (work : IO γ)
@@ -107,6 +204,11 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
   let busyRef ← IO.mkRef false
   let pendingWatchRef ← IO.mkRef false
   let pendingMsgRef ← IO.mkRef (none : Option (Nat × WebSocket.Message))
+  let pendingTopicBatchesRef ← IO.mkRef ([] : List WsTopicBatch)
+  let onClosed : BaseIO Unit := do
+    pendingTopicBatchesRef.set []
+    if let .topic tw := wsProg.watch then
+      sh.leaveTopic (name, tw.topic) id
   let rec runTurn (task : Option (Nat × WebSocket.Message)) : BaseIO Unit := do
     let finishTurn : BaseIO Unit := do
       if !(← sh.ws.get).contains id then
@@ -121,7 +223,7 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
           busyRef.set false
     match task with
     | none =>
-      if let some watch := wsProg.watch then
+      if let .perSocket watch := wsProg.watch then
         let cur ← stateRef.get
         sh.driver.query id (name ++ ".watch") (← sh.moment) (watch cur) fun
           | .ok (nextState, frames) => do
@@ -138,23 +240,49 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
       sh.runWsM id (name ++ ".ws") dummyReq (wsProg.onMessage cur msg) fun
         | none => do
           busyRef.set false
+          onClosed
           sh.ws.modify (·.erase id)
+          sh.cancelWs id
           sh.place.wsAnswer id index (.close WebSocket.internalError "")
         | some (.reply nextState frames) => do
-          stateRef.set nextState
+          if !(← sh.ws.get).contains id then
+            pendingTopicBatchesRef.set []
+            busyRef.set false
+            return
           for m in frames do sh.place.wsPush id m.push
+          let finalState ← match wsProg.watch with
+            | .topic tw =>
+              let deferred ← pendingTopicBatchesRef.modifyGet fun qs => (qs, [])
+              let echoed? := tw.cursorOf nextState
+              let mut st := nextState
+              for b in deferred do
+                let alreadyEchoed := match echoed? with
+                  | some ec => !(ec < b.cursor)
+                  | none => false
+                if !alreadyEchoed then
+                  st := tw.advance st b.cursor
+                  for m in b.frames do sh.place.wsPush id m.push
+              if let some c := tw.cursorOf st then
+                sh.wsTopics.modify fun hub => hub.advanceSub (name, tw.topic) id c
+              pure st
+            | .none | .perSocket _ => pure nextState
+          stateRef.set finalState
           sh.place.wsAnswer id index .ok
           sh.wsEpoch.modify (· + 1)
           finishTurn
         | some (.close code reason frames) => do
           busyRef.set false
           for m in frames do sh.place.wsPush id m.push
+          onClosed
           sh.ws.modify (·.erase id)
+          sh.cancelWs id
           sh.place.wsAnswer id index (.close code reason)
   let deliver (index : Nat) (incoming : WebSocket.Session.Incoming) : BaseIO Unit := do
     match incoming with
     | .closed _ =>
+      onClosed
       sh.ws.modify (·.erase id)
+      sh.cancelWs id
       sh.place.wsAnswer id index .ok
     | .text s =>
       let busy ← busyRef.modifyGet fun b => (b, true)
@@ -165,13 +293,52 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
       if busy then pendingMsgRef.set (some (index, .binary b))
       else runTurn (some (index, .binary b))
   let pollWatch : BaseIO Unit := do
-    if wsProg.watch.isSome then
+    if let .perSocket _ := wsProg.watch then
       let busy ← busyRef.modifyGet fun b => (b, true)
       if busy then pendingWatchRef.set true
       else runTurn none
   let onAttached : BaseIO Unit := do
     for m in wsProg.initialSend do sh.place.wsPush id m.push
-  return { onAttached, deliver, pollWatch }
+    if let .topic tw := wsProg.watch then
+      let key : WsTopic.TopicKey := (name, tw.topic)
+      let acts ← sh.wsTopics.modifyGet fun hub =>
+        let (hub', acts) := hub.join sh.opts.wsTopics key id tw.initCursor
+        (acts, hub')
+      let rejected := acts.any fun | .lagged _ | .full _ => true | .push _ _ _ => false
+      let hub ← sh.wsTopics.get
+      if !rejected && (hub.topic? key).isSome then
+        let deliverBatch : WsTopicBatch → BaseIO Unit := fun b => do
+          if ← busyRef.get then
+            let q ← pendingTopicBatchesRef.modifyGet fun qs =>
+              let qs' := qs ++ [b]
+              (qs', qs')
+            if q.length > sh.opts.wsTopics.ring_max ||
+                WsTopic.ringBytes q > sh.opts.wsTopics.ringBytes_max ||
+                WsTopic.ringFrames q > sh.opts.wsTopics.ringFrames_max then
+              onClosed
+              sh.ws.modify (·.erase id)
+              sh.cancelWs id
+              sh.place.wsPush id (.close 1012 "lagged")
+          else
+            stateRef.modify fun s => tw.advance s b.cursor
+            for m in b.frames do sh.place.wsPush id m.push
+        match (← sh.topicMeta.get)[key]? with
+        | some entry =>
+          sh.topicMeta.modify fun m =>
+            m.insert key { entry with deliver := entry.deliver.insert id deliverBatch }
+        | none =>
+          let topicReqId ← sh.allocTopicReqId
+          let kind := name ++ ".watch"
+          let entry : TopicEntry := {
+            reqId := topicReqId
+            runPoll := fun reqId cursor done => do
+              sh.driver.query reqId kind (← sh.moment) (tw.poll cursor) fun
+                | .ok batches => done (some batches)
+                | .aborted _ | .failed _ | .unknown _ => done none
+            deliver := ({} : Std.HashMap ReqId (WsTopicBatch → BaseIO Unit)).insert id deliverBatch }
+          sh.topicMeta.modify fun m => m.insert key entry
+      sh.performTopicActions key acts
+  return { onAttached, deliver, pollWatch, onClosed }
 
 mutual
 
@@ -234,7 +401,7 @@ private partial def Shell.perform (sh : Shell S E Cmd C A) :
     if let some runner := sh.live then runner.disconnect id
     return none
   | .wsUpgrade id wsProg => do
-    let active ← sh.mkWsActive id "ws" wsProg
+    let active ← sh.mkWsActive id wsProg.name wsProg
     sh.ws.modify (·.insert id active)
     sh.place.wsConfigure id wsProg.config
     sh.place.answer (id, WebSocket.accept wsProg.protocol)
@@ -308,11 +475,14 @@ private partial def Shell.source (sh : Shell S E Cmd C A) (id : ReqId)
 
 end
 
-/-- Re-run read-only `watch` queries for all active WebSocket connections on this core. -/
+/-- Re-run read-only `watch` queries for per-socket watches and active coalesced topics on this core. -/
 private def Shell.pollWsWatches (sh : Shell S E Cmd C A) : BaseIO Unit := do
   let active ← sh.ws.get
   for (_, slot) in active.toList do
     slot.pollWatch
+  let topicKeys := (← sh.topicMeta.get).toList.map (·.1)
+  for key in topicKeys do
+    sh.pollTopic key
 
 private def Shell.wsAttached (sh : Shell S E Cmd C A) (id : ReqId) : BaseIO Unit := do
   if let some slot := (← sh.ws.get)[id]? then
@@ -325,10 +495,10 @@ private def Shell.wsDeliver (sh : Shell S E Cmd C A) (id : ReqId) (index : Nat)
   | none => sh.place.wsAnswer id index (.close 1000 "")
 
 private def Shell.wsClosed (sh : Shell S E Cmd C A) (id : ReqId) : BaseIO Unit := do
-  let wasWs ← sh.ws.modifyGet fun m => (m.contains id, m.erase id)
-  if wasWs then
-    sh.driver.cancel id
-    if let some cancel ← sh.away.modifyGet fun m => (m[id]?, m.erase id) then cancel
+  let slot? ← sh.ws.modifyGet fun m => (m[id]?, m.erase id)
+  if let some slot := slot? then
+    slot.onClosed
+    sh.cancelWs id
 
 /-- Serve a `Router S E Cmd C A` on per-core event loops over an on-loop
 `Cores.Backend S E Cmd`, which `Site.serve` makes of a store. Each core decides with
@@ -381,7 +551,8 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
                    script := Live.scriptResponse?, watches := driver.watchQuery.isSome }
           driver, opts, live, place
           state := ← IO.mkRef {}, away := ← IO.mkRef {}, sources := ← IO.mkRef {}
-          ws := ← IO.mkRef {}, wsEpoch, lastWsEpoch := ← IO.mkRef 0
+          ws := ← IO.mkRef {}, wsTopics := ← IO.mkRef {}, topicMeta := ← IO.mkRef {}
+          nextTopicId := ← IO.mkRef 0, wsEpoch, lastWsEpoch := ← IO.mkRef 0
           lastWsPollMs := ← IO.mkRef (← place.now_ms) }
         return {
           enter := fun id request => discard <| sh.feed (.request id request)
@@ -408,6 +579,10 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
               sh.pollWsWatches
           wakeAt := driver.wakeAt
           stop := do
+            for (_, entry) in (← sh.topicMeta.get).toList do
+              sh.driver.cancel entry.reqId
+            sh.topicMeta.set {}
+            sh.wsTopics.set {}
             sh.ws.set {}
             discard <| sh.feed .stop
             driver.stop } }

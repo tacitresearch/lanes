@@ -213,7 +213,7 @@ def ws {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β σ C A : Ty
     (name : String) (route : Route α β) (access : Access U)
     (onConnect : In U Env α β access → ReadHandlerM.Of S E C A (WsConnect σ))
     (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A (WsStep σ))
-    (watch : Option (In U Env α β access → σ → QueryM S E (σ × List WebSocket.Message)) := none)
+    (watch : WsWatch S E U Env α β access σ := .none)
     (policy : Option RoutePolicy := none)
     (config : WebSocket.Session.Config := {})
     (_hmethod : route.method = .get := by decide) :
@@ -240,13 +240,24 @@ def ws {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β σ C A : Ty
           | .ok (.reject resp) => .response resp
           | .ok (.accept init initialSend protocol) =>
             .ws {
+              name
               State := σ
               init
               initialSend
               protocol
               config
               onMessage := onMessage r
-              watch := watch.map fun w => w r }
+              watch := match watch with
+                | .none => .none
+                | .perSocket w => .perSocket (w r)
+                | .topic subscribe poll advance cursorOf =>
+                  let sub := subscribe r init
+                  .topic {
+                    topic := sub.topic
+                    initCursor := sub.initCursor
+                    poll := poll r.env sub.topic
+                    advance
+                    cursorOf } }
           | .error fault => .response ((fault.after e).response formatErr ctx.request)
     | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
     | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))

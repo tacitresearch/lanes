@@ -1809,6 +1809,55 @@ info: 'Lanes.Http.ClientPool.Attempt.safe_retries_stale_once_and_succeeds' depen
 /-- info: 'Lanes.Http.Endpoint.ws_resultCommandsHold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Endpoint.ws_resultCommandsHold
 
+/-- info: 'Lanes.Http.Endpoint.ws_topic_poll_independent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Endpoint.ws_topic_poll_independent
+
+-- Lanes.Web.Http.WsTopicSound
+/-- info: 'Lanes.Http.WsTopic.Topic.ring_bounded' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Topic.ring_bounded
+
+/-- info: 'Lanes.Http.WsTopic.Topic.headCursor_mono' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Topic.headCursor_mono
+
+/-- info: 'Lanes.Http.WsTopic.Topic.ring_sorted' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Topic.ring_sorted
+
+/-- info: 'Lanes.Http.WsTopic.Topic.no_duplicate_delivery' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Topic.no_duplicate_delivery
+
+/-- info: 'Lanes.Http.WsTopic.Topic.init_subsNodup' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Topic.init_subsNodup
+
+/-- info: 'Lanes.Http.WsTopic.Topic.join_subsNodup' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Topic.join_subsNodup
+
+/-- info: 'Lanes.Http.WsTopic.Topic.leave_subsNodup' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Topic.leave_subsNodup
+
+/-- info: 'Lanes.Http.WsTopic.Topic.advanceSub_subsNodup' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Topic.advanceSub_subsNodup
+
+/-- info: 'Lanes.Http.WsTopic.Topic.applyPoll_subsNodup' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Topic.applyPoll_subsNodup
+
+/-- info: 'Lanes.Http.WsTopic.Topic.no_duplicate_push_pairs' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Topic.no_duplicate_push_pairs
+
+/-- info: 'Lanes.Http.WsTopic.Topic.no_silent_drop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Topic.no_silent_drop
+
+/-- info: 'Lanes.Http.WsTopic.Hub.topics_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Hub.topics_bounded
+
+/-- info: 'Lanes.Http.WsTopic.Hub.leave_topics_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Hub.leave_topics_bounded
+
+/-- info: 'Lanes.Http.WsTopic.Hub.applyPoll_topics_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Hub.applyPoll_topics_bounded
+
+/-- info: 'Lanes.Http.WsTopic.Hub.leave_last_erases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.WsTopic.Hub.leave_last_erases
+
 /-- info: 'Lanes.Http.Router.commands_allowed_all' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.commands_allowed_all
 

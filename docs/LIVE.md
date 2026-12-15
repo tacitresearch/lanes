@@ -390,8 +390,9 @@ It has three parts and a cursor type of the application's choosing, kept per soc
   a fault mid-socket, so it sees every outcome itself), so a write over a socket is the same command, under
   the same theorems, as a write over HTTP. It answers `.reply cursor messages` or
   `.close code reason`.
-- `watch`, optional, is a read-only query from the cursor to a new cursor and the messages to
-  send. It is how one client's change reaches the others.
+- `watch` (`Http.WsWatch`, default `.none`) is how one client's change reaches the others:
+  - `Http.WsWatch.perSocket`: a read-only query run once per open socket per round (`O(sockets)` DB queries).
+  - `Http.WsWatch.topic`: a shared read-only `poll` query run **once per active `(endpoint, topic)` per core** (`O(topics)` DB queries), fanning out cursor-stamped `Http.WsTopicBatch` frames in RAM to every socket subscribed to that topic.
 
 ```lean
 .ws "feed" (.get (.seg "feed")) .anon
@@ -414,7 +415,7 @@ It has three parts and a cursor type of the application's choosing, kept per soc
       | .aborted _ | .failed _ => return .reply cursor [.text "not posted"]
       | .unknown _ => return .reply cursor []
     | .binary _ => return .close 1003 "text frames only")
-  (watch := some fun _ cursor => do
+  (watch := .perSocket fun _ cursor => do
     return feedMessages cursor (← feedAfter cursor))
 ```
 
@@ -425,21 +426,57 @@ row another socket committed just before is not skipped; when that read fails it
 and `watch` sends the rows. A post whose outcome is unknown may have committed, so it is not
 answered "not posted": `watch` sends the row if it did. Each socket is sent each row once.
 
+**Coalesced topic watches (`Http.WsWatch.topic`).** When many sockets watch the same shared stream
+(for example a chat room or collaborative canvas), use `Http.WsWatch.topic`:
+
+- `subscribe : In U Env α β access → σ → Http.WsSubscription` chooses the topic name (`topic`) and
+  initial cursor (`initCursor`) from the authenticated upgrade request and `onConnect` state. Topics
+  are namespaced per `(endpointName, topic)` on each core. Applications must authorize topic
+  membership in `Access` / `onConnect` and choose tenant-scoped topic keys whenever data is
+  tenant-private.
+- `poll : Env → String → Int64 → QueryM S E (List WsTopicBatch)` reads cursor-stamped batches after
+  the topic's `headCursor`. By type it receives only `(env, topic, cursor)` and never `r.me` or
+  `r.request`, so for a fixed `(env, topic, cursor)` the shared poll query is independent of which
+  caller triggered it (`Http.Endpoint.ws_topic_poll_independent`).
+- `advance : σ → Int64 → σ` (optional) keeps the socket's `onMessage` state in sync with topic
+  pushes; `cursorOf : σ → Option Int64` (optional) advances the subscriber's topic cursor after
+  `onMessage` directly sends rows, preventing duplicate echoes (including discarding deferred topic
+  batches with `b.cursor ≤ echoedCursor` that arrived while `onMessage` was in flight). `cursorOf`
+  must return a **contiguous delivered prefix** — i.e., only advance `cursorOf` when every row up
+  to that cursor has been delivered to the socket (such as a post-commit query returning all rows
+  `> prevCursor`). If `onMessage` only echoes its own inserted row without reading concurrent
+  writers' rows, leave `cursorOf := fun _ => none` so the topic poll delivers every row in order.
+- **Per-core coalescing & MVCC skew.** Each core runs one single-flight `poll` query per active
+  `(endpoint, topic)` on each announcement round (and at least once a second while any socket is
+  open), using a synthetic per-core `ReqId` so disconnecting one socket never cancels the shared
+  query. When the last subscriber leaves a topic, the topic is erased and its query is cancelled.
+  Subscribers joining at `initCursor` replay only retained batches with `cursor > initCursor`,
+  avoiding duplicates or missed rows across MVCC snapshot skew.
+- **Bounds (`Http.WsTopic.Config`, on `Http.RouterOptions.wsTopics`):** each core keeps at most
+  `topics_max` (1,024) active topics; a new topic past the cap closes the joining socket with
+  `1013 "topics full"`. Each topic retains at most `ring_max` (256) batches, `ringBytes_max`
+  (4 MiB) of payload bytes, and `ringFrames_max` (4,096) total frames (including empty frames),
+  accepting at most `batch_max` (1,024) batches per poll. Evicting old
+  batches advances `floorCursor`; any subscriber whose cursor falls behind `floorCursor` is closed
+  with `1012 "lagged"` so it reconnects from `onConnect` rather than silently missing rows.
+
 Before `onConnect`, a request that is not a valid RFC 6455 upgrade is refused, and so is a
 browser's upgrade from another origin (`403`): with no origin configured, an upgrade that carries
 an `Origin` header or a cookie is refused.
 
-**When `watch` runs.** Each core runs the `watch` query of every socket it holds when the store
-announces a commit, and at least once a second while it holds any socket. That is one query per
-open socket per round. A socket whose handler is still running is marked and runs `watch` once
-when it finishes, so rounds do not queue up. Write `watch` as a query on an index from the cursor
-(`feedAfter cursor`), not a read of the whole table.
+**When `watch` runs.** Each core runs `perSocket` watch queries and active `topic` watch queries
+when the store announces a commit, and at least once a second while it holds any socket. A socket
+or topic whose query is still in flight is marked and runs once more when it finishes, so rounds do
+not queue up. Write `watch` / `poll` as a query on an index from the cursor (`feedAfter cursor`),
+not a read of the whole table.
 
-**Bounds** (`WebSocket.Session.Config`, the `.ws` endpoint's `config`, `{}` unless given): a frame is at most `frame_max` bytes
-(64 KiB), the bytes waiting to be written to one socket at most `outbox_max` (4 MiB), and a
-message with no room closes the socket `1008`. A quiet peer is pinged after `ping_ms` (20 s) and
-closed after `idle_ms` (60 s).
+**Session bounds** (`WebSocket.Session.Config`, the `.ws` endpoint's `config`, `{}` unless given):
+a frame is at most `frame_max` bytes (64 KiB), the bytes waiting to be written to one socket at
+most `outbox_max` (4 MiB), and a message with no room closes the socket `1008`. A quiet peer is
+pinged after `ping_ms` (20 s) and closed after `idle_ms` (60 s).
 
-**Limits.** The cursor is in memory: a client that reconnects starts from `onConnect`. There is no
-WebSocket client in Lanes and no compression (permessage-deflate). No benchmark measures one commit
-sent to many sockets. `TRUST.md` has the claims and the rest of the limits.
+**Limits.** Cursors and topic rings live in memory and are lost on restart: a client that
+reconnects starts from `onConnect`. Topic coalescing is per core (`O(topics × cores)` queries per
+round). Authentication and session revocation are checked at the WebSocket upgrade (`onConnect`),
+not re-checked mid-socket on pushed topic frames. There is no WebSocket client in Lanes and no
+compression (permessage-deflate). `TRUST.md` has the claims and the rest of the limits.

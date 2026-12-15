@@ -76,6 +76,7 @@ public import Lanes.Web.Http.SseSound
 public import Lanes.Web.Http.SigV4Sound
 public import Lanes.Web.Http.CorsSound
 public import Lanes.Web.Http.WireSound
+public import Lanes.Web.Http.WsTopicSound
 
 /-!
 The framework's soundness theorems, verification models, and proof helpers: what the kernel, the
