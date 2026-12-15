@@ -612,6 +612,10 @@ MUTANTS = [
      "examples/rookery/Rookery/Domain/Queries.lean",
      "  if (← Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef sid.val at_s) == some n.val then",
      "  if (fun _ => true) (← Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef sid.val at_s) then"),
+    ("rookery home: a member reads another account's timeline",
+     "examples/rookery/Rookery/Web/Router.lean",
+     "      (watchTimelineQuery r.env.config r.now_s me.user.name me.user.session r.params) fun",
+     "      (watchTimelineQuery r.env.config r.now_s ⟨\"ann\", rfl⟩ me.user.session r.params) fun"),
 
     # examples/site has no store and no command; its one write is the theme's cookie.
     ("site theme: the theme is not switched", "examples/site/Site/Web.lean",
@@ -695,10 +699,6 @@ TESTED = {
         "the session theorems are of safety, whom a cookie may let in, which letting no one in "
         "keeps: that a live session's cookie opens until its expiry is a run, which the expiry "
         "test makes",
-    "rookery home: the live timeline is read whether or not its session is open":
-        "the live page is not proved confidential at the route (#1219): `timeline_confidential` "
-        "takes the session row as given, and the router's own session check runs before it; the "
-        "test asks the query of a session logged out",
     "rookery visitor: an IPv4-mapped address is another visitor than its IPv4 address":
         "which address a visitor is, is text the key prints; no theorem is about `Ip.print`, so "
         "the test compares the keys of a mapped address and its IPv4 address",

@@ -727,14 +727,47 @@ Commands (the top-level write transactions):
                                   db)
                 m db
   ```
-- `Rookery.Web.timeline_confidential`: **What a member's timeline reads (`Rookery.Web.timeline_confidential`).** The query the home page asks, live, of a member's session (`watchTimelineQuery`) answers alike on any two databases that agree on that session's row and on the member's timeline (`SameTimeline`): their follow rows, and the posts of whom they follow and their own. Whatever else differs — `members`, `windows`, `failures`, `apiKeys`, every other session, every other account's follow rows and the posts of accounts the member does not follow — it answers the same. The page is live, which `Loopback.read_confidential` does not cover, so this is said of its query.
+- `Rookery.Web.timeline_confidential`: **What a member's timeline reads (`Rookery.Web.timeline_confidential`).** The query the home page asks, live, of a member's session (`watchTimelineQuery`) answers alike on any two databases that agree on that session's row and, when that session is open for the member at `at_s`, on the member's timeline (`SameTimeline`): their follow rows, and the posts of whom they follow and their own. When the session is not open for the member at `at_s`, the query's result depends only on that session's row, regardless of any follow or post rows. Whatever else differs — `members`, `windows`, `failures`, `apiKeys`, every other session, every other account's follow rows and the posts of accounts the member does not follow — it answers the same.
   ```lean
   ∀ (config : Rookery.Config) (at_s : Int64) (n : Rookery.Name) (sid : Rookery.SessionId)
     (cursor? : Option Rookery.TimelineCursor) (m : Lanes.Moment) {db₁ db₂ : Rookery.RookeryDb},
     db₁.sessions.get sid.val = db₂.sessions.get sid.val →
-      Rookery.Web.SameTimeline n db₁ db₂ →
+      ((Lanes.Auth.Rows.Sessions.holder config.sessions Rookery.RookeryDb.sessionsRef sid.val
+                  at_s).runQuery
+              m db₁ =
+            Except.ok (some n.val) →
+          Rookery.Web.SameTimeline n db₁ db₂) →
         Lanes.Db.DbM.runQuery (Rookery.watchTimelineQuery config at_s n sid cursor?) m db₁ =
           Lanes.Db.DbM.runQuery (Rookery.watchTimelineQuery config at_s n sid cursor?) m db₂
+  ```
+- `Rookery.Web.home_confidential`: **Read confidentiality on `GET /` (`Rookery.Web.home_confidential`).** Across any two `Loopback` states serving `Web.router s` alike (`Loopback.Alike`) with the same commit count (`lb₁.commits = lb₂.commits`, so the rendered live token's version matches), whose stores may fail or not answer a read by one rule (`Loopback.FaultsBy`) — whatever else differs (`members`, `windows`, `failures`, `apiKeys`, every other session, every other account's follow rows, and the posts of accounts the member does not follow) — `Loopback.send` produces the exact same `Http.Response` if, for the member and session the request's cookie names (`AuthScheme.extract`), the databases agree on that session's row and on their timeline (`SameTimeline`).
+  ```lean
+  ∀ (s : Rookery.Web.Settings)
+    (lb₁ lb₂ : Lanes.Http.Loopback Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd)
+    (req : Lanes.Http.Request),
+    autoParam (req.method = Rookery.Web.Routes.home.method) Rookery.Web.home_confidential._auto_1 →
+      autoParam (req.path = Rookery.Web.Routes.home.path.print ())
+          Rookery.Web.home_confidential._auto_3 →
+        autoParam (Lanes.Http.Loopback.Alike (Rookery.Web.router s) lb₁ lb₂)
+            Rookery.Web.home_confidential._auto_5 →
+          lb₁.commits Empty Empty = lb₂.commits Empty Empty →
+            ∀
+              (rule :
+                optParam (Lanes.Http.Loopback.FaultRule Rookery.RookeryDb Rookery.RookeryError)
+                  fun {β} ↦ Lanes.Http.Loopback.neverFaults),
+              autoParam (Lanes.Http.Loopback.FaultsBy (fun {β} ↦ rule) lb₁)
+                  Rookery.Web.home_confidential._auto_7 →
+                autoParam (Lanes.Http.Loopback.FaultsBy (fun {β} ↦ rule) lb₂)
+                    Rookery.Web.home_confidential._auto_9 →
+                  (∀ (raw : Lanes.Http.AuthenticatedAs Rookery.Web.SessionCred),
+                      (Rookery.Web.browserAuth s).extract
+                            (Lanes.Http.Loopback.arriving (lb₁.now_ms Empty Empty) req) =
+                          some raw →
+                        (lb₁.db Empty Empty).sessions.get raw.user.user.session.val =
+                            (lb₂.db Empty Empty).sessions.get raw.user.user.session.val ∧
+                          Rookery.Web.SameTimeline raw.user.user.name (lb₁.db Empty Empty)
+                            (lb₂.db Empty Empty)) →
+                    (lb₁.send req).snd = (lb₂.send req).snd
   ```
 - `Rookery.Web.api_timeline_confidential`: **Read confidentiality on `GET /api/timeline` (`Rookery.Web.api_timeline_confidential`).** Across any two `Loopback` states serving `Web.router s` alike (`Loopback.Alike`), whose stores may fail or not answer a read by one rule (`Loopback.FaultsBy`), whatever else differs, `Loopback.send` answers alike if, for the member the request's token names (`AuthScheme.extract`), the databases agree on that member's row, which holds their current token, and on their timeline (`SameTimeline`).
   ```lean
