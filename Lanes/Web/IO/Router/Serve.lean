@@ -77,6 +77,11 @@ private def Shell.allocTopicReqId (sh : Shell S E Cmd C A) : BaseIO ReqId := do
   let seq ← sh.nextTopicId.modifyGet fun n => (n, n + 1)
   return (1 <<< 61) + sh.place.index * Lanes.Runtime.idSpan + seq
 
+/-- Cancel any in-flight store query and offloaded work for socket `id`. Idempotent. -/
+private def Shell.cancelWs (sh : Shell S E Cmd C A) (id : ReqId) : BaseIO Unit := do
+  sh.driver.cancel id
+  if let some cancel ← sh.away.modifyGet fun m => (m[id]?, m.erase id) then cancel
+
 private def Shell.performTopicActions (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey)
     (acts : List WsTopic.Action) : BaseIO Unit := do
   for act in acts do
@@ -93,9 +98,11 @@ private def Shell.performTopicActions (sh : Shell S E Cmd C A) (key : WsTopic.To
         | some entry => m.insert key { entry with advances := entry.advances.erase subId }
         | none => m
       sh.ws.modify (·.erase subId)
+      sh.cancelWs subId
       sh.place.wsPush subId (.close 1012 "lagged")
     | .full subId =>
       sh.ws.modify (·.erase subId)
+      sh.cancelWs subId
       sh.place.wsPush subId (.close 1013 "topics full")
 
 private def Shell.leaveTopic (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey) (id : ReqId) :
@@ -198,6 +205,7 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
   let busyRef ← IO.mkRef false
   let pendingWatchRef ← IO.mkRef false
   let pendingMsgRef ← IO.mkRef (none : Option (Nat × WebSocket.Message))
+  let pendingTopicCursorRef ← IO.mkRef (none : Option Int64)
   let onClosed : BaseIO Unit := do
     if let .topic tw := wsProg.watch then
       sh.leaveTopic (name, tw.topic) id
@@ -234,12 +242,26 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
           busyRef.set false
           onClosed
           sh.ws.modify (·.erase id)
+          sh.cancelWs id
           sh.place.wsAnswer id index (.close WebSocket.internalError "")
         | some (.reply nextState frames) => do
-          stateRef.set nextState
-          if let .topic tw := wsProg.watch then
-            if let some c := tw.cursorOf nextState then
-              sh.wsTopics.modify fun hub => hub.advanceSub (name, tw.topic) id c
+          if !(← sh.ws.get).contains id then
+            busyRef.set false
+            return
+          let finalState ← match wsProg.watch with
+            | .topic tw =>
+              let pendingCur? ← pendingTopicCursorRef.modifyGet fun p => (p, none)
+              let merged := match pendingCur? with
+                | some tc =>
+                  match tw.cursorOf nextState with
+                  | some mc => if mc < tc then tw.advance nextState tc else nextState
+                  | none => tw.advance nextState tc
+                | none => nextState
+              if let some c := tw.cursorOf merged then
+                sh.wsTopics.modify fun hub => hub.advanceSub (name, tw.topic) id c
+              pure merged
+            | .none | .perSocket _ => pure nextState
+          stateRef.set finalState
           for m in frames do sh.place.wsPush id m.push
           sh.place.wsAnswer id index .ok
           sh.wsEpoch.modify (· + 1)
@@ -249,12 +271,14 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
           for m in frames do sh.place.wsPush id m.push
           onClosed
           sh.ws.modify (·.erase id)
+          sh.cancelWs id
           sh.place.wsAnswer id index (.close code reason)
   let deliver (index : Nat) (incoming : WebSocket.Session.Incoming) : BaseIO Unit := do
     match incoming with
     | .closed _ =>
       onClosed
       sh.ws.modify (·.erase id)
+      sh.cancelWs id
       sh.place.wsAnswer id index .ok
     | .text s =>
       let busy ← busyRef.modifyGet fun b => (b, true)
@@ -279,7 +303,13 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
       let rejected := acts.any fun | .lagged _ | .full _ => true | .push _ _ _ => false
       let hub ← sh.wsTopics.get
       if !rejected && (hub.topic? key).isSome then
-        let advFn : Int64 → BaseIO Unit := fun c => stateRef.modify fun s => tw.advance s c
+        let advFn : Int64 → BaseIO Unit := fun c => do
+          if ← busyRef.get then
+            pendingTopicCursorRef.modify fun
+              | some prev => some (if prev < c then c else prev)
+              | none => some c
+          else
+            stateRef.modify fun s => tw.advance s c
         match (← sh.topicMeta.get)[key]? with
         | some entry =>
           sh.topicMeta.modify fun m =>
@@ -456,8 +486,7 @@ private def Shell.wsClosed (sh : Shell S E Cmd C A) (id : ReqId) : BaseIO Unit :
   let slot? ← sh.ws.modifyGet fun m => (m[id]?, m.erase id)
   if let some slot := slot? then
     slot.onClosed
-    sh.driver.cancel id
-    if let some cancel ← sh.away.modifyGet fun m => (m[id]?, m.erase id) then cancel
+    sh.cancelWs id
 
 /-- Serve a `Router S E Cmd C A` on per-core event loops over an on-loop
 `Cores.Backend S E Cmd`, which `Site.serve` makes of a store. Each core decides with

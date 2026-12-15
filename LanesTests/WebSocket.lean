@@ -717,8 +717,207 @@ def topicFanOutLive : Async (List (String × Bool)) := do
     ("websocket live topic fan-out: 20 clients trigger O(1) watch queries instead of O(clients)", o1Queries),
     ("websocket live topic fan-out: 0 watch queries run after all clients disconnect", zeroAfterClose) ]
 
+open Std Std.Async in
+/-- Deterministic live tests for `Serve.lean` topic concurrency & cleanup:
+1. Topic poll finishes WHILE async `onMessage` is in flight: `pendingTopicCursorRef` merges the
+   newer topic cursor into `stateRef` so a subsequent `onMessage` sees cursor `1` (not stale `0`).
+2. `onMessage` finishes BEFORE a held topic poll completes: `advanceSub` prevents duplicate echo.
+3. Lagged eviction (`1012`) immediately calls `driver.cancel` for the evicted socket's `ReqId`. -/
+def topicRaceLive : Async (List (String × Bool)) := do
+  -- Router where `"ping"` runs a read query and reports its current cursor without advancing it,
+  -- while `"post"` commits a row and advances its cursor (exercising `cursorOf`).
+  let raceRouter : Http.Router FeedDb String FeedCmd :=
+    let sub : Http.SubRouter FeedDb String FeedCmd := {
+      name := "raceSub"
+      auth := { origin := some "http://ws.test" }
+      endpoints := [
+        .ws "topicRace" (.get (Http.Path.pre "race" Http.Path.slug)) .anon
+          (onConnect := fun _ => return .accept (0 : Int64) [])
+          (onMessage := fun _ cursor msg => do
+            match msg with
+            | .text "ping" =>
+              let _ ← Http.RouteM.runQuery (feedAfter cursor)
+              return .reply cursor [.text s!"seen:{cursor}"]
+            | .text body =>
+              match ← Http.RouteM.runCmd (FeedCmd.post body) with
+              | .ok row => return .reply row.id [.text s!"{row.id}:{row.body}"]
+              | .aborted _ | .failed _ | .unknown _ => return .reply cursor []
+            | .binary _ => return .close 1003 "text frames only")
+          (watch := .topic
+            (subscribe := fun r cursor => (r.captures.text, cursor))
+            (poll := fun _ _ cursor => do
+              let rows ← feedAfter cursor
+              return rows.map fun row =>
+                { cursor := row.id, frames := [.text s!"{row.id}:{row.body}"] })
+            (advance := fun _ c => c)
+            (cursorOf := fun c => some c))
+      ] }
+    Http.Router.of [sub.mount]
+  -- Case 1: topic poll finishes WHILE `onMessage` ("ping") is in flight
+  let order1Ok ← do
+    let mem ← Db.Memory.Database.new
+    let .ok () ← mem.declareSchema FeedDb.schema | mem.close; pure false
+    let store := mem.store FeedDb String [lanes_ws_feed.table.name]
+    let heldPing ← IO.mkRef (none : Option (BaseIO Unit))
+    let holdNextPing ← IO.mkRef true
+    let baseBackend := store.backend.mapCmd fun c => (Lanes.CmdKind.cmdKind c, feedHandler.run c)
+    let raceBackend : Db.Backend FeedDb String FeedCmd := {
+      State := baseBackend.State
+      openCore := baseBackend.openCore
+      driver := fun h =>
+        let d := baseBackend.driver h
+        { d with
+          query := fun id kind m q k => do
+            if kind == "topicRace.ws" then
+              if ← holdNextPing.modifyGet fun b => (b, false) then
+                d.query id kind m q fun out => do
+                  heldPing.set (some (k out))
+              else
+                d.query id kind m q k
+            else if kind == "topicRace.watch" then
+              d.query id kind m q fun out => do
+                k out
+                -- Release held `onMessage` AFTER topic poll pushed cursor 1
+                if let some resume ← heldPing.modifyGet fun r => (r, none) then
+                  resume
+            else
+              d.query id kind m q k } }
+    let server ← Http.serve
+      (Http.Site.serveBackend raceRouter raceBackend
+        (opts := { announcements := some mem.announcements }))
+      { port := 0, cores := 1, tick_ms := 20 }
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["race", "r1"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", "http://ws.test")]
+    try
+      let sock ← TCP.Socket.Client.mk
+      sock.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+      sock.send reqWire
+      let (buf, head, _) ← recvTexts sock (fun _ => true)
+      Async.sleep 40
+      -- Start async `onMessage` ("ping"); its query callback is held until topic poll runs
+      sock.send (masked .text "ping".toUTF8)
+      Async.sleep 40
+      -- Commit row 1 directly so `topicRace.watch` runs while "ping" is in flight
+      let _ ← Lanes.block (store.txn "direct.post" (← Moment.read) (postRow "from-topic"))
+      let (buf, _, texts1) ← recvTexts sock (·.length ≥ 2) buf
+      -- Now send a second "ping": its `stateRef` MUST have been merged to cursor 1!
+      sock.send (masked .text "ping".toUTF8)
+      let (_, _, texts2) ← recvTexts sock (·.length ≥ 3) buf
+      try sock.shutdown catch _ => pure ()
+      pure (head.startsWith "HTTP/1.1 101"
+        && texts1 == ["1:from-topic", "seen:0"]
+        && texts2 == ["1:from-topic", "seen:0", "seen:1"])
+    finally
+      server.stop
+      mem.close
+  -- Case 2: `onMessage` ("post") completes BEFORE a held topic poll finishes (no duplicate echo)
+  let order2Ok ← do
+    let mem ← Db.Memory.Database.new
+    let .ok () ← mem.declareSchema FeedDb.schema | mem.close; pure false
+    let store := mem.store FeedDb String [lanes_ws_feed.table.name]
+    let heldWatch ← IO.mkRef (none : Option (BaseIO Unit))
+    let holdNextWatch ← IO.mkRef true
+    let baseBackend := store.backend.mapCmd fun c => (Lanes.CmdKind.cmdKind c, feedHandler.run c)
+    let raceBackend : Db.Backend FeedDb String FeedCmd := {
+      State := baseBackend.State
+      openCore := baseBackend.openCore
+      driver := fun h =>
+        let d := baseBackend.driver h
+        { d with
+          query := fun id kind m q k => do
+            if kind == "topicRace.watch" then
+              if ← holdNextWatch.modifyGet fun b => (b, false) then
+                d.query id kind m q fun out => do
+                  heldWatch.set (some (k out))
+              else
+                d.query id kind m q k
+            else
+              d.query id kind m q k } }
+    let server ← Http.serve
+      (Http.Site.serveBackend raceRouter raceBackend
+        (opts := { announcements := some mem.announcements }))
+      { port := 0, cores := 1, tick_ms := 20 }
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["race", "r2"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", "http://ws.test")]
+    try
+      let sock ← TCP.Socket.Client.mk
+      sock.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+      sock.send reqWire
+      let (buf, head, _) ← recvTexts sock (fun _ => true)
+      Async.sleep 40
+      sock.send (masked .text "mine".toUTF8)
+      let (buf, _, texts1) ← recvTexts sock (·.length ≥ 1) buf
+      -- Release the held watch poll after `onMessage` already finished and advanced subCursor to 1
+      if let some resume ← heldWatch.modifyGet fun r => (r, none) then resume
+      Async.sleep 60
+      sock.send (masked .text "ping".toUTF8)
+      let (_, _, texts2) ← recvTexts sock (·.length ≥ 2) buf
+      try sock.shutdown catch _ => pure ()
+      pure (head.startsWith "HTTP/1.1 101"
+        && texts1 == ["1:mine"]
+        && texts2 == ["1:mine", "seen:1"])
+    finally
+      server.stop
+      mem.close
+  -- Case 3: lagged eviction (`1012`) calls `driver.cancel` for the evicted socket's `ReqId`
+  let lagCancelOk ← do
+    let mem ← Db.Memory.Database.new
+    let .ok () ← mem.declareSchema FeedDb.schema | mem.close; pure false
+    let store := mem.store FeedDb String [lanes_ws_feed.table.name]
+    let pingReqId ← IO.mkRef (none : Option Lanes.Runtime.ReqId)
+    let cancelled ← IO.mkRef ([] : List Lanes.Runtime.ReqId)
+    let baseBackend := store.backend.mapCmd fun c => (Lanes.CmdKind.cmdKind c, feedHandler.run c)
+    let cancelBackend : Db.Backend FeedDb String FeedCmd := {
+      State := baseBackend.State
+      openCore := baseBackend.openCore
+      driver := fun h =>
+        let d := baseBackend.driver h
+        { d with
+          query := fun id kind m q k => do
+            if kind == "topicRace.ws" then
+              pingReqId.set (some id)
+              -- Keep the query in flight so eviction must cancel `id`
+              pure ()
+            else
+              d.query id kind m q k
+          cancel := fun id => do
+            cancelled.modify (id :: ·)
+            d.cancel id } }
+    let server ← Http.serve
+      (Http.Site.serveBackend raceRouter cancelBackend
+        (opts := { announcements := some mem.announcements, wsTopics := { ring_max := 1 } }))
+      { port := 0, cores := 1, tick_ms := 20 }
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["race", "r3"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", "http://ws.test")]
+    try
+      let sock ← TCP.Socket.Client.mk
+      sock.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+      sock.send reqWire
+      let (_, head, _) ← recvTexts sock (fun _ => true)
+      Async.sleep 40
+      -- Start an in-flight `onMessage` query on this socket
+      sock.send (masked .text "ping".toUTF8)
+      Async.sleep 40
+      -- Commit 2 rows in one burst so `ring_max := 1` advances `floorCursor` to 1 > subCursor 0
+      let _ ← Lanes.block (store.txn "direct.post" (← Moment.read) (do
+        let _ ← postRow "row1"
+        postRow "row2"))
+      Async.sleep 120
+      let reqId? ← pingReqId.get
+      let cIds ← cancelled.get
+      try sock.shutdown catch _ => pure ()
+      pure (head.startsWith "HTTP/1.1 101"
+        && match reqId? with | some rid => cIds.contains rid | none => false)
+    finally
+      server.stop
+      mem.close
+  return [
+    ("websocket live topic race: topic advance during in-flight onMessage is merged into stateRef", order1Ok),
+    ("websocket live topic race: onMessage completing before topic poll deduplicates echo", order2Ok),
+    ("websocket live topic race: lagged eviction (1012) cancels in-flight driver query for socket", lagCancelOk) ]
+
 def live : Std.Async.Async (List (String × Bool)) :=
-  return (← echoLive) ++ (← feedLive) ++ (← topicFanOutLive)
+  return (← echoLive) ++ (← feedLive) ++ (← topicFanOutLive) ++ (← topicRaceLive)
 
 def tests : List (String × Bool) :=
   frameTests ++ sessionTests ++ crlfTests ++ endpointWsTests ++ wsFaultTests ++ feedWsTests ++
