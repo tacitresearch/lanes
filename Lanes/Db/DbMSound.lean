@@ -1595,7 +1595,9 @@ theorem wp_countBy {eff : Effect} {E β : Type} [ColumnValue β] [BEq β] [Lawfu
     (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue)
     (post : List (β × Nat) → Db → Prop) (m : Moment) (db : Db) :
     (t.countBy (eff := eff) (E := E) col w order limit henc).wp post m db ↔
-      post ((t.getMap db).countBy w.eval col.get (order.beforeOn col.encode) limit) db := .rfl
+      post ((t.getMap db).countBy w.eval col.get
+        (fun a b => Sql.Value.compare (col.encode a) (col.encode b))
+        (order.beforeOn col.encode) limit) db := .rfl
 
 theorem wp_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
@@ -1809,7 +1811,9 @@ theorem wpTotal_countBy {eff : Effect} {E β : Type} [ColumnValue β] [BEq β] [
     (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue)
     (post : List (β × Nat) → Db → Prop) (m : Moment) (db : Db) :
     (t.countBy (eff := eff) (E := E) col w order limit henc).wpTotal post m db ↔
-      post ((t.getMap db).countBy w.eval col.get (order.beforeOn col.encode) limit) db := .rfl
+      post ((t.getMap db).countBy w.eval col.get
+        (fun a b => Sql.Value.compare (col.encode a) (col.encode b))
+        (order.beforeOn col.encode) limit) db := .rfl
 
 theorem wpTotal_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
@@ -1999,7 +2003,9 @@ theorem wpTotal_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClau
     (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue)
     (postOk : List (β × Nat) → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.countBy (eff := eff) (E := E) col w order limit henc).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).countBy w.eval col.get (order.beforeOn col.encode) limit) db := .rfl
+      postOk ((t.getMap db).countBy w.eval col.get
+        (fun a b => Sql.Value.compare (col.encode a) (col.encode b))
+        (order.beforeOn col.encode) limit) db := .rfl
 
 @[simp] theorem wpResult_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
@@ -2333,7 +2339,9 @@ instance noDraw_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClau
     (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue)
     (m : Moment) (db : Db) :
     (t.countBy (eff := .read) (E := E) col w order limit henc).runQuery m db =
-      .ok ((t.getMap db).countBy w.eval col.get (order.beforeOn col.encode) limit) := rfl
+      .ok ((t.getMap db).countBy w.eval col.get
+        (fun a b => Sql.Value.compare (col.encode a) (col.encode b))
+        (order.beforeOn col.encode) limit) := rfl
 
 theorem get_congr {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (m : Moment) {db₁ db₂ : Db} (h : (t.getMap db₁).get k = (t.getMap db₂).get k) :

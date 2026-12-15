@@ -453,7 +453,7 @@ def Op.onState : (o : Op) → State → o.Ret × List Row
   | .countBy s col order, db =>
     let rows := db.rows s.table.name
     let keys := (rows.filter s.matches).map (·.getD col .null)
-    (((TableMap.groupCountsOf keys).mergeSort order.before).take s.limit, rows)
+    (((TableMap.groupCountsOf Value.compare keys).mergeSort order.before).take s.limit, rows)
   | .insert t r, db =>
     let rows := db.rows t.name
     if rows.any (t.hasKey (t.keyOf r)) || t.clashes rows r then (false, rows)

@@ -1382,8 +1382,15 @@ def testCountBy : Bool :=
   let invalidCol := !(Sql.Op.countBy { table := accounts.table } 99 .keyAsc).valid
   let invalidKeyset := !(Sql.Op.countBy
     { table := accounts.table, keyset := some { columns := [0], values := [.int 1] } } 3 .keyAsc).valid
+  -- High-cardinality regression (25,000 distinct keys): must be stack-safe and O(n log n)
+  let hiN : Nat := 25000
+  let hiKeys : List Sql.Value := (List.range hiN).map fun i => Sql.Value.int (Int64.ofNat i)
+  let hiGroups := TableMap.groupCountsOf Sql.Value.compare hiKeys
+  let hiOk := hiGroups.length == hiN
+    && hiGroups.head? == some (Sql.Value.int 0, 1)
+    && hiGroups.getLast? == some (Sql.Value.int (Int64.ofNat (hiN - 1)), 1)
   keyAscOk && keyDescOk && countDescOk && countAscOk && filtLimOk
-    && emptyOk && validAtMax && invalidPastMax && invalidCol && invalidKeyset
+    && emptyOk && validAtMax && invalidPastMax && invalidCol && invalidKeyset && hiOk
 
 def tests : List (String × Bool) :=
   [ ("TableMap: relational ops, predicates, aggregates, keyset, returning", testTableMap),

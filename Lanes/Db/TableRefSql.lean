@@ -1795,7 +1795,25 @@ theorem countBy_sql_sound {β : Type} [ColumnValue β] [BEq β] [LawfulBEq β]
   intro s raw hr
   let sc : Sql.Scan := { table := t.table, where_ := w.sql, limit }
   let rawKeys := (raw.rows t.name |>.filter sc.matches).map (·.getD col.index .null)
-  let rawGs := ((TableMap.groupCountsOf rawKeys).mergeSort order.before).take limit
+  let rawGs := ((TableMap.groupCountsOf Value.compare rawKeys).mergeSort order.before).take limit
+  let keyCmp : β → β → Ordering := fun a b => Value.compare (col.encode a) (col.encode b)
+  haveI : Std.TransCmp Value.compare :=
+    { eq_swap := fun {a b} => valueCompare_swap b a, isLE_trans := valueCompare_trans }
+  haveI : Std.LawfulEqCmp Value.compare :=
+    { compare_self := fun {_} => (valueCompare_eq_iff _ _).mpr rfl
+      eq_of_compare := fun h => (valueCompare_eq_iff _ _).mp h }
+  have hinj : ∀ a b : β, col.encode a = col.encode b → a = b := by
+    intro a b hab
+    rw [henc] at hab
+    have h1 := congrArg (ColumnValue.ofValue (α := β)) hab
+    rw [ColumnValue.ofValue_toValue, ColumnValue.ofValue_toValue] at h1
+    exact Option.some.inj h1
+  haveI : Std.TransCmp keyCmp :=
+    { eq_swap := fun {a b} => valueCompare_swap (col.encode b) (col.encode a)
+      isLE_trans := fun h1 h2 => valueCompare_trans h1 h2 }
+  haveI : Std.LawfulEqCmp keyCmp :=
+    { compare_self := fun {_} => (valueCompare_eq_iff _ _).mpr rfl
+      eq_of_compare := fun h => hinj _ _ ((valueCompare_eq_iff _ _).mp h) }
   refine ⟨.groupCounts rawGs, ?_, ?_⟩
   · rw [sqlOp_exec_of_valid hvalid (by simpa [countByOp, Sql.Op.table] using hr.holds)]
     rfl
@@ -1807,24 +1825,19 @@ theorem countBy_sql_sound {β : Type} [ColumnValue β] [BEq β] [LawfulBEq β]
           (((t.getMap s).filter w.eval).map col.get).map col.encode := by
         simp only [List.map_map, Function.comp_def, col.get_encode]
       exact hmap ▸ hm
-    have hinj : ∀ a b : β, col.encode a = col.encode b → a = b := by
-      intro a b hab
-      rw [henc] at hab
-      have h1 := congrArg (ColumnValue.ofValue (α := β)) hab
-      rw [ColumnValue.ofValue_toValue, ColumnValue.ofValue_toValue] at h1
-      exact Option.some.inj h1
-    have hgp : (TableMap.groupCountsOf rawKeys).Perm
-        ((TableMap.groupCountsOf (((t.getMap s).filter w.eval).map col.get)).map
-          fun p => (col.encode p.1, p.2)) := by
-      rw [← TableMap.groupCountsOf_map_inj hinj]
-      exact TableMap.groupCountsOf_perm hkeys_perm
-    have hms := mergeSort_groupOrder_map order col.encode hgp (TableMap.groupCountsOf_nodup_fst rawKeys)
-    have htake : rawGs = (((t.getMap s).countBy w.eval col.get (order.beforeOn col.encode) limit).map
-        fun p => (col.encode p.1, p.2)) := by
+    have hgp : (TableMap.groupCountsOf Value.compare rawKeys).Perm
+        ((TableMap.groupCountsOf keyCmp (((t.getMap s).filter w.eval).map col.get)).map
+          fun p => (col.encode p.1, p.2)) :=
+      (TableMap.groupCountsOf_perm Value.compare hkeys_perm).trans
+        (TableMap.groupCountsOf_map_inj_perm keyCmp Value.compare hinj _)
+    have hms := mergeSort_groupOrder_map order col.encode hgp
+      (TableMap.groupCountsOf_nodup_fst Value.compare rawKeys)
+    have htake : rawGs = (((t.getMap s).countBy w.eval col.get keyCmp
+        (order.beforeOn col.encode) limit).map fun p => (col.encode p.1, p.2)) := by
       simp only [rawGs, TableMap.countBy, hms, List.map_take]
     simp only [countByOp]
     rw [htake]
-    generalize ((t.getMap s).countBy w.eval col.get (order.beforeOn col.encode) limit) = out
+    generalize ((t.getMap s).countBy w.eval col.get keyCmp (order.beforeOn col.encode) limit) = out
     rw [henc]
     induction out with
     | nil => rfl

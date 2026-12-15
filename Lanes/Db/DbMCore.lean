@@ -1543,7 +1543,9 @@ def countByOp {β : Type} [ColumnValue β] [BEq β]
       | some b => .ok (b, n)
       | none => .error s!"failed to decode group key from {t.name}"
     | _ => .error s!"expected groupCounts from {t.name}"
-  eval db := (t.getMap db).countBy w.eval col.get (order.beforeOn col.encode) limit
+  eval db := (t.getMap db).countBy w.eval col.get
+    (fun a b => Sql.Value.compare (col.encode a) (col.encode b))
+    (order.beforeOn col.encode) limit
 
 /-! ### Write operations (`WriteOp`) enforcing primary-key & unique secondary-index constraints -/
 
