@@ -559,4 +559,165 @@ theorem finish_done {A : Type} (honEnd : ∀ e, q.KeepsDone (onEnd e)) (job : Jo
 
 end Done
 
+/-! ## `FOR UPDATE SKIP LOCKED` rounds (`claimDueSkip`) -/
+
+section SkipLocked
+
+variable {W S E : Type} [DbState S] (q : Queue S W) (cfg : Jobs.Config)
+  (onEnd : Ending W → TxnM S E Unit)
+
+/-- **A skip-locked round keeps what each of its claims keeps**, at the round's moment. -/
+theorem wp_claimDueSkip (held : Int64 → Bool) (limit : Nat) {P : S → Prop} (m : Moment) (db : S)
+    (h : P db)
+    (hclaim : ∀ id db₁, P db₁ →
+      (q.claim cfg onEnd id (Int64.ofNat m.now_ms)).wp (fun _ db' => P db') m db₁) :
+    (claimDueSkip q cfg onEnd held limit).wp (fun _ db' => P db') m db := by
+  unfold claimDueSkip
+  rw [DbM.bind_eq, DbM.wp_bind, DbM.wp_nowMs, DbM.bind_eq, DbM.wp_bind]
+  unfold Queue.listDueSkip
+  db_wp
+  exact wp_claimEach q cfg onEnd _ m hclaim _ db h
+
+/-- **A skip-locked round keeps any invariant preserved by `Queue.Reworked` and `onEnd`.** -/
+theorem wp_claimDueSkip_reworked [q.payload.Lawful] (held : Int64 → Bool) (limit : Nat)
+    {P : S → Prop} (m : Moment) (db : S) (h : P db)
+    (hwell : ∀ db₁, P db₁ → q.IdWell db₁)
+    (hrework : ∀ db₁ t', P db₁ → q.Reworked (q.ref.getMap db₁) t' → P (q.ref.setMap db₁ t'))
+    (hend : ∀ e db₁, P db₁ → (onEnd e).wp (fun _ db' => P db') m db₁) :
+    (claimDueSkip q cfg onEnd held limit).wp (fun _ db' => P db') m db :=
+  wp_claimDueSkip q cfg onEnd held limit m db h fun id db₁ h₁ =>
+    q.wp_claim_reworked cfg onEnd id _ m db₁ h₁ (hwell db₁ h₁) (hrework db₁ · h₁) hend
+
+theorem claimDueSkip_keeps [q.payload.Lawful] {onEnd : Ending W → TxnM S E Unit}
+    (honEnd : ∀ e, q.Keeps (onEnd e)) (held : Int64 → Bool) (limit : Nat) :
+    q.Keeps (claimDueSkip q cfg onEnd held limit) :=
+  Queue.Keeps.bind q (nowMs_keeps q) fun now_ms =>
+    Queue.Keeps.bind q (q.listDueSkip_keeps held now_ms _)
+      fun ids => claimEach_keeps q cfg honEnd now_ms ids
+
+theorem claimDueSkip_has [q.payload.Lawful] {onEnd : Ending W → TxnM S E Unit}
+    (honEnd : ∀ e, q.Keeps (onEnd e)) (held : Int64 → Bool) (limit : Nat)
+    {m : Moment} {fresh : Nat → Int64} {i : Nat} {db db' : S}
+    {jobs : List (Job W)} {i' : Nat} (hwell : q.IdWell db)
+    (hrun : (claimDueSkip q cfg onEnd held limit).run m fresh i db = .ok (jobs, db', i')) :
+    ∀ j ∈ jobs, q.Has db' j.run j.work := by
+  unfold claimDueSkip at hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
+  simp only [DbM.nowMs, DbM.run] at hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
+  cases hlist : (q.listDueSkip (eff := .write) (E := E) held (Int64.ofNat m.now_ms)
+      (min limit cfg.batch_max)).run m fresh i db with
+  | error e => rw [hlist] at hrun; cases hrun
+  | ok res =>
+    obtain ⟨ids, db₁, i₁⟩ := res
+    rw [hlist] at hrun
+    exact claimEach_has q cfg honEnd _ m fresh ids
+      (q.listDueSkip_keeps held _ _ m fresh i db ids db₁ i₁ hwell hlist).1 hrun
+
+/-- A skip-locked round is the claims of a listing no longer than one scan holds whose ids are
+all unheld, at the moment's time. -/
+theorem claimDueSkip_run (held : Int64 → Bool) (limit : Nat)
+    {m : Moment} {fresh : Nat → Int64} {i : Nat} {db db' : S}
+    {jobs : List (Job W)} {i' : Nat}
+    (hrun : (claimDueSkip q cfg onEnd held limit).run m fresh i db = .ok (jobs, db', i')) :
+    ∃ ids i₁, ids.length ≤ Sql.Scan.limit_max ∧ (∀ id ∈ ids, held id = false) ∧
+      (claimEach q cfg onEnd (Int64.ofNat m.now_ms) ids).run m fresh i₁ db =
+        .ok (jobs, db', i') := by
+  unfold claimDueSkip at hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
+  simp only [DbM.nowMs, DbM.run] at hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
+  cases hlist : (q.listDueSkip (eff := .write) (E := E) held (Int64.ofNat m.now_ms)
+      (min limit cfg.batch_max)).run m fresh i db with
+  | error e => rw [hlist] at hrun; cases hrun
+  | ok res =>
+    obtain ⟨ids, db₁, i₁⟩ := res
+    rw [hlist] at hrun
+    obtain ⟨rfl, hlen, hunheld⟩ := q.listDueSkip_run held _ _ hlist
+    exact ⟨ids, i₁, hlen, hunheld, hrun⟩
+
+/-- **Every job a skip-locked round claims is under a lease no earlier claim gave**: skipping
+locked rows preserves `IdWell`, `KeyNoClash`, `LeaseNonNeg`, `LeaseMono`, `Leased`, strict lease
+advancement, and pairwise `LeaseApart` (`OneLease`). -/
+theorem claimDueSkip_leases
+    (hclash_same : ∀ m id raw r' v, m.get id = some raw → r'.id = raw.id → r'.key = raw.key →
+      q.ref.clashes (m.update id (fun _ => r')).2 v = q.ref.clashes m v)
+    {onEnd : Ending W → TxnM S E Unit}
+    (honEnd : ∀ e, q.LeaseKeeps (onEnd e))
+    (hbound : ∀ e, q.BoundKeeps (onEnd e)) (held : Int64 → Bool) (limit : Nat)
+    {m : Moment} {fresh : Nat → Int64} {i : Nat} {db db' : S}
+    {jobs : List (Job W)} {i' : Nat} (hwell : q.IdWell db) (hnc : q.KeyNoClash db)
+    (hlb : q.LeaseBound lease_max db)
+    (hrun : (claimDueSkip q cfg onEnd held limit).run m fresh i db = .ok (jobs, db', i')) :
+    q.IdWell db' ∧ q.KeyNoClash db' ∧ q.LeaseNonNeg db' ∧
+      q.LeaseMono db db' ∧
+      (∀ j ∈ jobs, Leased q db' j ∧
+        ∀ raw, (q.ref.getMap db).get j.id = some raw → raw.lease.toInt < j.lease.toInt) ∧
+      jobs.Pairwise LeaseApart := by
+  obtain ⟨ids, i₁, hlen, -, hrun⟩ := claimDueSkip_run q cfg onEnd held limit hrun
+  have hroom := lease_max_room
+  obtain ⟨hwell', hnc', hlb', hmono, hjobs, hpair⟩ :=
+    claimEach_leases q hclash_same cfg honEnd hbound _ m fresh ids hwell hnc hlb (by omega) hrun
+  exact ⟨hwell', hnc', fun id raw hget => (hlb' id raw hget).1, hmono, hjobs, hpair⟩
+
+/-- **No skip-locked round records a job done**, when its hook records none. -/
+theorem claimDueSkip_keepsDone {onEnd : Ending W → TxnM S E Unit}
+    (hhook : ∀ e, q.KeepsDone (onEnd e)) (held : Int64 → Bool) (limit : Nat) :
+    q.KeepsDone (claimDueSkip q cfg onEnd held limit) :=
+  Queue.KeepsDone.bind q (nowMs_keepsDone q) fun now_ms =>
+    Queue.KeepsDone.bind q
+      (fun m ids i db a db' i' hrun j hj => by
+        obtain ⟨rfl, -, -⟩ := q.listDueSkip_run held _ _ hrun
+        exact ⟨j, hj, rfl⟩)
+      fun ids => claimEach_keepsDone q cfg hhook now_ms ids
+
+private theorem claim_some_id {onEnd : Ending W → TxnM S E Unit} {id now_ms : Int64}
+    {m : Moment} {fresh : Nat → Int64} {i i' : Nat} {db db' : S} {j : Job W}
+    (hwell : q.IdWell db)
+    (hrun : (q.claim cfg onEnd id now_ms).run m fresh i db = .ok (some j, db', i')) :
+    j.id = id := by
+  rcases q.claim_run hrun with
+    ⟨hnone, _, _⟩ | ⟨raw, j₀, hget, hdec, _, _, _, _, _, hres⟩ | ⟨_, _, _, _, _, _, _, _, hnone⟩
+  · cases hnone
+  · split at hres
+    · obtain rfl := Option.some.inj hres
+      have hraw : raw.id = id := hwell id raw hget
+      have hj₀ : j₀.id = raw.id := q.decodeJobRow_id hdec
+      exact (Queue.claimed_same cfg now_ms j₀).1.trans (hj₀.trans hraw)
+    · cases hres
+  · cases hnone
+
+private theorem claimEach_mem_ids [q.payload.Lawful] {onEnd : Ending W → TxnM S E Unit}
+    (honEnd : ∀ e, q.Keeps (onEnd e)) (now_ms : Int64) (m : Moment) (fresh : Nat → Int64) :
+    ∀ (ids : List Int64) {i : Nat} {db db' : S} {jobs : List (Job W)} {i' : Nat},
+      q.IdWell db →
+      (claimEach q cfg onEnd now_ms ids).run m fresh i db = .ok (jobs, db', i') →
+      ∀ j ∈ jobs, j.id ∈ ids
+  | [], _, _, _, _, _, _, hrun => by
+    simp only [claimEach, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+    obtain ⟨rfl, -, -⟩ := hrun
+    exact fun _ hj => nomatch hj
+  | id :: ids, i, db, db', jobs, i', hwell, hrun => by
+    obtain ⟨job, db₁, i₁, rest, hclaim, hrest, rfl⟩ := claimEach_cons_run q cfg hrun
+    have hwell₁ := (q.claim_keeps cfg honEnd id now_ms m fresh i db job db₁ i₁ hwell hclaim).1
+    intro j hj
+    rcases List.mem_append.mp hj with hj | hj
+    · obtain rfl : job = some j := by cases job <;> simp_all
+      rw [claim_some_id q cfg hwell hclaim]
+      exact List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (claimEach_mem_ids honEnd now_ms m fresh ids hwell₁ hrest j hj)
+
+/-- **Held rows are never claimed**: every job returned by `claimDueSkip` has `held j.id = false`. -/
+theorem claimDueSkip_skips_held [q.payload.Lawful] {onEnd : Ending W → TxnM S E Unit}
+    (honEnd : ∀ e, q.Keeps (onEnd e)) (held : Int64 → Bool) (limit : Nat)
+    {m : Moment} {fresh : Nat → Int64} {i : Nat} {db db' : S}
+    {jobs : List (Job W)} {i' : Nat} (hwell : q.IdWell db)
+    (hrun : (claimDueSkip q cfg onEnd held limit).run m fresh i db = .ok (jobs, db', i')) :
+    ∀ j ∈ jobs, held j.id = false := by
+  obtain ⟨ids, i₁, -, hunheld, hrun⟩ := claimDueSkip_run q cfg onEnd held limit hrun
+  intro j hj
+  exact hunheld j.id (claimEach_mem_ids q cfg honEnd _ m fresh ids hwell hrun j hj)
+
+end SkipLocked
+
 end Lanes.Db.Lease

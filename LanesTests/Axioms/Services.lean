@@ -148,7 +148,10 @@ lanes_gate [
 -- Lanes.Services.Postgres.Sql
 lanes_gate [
   Lanes.Postgres.Sql.decode_param,
-  Lanes.Postgres.Sql.decodeRow_param
+  Lanes.Postgres.Sql.decodeRow_param,
+  Lanes.Postgres.Sql.claimSkipLockedStmt_prepare,
+  Lanes.Postgres.Sql.decodeClaimSkipLockedRows_empty,
+  Lanes.Postgres.Sql.claimSkipLockedAttempt_retried
 ]
 
 -- Lanes.Services.Redis.ConnSound

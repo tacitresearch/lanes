@@ -59,6 +59,14 @@ def claimDue (limit : Nat) : TxnM Db E (List (Job W)) := do
   let ids ← q.listDue now_ms (min limit cfg.batch_max)
   claimEach q cfg onEnd now_ms ids
 
+/-- Claim up to `limit` of the jobs due at the transaction's moment, earliest first, skipping
+any row currently locked by another concurrent claimer (`held id = true`). Models PostgreSQL
+`FOR UPDATE SKIP LOCKED` claiming. -/
+def claimDueSkip (held : Int64 → Bool) (limit : Nat) : TxnM Db E (List (Job W)) := do
+  let now_ms ← DbM.nowMs
+  let ids ← q.listDueSkip held now_ms (min limit cfg.batch_max)
+  claimEach q cfg onEnd now_ms ids
+
 /-- Record `verdict` for the attempt `job.lease` of `job.id` at the transaction's moment, and when
 counted (`true`) with `answer = some a`, run `onAnswer job a verdict` in the same transaction. -/
 def finish {A : Type} (job : Job W) (verdict : Verdict) (answer : Option A := none)

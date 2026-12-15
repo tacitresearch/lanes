@@ -878,4 +878,111 @@ theorem decodeRow_param (t : Table) (r : Row) (h : t.admits r = true) :
   simp only [Table.admits, Bool.and_eq_true, beq_iff_eq] at h
   simp [decodeRow, h.1.1, mapM_decode t.columns r h.1.1 h.1.2]
 
+/-! ## Jobs `FOR UPDATE SKIP LOCKED` claim statement -/
+
+/-- PostgreSQL `READ COMMITTED` single-statement `FOR UPDATE SKIP LOCKED` hot-path claim:
+locks up to `min limit Scan.limit_max` pending due rows (skipping any row locked by another
+concurrent claimer), atomically increments `attempts` and `lease` and advances `due_ms` to
+`nextDue` on unspent rows with `lease < Int64.maxValue` (`0 <= attempts < maxAttempts`), and
+returns each leased row tagged `'leased'` plus each spent or max-lease due row's id tagged
+`'spent'` (left untouched so the caller runs `SERIALIZABLE` `Lease.claimEach` with Lean's exact
+`Int64` semantics and `onEnd` hook). -/
+def claimSkipLockedStmt (tableName : String) (now_ms maxAttempts nextDue : Int64)
+    (limit : Nat) : Statement :=
+  let t := quote tableName
+  let effLimit := min limit Db.Sql.Scan.limit_max
+  let sql :=
+    s!"WITH picked AS (" ++
+    s!"SELECT \"id\", \"attempts\", \"lease\" FROM {t} " ++
+    s!"WHERE \"status\" = 0 AND \"due_ms\" <= $1::bigint " ++
+    s!"ORDER BY \"due_ms\" ASC NULLS FIRST, \"id\" ASC NULLS FIRST " ++
+    s!"LIMIT $3::bigint " ++
+    s!"FOR UPDATE SKIP LOCKED), " ++
+    s!"leased AS (" ++
+    s!"UPDATE {t} AS j " ++
+    s!"SET \"attempts\" = j.\"attempts\" + 1, " ++
+    s!"\"lease\" = j.\"lease\" + 1, " ++
+    s!"\"due_ms\" = $4::bigint " ++
+    s!"FROM picked " ++
+    s!"WHERE j.\"id\" = picked.\"id\" AND picked.\"attempts\" >= 0 AND picked.\"attempts\" < $2::bigint " ++
+    s!"AND picked.\"lease\" < 9223372036854775807 " ++
+    s!"RETURNING j.\"id\", j.\"key\", j.\"work\", j.\"due_ms\", j.\"status\", j.\"attempts\", " ++
+    s!"j.\"lease\", j.\"every_ms\", j.\"note\", j.\"created_at_ms\", j.\"runs\") " ++
+    s!"SELECT \"id\", \"key\", \"work\", \"due_ms\", \"status\", \"attempts\", \"lease\", " ++
+    s!"\"every_ms\", \"note\", \"created_at_ms\", \"runs\", 'leased'::text FROM leased " ++
+    s!"UNION ALL " ++
+    s!"SELECT p.\"id\", NULL::text, NULL::text, NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint, " ++
+    s!"NULL::bigint, NULL::text, NULL::bigint, NULL::bigint, 'spent'::text " ++
+    s!"FROM picked AS p " ++
+    s!"WHERE p.\"attempts\" < 0 OR p.\"attempts\" >= $2::bigint OR p.\"lease\" >= 9223372036854775807"
+  { sql
+    params := [param (.int now_ms), param (.int maxAttempts), some (toString effLimit), param (.int nextDue)]
+    prepare := true }
+
+/-- Decode the tagged rows returned by `claimSkipLockedStmt` into `(leasedRows, spentIds)`.
+Returns `none` if any row has an unexpected column count, tag, or value encoding. -/
+def decodeClaimSkipLockedRows (table : Table) (rows : Rows) :
+    Option (List Row × List Int64) :=
+  rows.rows.foldlM (init := ([], [])) fun (leased, spent) row =>
+    match row with
+    | [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, some "leased"] => do
+      let decoded ← decodeRow table [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10]
+      some (leased ++ [decoded], spent)
+    | [some idStr, _, _, _, _, _, _, _, _, _, _, some "spent"] => do
+      let id ← decodeInt idStr
+      some (leased, spent ++ [id])
+    | _ => none
+
+theorem claimSkipLockedStmt_prepare (tableName : String) (now_ms maxAttempts nextDue : Int64)
+    (limit : Nat) :
+    (claimSkipLockedStmt tableName now_ms maxAttempts nextDue limit).prepare = true := rfl
+
+theorem decodeClaimSkipLockedRows_empty (table : Table) (cols : List String) :
+    decodeClaimSkipLockedRows table { columns := cols, rows := [] } = some ([], []) := rfl
+
+/-- Classify the reply to an autocommit `claimSkipLockedStmt`: unlike `classify` (which assumes
+an open transaction that rolls back on disconnect), an autocommit `UPDATE ... RETURNING` may have
+committed before the reply was lost, so `.unknown` and `unavailable` SQLSTATEs map to `.unknown`
+(never retried). Only failures known to precede commit (`.refused .notReady`, `.refused .busy`,
+`.stale _`, or a retryable SQLSTATE) are retried. -/
+def claimSkipLockedAttempt {E : Type} (table : Table) :
+    Reply → Attempt E (List Row × List Int64)
+  | .rows r =>
+    match decodeClaimSkipLockedRows table r with
+    | some res => .committed res
+    | none => .unknown
+  | .error fields =>
+    if retryable (sqlstate fields) then .conflict
+    else if unavailable (sqlstate fields) then .unknown
+    else .error (sqlstate fields)
+  | .refused .notReady | .refused .busy | .stale _ => .dropped
+  | .refused .invalid => .error "54000"
+  | .tooLarge | .unknown => .unknown
+  | .batchRows _ | .committed | .rolledBack => .error ""
+
+/-- **An autocommit `claimSkipLockedStmt` is never retried after a possible commit**: `Retry.next`
+retries only on failures known to precede commit (`.refused .notReady`, `.refused .busy`, `.stale`,
+or a retryable SQLSTATE), never on `.unknown` or an `unavailable` SQLSTATE. -/
+theorem claimSkipLockedAttempt_retried {E : Type} {table : Table} {r : Reply} {attempts_max n : Nat}
+    (h : Retry.next attempts_max n (claimSkipLockedAttempt (E := E) table r) = none) :
+    r = .refused .notReady ∨ r = .refused .busy ∨ (∃ s, r = .stale s) ∨
+      ∃ fields, r = .error fields ∧ retryable (sqlstate fields) = true := by
+  cases r with
+  | refused why =>
+    cases why with
+    | notReady => exact .inl rfl
+    | busy => exact .inr (.inl rfl)
+    | invalid => simp [claimSkipLockedAttempt, Retry.next] at h
+  | stale s => exact .inr (.inr (.inl ⟨s, rfl⟩))
+  | error fields =>
+    refine .inr (.inr (.inr ⟨fields, rfl, ?_⟩))
+    simp only [claimSkipLockedAttempt] at h
+    split at h
+    · assumption
+    · split at h <;> simp [Retry.next] at h
+  | rows r =>
+    simp only [claimSkipLockedAttempt] at h
+    split at h <;> simp [Retry.next] at h
+  | _ => simp [claimSkipLockedAttempt, Retry.next] at h
+
 end Lanes.Postgres.Sql

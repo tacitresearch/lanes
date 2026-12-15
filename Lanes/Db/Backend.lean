@@ -102,6 +102,12 @@ structure Store (S E : Type) [DbState S] where
   runner : Runtime.Runner
   /-- The store's driver on `runner`'s thread, used by no other. -/
   onRunner : Driver S E (fun R => String × TxnM S E R)
+  /-- Optional PostgreSQL `FOR UPDATE SKIP LOCKED` hot-path claimer: atomically locks and leases
+  up to `limit` unspent pending due rows in `READ COMMITTED`, returning `(leasedRows, spentIds)`.
+  Returns `none` on stores without `SKIP LOCKED` (Memory, SQLite, empty) or when the jobs table is
+  in `liveTables`. -/
+  claimSkipLocked : String → Moment → Sql.Table → Int64 → Int64 → Nat →
+    Option (Async (Outcome E (List Sql.Row × List Int64))) := fun _ _ _ _ _ _ => none
 
 namespace Store
 

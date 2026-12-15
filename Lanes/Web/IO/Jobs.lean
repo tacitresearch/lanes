@@ -73,13 +73,65 @@ def Lease.Start.kind {W : Type} : Lease.Start W → String
   | .round _ => "jobs.claim"
   | .attempt _ => "jobs.finish"
 
+/-- Claim up to `limit` due jobs from `q` at `moment`. On PostgreSQL (when `q` is not a live
+table), uses `FOR UPDATE SKIP LOCKED` in `READ COMMITTED` for unspent pending rows (eliminating
+`SERIALIZABLE` claim contention) and falls back to `SERIALIZABLE` `Queue.claim` for any spent
+or unreadable rows so `onEnd` always runs inside `SERIALIZABLE`. On Memory and SQLite stores,
+runs `Lease.claimDue` directly. -/
+def Store.claimDue {S E W : Type} [DbState S] (store : Store S E) (kind : String) (moment : Moment)
+    (q : Jobs.Queue S W) (cfg : Jobs.Config) (onEnd : Jobs.Ending W → TxnM S E Unit)
+    (limit : Nat) : Async (Outcome E (List (Jobs.Job W))) := do
+  let effLimit := min limit cfg.batch_max
+  let now_ms := Int64.ofNat moment.now_ms
+  let maxAttempts := Jobs.Config.clampMs cfg.attemptsLimit
+  let nextDue := Jobs.Config.addMsSat now_ms (Jobs.Config.clampMs cfg.lease_ms)
+  if q.table.columns != (Jobs.JobRow.table q.name).columns then
+    return ← store.txn kind moment (Lease.claimDue q cfg onEnd limit)
+  match store.claimSkipLocked kind moment q.table maxAttempts nextDue effLimit with
+  | none => store.txn kind moment (Lease.claimDue q cfg onEnd limit)
+  | some fast =>
+    match ← fast with
+    | .ok (leasedRows, spentIds) =>
+      let mut claimed : List (Jobs.Job W) := []
+      let mut poisonRows : List Jobs.JobRow := []
+      for row in leasedRows do
+        if let some raw := q.ref.codec.ofRow row then
+          match q.decodeJobRow raw with
+          | some j => claimed := claimed ++ [j]
+          | none => poisonRows := poisonRows ++ [raw]
+      let mut fallbackErr : Option (Outcome E (List (Jobs.Job W))) := none
+      for raw in poisonRows do
+        match ← store.txn kind moment (q.deadLetterUnreadable cfg onEnd raw.id raw.lease) with
+        | .ok _ => pure ()
+        | .aborted e => if fallbackErr.isNone then fallbackErr := some (.aborted e)
+        | .failed why => if fallbackErr.isNone then fallbackErr := some (.failed why)
+        | .unknown why => if fallbackErr.isNone then fallbackErr := some (.unknown why)
+      if !spentIds.isEmpty then
+        match ← store.txn kind moment (Lease.claimEach q cfg onEnd now_ms spentIds) with
+        | .ok extra => claimed := claimed ++ extra
+        | .aborted e => if fallbackErr.isNone then fallbackErr := some (.aborted e)
+        | .failed why => if fallbackErr.isNone then fallbackErr := some (.failed why)
+        | .unknown why => if fallbackErr.isNone then fallbackErr := some (.unknown why)
+      if !claimed.isEmpty then
+        return .ok claimed
+      else
+        match fallbackErr with
+        | some err => return err
+        | none => return .ok []
+    | .aborted e => return .aborted e
+    | .failed why => return .failed why
+    | .unknown why => return .unknown why
+
 /-- Start a worker of `program` (`Lease.workflow`) on `store`: a round whenever `Lease.next` allows one, at
 most every `poll_ms` while rounds find nothing, and a task for each start `Lease.follow` gives;
-each call at the moment `moment` reads. -/
+each call at the moment `moment` reads. When `claimStep` is given (as `App.start` passes
+`Store.claimDue`), `.round` tasks run it instead of the workflow's `SERIALIZABLE` `claimDue`
+transaction (enabling PostgreSQL `FOR UPDATE SKIP LOCKED` claiming). -/
 def Worker.start {S E W A : Type} [DbState S] (cfg : Jobs.Config)
     (program : Lease.Start W → Workflow S E (Lease.Call W) A (Lease.Result W))
     (store : Store S E) (call : Lease.Call W → Nat → Async (Rpc.Reply A)) (poll_ms : Nat := 1000)
-    (moment : IO Moment := Moment.read) : Async Worker := do
+    (moment : IO Moment := Moment.read)
+    (claimStep : Option (Moment → Nat → Async (Outcome E (List (Job W)))) := none) : Async Worker := do
   let stopping ← IO.mkRef false
   let wake ← Lanes.Hint.new
   let inFlight ← IO.mkRef ([] : List (Nat × Lease.Start W))
@@ -97,10 +149,16 @@ def Worker.start {S E W A : Type} [DbState S] (cfg : Jobs.Config)
       if let some round := Lease.next cfg ((← inFlight.get).map (·.2)) then ended none [round]
       for (id, start) in ← ready.modifyGet fun l => (l, []) do
         let work : Async Unit := do
-          let followers ← match ← observing ((program start).fold pure fun ask k => do
-              k (← Worker.answer store moment call start.kind ask)) with
-            | .ok result => pure (Lease.follow result)
-            | .error _ => pure []
+          let followers ← match start, claimStep with
+            | .round limit, some doClaim =>
+              match ← observing (do doClaim (← moment) limit) with
+              | .ok (.ok jobs) => pure (Lease.follow (.claimed jobs))
+              | .ok (.aborted _) | .ok (.failed _) | .ok (.unknown _) | .error _ => pure []
+            | .round _, none | .attempt _, _ =>
+              match ← observing ((program start).fold pure fun ask k => do
+                  k (← Worker.answer store moment call start.kind ask)) with
+                | .ok result => pure (Lease.follow result)
+                | .error _ => pure []
           ended (some id) followers
           if !followers.isEmpty || start matches .attempt _ then wake.give
         discard <| work.asTask

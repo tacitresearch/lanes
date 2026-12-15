@@ -133,6 +133,20 @@ def prepareSchema (db : Database) (schema : Schema) (liveTables : List String :=
   | .ok false | .failed _ | .unknown _ => return [s!"cannot create {Live.table}"]
   | .aborted e => nomatch e
 
+/-- Claim up to `limit` unspent pending due jobs from `table` using PostgreSQL
+`FOR UPDATE SKIP LOCKED` in autocommit `READ COMMITTED`, returning `(leasedRows, spentIds)`.
+Counted under `kind` in `db.counts` and retried via `CallFlow` on transient failures. -/
+def claimSkipLocked {E : Type} (db : Database) (kind : String) (moment : Moment)
+    (table : Db.Sql.Table) (maxAttempts nextDue : Int64) (limit : Nat) :
+    Async (Outcome E (List Db.Sql.Row × List Int64)) := do
+  if limit == 0 then return .ok ([], [])
+  let now_ms := Int64.ofNat moment.now_ms
+  let stmt := Sql.claimSkipLockedStmt table.name now_ms maxAttempts nextDue limit
+  let s : Script (Attempt E (List Db.Sql.Row × List Int64)) := do
+    let reply ← Script.statement stmt
+    return Sql.claimSkipLockedAttempt table reply
+  db.attempt s (some kind)
+
 /-- The store on `db`, of the tables `S`: a write to one of `liveTables` is announced to
 `lanes_announced` inside its `SERIALIZABLE` transaction, before `COMMIT`. Call `prepareSchema`
 before serving. -/
@@ -141,6 +155,9 @@ def store (db : Database) (S E : Type) [DbState S] (liveTables : List String := 
     db.checkout_ms db.live.announced_max
   runner := db.runner
   onRunner := Core.driver S E db.core liveTables
+  claimSkipLocked := fun kind moment table maxAttempts nextDue limit =>
+    if liveTables.contains table.name then none
+    else some (db.claimSkipLocked kind moment table maxAttempts nextDue limit)
 
 /-- Read `Live.table` every `poll_ms` and tell what `Live.Reader.step` heard; what stops it
 returns once its last read has been told and its task has joined cleanly. -/

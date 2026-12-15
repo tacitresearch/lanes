@@ -2054,6 +2054,205 @@ theorem wp_pruneTerminalBefore {E : Type} (cutoff_ms : Int64)
               ((JobRow.colDueMs q.layout).lt cutoff_ms)).eval).2) :=
   TableRef.wp_deleteWhereCount _ _ _ _ _
 
+/-! ## `FOR UPDATE SKIP LOCKED` hot-path & skipping soundness -/
+
+/-- `Config.spentRaw` agrees with `Config.spent` on every decodable row. -/
+theorem spentRaw_eq_spent (cfg : Config) {r : JobRow} {j : Job W}
+    (hdec : q.decodeJobRow r = some j) : cfg.spentRaw r = cfg.spent j := by
+  unfold decodeJobRow at hdec
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hdec
+  obtain ⟨_, _, _, _, rfl⟩ := hdec
+  rfl
+
+/-- Applying the `FOR UPDATE SKIP LOCKED` hot-path update `Config.leaseRaw` to an unspent
+decodable row decodes to the exact same job as `Config.claimed`. -/
+theorem decodeJobRow_leaseRaw (cfg : Config) (now_ms : Int64) {r : JobRow} {j : Job W}
+    (hdec : q.decodeJobRow r = some j) (hunspent : cfg.spent j = false) :
+    q.decodeJobRow (cfg.leaseRaw now_ms r) = some (cfg.claimed now_ms j) := by
+  unfold decodeJobRow at hdec ⊢
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hdec ⊢
+  obtain ⟨w, hw, st, hst, rfl⟩ := hdec
+  refine ⟨w, hw, st, hst, ?_⟩
+  simp [Config.claimed, Config.leaseRaw, hunspent]
+
+/-- `Config.leaseRaw` preserves undecodability on a poison-pill row (`work` and `status` are unchanged). -/
+theorem decodeJobRow_leaseRaw_none (cfg : Config) (now_ms : Int64) {r : JobRow}
+    (hbad : q.decodeJobRow r = none) :
+    q.decodeJobRow (cfg.leaseRaw now_ms r) = none := by
+  simpa [decodeJobRow, Config.leaseRaw] using hbad
+
+/-- The `FOR UPDATE SKIP LOCKED` hot-path update changes only fixed-width integer columns
+(`attempts`, `lease`, `due_ms`), so a row's wire-byte size is unchanged (`admits` is preserved). -/
+theorem leaseRaw_rowBytes_eq {t : Sql.Table} (hkey : t.key = 1)
+    (hidx : t.indexes = [byKey, byDue]) (cfg : Config) (now_ms : Int64) (r : JobRow) :
+    t.rowBytes (JobRow.toRow (cfg.leaseRaw now_ms r)) = t.rowBytes (JobRow.toRow r) := by
+  rw [JobRow.rowBytes_eq hkey hidx, JobRow.rowBytes_eq hkey hidx]
+  rfl
+
+/-- **Single-row `SKIP LOCKED` hot-path update satisfies `Queue.Reworked`**: updating an unspent
+row in place via `Config.leaseRaw` preserves `id`, `key`, `work`, `every_ms`, `created_at_ms`, and
+`runs`, so every `Reworked`-closed invariant holds across the `READ COMMITTED` lease update. -/
+theorem leaseRaw_reworked (cfg : Config) (now_ms : Int64) {t : TableMap Int64 JobRow}
+    {id : Int64} {raw : JobRow} (hget : t.get id = some raw) (hid : raw.id = id)
+    (hunspent : cfg.spentRaw raw = false) :
+    q.Reworked t (t.update id (fun _ => cfg.leaseRaw now_ms raw)).2 := by
+  refine ⟨id, raw, cfg.leaseRaw now_ms raw, hget, hid, rfl, ?_⟩
+  cases hdec : q.decodeJobRow raw with
+  | none =>
+    rw [q.decodeJobRow_leaseRaw_none cfg now_ms hdec]
+    exact .none
+  | some j =>
+    have hj : cfg.spent j = false := (q.spentRaw_eq_spent cfg hdec).symm.trans hunspent
+    rw [q.decodeJobRow_leaseRaw cfg now_ms hdec hj]
+    exact .some (claimed_same cfg now_ms j)
+
+/-- A skip-locked listing changes nothing, returns at most `Scan.limit_max` ids, and skips every
+row whose id is currently held (`held id = true`). -/
+theorem listDueSkip_run {E : Type} (held : Int64 → Bool) (now_ms : Int64) (limit : Nat)
+    {m : Moment} {ids : Nat → Int64} {i : Nat} {db db' : S} {a : List Int64} {i' : Nat}
+    (hrun : (q.listDueSkip (eff := .write) (E := E) held now_ms limit).run m ids i db =
+      .ok (a, db', i')) :
+    db' = db ∧ a.length ≤ Sql.Scan.limit_max ∧ ∀ id ∈ a, held id = false := by
+  unfold listDueSkip at hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
+  simp only [TableRef.scanWhere, TableRef.scanWhereOp, DbM.pure_eq, DbM.run,
+    Except.ok.injEq, Prod.mk.injEq] at hrun
+  obtain ⟨rfl, rfl, -⟩ := hrun
+  refine ⟨rfl, ?_, ?_⟩
+  · simp only [List.length_map, List.length_take]
+    omega
+  · intro id hid
+    obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hid
+    have hmem := List.mem_of_mem_take hr
+    have hfilt := (List.mem_filter.mp hmem).2
+    simpa using hfilt
+
+theorem listDueSkip_keeps {E : Type} (held : Int64 → Bool) (now_ms : Int64) (limit : Nat) :
+    q.Keeps (q.listDueSkip (eff := .write) (E := E) held now_ms limit) := by
+  intro m ids i db a db' i' hwell hrun
+  obtain ⟨rfl, -, -⟩ := q.listDueSkip_run held now_ms limit hrun
+  exact ⟨hwell, fun _ _ h => h⟩
+
+/-- `dueSkipRows` returns at most `min limit Scan.limit_max` rows. -/
+theorem dueSkipRows_length_le (held : Int64 → Bool) (now_ms : Int64) (limit : Nat)
+    (t : TableMap Int64 JobRow) :
+    (q.dueSkipRows held now_ms limit t).length ≤ min limit Sql.Scan.limit_max := by
+  unfold dueSkipRows
+  rw [TableMap.length_scanInOrder]
+  exact Nat.min_le_left _ _
+
+/-- `dueSkipRows` never returns a row whose id is currently held (`held r.id = true`). -/
+theorem dueSkipRows_skips_held (held : Int64 → Bool) (now_ms : Int64) (limit : Nat)
+    (t : TableMap Int64 JobRow) {r : JobRow} (hr : r ∈ q.dueSkipRows held now_ms limit t) :
+    held r.id = false := by
+  unfold dueSkipRows at hr
+  have hpred := (TableMap.mem_scanInOrder hr).2
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at hpred
+  exact hpred.2
+
+/-- **Positive skipping selection**: when `limit > 0` and the table holds any pending due row `r`
+with `held r.id = false`, `dueSkipRows` returns a non-empty list — even when arbitrarily many
+earlier due rows are held (including more than `Scan.limit_max`). -/
+theorem dueSkipRows_nonempty_of_unheld {held : Int64 → Bool} {now_ms : Int64} {limit : Nat}
+    {t : TableMap Int64 JobRow} {id : Int64} {r : JobRow}
+    (hlim : 0 < limit) (hget : t.get id = some r)
+    (hpend : r.status = Status.pending.code) (hdue : r.due_ms ≤ now_ms)
+    (hunheld : held r.id = false) :
+    q.dueSkipRows held now_ms limit t ≠ [] := by
+  unfold dueSkipRows
+  have hmin : 0 < min limit Sql.Scan.limit_max := by
+    have : 0 < Sql.Scan.limit_max := by decide
+    omega
+  have hpred : (((JobRow.colStatus q.layout).eq Status.pending.code).and
+      ((JobRow.colDueMs q.layout).le now_ms)).eval r && !held r.id = true := by
+    simp [WhereClause.and, Column.eq, Column.le, Column.of, JobRow.colStatus, JobRow.colDueMs,
+      hpend, hdue, hunheld]
+  exact TableMap.scanInOrder_ne_nil hget hpred _ hmin
+
+/-- **Later eligible row is selected when earlier rows are held**: when `limit > 0` and `r` is an
+unheld pending due row while every other pending due row in `t` is held, `dueSkipRows` selects `r`. -/
+theorem dueSkipRows_selects_after_held {held : Int64 → Bool} {now_ms : Int64} {limit : Nat}
+    {t : TableMap Int64 JobRow} {id : Int64} {r : JobRow}
+    (hlim : 0 < limit) (hget : t.get id = some r)
+    (hpend : r.status = Status.pending.code) (hdue : r.due_ms ≤ now_ms)
+    (hunheld : held r.id = false)
+    (hothers : ∀ r' ∈ t.rows, r'.status = Status.pending.code → r'.due_ms ≤ now_ms →
+      held r'.id = false → r' = r) :
+    r ∈ q.dueSkipRows held now_ms limit t := by
+  have hne := q.dueSkipRows_nonempty_of_unheld hlim hget hpend hdue hunheld
+  cases hres : q.dueSkipRows held now_ms limit t with
+  | nil => exact absurd hres hne
+  | cons x xs =>
+    have hx : x ∈ q.dueSkipRows held now_ms limit t := by rw [hres]; exact List.mem_cons_self
+    unfold dueSkipRows at hx
+    obtain ⟨⟨xk, hxget⟩, hxpred⟩ := TableMap.mem_scanInOrder hx
+    have hxmem : x ∈ t.rows :=
+      List.mem_map.mpr ⟨(xk, x), (TableMap.get_some_iff_mem _ _ _).mp hxget, rfl⟩
+    simp only [Bool.and_eq_true, Bool.not_eq_true', WhereClause.and, Column.eq, Column.le,
+      Column.of, JobRow.colStatus, JobRow.colDueMs, beq_iff_eq] at hxpred
+    have hxr : x = r := hothers x hxmem hxpred.1.1 hxpred.1.2 hxpred.2
+    subst hxr
+    exact List.mem_cons_self
+
+/-- **Lease-fenced poison-pill dead-lettering preserves `Queue.Keeps`** when `onEnd` does. -/
+theorem deadLetterUnreadable_keeps {E : Type} (cfg : Config) {onEnd : Ending W → TxnM S E Unit}
+    (honEnd : ∀ e, q.Keeps (onEnd e)) (id lease : Int64) :
+    q.Keeps (q.deadLetterUnreadable cfg onEnd id lease) := by
+  intro m ids i db a db' i' hwell hrun
+  unfold deadLetterUnreadable at hrun
+  rw [DbM.bind_eq, DbM.run_bind] at hrun
+  simp only [TableRef.get, TableRef.getOp, DbM.run] at hrun
+  cases hget : (q.ref.getMap db).get id with
+  | none =>
+    simp only [hget, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+    obtain ⟨-, rfl, -⟩ := hrun
+    exact ⟨hwell, fun _ _ h => h⟩
+  | some raw =>
+    simp only [hget] at hrun
+    cases hdec : q.decodeJobRow raw with
+    | some j =>
+      simp only [hdec, DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+      obtain ⟨-, rfl, -⟩ := hrun
+      exact ⟨hwell, fun _ _ h => h⟩
+    | none =>
+      simp only [hdec] at hrun
+      split at hrun
+      · next hcond =>
+        rw [DbM.bind_eq, DbM.run_bind] at hrun
+        cases hw : (q.write onEnd { raw with
+            status := Status.failed.code, lease := raw.lease + 1,
+            note := cfg.clean "unreadable job payload" }).run m ids i db with
+        | error e => rw [hw] at hrun; cases hrun
+        | ok res =>
+          obtain ⟨rf, db₁, i₁⟩ := res
+          rw [hw] at hrun
+          simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+          obtain ⟨-, rfl, -⟩ := hrun
+          rcases q.write_run hw with ⟨-, rfl, -⟩ | ⟨note, -, -, htold⟩
+          · exact ⟨hwell, fun _ _ h => h⟩
+          · exact q.keeps_told honEnd (q.replace_deadLetter_keeps hwell hget hdec) htold
+      · simp only [DbM.pure_eq, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+        obtain ⟨-, rfl, -⟩ := hrun
+        exact ⟨hwell, fun _ _ h => h⟩
+
+/-- **Lease-fenced poison-pill dead-lettering never mutates a readable or re-leased row**: if the
+row at `id` now decodes or no longer holds `lease`, `deadLetterUnreadable` returns `false` with
+`db` unchanged. -/
+theorem deadLetterUnreadable_skips_readable {E : Type} (cfg : Config)
+    (onEnd : Ending W → TxnM S E Unit) (id lease : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) (db : S) {raw : JobRow}
+    (hget : (q.ref.getMap db).get id = some raw)
+    (hskip : (∃ j, q.decodeJobRow raw = some j) ∨ raw.lease ≠ lease) :
+    (q.deadLetterUnreadable cfg onEnd id lease).run m ids i db = .ok (false, db, i) := by
+  unfold deadLetterUnreadable
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp only [TableRef.get, TableRef.getOp, DbM.run, hget]
+  rcases hskip with ⟨j, hdec⟩ | hne
+  · simp [hdec, DbM.pure_eq, DbM.run]
+  · cases hdec : q.decodeJobRow raw with
+    | some _ => simp [DbM.pure_eq, DbM.run]
+    | none => simp [hne, DbM.pure_eq, DbM.run]
+
 end Queue
 
 end Lanes.Db.Jobs

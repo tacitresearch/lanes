@@ -141,7 +141,20 @@ lanes_gate [
   Lanes.Db.Jobs.Queue.KeyIndexed.clash_same,
   Lanes.Db.Jobs.Queue.KeyIndexed.keyNoClash,
   Lanes.Db.Jobs.JobRow.rowBytes_eq,
-  Lanes.Db.Jobs.Queue.fitsHeadroom_of_bounds
+  Lanes.Db.Jobs.Queue.fitsHeadroom_of_bounds,
+  Lanes.Db.Jobs.Queue.spentRaw_eq_spent,
+  Lanes.Db.Jobs.Queue.decodeJobRow_leaseRaw,
+  Lanes.Db.Jobs.Queue.decodeJobRow_leaseRaw_none,
+  Lanes.Db.Jobs.Queue.leaseRaw_rowBytes_eq,
+  Lanes.Db.Jobs.Queue.leaseRaw_reworked,
+  Lanes.Db.Jobs.Queue.listDueSkip_run,
+  Lanes.Db.Jobs.Queue.listDueSkip_keeps,
+  Lanes.Db.Jobs.Queue.dueSkipRows_length_le,
+  Lanes.Db.Jobs.Queue.dueSkipRows_skips_held,
+  Lanes.Db.Jobs.Queue.dueSkipRows_nonempty_of_unheld,
+  Lanes.Db.Jobs.Queue.dueSkipRows_selects_after_held,
+  Lanes.Db.Jobs.Queue.deadLetterUnreadable_keeps,
+  Lanes.Db.Jobs.Queue.deadLetterUnreadable_skips_readable
 ]
 
 -- Lanes.Db.IdempotencySound
@@ -345,7 +358,15 @@ lanes_gate [
   Lanes.Db.Lease.claimDue_leases,
   Lanes.Db.Lease.finish_leaseSafe,
   Lanes.Db.Lease.claimDue_keepsDone,
-  Lanes.Db.Lease.finish_done
+  Lanes.Db.Lease.finish_done,
+  Lanes.Db.Lease.wp_claimDueSkip,
+  Lanes.Db.Lease.wp_claimDueSkip_reworked,
+  Lanes.Db.Lease.claimDueSkip_keeps,
+  Lanes.Db.Lease.claimDueSkip_has,
+  Lanes.Db.Lease.claimDueSkip_run,
+  Lanes.Db.Lease.claimDueSkip_leases,
+  Lanes.Db.Lease.claimDueSkip_keepsDone,
+  Lanes.Db.Lease.claimDueSkip_skips_held
 ]
 
 -- Lanes.Db.LeaseRecordsSound

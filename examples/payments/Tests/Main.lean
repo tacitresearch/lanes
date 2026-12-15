@@ -285,10 +285,16 @@ def served : Shop.Config :=
 
 /-- `store`, counting in `rounds` each round of a worker's that commits (`jobs.claim`). -/
 def countingRounds (store : Db.Store ShopDb ShopError) (rounds : IO.Ref Nat) : Db.Store ShopDb ShopError :=
-  { store with onRunner := { store.onRunner with
+  { store with
+    onRunner := { store.onRunner with
       txn := fun id moment c onDone => store.onRunner.txn id moment c fun o => do
         if c.1 == "jobs.claim" && o matches .ok _ then rounds.modify (· + 1)
-        onDone o } }
+        onDone o }
+    claimSkipLocked := fun kind moment table maxAttempts nextDue limit =>
+      (store.claimSkipLocked kind moment table maxAttempts nextDue limit).map fun act => do
+        let o ← act
+        if kind == "jobs.claim" && o matches .ok _ then rounds.modify (· + 1)
+        return o }
 
 open Std.Async in
 /-- A shop started on PostgreSQL, and what the tests read of its store. -/
