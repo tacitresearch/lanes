@@ -5,15 +5,23 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Auth.Callback
+public import Lanes.Web.Auth.Refresh
+public import Lanes.Web.Auth.Rows
+public import Lanes.Db.Backend
+public import Lanes.Lib.Crypto.Random
 public import Lanes.Web.IO.Client
 
 /-!
 Sign-in with another service, performed: runtime OIDC discovery (`SignIn.discover`,
 `Provider.discover`), outbound token exchange, JWK Set fetching/caching (`SignIn.warmJwks`),
-optional UserInfo fetching (`SignIn.fetchUserInfo`), and OAuth 2.0 user-endpoint HTTP adapter
-(`SignIn.performCall`) backing pure `OAuth.subRouter` (`Lanes/Web/Auth/Callback.lean`).
-Verified identities are passed directly as typed `OAuth.Identity` values; no code, token or secret
-reaches the system, and nothing here is printed.
+optional UserInfo fetching (`SignIn.fetchUserInfo`), OAuth 2.0 user-endpoint HTTP adapter
+(`SignIn.performCall`) backing pure `OAuth.subRouter` (`Lanes/Web/Auth/Callback.lean`),
+access-token refresh (`SignIn.refresh`), encrypted grant persistence (`SignIn.storeTokens`), and
+a small user-authenticated API client (`SignIn.callAsUser`).
+
+Verified identities are passed directly as typed `OAuth.Identity` values; tokens are kept in
+`Secret` values in memory and AEAD-encrypted via `TokenCipher` in the store. Nothing here prints a
+code, token, or secret.
 -/
 
 public section
@@ -33,6 +41,31 @@ def SignIn.start (config : SignIn.Config) : IO SignIn := do
     throw (IO.userError s!"sign-in: {url} is not a URL to call")
   return { config, key := config.key, keys := ← IO.mkRef ([], []) }
 
+/-- Configuration for storing encrypted OAuth grants and calling provider APIs on a user's behalf. -/
+structure ApiClient.Config where
+  /-- Key-rotated signing/encryption keys for `TokenCipher`. -/
+  tokenKeys : Auth.Keys
+  /-- Refresh a cached access token when within this many seconds of expiry. -/
+  refreshSkew_s : Int64 := 60
+  /-- Fallback access-token TTL in seconds when the provider omits `expires_in`. -/
+  defaultAccessTtl_s : Nat := 3600
+  /-- Refresh once and retry the API request on HTTP 401 Unauthorized (bounded to 1 retry). -/
+  retryOn401 : Bool := true
+
+/-- Typed error returned by `SignIn.callAsUser` (and `SignIn.storeTokens`). Plaintext tokens never
+appear in `Repr`. -/
+inductive ApiCallError where
+  | unknownProvider (provider : String)
+  | invalidUrl (url : String)
+  | noGrant
+  | grantRevoked (error : String)
+  | decryptFailed
+  | storeFailed (reason : String)
+  | refreshTransient (reason : String)
+  | refreshRejected (reason : String)
+  | httpFailed (failure : Http.Client.Failure)
+  deriving Repr
+
 namespace SignIn
 
 private def callEndpoint (config : Client.Config) (e : Endpoint) (method : Http.Method)
@@ -41,9 +74,9 @@ private def callEndpoint (config : Client.Config) (e : Endpoint) (method : Http.
   let request : Request := {
     method, path := e.path, query := e.query, body
     headers := headers ++ [("accept", "application/json"), ("user-agent", "lanes")] }
-  let call : Client.Call :=
+  let req : Client.Call :=
     { host := e.host, port := e.port, request, scheme := if e.https then .https else .http }
-  (Client.exchange call config).block
+  (Client.exchange req config).block
 
 private def call (config : Client.Config) (requireHttps : Bool) (url : String) (method : Http.Method)
     (headers : List (String × String)) (body : ByteArray := .empty) :
@@ -151,20 +184,35 @@ private def identify (s : SignIn) (p : Provider) (c : Client) (t : Ticket) (now 
     return Callback.told read answers
 
 /-- Exchange a validated, already-claimed callback with `(p, c)` and verify the resulting
-identity before `x.ticket.expires_ms`. -/
-def exchange (s : SignIn) (p : Provider) (c : Client) (x : Callback.Exchange) :
-    IO (Except Refusal Identity) := do
+identity before `x.ticket.expires_ms`, returning both the verified `Identity` and the provider's
+`Tokens` (including any `refresh` token, `expiresIn_s`, and `scope`). -/
+def exchangeWithTokens (s : SignIn) (p : Provider) (c : Client) (x : Callback.Exchange) :
+    IO (Except Refusal (Identity × Tokens)) := do
   let answered ← call s.config.http s.config.secure p.token .post
     [("content-type", "application/x-www-form-urlencoded")] (encodeForm x.form).toUTF8
-  match Callback.exchanged p.source answered with
+  match Callback.exchangedTokens p.source answered with
   | .error why => return .error why
-  | .ok ask =>
+  | .ok (ask, tokens) =>
     let afterExchange ← Clock.wallMs
     match ← identify s p c x.ticket afterExchange ask with
     | .error why => return .error why
     | .ok id =>
       let later ← Clock.wallMs
-      return Callback.finish later x.ticket id
+      return (Callback.finish later x.ticket id).map (·, tokens)
+
+/-- Exchange a validated, already-claimed callback for the configured provider named `provider`,
+returning both the verified `Identity` and the provider's `Tokens`. -/
+def exchangeNamedWithTokens (s : SignIn) (provider : String) (x : Callback.Exchange) :
+    IO (Except Refusal (Identity × Tokens)) := do
+  match s.config.providers.find? (·.1.name == provider) with
+  | some (p, c) => s.exchangeWithTokens p c x
+  | none => return .error .unknownProvider
+
+/-- Exchange a validated, already-claimed callback with `(p, c)` and verify the resulting
+identity before `x.ticket.expires_ms`. -/
+def exchange (s : SignIn) (p : Provider) (c : Client) (x : Callback.Exchange) :
+    IO (Except Refusal Identity) := do
+  return (← s.exchangeWithTokens p c x).map (·.1)
 
 /-- Exchange a validated, already-claimed callback for the configured provider named `provider`. -/
 def exchangeNamed (s : SignIn) (provider : String) (x : Callback.Exchange) :
@@ -179,6 +227,165 @@ def performCall (s : SignIn) (req : OAuth.Call) (deadline_ms : Nat) :
   let timeout_ms := if deadline_ms == 0 then s.config.http.timeout_ms else min s.config.http.timeout_ms deadline_ms
   let s' : SignIn := { s with config := { s.config with http := { s.config.http with timeout_ms } } }
   return .answer (← s'.exchangeNamed req.provider req.exchange)
+
+/-- Perform an RFC 6749 §6 `grant_type=refresh_token` POST to `p.token` (bounded by `s.config.http`
+and HTTPS-checked by `s.config.secure`) and classify the reply via pure `Refresh.answer`. -/
+def refresh (s : SignIn) (p : Provider) (c : Client) (refreshToken : Secret)
+    (scope : Option String := none) : IO Refresh.Result := do
+  let some e := Endpoint.parse p.token s.config.secure
+    | return .rejected s!"invalid token endpoint URL: {p.token}"
+  let form := Refresh.request c refreshToken scope
+  let answered ← callEndpoint s.config.http e .post
+    [("content-type", "application/x-www-form-urlencoded")] (encodeForm form).toUTF8
+  return Refresh.answer answered
+
+/-- Perform an RFC 6749 §6 refresh for the configured provider named `provider`. -/
+def refreshNamed (s : SignIn) (provider : String) (refreshToken : Secret)
+    (scope : Option String := none) : IO Refresh.Result := do
+  match s.config.providers.find? (·.1.name == provider) with
+  | some (p, c) => s.refresh p c refreshToken scope
+  | none => return .rejected s!"unknown provider: {provider}"
+
+/-- Encrypt `token` with `TokenCipher` using a fresh random 12-byte nonce, bound via AAD to
+`(provider, subject, kind)`. -/
+def encryptToken (keys : Auth.Keys) (provider subject : String) (kind : TokenKind)
+    (token : Secret) : IO String := do
+  let raw ← Random.randomBytesExact 12
+  return TokenCipher.encryptWithNonce keys ⟨raw.val, raw.property⟩ provider subject kind token
+
+private def momentNow : IO (Moment × Int64) := do
+  let now_ms ← Clock.wallMs
+  let seed ← Random.randomUInt64
+  return ({ now_ms, seed }, Int64.ofNat (now_ms / 1000))
+
+private def storeOutcome {E α : Type} (out : Db.Outcome E α) : Except ApiCallError α :=
+  match out with
+  | .ok a => .ok a
+  | .aborted _ => .error (.storeFailed "transaction aborted")
+  | .failed why => .error (.storeFailed (toString (repr why)))
+  | .unknown why => .error (.storeFailed why)
+
+/-- Encrypt and store an OAuth grant (access + refresh tokens) in `ref` for `(provider, subject)`.
+Requires `tokens.refresh = some refreshToken` (returns `.error .noGrant` if absent). -/
+def storeTokens {S E : Type} [Db.DbState S] (apiCfg : ApiClient.Config)
+    (store : Db.Store S E) (ref : Db.TableRef S (String × String) Auth.Rows.OAuthTokenRow)
+    (provider subject : String) (tokens : Tokens) : IO (Except ApiCallError Unit) := do
+  let some refreshTok := tokens.refresh | return .error .noGrant
+  let (moment, now_s) ← momentNow
+  let refreshEnc ← encryptToken apiCfg.tokenKeys provider subject .refresh refreshTok
+  let accessEnc ← encryptToken apiCfg.tokenKeys provider subject .access tokens.access
+  let expiresAt_s := Refresh.expiresAt now_s tokens.expiresIn_s apiCfg.defaultAccessTtl_s
+  let out ← (store.txn "oauth.store_tokens" moment
+    (Auth.Rows.OAuthTokens.store ref provider subject refreshEnc (some accessEnc)
+      expiresAt_s tokens.scope now_s)).block
+  return storeOutcome out
+
+/-- Re-read the active grant once after a concurrent writer won the CAS race (`CasResult.stale`),
+decrypting its updated access token if present. -/
+private def readConcurrentAccess {S E : Type} [Db.DbState S] (apiCfg : ApiClient.Config)
+    (store : Db.Store S E) (ref : Db.TableRef S (String × String) Auth.Rows.OAuthTokenRow)
+    (provider subject : String) (fallbackErr : ApiCallError) : IO (Except ApiCallError Secret) := do
+  let (moment, _) ← momentNow
+  let grantOut ← (store.query "oauth.get_token_after_stale" moment
+    (Auth.Rows.OAuthTokens.getActive ref provider subject)).block
+  match storeOutcome grantOut with
+  | .error e => return .error e
+  | .ok none => return .error fallbackErr
+  | .ok (some row) =>
+    match row.accessTokenEnc.bind (TokenCipher.decrypt? apiCfg.tokenKeys provider subject .access) with
+    | some tok => return .ok tok
+    | none => return .error .decryptFailed
+
+private def refreshAndPersist {S E : Type} [Db.DbState S] (s : SignIn)
+    (apiCfg : ApiClient.Config) (store : Db.Store S E)
+    (ref : Db.TableRef S (String × String) Auth.Rows.OAuthTokenRow)
+    (p : Provider) (c : Client) (subject : String) (expectedVersion : Int64) (refreshTok : Secret) :
+    IO (Except ApiCallError Secret) := do
+  let res ← s.refresh p c refreshTok
+  let (moment, now_s) ← momentNow
+  match res with
+  | .refreshed newAccess expiresIn_s rotatedRefresh newScope =>
+    let newAccessEnc ← encryptToken apiCfg.tokenKeys p.name subject .access newAccess
+    let rotatedEnc ← match rotatedRefresh with
+      | some rt => some <$> encryptToken apiCfg.tokenKeys p.name subject .refresh rt
+      | none => pure none
+    let newExp := Refresh.expiresAt now_s expiresIn_s apiCfg.defaultAccessTtl_s
+    let out ← (store.txn "oauth.rotate_token" moment
+      (Auth.Rows.OAuthTokens.rotate ref p.name subject expectedVersion newAccessEnc newExp
+        rotatedEnc newScope now_s)).block
+    match storeOutcome out with
+    | .error e => return .error e
+    | .ok .applied => return .ok newAccess
+    | .ok .absent => return .error .noGrant
+    | .ok .revoked => return .error (.grantRevoked "grant no longer active")
+    | .ok .stale =>
+      -- A concurrent request already updated the grant: adopt its fresh access token once.
+      readConcurrentAccess apiCfg store ref p.name subject (.grantRevoked "grant no longer active")
+  | .revoked err =>
+    let out ← (store.txn "oauth.revoke_token" moment
+      (Auth.Rows.OAuthTokens.revoke ref p.name subject expectedVersion now_s)).block
+    match storeOutcome out with
+    | .error e => return .error e
+    | .ok .applied | .ok .revoked => return .error (.grantRevoked err)
+    | .ok .absent => return .error .noGrant
+    | .ok .stale =>
+      -- A concurrent request rotated the refresh token before this stale `invalid_grant` arrived:
+      -- do NOT revoke the newer grant; re-read its active access token once.
+      readConcurrentAccess apiCfg store ref p.name subject (.grantRevoked err)
+  | .transient reason =>
+    -- Transient failure (5xx, 429, network error): do NOT revoke the stored grant.
+    return .error (.refreshTransient reason)
+  | .rejected reason =>
+    return .error (.refreshRejected reason)
+
+/-- Call a provider's API at `url` on behalf of `(provider, subject)`:
+reads the active encrypted grant from `store`, decrypts tokens, refreshes if the access token is
+missing or within `apiCfg.refreshSkew_s` of expiry (persisting rotated refresh + new access tokens
+under compare-and-swap on `row.version`, or marking the grant `.revoked` and clearing tokens on
+`invalid_grant` only if no concurrent refresh already rotated it), and sends the HTTP request with
+`Authorization: Bearer <access_token>`. When `apiCfg.retryOn401` is `true` and the cached token was
+used without a prior refresh, performs at most one refresh-and-retry on HTTP 401. -/
+def callAsUser {S E : Type} [Db.DbState S] (s : SignIn) (apiCfg : ApiClient.Config)
+    (store : Db.Store S E) (ref : Db.TableRef S (String × String) Auth.Rows.OAuthTokenRow)
+    (provider subject url : String) (method : Http.Method := .get)
+    (headers : List (String × String) := []) (body : ByteArray := .empty) :
+    IO (Except ApiCallError Response) := do
+  let some (p, c) := s.config.providers.find? (·.1.name == provider)
+    | return .error (.unknownProvider provider)
+  let some endpoint := Endpoint.parse url s.config.secure
+    | return .error (.invalidUrl url)
+  let (moment, now_s) ← momentNow
+  let grantOut ← (store.query "oauth.get_token" moment
+    (Auth.Rows.OAuthTokens.getActive ref provider subject)).block
+  let row ← match storeOutcome grantOut with
+    | .error e => return .error e
+    | .ok none => return .error .noGrant
+    | .ok (some r) => pure r
+  let some refreshTok := TokenCipher.decrypt? apiCfg.tokenKeys provider subject .refresh row.refreshTokenEnc
+    | return .error .decryptFailed
+  let cachedAccess := row.accessTokenEnc.bind
+    (TokenCipher.decrypt? apiCfg.tokenKeys provider subject .access)
+  let expired := Refresh.needsRefresh now_s row.expiresAt_s apiCfg.refreshSkew_s
+  let (accessTok, refreshedAlready) ← match cachedAccess, expired with
+    | some tok, false => pure (tok, false)
+    | none, false | some _, true | none, true =>
+      match ← refreshAndPersist s apiCfg store ref p c subject row.version refreshTok with
+      | .ok fresh => pure (fresh, true)
+      | .error e => return .error e
+  let sendWith (tok : Secret) : IO (Except ApiCallError Response) := do
+    match ← callEndpoint s.config.http endpoint method
+        (("authorization", s!"Bearer {tok.reveal}") :: headers) body with
+    | .ok resp => return .ok resp
+    | .error f => return .error (.httpFailed f)
+  match ← sendWith accessTok with
+  | .error e => return .error e
+  | .ok resp =>
+    if resp.status == 401 && apiCfg.retryOn401 && !refreshedAlready then
+      match ← refreshAndPersist s apiCfg store ref p c subject row.version refreshTok with
+      | .ok fresh => sendWith fresh
+      | .error e => return .error e
+    else
+      return .ok resp
 
 end SignIn
 

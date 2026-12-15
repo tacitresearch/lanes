@@ -30,19 +30,23 @@ inductive Ask where
   | keys (issuers : List String) (jwks : String) (token : Jose.Compact) (access : Secret)
   | users (urls : List String) (read : List Json → Except String Identity) (access : Secret)
 
-def exchanged (source : Source) (answered : Except Client.Failure Response) : Except Refusal Ask :=
+def exchangedTokens (source : Source) (answered : Except Client.Failure Response) :
+    Except Refusal (Ask × Tokens) :=
   match tokenAnswer answered with
   | .error why => .error why
   | .ok tokens =>
     match source with
-    | .userApi urls read => .ok (.users urls read tokens.access)
+    | .userApi urls read => .ok (.users urls read tokens.access, tokens)
     | .idToken issuers jwks =>
       match tokens.idToken with
       | none => .error (.idToken (.jose .malformed))
       | some token =>
         match Jose.Compact.read token.reveal with
         | .error why => .error (.idToken (.jose why))
-        | .ok c => .ok (.keys issuers jwks c tokens.access)
+        | .ok c => .ok (.keys issuers jwks c tokens.access, tokens)
+
+def exchanged (source : Source) (answered : Except Client.Failure Response) : Except Refusal Ask :=
+  (exchangedTokens source answered).map (·.1)
 
 def expect (settings : Settings) (client : Client) (key : Hmac.Key) (t : Ticket) (now_ms : Nat)
     (issuers : List String) (access : Option Secret := none)
