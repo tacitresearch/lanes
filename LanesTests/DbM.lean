@@ -480,10 +480,9 @@ def sqlParityReadTxn : QueryM LedgerDb String (Option Account × Bool × List Ac
   let wFiltered := wVipOrNull.and (accounts.col.balance.ge 50)
   let cnt ← a.countWhere wFiltered
   let ex ← a.existsWhere ((accounts.col.name.ilike "ali%").and (accounts.col.balance.lt 200))
-  let ord := accounts.col.balance.asc ++ accounts.col.id.asc
-  let scanned ← a.scanWhere (accounts.col.tag.isNotNull.and (accounts.col.name.ne "Cara")) ord 10
-  let cursor := KeysetCursor.of2 accounts.col.balance (50 : Int64) accounts.col.id (3 : Int64)
-  let paged ← a.scanKeyset WhereClause.true_ ord (some cursor) 2
+  let keysetOrd := KeysetOrder.of2 accounts.col.balance accounts.col.id .asc
+  let scanned ← a.scanWhere (accounts.col.tag.isNotNull.and (accounts.col.name.ne "Cara")) keysetOrd.toOrderBy 10
+  let paged ← a.scanKeyset WhereClause.true_ keysetOrd (some ((50 : Int64), (3 : Int64))) 2
   let tot ← a.sumWhere (accounts.col.id.anyOf [1, 2, 4]) accounts.col.balance
   let mn ← a.minWhere accounts.col.tag.isNotNull accounts.col.balance
   let mx ← a.maxWhere (WhereClause.not accounts.col.tag.isNull) accounts.col.balance
@@ -1204,8 +1203,43 @@ def live : IO (List (String × Bool)) := do
     ("jobs worker DbM: Worker.start drains 32 jobs with poll_ms=1000 in <1500ms (no 16 jobs/s cap)",
       enqOk && finishedInTime && finalDone == totalJobs && noneDue && elapsed_ms < 1500) ]
 
+def testKeysetOrderAfterRow : Bool :=
+  let a1 : Account := { id := 1, name := "Alice", balance := 100, tag := some "vip" }
+  let a2 : Account := { id := 2, name := "Bob", balance := 200, tag := none }
+  let a3 : Account := { id := 3, name := "Cara", balance := 100, tag := some "std" }
+  let a4 : Account := { id := 4, name := "Dan", balance := 50, tag := none }
+  let db : LedgerDb := { accounts := TableMap.ofList [(1, a1), (2, a2), (3, a3), (4, a4)] }
+  let ordAsc := KeysetOrder.of2 accounts.col.balance accounts.col.id .asc
+  let ordDesc := KeysetOrder.of2 accounts.col.balance accounts.col.id .desc
+  -- Ascending order: a4 (50,4), a1 (100,1), a3 (100,3), a2 (200,2)
+  let strictAsc := ordAsc.afterRow a1 false
+  let incAsc := ordAsc.afterRow a1 true
+  let evalAscOk :=
+    !strictAsc.eval a4 && !strictAsc.eval a1 && strictAsc.eval a3 && strictAsc.eval a2 &&
+    !incAsc.eval a4 && incAsc.eval a1 && incAsc.eval a3 && incAsc.eval a2
+  -- Descending order: a2 (200,2), a3 (100,3), a1 (100,1), a4 (50,4)
+  let strictDesc := ordDesc.afterRow a3 false
+  let incDesc := ordDesc.afterRow a3 true
+  let evalDescOk :=
+    !strictDesc.eval a2 && !strictDesc.eval a3 && strictDesc.eval a1 && strictDesc.eval a4 &&
+    !incDesc.eval a2 && incDesc.eval a3 && incDesc.eval a1 && incDesc.eval a4
+  -- Page-chaining via cursorOf through TableRef.scanKeyset
+  let m : Moment := { now_ms := 0, seed := 0 }
+  let p1 := (LedgerDb.accountsRef.scanKeyset (E := String) .true_ ordDesc none 2).runQuery m db
+  let pagingOk := match p1 with
+    | .ok [r1, r2] =>
+      let p2 := (LedgerDb.accountsRef.scanKeyset (E := String) .true_ ordDesc
+        (some (ordDesc.cursorOf r2)) 2).runQuery m db
+      match p2 with
+      | .ok [r3, r4] => r1 == a2 && r2 == a3 && r3 == a1 && r4 == a4
+      | _ => false
+    | _ => false
+  evalAscOk && evalDescOk && pagingOk
+
 def tests : List (String × Bool) :=
   [ ("TableMap: relational ops, predicates, aggregates, keyset, returning", testTableMap),
+    ("KeysetOrder: afterRow strict/inclusive (asc/desc) and cursorOf scanKeyset paging",
+      testKeysetOrderAfterRow),
     ("DbM & lanes_data schema: pipelined both, freshId, query & DDL", testDbMAndSchema),
     ("DbM.runViaSql parity: SQL-executable ReadOp/WriteOp matches TableMap semantics", testRunViaSqlParity),
     ("DbM.refused: SQL the schema does not admit is refused, at one past each bound and not at it, and not after an abort", testRefused),

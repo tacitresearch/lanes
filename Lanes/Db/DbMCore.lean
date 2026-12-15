@@ -43,7 +43,7 @@ ids. Acting once per request is `Lanes.Db.Idempotency`; work done after the comm
 Production single effect-indexed database monad `DbM (.read | .write) Db E α` (`QueryM`, `TxnM`)
 over a state stored as tables (`Tables`), whose steps (`ReadOp`, `WriteOp`) carry the proof that
 their SQL agrees with their Lean semantics (`ReadSpec.Sound`, `WriteSpec.Sound`); typed SQL clause
-ASTs (`WhereClause`, `OrderBy`, `SetClause`, `KeysetCursor`) built from `Column`, `TableRef` lenses
+ASTs (`WhereClause`, `OrderBy`, `SetClause`, `KeysetOrder`, `KeysetCursor`) built from `Column`, `TableRef` lenses
 carrying `TableCodec` and their place in `DbState.Stores`, `Moment`/`nowMs`, lazy retry-memoized
 `freshId`, read-only applicative `both` pipelining, and the indexed write interface
 (`CmdHandler`, `Runner`). `Lanes/Db/DbM.lean` builds the operations;
@@ -225,6 +225,23 @@ theorem compareSpecs_append (s₁ s₂ : List Sql.OrderSpec) (a b : Sql.Row) :
     simp only [List.cons_append, compareSpecs]
     rw [ih, Ordering.then_assoc]
 
+private theorem flipOrder_then (a b : Ordering) :
+    flipOrder (a.then b) = (flipOrder a).then (flipOrder b) := by
+  cases a <;> rfl
+
+theorem compareSpecs_uniform (cols : List Nat) (order : Sql.Order) (a b : Sql.Row) :
+    compareSpecs (cols.map fun col => { column := col, order }) a b =
+      match order with
+      | .asc => Sql.compareRows (cols.map (a.getD · .null)) (cols.map (b.getD · .null))
+      | .desc => flipOrder (Sql.compareRows (cols.map (a.getD · .null)) (cols.map (b.getD · .null))) := by
+  induction cols with
+  | nil => cases order <;> rfl
+  | cons col rest ih =>
+    simp only [List.map_cons, compareSpecs, Sql.compareRows]
+    cases order
+    · simp only [ih]
+    · simp only [ih, flipOrder_then]
+
 theorem Sql.Scan.compareBy_eq_compareSpecs (specs : List Sql.OrderSpec) (tbl : Sql.Table) (a b : Sql.Row) :
     Sql.Scan.compareBy specs tbl a b =
       (compareSpecs specs a b).then (Sql.compareRows (tbl.keyOf a) (tbl.keyOf b)) := by
@@ -341,37 +358,106 @@ def cmpMatches (order : Sql.Order) (inclusive : Bool) (ord : Ordering) : Bool :=
   | .desc, false => ord == .lt
   | .desc, true => ord != .gt
 
-def of1 {K V β : Type} {t : TableCodec K V} [Scalar β] (c₁ : Column t β) (v₁ : β)
-    (order : Sql.Order := .asc) (inclusive : Bool := false) : KeysetCursor t where
-  bound := { columns := [c₁.index], values := [c₁.encode v₁], order, inclusive }
-  eval v := cmpMatches order inclusive (Sql.compareRows [c₁.encode (c₁.get v)] [c₁.encode v₁])
-  sound v := by
-    simp only [Sql.KeysetBound.holds, cmpMatches, List.map_cons, List.map_nil, c₁.get_encode]; rfl
+end KeysetCursor
+
+/-- A typed keyset pagination order over `t` with cursor type `C`. Owns both the uniform-direction
+`OrderBy` (`toOrderBy`) and the cursor constructors (`after`, `afterRow`), so a `scanKeyset` call
+cannot pair an order with mismatched cursor columns or direction. -/
+structure KeysetOrder {K V : Type} (t : TableCodec K V) (C : Type) where
+  columns : List Nat
+  order : Sql.Order
+  encodeCursor : C → Sql.Row
+  cursorOf : V → C
+  cursorOf_encode : ∀ v, columns.map ((t.toRow v).getD · .null) = encodeCursor (cursorOf v)
+
+namespace KeysetOrder
+
+def of1 {K V β : Type} {t : TableCodec K V} [Scalar β] (c₁ : Column t β)
+    (order : Sql.Order := .asc) : KeysetOrder t β where
+  columns := [c₁.index]
+  order
+  encodeCursor v₁ := [c₁.encode v₁]
+  cursorOf v := c₁.get v
+  cursorOf_encode v := by simp only [List.map_cons, List.map_nil, c₁.get_encode]
 
 def of2 {K V β₁ β₂ : Type} {t : TableCodec K V} [Scalar β₁] [Scalar β₂]
-    (c₁ : Column t β₁) (v₁ : β₁) (c₂ : Column t β₂) (v₂ : β₂)
-    (order : Sql.Order := .asc) (inclusive : Bool := false) : KeysetCursor t where
-  bound := { columns := [c₁.index, c₂.index], values := [c₁.encode v₁, c₂.encode v₂], order, inclusive }
-  eval v := cmpMatches order inclusive
-    (Sql.compareRows [c₁.encode (c₁.get v), c₂.encode (c₂.get v)] [c₁.encode v₁, c₂.encode v₂])
-  sound v := by
-    simp only [Sql.KeysetBound.holds, cmpMatches, List.map_cons, List.map_nil, c₁.get_encode, c₂.get_encode]; rfl
+    (c₁ : Column t β₁) (c₂ : Column t β₂)
+    (order : Sql.Order := .asc) : KeysetOrder t (β₁ × β₂) where
+  columns := [c₁.index, c₂.index]
+  order
+  encodeCursor | (v₁, v₂) => [c₁.encode v₁, c₂.encode v₂]
+  cursorOf v := (c₁.get v, c₂.get v)
+  cursorOf_encode v := by simp only [List.map_cons, List.map_nil, c₁.get_encode, c₂.get_encode]
 
 def of3 {K V β₁ β₂ β₃ : Type} {t : TableCodec K V} [Scalar β₁] [Scalar β₂] [Scalar β₃]
-    (c₁ : Column t β₁) (v₁ : β₁) (c₂ : Column t β₂) (v₂ : β₂) (c₃ : Column t β₃) (v₃ : β₃)
-    (order : Sql.Order := .asc) (inclusive : Bool := false) : KeysetCursor t where
-  bound :=
-    { columns := [c₁.index, c₂.index, c₃.index],
-      values := [c₁.encode v₁, c₂.encode v₂, c₃.encode v₃],
-      order, inclusive }
-  eval v := cmpMatches order inclusive
-    (Sql.compareRows [c₁.encode (c₁.get v), c₂.encode (c₂.get v), c₃.encode (c₃.get v)]
-      [c₁.encode v₁, c₂.encode v₂, c₃.encode v₃])
-  sound v := by
-    simp only [Sql.KeysetBound.holds, cmpMatches, List.map_cons, List.map_nil,
-      c₁.get_encode, c₂.get_encode, c₃.get_encode]; rfl
+    (c₁ : Column t β₁) (c₂ : Column t β₂) (c₃ : Column t β₃)
+    (order : Sql.Order := .asc) : KeysetOrder t (β₁ × β₂ × β₃) where
+  columns := [c₁.index, c₂.index, c₃.index]
+  order
+  encodeCursor | (v₁, v₂, v₃) => [c₁.encode v₁, c₂.encode v₂, c₃.encode v₃]
+  cursorOf v := (c₁.get v, c₂.get v, c₃.get v)
+  cursorOf_encode v := by
+    simp only [List.map_cons, List.map_nil, c₁.get_encode, c₂.get_encode, c₃.get_encode]
 
-end KeysetCursor
+def toOrderBy {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) : OrderBy t where
+  specs := ko.columns.map fun col => { column := col, order := ko.order }
+  cmp a b :=
+    let ord := Sql.compareRows (ko.encodeCursor (ko.cursorOf a)) (ko.encodeCursor (ko.cursorOf b))
+    match ko.order with
+    | .asc => ord
+    | .desc => flipOrder ord
+  sound a b := by
+    rw [compareSpecs_uniform, ko.cursorOf_encode a, ko.cursorOf_encode b]
+
+def after {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) (c : C)
+    (inclusive : Bool := false) : KeysetCursor t where
+  bound := { columns := ko.columns, values := ko.encodeCursor c, order := ko.order, inclusive }
+  eval v := KeysetCursor.cmpMatches ko.order inclusive
+    (Sql.compareRows (ko.encodeCursor (ko.cursorOf v)) (ko.encodeCursor c))
+  sound v := by
+    simp only [Sql.KeysetBound.holds, KeysetCursor.cmpMatches, ko.cursorOf_encode v]
+    cases ko.order <;> cases inclusive <;> rfl
+
+def afterRow {K V C : Type} {t : TableCodec K V} (ko : KeysetOrder t C) (row : V)
+    (inclusive : Bool := false) : KeysetCursor t :=
+  ko.after (ko.cursorOf row) inclusive
+
+theorem toOrderBy_specs_eq_after_bound {K V C : Type} {t : TableCodec K V}
+    (ko : KeysetOrder t C) (c : C) (inclusive : Bool := false) :
+    ko.toOrderBy.specs =
+      (ko.after c inclusive).bound.columns.map
+        fun col => { column := col, order := (ko.after c inclusive).bound.order } := rfl
+
+theorem after_bound_columns {K V C : Type} {t : TableCodec K V}
+    (ko : KeysetOrder t C) (c : C) (inclusive : Bool := false) :
+    (ko.after c inclusive).bound.columns = ko.toOrderBy.specs.map (·.column) := by
+  simp [after, toOrderBy, Function.comp_def]
+
+theorem after_bound_order {K V C : Type} {t : TableCodec K V}
+    (ko : KeysetOrder t C) (c : C) (inclusive : Bool := false) :
+    ∀ sp ∈ ko.toOrderBy.specs, sp.order = (ko.after c inclusive).bound.order := by
+  intro sp hsp
+  simp only [toOrderBy, List.mem_map] at hsp
+  rcases hsp with ⟨_, _, rfl⟩
+  rfl
+
+theorem afterRow_eval_strict {K V C : Type} {t : TableCodec K V}
+    (ko : KeysetOrder t C) (row v : V) :
+    (ko.afterRow row false).eval v = (ko.toOrderBy.cmp v row == .gt) := by
+  simp only [afterRow, after, toOrderBy, KeysetCursor.cmpMatches]
+  cases ko.order <;>
+    cases Sql.compareRows (ko.encodeCursor (ko.cursorOf v)) (ko.encodeCursor (ko.cursorOf row)) <;>
+    rfl
+
+theorem afterRow_eval_inclusive {K V C : Type} {t : TableCodec K V}
+    (ko : KeysetOrder t C) (row v : V) :
+    (ko.afterRow row true).eval v = (ko.toOrderBy.cmp v row != .lt) := by
+  simp only [afterRow, after, toOrderBy, KeysetCursor.cmpMatches]
+  cases ko.order <;>
+    cases Sql.compareRows (ko.encodeCursor (ko.cursorOf v)) (ko.encodeCursor (ko.cursorOf row)) <;>
+    rfl
+
+end KeysetOrder
 
 /-! ## Typed `Column` combinators for `WhereClause`, `OrderBy`, and `SetClause` -/
 
@@ -1160,14 +1246,16 @@ def scanWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
   decode := decodeRowList t.codec
   eval db := (t.getMap db).scanInOrder w.eval order.before limit
 
-def scanKeysetOp (t : TableRef Db K V) (w : WhereClause t.codec)
-    (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat) :
-    ReadSpec Db (List V) where
+def scanKeysetOp {C : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : KeysetOrder t.codec C) (after? : Option C) (limit : Nat)
+    (inclusive : Bool := false) : ReadSpec Db (List V) where
   sql := .scan
-    { table := t.table, where_ := w.sql, keyset := after?.map (·.bound),
-      orderBy := order.specs, limit }
+    { table := t.table, where_ := w.sql,
+      keyset := after?.map fun c => (order.after c inclusive).bound,
+      orderBy := order.toOrderBy.specs, limit }
   decode := decodeRowList t.codec
-  eval db := (t.getMap db).scanKeyset w.eval order.before after? (fun c v => c.eval v) limit
+  eval db := (t.getMap db).scanKeyset w.eval order.toOrderBy.before after?
+    (fun c v => (order.after c inclusive).eval v) limit
 
 def sumWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64) : ReadSpec Db Int64 where

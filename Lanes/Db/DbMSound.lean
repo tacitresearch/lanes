@@ -1399,11 +1399,12 @@ theorem wp_scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereC
     (t.scanWhere (eff := eff) (E := E) w order limit).wp post m db ↔
       post ((t.getMap db).scanInOrder w.eval order.before limit) db := .rfl
 
-theorem wp_scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat)
+theorem wp_scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : KeysetOrder t.codec C) (after? : Option C) (limit : Nat) (inclusive : Bool := false)
     (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.scanKeyset (eff := eff) (E := E) w order after? limit).wp post m db ↔
-      post ((t.getMap db).scanKeyset w.eval order.before after? (fun c v => c.eval v) limit) db := .rfl
+    (t.scanKeyset (eff := eff) (E := E) w order after? limit inclusive).wp post m db ↔
+      post ((t.getMap db).scanKeyset w.eval order.toOrderBy.before after?
+        (fun c v => (order.after c inclusive).eval v) limit) db := .rfl
 
 
 theorem wp_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
@@ -1576,12 +1577,13 @@ theorem wpTotal_scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
     (t.scanWhere (eff := eff) (E := E) w order limit).wpTotal post m db ↔
       post ((t.getMap db).scanInOrder w.eval order.before limit) db := .rfl
 
-theorem wpTotal_scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (order : OrderBy t.codec)
-    (after? : Option (KeysetCursor t.codec)) (limit : Nat)
+theorem wpTotal_scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V)
+    (w : WhereClause t.codec) (order : KeysetOrder t.codec C)
+    (after? : Option C) (limit : Nat) (inclusive : Bool := false)
     (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.scanKeyset (eff := eff) (E := E) w order after? limit).wpTotal post m db ↔
-      post ((t.getMap db).scanKeyset w.eval order.before after? (fun c v => c.eval v) limit) db := .rfl
+    (t.scanKeyset (eff := eff) (E := E) w order after? limit inclusive).wpTotal post m db ↔
+      post ((t.getMap db).scanKeyset w.eval order.toOrderBy.before after?
+        (fun c v => (order.after c inclusive).eval v) limit) db := .rfl
 
 
 theorem wpTotal_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
@@ -1736,12 +1738,13 @@ theorem wpTotal_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClau
     (t.scanWhere (eff := eff) (E := E) w order limit).wpResult postOk postErr m db ↔
       postOk ((t.getMap db).scanInOrder w.eval order.before limit) db := .rfl
 
-@[simp, db_wp_simps] theorem wpResult_scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (order : OrderBy t.codec)
-    (after? : Option (KeysetCursor t.codec)) (limit : Nat)
+@[simp, db_wp_simps] theorem wpResult_scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V)
+    (w : WhereClause t.codec) (order : KeysetOrder t.codec C)
+    (after? : Option C) (limit : Nat) (inclusive : Bool := false)
     (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.scanKeyset (eff := eff) (E := E) w order after? limit).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).scanKeyset w.eval order.before after? (fun c v => c.eval v) limit) db := .rfl
+    (t.scanKeyset (eff := eff) (E := E) w order after? limit inclusive).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).scanKeyset w.eval order.toOrderBy.before after?
+        (fun c v => (order.after c inclusive).eval v) limit) db := .rfl
 
 @[simp, db_wp_simps] theorem wpResult_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
     (w : WhereClause t.codec) (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue)
@@ -1945,9 +1948,9 @@ instance noDraw_scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : W
     (order : OrderBy t.codec) (limit : Nat) :
     DbM.NoDraw (t.scanWhere (eff := eff) (E := E) w order limit) := ⟨fun _ _ _ _ => .rfl⟩
 
-instance noDraw_scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat) :
-    DbM.NoDraw (t.scanKeyset (eff := eff) (E := E) w order after? limit) := ⟨fun _ _ _ _ => .rfl⟩
+instance noDraw_scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : KeysetOrder t.codec C) (after? : Option C) (limit : Nat) (inclusive : Bool := false) :
+    DbM.NoDraw (t.scanKeyset (eff := eff) (E := E) w order after? limit inclusive) := ⟨fun _ _ _ _ => .rfl⟩
 
 instance noDraw_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue) :
@@ -2046,11 +2049,12 @@ instance noDraw_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClau
     (t.scanWhere (eff := .read) (E := E) w order limit).runQuery m db =
       .ok ((t.getMap db).scanInOrder w.eval order.before limit) := rfl
 
-@[simp] theorem scanKeyset_runQuery {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat)
+@[simp] theorem scanKeyset_runQuery {E C : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : KeysetOrder t.codec C) (after? : Option C) (limit : Nat) (inclusive : Bool := false)
     (m : Moment) (db : Db) :
-    (t.scanKeyset (eff := .read) (E := E) w order after? limit).runQuery m db =
-      .ok ((t.getMap db).scanKeyset w.eval order.before after? (fun c v => c.eval v) limit) := rfl
+    (t.scanKeyset (eff := .read) (E := E) w order after? limit inclusive).runQuery m db =
+      .ok ((t.getMap db).scanKeyset w.eval order.toOrderBy.before after?
+        (fun c v => (order.after c inclusive).eval v) limit) := rfl
 
 theorem get_congr {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (m : Moment) {db₁ db₂ : Db} (h : (t.getMap db₁).get k = (t.getMap db₂).get k) :

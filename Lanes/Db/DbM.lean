@@ -18,7 +18,7 @@ that `lanes_data schema` generates for it (`<S>.<f>Ref`, `docs/SCHEMA.md`):
   (any function of the row), `delete`, and their `_` forms that drop the answer and `Returning`
   forms that give the row;
 - by a filter (`WhereClause`, from `Column.eq`, `Column.lt` and the rest): `scanWhere` with an
-  `OrderBy` and a limit, `scanKeyset` for the page after a `KeysetCursor`, `countWhere`,
+  `OrderBy` and a limit, `scanKeyset` for the page after a typed cursor in a `KeysetOrder`, `countWhere`,
   `existsWhere`, `sumWhere`, `minWhere`, `maxWhere`, `avgWhere`, `updateWhere`, `deleteWhere`.
 
 Use them instead of SQL text or a scan filtered in Lean: each compiles to SQL whose answer is
@@ -63,10 +63,11 @@ def scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t
     DbM eff Db E (List V) :=
   .read ⟨t.scanWhereOp w order limit, .of_table t (t.scanWhere_sql_sound w order limit)⟩ .pure
 
-def scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat) :
-    DbM eff Db E (List V) :=
-  .read ⟨t.scanKeysetOp w order after? limit, .of_table t (t.scanKeyset_sql_sound w order after? limit)⟩ .pure
+def scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : KeysetOrder t.codec C) (after? : Option C) (limit : Nat)
+    (inclusive : Bool := false) : DbM eff Db E (List V) :=
+  .read ⟨t.scanKeysetOp w order after? limit inclusive,
+    .of_table t (t.scanKeyset_sql_sound w order after? limit inclusive)⟩ .pure
 
 def sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64)

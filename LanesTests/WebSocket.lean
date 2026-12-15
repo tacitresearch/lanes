@@ -280,8 +280,7 @@ lanes_data schema FeedDb where
   feed : lanes_ws_feed
 
 def feedAfter (cursor : Int64) : QueryM FeedDb String (List FeedRow) :=
-  FeedDb.feedRef.scanKeyset .true_ lanes_ws_feed.col.id.asc
-    (some (KeysetCursor.of1 lanes_ws_feed.col.id cursor .asc)) 50
+  FeedDb.feedRef.scanKeyset .true_ (KeysetOrder.of1 lanes_ws_feed.col.id .asc) (some cursor) 50
 
 def postRow (body : String) : TxnM FeedDb String FeedRow := do
   let latest ← FeedDb.feedRef.scanWhere .true_ lanes_ws_feed.col.id.desc 1

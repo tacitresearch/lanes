@@ -1368,18 +1368,20 @@ theorem scanWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
     simpa [scanWhereOp, decodeRowList, sc] using h
 
 /-- 7/24: SQL soundness of `TableRef.scanKeysetOp`. -/
-theorem scanKeyset_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
-    (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat)
-    (hvalid : (t.scanKeysetOp w order after? limit).sql.valid = true) :
-    (t.scanKeysetOp w order after? limit).SqlSound t.Represents := by
+theorem scanKeyset_sql_sound {C : Type} (t : TableRef S K V) (w : WhereClause t.codec)
+    (order : KeysetOrder t.codec C) (after? : Option C) (limit : Nat)
+    (inclusive : Bool := false)
+    (hvalid : (t.scanKeysetOp w order after? limit inclusive).sql.valid = true) :
+    (t.scanKeysetOp w order after? limit inclusive).SqlSound t.Represents := by
   intro s raw hr
   let sc : Sql.Scan :=
-    { table := t.table, where_ := w.sql, keyset := after?.map (·.bound),
-      orderBy := order.specs, limit }
+    { table := t.table, where_ := w.sql,
+      keyset := after?.map fun c => (order.after c inclusive).bound,
+      orderBy := order.toOrderBy.specs, limit }
   refine ⟨.rows (sc.run (raw.rows t.name)), ?_, ?_⟩
   · rw [sqlOp_exec_of_valid hvalid (by simpa [scanKeysetOp, Sql.Op.table] using hr.holds)]
     rfl
-  · have h := scanCore_sql_sound t w order after? limit hr
+  · have h := scanCore_sql_sound t w order.toOrderBy (after?.map (order.after · inclusive)) limit hr
     cases after? <;> simpa [scanKeysetOp, decodeRowList, sc, TableMap.scanKeyset] using h
 
 private theorem agg_vals_perm (t : TableRef S K V) (w : WhereClause t.codec)
@@ -2276,5 +2278,25 @@ theorem deleteWhereCount_sql_sound (t : TableRef S K V) (w : WhereClause t.codec
 end Primitives
 
 end TableRef
+
+theorem KeysetOrder.afterRow_eval_lt_iff {K V C : Type} {t : TableCodec K V}
+    (ko : KeysetOrder t C) (row v : V) :
+    (ko.afterRow row false).eval v = true ↔ ko.toOrderBy.cmp row v = .lt := by
+  rw [ko.afterRow_eval_strict]
+  simp only [KeysetOrder.toOrderBy, compareRows_swap (ko.encodeCursor (ko.cursorOf v))
+    (ko.encodeCursor (ko.cursorOf row))]
+  cases ko.order <;>
+    cases compareRows (ko.encodeCursor (ko.cursorOf v)) (ko.encodeCursor (ko.cursorOf row)) <;>
+    simp [flipOrder]
+
+theorem KeysetOrder.afterRow_strict_before {K V C : Type} {t : TableCodec K V}
+    (ko : KeysetOrder t C) (row v : V)
+    (h : (ko.afterRow row false).eval v = true) :
+    ko.toOrderBy.before row v = true ∧ ko.toOrderBy.before v row = false := by
+  have hlt : ko.toOrderBy.cmp row v = .lt := (ko.afterRow_eval_lt_iff row v).mp h
+  have hgt : ko.toOrderBy.cmp v row = .gt := by
+    rw [ko.afterRow_eval_strict] at h
+    exact beq_iff_eq.mp h
+  simp [OrderBy.before, hlt, hgt]
 
 end Lanes.Db

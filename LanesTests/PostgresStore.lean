@@ -388,7 +388,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     let (mn, mx) ← DbM.both (w.minWhere WhereClause.true_ widgets.col.score)
       (w.maxWhere WhereClause.true_ widgets.col.score)
     let (av, pg) ← DbM.both (w.avgWhere (widgets.col.tag.like "vip%") widgets.col.score)
-      (w.scanKeyset WhereClause.true_ widgets.col.id.asc (some (KeysetCursor.of1 widgets.col.id minId)) 2)
+      (w.scanKeyset WhereClause.true_ (KeysetOrder.of1 widgets.col.id .asc) (some minId) 2)
     let (nullAsc, nullDesc) ← DbM.both
       (w.scanWhere WhereClause.true_ widgets.col.note.asc 10)
       (w.scanWhere WhereClause.true_ widgets.col.note.desc 10)

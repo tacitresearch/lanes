@@ -525,6 +525,24 @@ import Lanes.Lib.Encoding.Json.PlainSound
 /-- info: 'Lanes.Db.TableRef.scanKeyset_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableRef.scanKeyset_sql_sound
 
+/-- info: 'Lanes.Db.KeysetOrder.toOrderBy_specs_eq_after_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.KeysetOrder.toOrderBy_specs_eq_after_bound
+
+/-- info: 'Lanes.Db.KeysetOrder.after_bound_columns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.KeysetOrder.after_bound_columns
+
+/-- info: 'Lanes.Db.KeysetOrder.after_bound_order' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.KeysetOrder.after_bound_order
+
+/-- info: 'Lanes.Db.KeysetOrder.afterRow_eval_strict' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.KeysetOrder.afterRow_eval_strict
+
+/-- info: 'Lanes.Db.KeysetOrder.afterRow_eval_lt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.KeysetOrder.afterRow_eval_lt_iff
+
+/-- info: 'Lanes.Db.KeysetOrder.afterRow_strict_before' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.KeysetOrder.afterRow_strict_before
+
 /-- info: 'Lanes.Db.TableRef.sumWhere_sql_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableRef.sumWhere_sql_sound
 

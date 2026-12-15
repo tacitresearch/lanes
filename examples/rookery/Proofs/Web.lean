@@ -313,11 +313,11 @@ private theorem postsOf_runQuery_congr (config : Config) (name : Name)
     (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb}
     (hposts : db₁.posts.filter (·.author == name) = db₂.posts.filter (·.author == name)) :
     (postsOf config name cursor?).runQuery m db₁ = (postsOf config name cursor?).runQuery m db₂ := by
-  let keyset? := cursor?.map (·.keyset)
-  change Except.ok (db₁.posts.scanKeyset (·.author == name) postOrder.before keyset?
-      (fun c v => c.eval v) config.timelineMax) =
-    Except.ok (db₂.posts.scanKeyset (·.author == name) postOrder.before keyset?
-      (fun c v => c.eval v) config.timelineMax)
+  let after? := cursor?.map fun c => (c.before_s, c.before_id)
+  change Except.ok (db₁.posts.scanKeyset (·.author == name) postOrder.toOrderBy.before after?
+      (fun c v => (postOrder.after c false).eval v) config.timelineMax) =
+    Except.ok (db₂.posts.scanKeyset (·.author == name) postOrder.toOrderBy.before after?
+      (fun c v => (postOrder.after c false).eval v) config.timelineMax)
   refine congrArg Except.ok (TableMap.scanKeyset_eq_of_filter_eq _ _ _ _ ?_)
   rw [TableMap.filter_and, TableMap.filter_and, hposts]
 
@@ -419,11 +419,11 @@ private theorem timelineQuery_runQuery_congr (config : Config) (n : Name)
       · exact .inl rfl
       · obtain ⟨f, hfm, rfl⟩ := List.mem_map.mp ha
         exact .inr ⟨f, List.mem_mergeSort.mp (List.mem_of_mem_take (hfollowing ▸ hfm)), rfl⟩
-    let keyset? := cursor?.map (·.keyset)
+    let after? := cursor?.map fun c => (c.before_s, c.before_id)
     change Except.ok (db₁.posts.scanKeyset (fun p => (n :: following.map (·.followee)).contains p.author)
-        postOrder.before keyset? (fun c v => c.eval v) config.timelineMax) =
+        postOrder.toOrderBy.before after? (fun c v => (postOrder.after c false).eval v) config.timelineMax) =
       Except.ok (db₂.posts.scanKeyset (fun p => (n :: following.map (·.followee)).contains p.author)
-        postOrder.before keyset? (fun c v => c.eval v) config.timelineMax)
+        postOrder.toOrderBy.before after? (fun c v => (postOrder.after c false).eval v) config.timelineMax)
     refine congrArg Except.ok (TableMap.scanKeyset_eq_of_filter_eq _ _ _ _ ?_)
     rw [TableMap.filter_and, TableMap.filter_and, hposts]
 

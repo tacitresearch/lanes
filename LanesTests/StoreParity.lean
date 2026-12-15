@@ -389,10 +389,11 @@ def dbmParityLive : IO (List (String × Bool)) := do
     trace := recPush "orderDesc" (← runQ (ref.scanWhere .true_ ordBalDesc 3)) trace
     trace := recPush "orderTagAsc" (← runQ (ref.scanWhere .true_ (Column.asc cTag) 10)) trace
     trace := recPush "orderTagDesc" (← runQ (ref.scanWhere .true_ (Column.desc cTag) 10)) trace
-    trace := recPush "keysetAsc" (← runQ (ref.scanKeyset .true_ (Column.asc cBal) (some (KeysetCursor.of1 cBal 100 .asc false)) 10)) trace
-    trace := recPush "keysetAscInc" (← runQ (ref.scanKeyset .true_ (Column.asc cBal) (some (KeysetCursor.of1 cBal 100 .asc true)) 10)) trace
-    trace := recPush "keyset2" (← runQ (ref.scanKeyset .true_ ((Column.asc cBal) ++ (Column.asc cId))
-      (some (KeysetCursor.of2 cBal 100 cId 101 .asc false)) 2)) trace
+    let koBal := KeysetOrder.of1 cBal .asc
+    let koBalId := KeysetOrder.of2 cBal cId .asc
+    trace := recPush "keysetAsc" (← runQ (ref.scanKeyset .true_ koBal (some 100) 10 false)) trace
+    trace := recPush "keysetAscInc" (← runQ (ref.scanKeyset .true_ koBal (some 100) 10 true)) trace
+    trace := recPush "keyset2" (← runQ (ref.scanKeyset .true_ koBalId (some (100, 101)) 2 false)) trace
     -- 5. Aggregates on populated table
     trace := recPush "sum" (← runQ (ref.sumWhere .true_ cBal)) trace
     trace := recPush "min" (← runQ (ref.minWhere .true_ cBal)) trace
