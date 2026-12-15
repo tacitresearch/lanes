@@ -132,7 +132,7 @@ def liveSqlOp (liveTables : List String) (o : Sql.Op) : Sql.Op :=
     | .deleteWhere t false where_ =>
       if liveTables.contains t.name then .deleteWhere t true where_ else o
     | .get .. | .scan _ | .count _ | .exists_ _
-    | .scanFilter _ _ | .countFilter _ _ | .existsFilter _ _ | .aggregate ..
+    | .scanFilter _ _ | .countFilter _ _ | .existsFilter _ _ | .aggregate .. | .countBy ..
     | .insert .. | .upsert .. | .update .. | .patch _ _ _ true
     | .updateWhere _ _ true _ | .delete _ _ true | .deleteWhere _ true _ => o
 

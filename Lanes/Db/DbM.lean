@@ -108,6 +108,15 @@ def avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.
     (henc : col.encode = ColumnValue.toValue := by rfl) : DbM eff Db E (Option (Int64 × Nat)) :=
   .read ⟨t.avgWhereOp w col, .of_table_fails t fun hv => t.avgWhere_sql_sound w col hv henc⟩ .pure
 
+/-- `SELECT col, COUNT(*) FROM t WHERE w GROUP BY col ORDER BY order LIMIT limit`. -/
+def countBy {eff : Effect} {E β : Type} [ColumnValue β] [BEq β] [LawfulBEq β]
+    (t : TableRef Db K V) (col : Column t.codec β)
+    (w : WhereClause t.codec := .true_)
+    (order : Sql.GroupOrder := .keyAsc)
+    (limit : Nat := Sql.Scan.limit_max)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : DbM eff Db E (List (β × Nat)) :=
+  .read ⟨t.countByOp col w order limit, .of_table t fun hv => t.countBy_sql_sound col w order limit hv henc⟩ .pure
+
 def insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Bool :=
   .write rfl ⟨t.insertOp v, .of_table t (t.insert_sql_sound v)⟩ .pure
 

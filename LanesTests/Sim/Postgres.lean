@@ -224,6 +224,11 @@ private def encodeSqlResult (op : Sql.Op) (res : Sql.Result) : ByteArray :=
       ++ pgFrame (.commandComplete "SELECT 1")
   | .agg _ =>
     pgFrame (.rowDescription [pgCol "agg"]) ++ pgFrame (.commandComplete "SELECT 0")
+  | .groupCounts gs =>
+    let init := pgFrame (.rowDescription [pgCol "key", pgCol "count"])
+    let withRows := gs.foldl (fun acc (v, n) =>
+      acc ++ pgFrame (.dataRow [(Lanes.Postgres.Sql.param v).map String.toUTF8, some (toString n).toUTF8])) init
+    withRows ++ pgFrame (.commandComplete s!"SELECT {gs.length}")
 
 private inductive PgAuthMode where
   | trust

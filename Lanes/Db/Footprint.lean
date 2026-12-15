@@ -121,6 +121,10 @@ def Sql.Op.spans : Sql.Op → List Span
       | some _ => .wholeTable s.table.name
     outer :: f.subSpans
   | .exists_ s | .aggregate s _ _ => [.wholeTable s.table.name]
+  | .countBy s _ _ =>
+    match s.keyset with
+    | none => [Sql.Where.spanFor s.table.name s.where_]
+    | some _ => [.wholeTable s.table.name]
   | .insert .. | .upsert .. | .update .. | .patch .. | .updateWhere ..
   | .delete .. | .deleteWhere .. => []
 
@@ -147,13 +151,13 @@ def Sql.Result.wrote : Sql.Result → Bool
   | .row r => r.isSome
   | .rows rs => !rs.isEmpty
   | .count n => n > 0
-  | .agg _ => false
+  | .agg _ | .groupCounts _ => false
 
 /-- The rows an answer carries. -/
 def Sql.Result.returned : Sql.Result → List Row
   | .row (some r) => [r]
   | .rows rs => rs
-  | .row none | .count _ | .bool _ | .agg _ => []
+  | .row none | .count _ | .bool _ | .agg _ | .groupCounts _ => []
 
 /-- The rows a write on `db` would return with `RETURNING`: the new row of each row a `patch` or
 an `updateWhere` changes, and the old row of each a `delete` or a `deleteWhere` removes. -/
@@ -167,7 +171,7 @@ def Sql.Op.returned (db : Sql.State) : Sql.Op → List Row
     let sc : Sql.Scan := { table := t, where_ }
     (db.rows t.name).filter sc.matches
   | .get .. | .scan _ | .count _ | .exists_ _
-  | .scanFilter _ _ | .countFilter _ _ | .existsFilter _ _ | .aggregate ..
+  | .scanFilter _ _ | .countFilter _ _ | .existsFilter _ _ | .aggregate .. | .countBy ..
   | .insert .. | .upsert .. | .update .. => []
 
 /-- The changes one `Sql.Op` made (shared by the PostgreSQL, SQLite and memory drivers), from its
@@ -179,7 +183,7 @@ def Sql.Op.changes (old : Table → Row → Option Change) (o : Sql.Op) (res : S
   if !res.wrote then [] else
   match o with
   | .get .. | .scan _ | .count _ | .exists_ _
-  | .scanFilter _ _ | .countFilter _ _ | .existsFilter _ _ | .aggregate .. => []
+  | .scanFilter _ _ | .countFilter _ _ | .existsFilter _ _ | .aggregate .. | .countBy .. => []
   | .insert t r => [Change.ofRow t r]
   | .upsert t r | .update t r _ => [Change.ofRow t r, before t (t.keyOf r)]
   | .patch t k _ _ =>
@@ -208,7 +212,7 @@ def Sql.Op.changes (old : Table → Row → Option Change) (o : Sql.Op) (res : S
     if res.wrote then (Seen.entry t r :: s).take Seen.seen_max else s
   | .patch t _ _ _ | .updateWhere t _ _ _ => (returned.map (Seen.entry t) ++ s).take Seen.seen_max
   | .count _ | .exists_ _ | .countFilter _ _ | .existsFilter _ _
-  | .aggregate .. | .delete .. | .deleteWhere .. => s
+  | .aggregate .. | .countBy .. | .delete .. | .deleteWhere .. => s
 
 /-- `db'` differs from `db` only in rows some change covers: the same tables, and in each the
 same rows no change covers, in the same order. -/

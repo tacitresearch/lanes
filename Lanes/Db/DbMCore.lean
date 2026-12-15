@@ -1660,6 +1660,22 @@ def avgWhereOp (t : TableRef Db K V) (w : WhereClause t.codec)
   eval db := (t.getMap db).avgWhere w.eval col.get
   fails db := !fitsInt64 ((t.getMap db).sumExact w.eval col.get)
 
+def countByOp {β : Type} [ColumnValue β] [BEq β]
+    (t : TableRef Db K V) (col : Column t.codec β)
+    (w : WhereClause t.codec := .true_)
+    (order : Sql.GroupOrder := .keyAsc)
+    (limit : Nat := Sql.Scan.limit_max) : ReadSpec Db (List (β × Nat)) where
+  sql := .countBy { table := t.table, where_ := w.sql, limit } col.index order
+  decode
+    | .groupCounts gs => gs.mapM fun (v, n) =>
+      match ColumnValue.ofValue v with
+      | some b => .ok (b, n)
+      | none => .error s!"failed to decode group key from {t.name}"
+    | _ => .error s!"expected groupCounts from {t.name}"
+  eval db := (t.getMap db).countBy w.eval col.get
+    (fun a b => Sql.Value.compare (col.encode a) (col.encode b))
+    (order.beforeOn col.encode) limit
+
 /-! ### Write operations (`WriteOp`) enforcing primary-key & unique secondary-index constraints -/
 
 def insertOp [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : WriteSpec Db Bool where

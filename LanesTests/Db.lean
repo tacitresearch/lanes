@@ -37,6 +37,7 @@ def answers (ops : List Sql.Op) : List String :=
         | .count n => s!"{n}"
         | .bool b => s!"{b}"
         | .agg a => s!"{repr a}"
+        | .groupCounts gs => s!"{repr gs}"
       (acc.1 ++ [shown], db)
     | .error _ => (acc.1 ++ ["error"], acc.2)
   (ops.foldl step ([], Sql.State.empty [kv])).1

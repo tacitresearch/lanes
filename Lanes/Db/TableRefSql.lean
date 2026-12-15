@@ -365,7 +365,7 @@ private theorem orderBy_before_antisymm {K V : Type} {t : TableCodec K V} (o : O
 
 /-- Two lists that are permutations of each other, have distinct keys, and are both sorted by a
 key-antisymmetric comparator are identically equal. -/
-private theorem eq_of_sorted_perm {α : Type} {le : α → α → Bool} {key : α → Row}
+private theorem eq_of_sorted_perm {α κ : Type} {le : α → α → Bool} {key : α → κ}
     (hanti : ∀ a b, le a b = true → le b a = true → key a = key b)
     {l₁ l₂ : List α} (hperm : l₁.Perm l₂)
     (hnd : (l₁.map key).Nodup)
@@ -396,7 +396,7 @@ private theorem eq_of_sorted_perm {α : Type} {le : α → α → Bool} {key : �
       exact ih hperm.cons_inv (List.nodup_cons.mp hnd).2
         (List.pairwise_cons.mp hs₁).2 (List.pairwise_cons.mp hs₂).2
 
-private theorem mergeSort_perm_eq {α : Type} {le : α → α → Bool} {key : α → Row}
+private theorem mergeSort_perm_eq {α κ : Type} {le : α → α → Bool} {key : α → κ}
     (htot : ∀ a b, (le a b || le b a) = true)
     (htrans : ∀ a b c, le a b = true → le b c = true → le a c = true)
     (hanti : ∀ a b, le a b = true → le b a = true → key a = key b)
@@ -1660,6 +1660,191 @@ theorem avgWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
       rw [List.foldl_map] at h
       exact h
     rw [hemp, hlen, hsum]
+
+private theorem nat_compare_swap (a b : Nat) : Ord.compare b a = (Ord.compare a b).swap := by
+  by_cases h1 : a < b
+  · have h2 : ¬ b < a := by omega
+    have h3 : b ≠ a := by omega
+    simp [Ord.compare, compareOfLessAndEq, h1, h2, h3]
+  · by_cases h2 : a = b
+    · subst h2; simp [Ord.compare, compareOfLessAndEq]
+    · have h3 : b < a := by omega
+      simp [Ord.compare, compareOfLessAndEq, h1, h2, h3]
+
+private theorem groupOrder_compare_swap (o : GroupOrder) (a b : Value × Nat) :
+    o.compare b a = (o.compare a b).swap := by
+  cases o
+  · exact valueCompare_swap a.1 b.1
+  · exact valueCompare_swap b.1 a.1
+  · simp only [GroupOrder.compare, Ordering.swap_then]
+    rw [nat_compare_swap b.2 a.2, valueCompare_swap a.1 b.1]
+  · simp only [GroupOrder.compare, Ordering.swap_then]
+    rw [nat_compare_swap a.2 b.2, valueCompare_swap a.1 b.1]
+
+private theorem groupOrder_before_total (o : GroupOrder) (a b : Value × Nat) :
+    (o.before a b || o.before b a) = true := by
+  simp only [GroupOrder.before, groupOrder_compare_swap o a b]
+  cases o.compare a b <;> rfl
+
+private theorem nat_compare_eq_lt (m n : Nat) : Ord.compare m n = .lt ↔ m < n := by
+  simp only [Ord.compare, compareOfLessAndEq]
+  split
+  · simp_all
+  · split <;> simp_all
+
+private theorem nat_compare_eq_eq (m n : Nat) : Ord.compare m n = .eq ↔ m = n := by
+  simp only [Ord.compare, compareOfLessAndEq]
+  split
+  · constructor
+    · intro h; cases h
+    · intro h; omega
+  · split <;> simp_all
+
+private theorem nat_compare_then_trans {x y z : Nat} {u v w : Value}
+    (h1 : ((Ord.compare x y).then (u.compare v)).isLE = true)
+    (h2 : ((Ord.compare y z).then (v.compare w)).isLE = true) :
+    ((Ord.compare x z).then (u.compare w)).isLE = true := by
+  cases hxy : Ord.compare x y <;> cases hyz : Ord.compare y z
+  · have : x < z := Nat.lt_trans ((nat_compare_eq_lt x y).mp hxy) ((nat_compare_eq_lt y z).mp hyz)
+    rw [(nat_compare_eq_lt x z).mpr this]; rfl
+  · have : x < z := (nat_compare_eq_eq y z).mp hyz ▸ (nat_compare_eq_lt x y).mp hxy
+    rw [(nat_compare_eq_lt x z).mpr this]; rfl
+  · rw [hyz] at h2; simp at h2
+  · have : x < z := (nat_compare_eq_eq x y).mp hxy ▸ (nat_compare_eq_lt y z).mp hyz
+    rw [(nat_compare_eq_lt x z).mpr this]; rfl
+  · have hxz : x = z := ((nat_compare_eq_eq x y).mp hxy).trans ((nat_compare_eq_eq y z).mp hyz)
+    rw [hxy] at h1; rw [hyz] at h2; rw [(nat_compare_eq_eq x z).mpr hxz]
+    exact valueCompare_trans h1 h2
+  · rw [hyz] at h2; simp at h2
+  · rw [hxy] at h1; simp at h1
+  · rw [hxy] at h1; simp at h1
+  · rw [hxy] at h1; simp at h1
+
+private theorem groupOrder_before_trans (o : GroupOrder) (a b c : Value × Nat)
+    (h1 : o.before a b = true) (h2 : o.before b c = true) :
+    o.before a c = true := by
+  have isLE_iff : ∀ x y, o.before x y = true ↔ (o.compare x y).isLE = true := by
+    intro x y; simp only [GroupOrder.before]; cases o.compare x y <;> simp
+  rw [isLE_iff] at h1 h2 ⊢
+  cases o <;> simp only [GroupOrder.compare] at h1 h2 ⊢
+  · exact valueCompare_trans h1 h2
+  · exact valueCompare_trans h2 h1
+  · cases hab : Ord.compare b.2 a.2 <;> cases hbc : Ord.compare c.2 b.2
+    · rw [(nat_compare_eq_lt c.2 a.2).mpr
+        (Nat.lt_trans ((nat_compare_eq_lt c.2 b.2).mp hbc) ((nat_compare_eq_lt b.2 a.2).mp hab))]; rfl
+    · rw [(nat_compare_eq_lt c.2 a.2).mpr
+        ((nat_compare_eq_eq c.2 b.2).mp hbc ▸ (nat_compare_eq_lt b.2 a.2).mp hab)]; rfl
+    · rw [hbc] at h2; simp at h2
+    · rw [(nat_compare_eq_lt c.2 a.2).mpr
+        ((nat_compare_eq_eq b.2 a.2).mp hab ▸ (nat_compare_eq_lt c.2 b.2).mp hbc)]; rfl
+    · rw [hab] at h1; rw [hbc] at h2
+      rw [(nat_compare_eq_eq c.2 a.2).mpr
+        (((nat_compare_eq_eq c.2 b.2).mp hbc).trans ((nat_compare_eq_eq b.2 a.2).mp hab))]
+      exact valueCompare_trans h1 h2
+    · rw [hbc] at h2; simp at h2
+    · rw [hab] at h1; simp at h1
+    · rw [hab] at h1; simp at h1
+    · rw [hab] at h1; simp at h1
+  · exact nat_compare_then_trans h1 h2
+
+private theorem groupOrder_before_antisymm (o : GroupOrder) (a b : Value × Nat)
+    (h1 : o.before a b = true) (h2 : o.before b a = true) :
+    a.1 = b.1 := by
+  simp only [GroupOrder.before] at h1 h2
+  rw [groupOrder_compare_swap] at h2
+  have heq : o.compare a b = .eq := by
+    cases h : o.compare a b <;> simp_all
+  cases o <;> simp only [GroupOrder.compare, Ordering.then_eq_eq] at heq
+  · exact (valueCompare_eq_iff a.1 b.1).mp heq
+  · exact ((valueCompare_eq_iff b.1 a.1).mp heq).symm
+  · exact (valueCompare_eq_iff a.1 b.1).mp heq.2
+  · exact (valueCompare_eq_iff a.1 b.1).mp heq.2
+
+private theorem mergeSort_groupOrder_map {β : Type} (o : GroupOrder) (enc : β → Value)
+    {gs : List (Value × Nat)} {bs : List (β × Nat)}
+    (hperm : gs.Perm (bs.map fun p => (enc p.1, p.2)))
+    (hnd : (gs.map Prod.fst).Nodup) :
+    gs.mergeSort o.before = (bs.mergeSort (o.beforeOn enc)).map fun p => (enc p.1, p.2) := by
+  have hp1 := List.mergeSort_perm gs o.before
+  have hp2 := List.mergeSort_perm bs (o.beforeOn enc)
+  have hperm' : (gs.mergeSort o.before).Perm
+      ((bs.mergeSort (o.beforeOn enc)).map fun p => (enc p.1, p.2)) :=
+    (hp1.trans hperm).trans (hp2.symm.map _)
+  have hnd' : ((gs.mergeSort o.before).map Prod.fst).Nodup := (hp1.map Prod.fst).nodup_iff.mpr hnd
+  have hs1 : (gs.mergeSort o.before).Pairwise (fun a b => o.before a b = true) :=
+    List.pairwise_mergeSort (le := o.before)
+      (fun a b c h1 h2 => groupOrder_before_trans o a b c h1 h2)
+      (fun a b => by simpa using groupOrder_before_total o a b) gs
+  have hs_bs : (bs.mergeSort (o.beforeOn enc)).Pairwise (fun a b => o.beforeOn enc a b = true) :=
+    List.pairwise_mergeSort (le := o.beforeOn enc)
+      (fun a b c h1 h2 => groupOrder_before_trans o _ _ _ h1 h2)
+      (fun a b => by simpa [GroupOrder.beforeOn] using groupOrder_before_total o (enc a.1, a.2) (enc b.1, b.2)) bs
+  have hs2 : ((bs.mergeSort (o.beforeOn enc)).map fun p => (enc p.1, p.2)).Pairwise
+      (fun a b => o.before a b = true) :=
+    List.pairwise_map.mpr (hs_bs.imp fun h => h)
+  exact eq_of_sorted_perm (key := Prod.fst) (groupOrder_before_antisymm o) hperm' hnd' hs1 hs2
+
+/-- SQL soundness of `TableRef.countByOp`. -/
+theorem countBy_sql_sound {β : Type} [ColumnValue β] [BEq β] [LawfulBEq β]
+    (t : TableRef S K V) (col : Column t.codec β)
+    (w : WhereClause t.codec := .true_)
+    (order : GroupOrder := .keyAsc) (limit : Nat := Scan.limit_max)
+    (hvalid : (t.countByOp col w order limit).sql.valid = true)
+    (henc : col.encode = ColumnValue.toValue := by rfl) :
+    (t.countByOp col w order limit).SqlSound t.Represents := by
+  intro s raw hr
+  let sc : Sql.Scan := { table := t.table, where_ := w.sql, limit }
+  let rawKeys := (raw.rows t.name |>.filter sc.matches).map (·.getD col.index .null)
+  let rawGs := ((TableMap.groupCountsOf Value.compare rawKeys).mergeSort order.before).take limit
+  let keyCmp : β → β → Ordering := fun a b => Value.compare (col.encode a) (col.encode b)
+  haveI : Std.TransCmp Value.compare :=
+    { eq_swap := fun {a b} => valueCompare_swap b a, isLE_trans := valueCompare_trans }
+  haveI : Std.LawfulEqCmp Value.compare :=
+    { compare_self := fun {_} => (valueCompare_eq_iff _ _).mpr rfl
+      eq_of_compare := fun h => (valueCompare_eq_iff _ _).mp h }
+  have hinj : ∀ a b : β, col.encode a = col.encode b → a = b := by
+    intro a b hab
+    rw [henc] at hab
+    have h1 := congrArg (ColumnValue.ofValue (α := β)) hab
+    rw [ColumnValue.ofValue_toValue, ColumnValue.ofValue_toValue] at h1
+    exact Option.some.inj h1
+  haveI : Std.TransCmp keyCmp :=
+    { eq_swap := fun {a b} => valueCompare_swap (col.encode b) (col.encode a)
+      isLE_trans := fun h1 h2 => valueCompare_trans h1 h2 }
+  haveI : Std.LawfulEqCmp keyCmp :=
+    { compare_self := fun {_} => (valueCompare_eq_iff _ _).mpr rfl
+      eq_of_compare := fun h => hinj _ _ ((valueCompare_eq_iff _ _).mp h) }
+  refine ⟨.groupCounts rawGs, ?_, ?_⟩
+  · rw [sqlOp_exec_of_valid hvalid (by simpa [countByOp, Sql.Op.table] using hr.holds)]
+    rfl
+  · have hfp := filter_perm_where hr w none .pk limit
+    simp only [Bool.and_true] at hfp
+    have hkeys_perm : rawKeys.Perm ((((t.getMap s).filter w.eval).map col.get).map col.encode) := by
+      have hm := hfp.map (·.getD col.index .null)
+      have hmap : (((t.getMap s).filter w.eval).map t.codec.toRow).map (·.getD col.index .null) =
+          (((t.getMap s).filter w.eval).map col.get).map col.encode := by
+        simp only [List.map_map, Function.comp_def, col.get_encode]
+      exact hmap ▸ hm
+    have hgp : (TableMap.groupCountsOf Value.compare rawKeys).Perm
+        ((TableMap.groupCountsOf keyCmp (((t.getMap s).filter w.eval).map col.get)).map
+          fun p => (col.encode p.1, p.2)) :=
+      (TableMap.groupCountsOf_perm Value.compare hkeys_perm).trans
+        (TableMap.groupCountsOf_map_inj_perm keyCmp Value.compare hinj _)
+    have hms := mergeSort_groupOrder_map order col.encode hgp
+      (TableMap.groupCountsOf_nodup_fst Value.compare rawKeys)
+    have htake : rawGs = (((t.getMap s).countBy w.eval col.get keyCmp
+        (order.beforeOn col.encode) limit).map fun p => (col.encode p.1, p.2)) := by
+      simp only [rawGs, TableMap.countBy, hms, List.map_take]
+    simp only [countByOp]
+    rw [htake]
+    generalize ((t.getMap s).countBy w.eval col.get keyCmp (order.beforeOn col.encode) limit) = out
+    rw [henc]
+    induction out with
+    | nil => rfl
+    | cons p rest ih =>
+      rcases p with ⟨b, n⟩
+      simp only [List.map_cons, List.mapM_cons, ColumnValue.ofValue_toValue, bind, Except.bind,
+        pure, Except.pure, ih]
 
 private theorem delete_eq_self_of_not_contains [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K}
     (hc : m.contains k = false) : (m.delete k).entries = m.entries := by

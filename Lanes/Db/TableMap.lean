@@ -206,6 +206,18 @@ def avgWhere (m : TableMap K V) (p : V → Bool) (f : V → Int64) : Option (Int
   if xs.isEmpty then none
   else some (xs.foldl (fun acc v => acc + f v) 0, xs.length)
 
+/-- Aggregate counts per distinct key in O(n log n) time and O(log n) stack using `Std.TreeMap`. -/
+def groupCountsOf {G : Type} (keyCmp : G → G → Ordering) (xs : List G) : List (G × Nat) :=
+  let acc : Std.TreeMap G Nat keyCmp :=
+    xs.foldl (fun m x => m.insert x ((m.get? x).getD 0 + 1)) ∅
+  acc.toList
+
+/-- `SELECT g, COUNT(*) FROM m WHERE p GROUP BY g ORDER BY cmp LIMIT limit`. -/
+def countBy {G : Type} (m : TableMap K V) (p : V → Bool) (f : V → G)
+    (keyCmp : G → G → Ordering) (cmp : (G × Nat) → (G × Nat) → Bool) (limit : Nat) :
+    List (G × Nat) :=
+  ((groupCountsOf keyCmp ((m.filter p).map f)).mergeSort cmp).take limit
+
 /-! ### `@[simp]` and relational lemmas for `TableMap` -/
 
 theorem find?_eq_some_iff_mem [BEq K] [LawfulBEq K] {l : List (K × V)}
@@ -868,6 +880,118 @@ theorem scanInOrder_ne_nil [BEq K] [LawfulBEq K] {m : TableMap K V} {k : K} {r :
   rw [scanInOrder, List.length_take, List.length_nil] at hlen
   have := List.length_pos_of_mem hmem
   omega
+
+@[simp] theorem countBy_empty {G : Type} (p : V → Bool) (f : V → G)
+    (keyCmp : G → G → Ordering) (cmp : (G × Nat) → (G × Nat) → Bool) (limit : Nat) :
+    (TableMap.empty : TableMap K V).countBy p f keyCmp cmp limit = [] := by
+  have hempty : (∅ : Std.TreeMap G Nat keyCmp).toList = [] := rfl
+  simp [countBy, TableMap.empty, TableMap.filter, groupCountsOf, hempty]
+
+private theorem foldl_treeMap_count {G : Type} [BEq G] [LawfulBEq G]
+    (keyCmp : G → G → Ordering) [Std.TransCmp keyCmp] [Std.LawfulEqCmp keyCmp] :
+    ∀ (xs : List G) (acc : Std.TreeMap G Nat keyCmp) (k : G),
+      (xs.foldl (fun m x => m.insert x ((m.get? x).getD 0 + 1)) acc)[k]? =
+        match acc[k]? with
+        | some n => some (n + xs.count k)
+        | none => if k ∈ xs then some (xs.count k) else none
+  | [], acc, k => by
+    cases h : acc[k]? <;> simp [h]
+  | x :: xs, acc, k => by
+    simp only [List.foldl_cons, foldl_treeMap_count keyCmp xs, Std.TreeMap.getElem?_insert]
+    have hget : acc.get? x = acc[x]? := rfl
+    rw [hget]
+    by_cases hxk : x = k
+    · subst hxk
+      have hcmp : keyCmp x x = .eq := Std.ReflCmp.compare_self
+      simp only [hcmp, ↓reduceIte, List.mem_cons, true_or, List.count_cons_self]
+      cases h : acc[x]? with
+      | none => simp [Nat.add_comm]
+      | some n => simp; omega
+    · have hcmp : ¬ keyCmp x k = .eq := fun h => hxk (Std.LawfulEqCmp.eq_of_compare h)
+      have hne : (x == k) = false := beq_eq_false_iff_ne.mpr hxk
+      simp only [hcmp, ↓reduceIte, List.mem_cons, Ne.symm hxk, false_or, List.count_cons, hne,
+        Bool.false_eq_true, Nat.add_zero]
+
+/-- The group keys in `groupCountsOf keyCmp xs` are distinct. -/
+theorem groupCountsOf_nodup_fst {G : Type} (keyCmp : G → G → Ordering)
+    [Std.TransCmp keyCmp] [Std.LawfulEqCmp keyCmp] (xs : List G) :
+    ((groupCountsOf keyCmp xs).map Prod.fst).Nodup := by
+  unfold groupCountsOf
+  rw [List.Nodup, List.pairwise_map]
+  exact Std.TreeMap.distinct_keys_toList.imp fun h heq => by
+    exact h (by rw [heq]; exact Std.ReflCmp.compare_self)
+
+/-- `(k, n)` appears in `groupCountsOf keyCmp xs` iff `k ∈ xs` and `n = xs.count k`. -/
+theorem mem_groupCountsOf_iff {G : Type} [BEq G] [LawfulBEq G]
+    (keyCmp : G → G → Ordering) [Std.TransCmp keyCmp] [Std.LawfulEqCmp keyCmp]
+    (xs : List G) (k : G) (n : Nat) :
+    (k, n) ∈ groupCountsOf keyCmp xs ↔ k ∈ xs ∧ n = xs.count k := by
+  unfold groupCountsOf
+  rw [Std.TreeMap.mem_toList_iff_getElem?_eq_some, foldl_treeMap_count]
+  have hempty : (∅ : Std.TreeMap G Nat keyCmp)[k]? = none := by rfl
+  rw [hempty]
+  by_cases hmem : k ∈ xs <;> simp [hmem, eq_comm]
+
+private theorem nodup_of_map {α β : Type} (f : α → β) :
+    ∀ {l : List α}, (l.map f).Nodup → l.Nodup
+  | [], _ => List.nodup_nil
+  | x :: xs, h => by
+    simp only [List.map_cons, List.nodup_cons] at h
+    exact List.nodup_cons.mpr ⟨fun hx => h.1 (List.mem_map.mpr ⟨x, hx, rfl⟩), nodup_of_map f h.2⟩
+
+/-- `groupCountsOf` is permutation-invariant up to permutation of the resulting `(key, count)` list. -/
+theorem groupCountsOf_perm {G : Type} [BEq G] [LawfulBEq G]
+    (keyCmp : G → G → Ordering) [Std.TransCmp keyCmp] [Std.LawfulEqCmp keyCmp]
+    {xs ys : List G} (h : xs.Perm ys) :
+    (groupCountsOf keyCmp xs).Perm (groupCountsOf keyCmp ys) := by
+  have hnd1 : (groupCountsOf keyCmp xs).Nodup := nodup_of_map Prod.fst (groupCountsOf_nodup_fst keyCmp xs)
+  have hnd2 : (groupCountsOf keyCmp ys).Nodup := nodup_of_map Prod.fst (groupCountsOf_nodup_fst keyCmp ys)
+  rw [List.perm_ext_iff_of_nodup hnd1 hnd2]
+  intro ⟨k, n⟩
+  rw [mem_groupCountsOf_iff, mem_groupCountsOf_iff, h.mem_iff, h.count_eq]
+
+private theorem count_map_inj {G H : Type} [BEq G] [LawfulBEq G] [BEq H] [LawfulBEq H]
+    {f : G → H} (hinj : ∀ a b, f a = f b → a = b) (xs : List G) (k : G) :
+    (xs.map f).count (f k) = xs.count k := by
+  induction xs with
+  | nil => rfl
+  | cons x rest ih =>
+    simp only [List.map_cons, List.count_cons, ih]
+    by_cases hxk : x = k
+    · subst hxk; simp
+    · have h1 : (x == k) = false := beq_eq_false_iff_ne.mpr hxk
+      have h2 : (f x == f k) = false := beq_eq_false_iff_ne.mpr fun h => hxk (hinj x k h)
+      simp [h1, h2]
+
+/-- Mapping an injective function over the inputs commutes with `groupCountsOf` up to permutation. -/
+theorem groupCountsOf_map_inj_perm {G H : Type} [BEq G] [LawfulBEq G] [BEq H] [LawfulBEq H]
+    (cmpG : G → G → Ordering) [Std.TransCmp cmpG] [Std.LawfulEqCmp cmpG]
+    (cmpH : H → H → Ordering) [Std.TransCmp cmpH] [Std.LawfulEqCmp cmpH]
+    {f : G → H} (hinj : ∀ a b, f a = f b → a = b) (xs : List G) :
+    (groupCountsOf cmpH (xs.map f)).Perm ((groupCountsOf cmpG xs).map fun p => (f p.1, p.2)) := by
+  have hnd1 : (groupCountsOf cmpH (xs.map f)).Nodup :=
+    nodup_of_map Prod.fst (groupCountsOf_nodup_fst cmpH (xs.map f))
+  have hnd2 : ((groupCountsOf cmpG xs).map fun p => (f p.1, p.2)).Nodup := by
+    have hf : ((groupCountsOf cmpG xs).map fun p => (f p.1, p.2)).map Prod.fst =
+        ((groupCountsOf cmpG xs).map Prod.fst).map f := by
+      simp [List.map_map, Function.comp_def]
+    refine nodup_of_map Prod.fst ?_
+    rw [hf, List.Nodup, List.pairwise_map]
+    exact (groupCountsOf_nodup_fst cmpG xs).imp fun hne heq => hne (hinj _ _ heq)
+  rw [List.perm_ext_iff_of_nodup hnd1 hnd2]
+  intro ⟨h, n⟩
+  rw [mem_groupCountsOf_iff, List.mem_map]
+  constructor
+  · rintro ⟨⟨g, hg, rfl⟩, rfl⟩
+    exact List.mem_map.mpr ⟨(g, xs.count g),
+      (mem_groupCountsOf_iff cmpG xs g (xs.count g)).mpr ⟨hg, rfl⟩,
+      by simp [count_map_inj hinj]⟩
+  · intro hmem
+    obtain ⟨⟨g, m⟩, hm, heq⟩ := List.mem_map.mp hmem
+    have ⟨hfg, hmn⟩ := Prod.mk.inj heq
+    subst hfg; subst hmn
+    obtain ⟨hg, rfl⟩ := (mem_groupCountsOf_iff cmpG xs g m).mp hm
+    exact ⟨⟨g, hg, rfl⟩, (count_map_inj hinj xs g).symm⟩
 
 end TableMap
 

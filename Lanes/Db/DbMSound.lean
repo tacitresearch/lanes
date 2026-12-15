@@ -1590,6 +1590,15 @@ theorem wp_avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereCl
     (t.avgWhere (eff := eff) (E := E) w col henc).wp post m db ↔
       post ((t.getMap db).avgWhere w.eval col.get) db := .rfl
 
+theorem wp_countBy {eff : Effect} {E β : Type} [ColumnValue β] [BEq β] [LawfulBEq β]
+    (t : TableRef Db K V) (col : Column t.codec β) (w : WhereClause t.codec)
+    (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue)
+    (post : List (β × Nat) → Db → Prop) (m : Moment) (db : Db) :
+    (t.countBy (eff := eff) (E := E) col w order limit henc).wp post m db ↔
+      post ((t.getMap db).countBy w.eval col.get
+        (fun a b => Sql.Value.compare (col.encode a) (col.encode b))
+        (order.beforeOn col.encode) limit) db := .rfl
+
 theorem wp_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.insert (E := E) v).wp post m db ↔
@@ -1797,6 +1806,15 @@ theorem wpTotal_avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
     (t.avgWhere (eff := eff) (E := E) w col henc).wpTotal post m db ↔
       post ((t.getMap db).avgWhere w.eval col.get) db := .rfl
 
+theorem wpTotal_countBy {eff : Effect} {E β : Type} [ColumnValue β] [BEq β] [LawfulBEq β]
+    (t : TableRef Db K V) (col : Column t.codec β) (w : WhereClause t.codec)
+    (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue)
+    (post : List (β × Nat) → Db → Prop) (m : Moment) (db : Db) :
+    (t.countBy (eff := eff) (E := E) col w order limit henc).wpTotal post m db ↔
+      post ((t.getMap db).countBy w.eval col.get
+        (fun a b => Sql.Value.compare (col.encode a) (col.encode b))
+        (order.beforeOn col.encode) limit) db := .rfl
+
 theorem wpTotal_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.insert (E := E) v).wpTotal post m db ↔
@@ -1978,6 +1996,16 @@ theorem wpTotal_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClau
     (postOk : Option (Int64 × Nat) → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.avgWhere (eff := eff) (E := E) w col henc).wpResult postOk postErr m db ↔
       postOk ((t.getMap db).avgWhere w.eval col.get) db := .rfl
+
+@[simp, db_wp_simps] theorem wpResult_countBy {eff : Effect} {E β : Type}
+    [ColumnValue β] [BEq β] [LawfulBEq β]
+    (t : TableRef Db K V) (col : Column t.codec β) (w : WhereClause t.codec)
+    (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue)
+    (postOk : List (β × Nat) → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.countBy (eff := eff) (E := E) col w order limit henc).wpResult postOk postErr m db ↔
+      postOk ((t.getMap db).countBy w.eval col.get
+        (fun a b => Sql.Value.compare (col.encode a) (col.encode b))
+        (order.beforeOn col.encode) limit) db := .rfl
 
 @[simp] theorem wpResult_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
@@ -2191,6 +2219,11 @@ instance noDraw_avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : Wh
     (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue) :
     DbM.NoDraw (t.avgWhere (eff := eff) (E := E) w col henc) := ⟨fun _ _ _ _ => .rfl⟩
 
+instance noDraw_countBy {eff : Effect} {E β : Type} [ColumnValue β] [BEq β] [LawfulBEq β]
+    (t : TableRef Db K V) (col : Column t.codec β) (w : WhereClause t.codec)
+    (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue) :
+    DbM.NoDraw (t.countBy (eff := eff) (E := E) col w order limit henc) := ⟨fun _ _ _ _ => .rfl⟩
+
 instance noDraw_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
     DbM.NoDraw (t.insert (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
 
@@ -2301,6 +2334,15 @@ instance noDraw_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClau
       .ok ((t.getMap db).scanKeyset (f.eval db) order.toOrderBy.before
         (order.cursorOfPage page) (fun c v => c.eval v) limit) := rfl
 
+@[simp] theorem countBy_runQuery {E β : Type} [ColumnValue β] [BEq β] [LawfulBEq β]
+    (t : TableRef Db K V) (col : Column t.codec β) (w : WhereClause t.codec)
+    (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue)
+    (m : Moment) (db : Db) :
+    (t.countBy (eff := .read) (E := E) col w order limit henc).runQuery m db =
+      .ok ((t.getMap db).countBy w.eval col.get
+        (fun a b => Sql.Value.compare (col.encode a) (col.encode b))
+        (order.beforeOn col.encode) limit) := rfl
+
 theorem get_congr {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (m : Moment) {db₁ db₂ : Db} (h : (t.getMap db₁).get k = (t.getMap db₂).get k) :
     (t.get (eff := .read) (E := E) k).runQuery m db₁ =
@@ -2334,6 +2376,15 @@ theorem scanWhere_congr {E : Type} (t : TableRef Db K V) (w : WhereClause t.code
     (t.scanWhere (eff := .read) (E := E) w order limit).runQuery m db₁ =
       (t.scanWhere (eff := .read) (E := E) w order limit).runQuery m db₂ := by
   simp [TableMap.scanInOrder_eq_of_filter_eq _ _ h]
+
+theorem countBy_congr {E β : Type} [ColumnValue β] [BEq β] [LawfulBEq β]
+    (t : TableRef Db K V) (col : Column t.codec β) (w : WhereClause t.codec)
+    (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue)
+    (m : Moment) {db₁ db₂ : Db}
+    (h : (t.getMap db₁).filter w.eval = (t.getMap db₂).filter w.eval) :
+    (t.countBy (eff := .read) (E := E) col w order limit henc).runQuery m db₁ =
+      (t.countBy (eff := .read) (E := E) col w order limit henc).runQuery m db₂ := by
+  simp [TableMap.countBy, h]
 
 theorem countFilter_congr {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
     (m : Moment) {db₁ db₂ : Db}
@@ -3043,6 +3094,7 @@ attribute [db_wp_simps]
   TableRef.wp_countFilter TableRef.wp_existsFilter TableRef.wp_scanFilter
   TableRef.wp_scanKeysetFilter
   TableRef.wp_sumWhere TableRef.wp_minWhere TableRef.wp_maxWhere TableRef.wp_avgWhere
+  TableRef.wp_countBy
   TableRef.wp_insert TableRef.wp_insert_ TableRef.wp_upsert TableRef.wp_upsert_
   TableRef.wp_replace TableRef.wp_replace_ TableRef.wp_replaceReturning
   TableRef.wp_patch TableRef.wp_patchReturning
@@ -3055,7 +3107,7 @@ attribute [db_wp_simps]
   TableRef.wpTotal_countFilter TableRef.wpTotal_existsFilter TableRef.wpTotal_scanFilter
   TableRef.wpTotal_scanKeysetFilter
   TableRef.wpTotal_sumWhere TableRef.wpTotal_minWhere TableRef.wpTotal_maxWhere
-  TableRef.wpTotal_avgWhere TableRef.wpTotal_insert TableRef.wpTotal_insert_
+  TableRef.wpTotal_avgWhere TableRef.wpTotal_countBy TableRef.wpTotal_insert TableRef.wpTotal_insert_
   TableRef.wpTotal_upsert TableRef.wpTotal_upsert_
   TableRef.wpTotal_replace TableRef.wpTotal_replace_ TableRef.wpTotal_replaceReturning
   TableRef.wpTotal_patch TableRef.wpTotal_patchReturning
