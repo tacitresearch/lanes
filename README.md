@@ -35,7 +35,7 @@ see `scripts/install.sh`) and scaffold an application directly — no host proje
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tacitresearch/lanes/main/scripts/install.sh | bash
-lanes new my-app
+lanes new my-app --rev v0.1.0
 cd my-app
 
 # Run unit, property, live, and model-check suites
@@ -48,12 +48,12 @@ lake exe lanes dev
 lake exe lanes routes
 ```
 
-`lanes new` pins `lakefile.toml` to the release tag (`v0.1.0`), so `lake` downloads prebuilt
-libraries with no build from source. To add Lanes to an existing Lean project (or run from a
-checkout without the installer), add a `[[require]]` entry in `lakefile.toml` with
-`git = "https://github.com/tacitresearch/lanes"` and `rev = "v0.1.0"`, then run
-`lake update && lake exe lanes new my-app --rev v0.1.0`. For a step-by-step walkthrough of adding a
-route, test, and proof, see `docs/TUTORIAL.md`.
+`--rev v0.1.0` pins `lakefile.toml` to the release tag so `lake` downloads prebuilt libraries with
+no build from source (releases after `v0.1.0` default `--rev` to their own version automatically).
+To add Lanes to an existing Lean project (or run from a checkout without the installer), add a
+`[[require]]` entry in `lakefile.toml` with `git = "https://github.com/tacitresearch/lanes"` and
+`rev = "v0.1.0"`, then run `lake update && lake exe lanes new my-app --rev v0.1.0`. For a
+step-by-step walkthrough of adding a route, test, and proof, see `docs/TUTORIAL.md`.
 
 - **Imports:** `Lanes` (production, zero proof/checker code),
   `Lanes.Services.{Postgres,Sqlite,S3,Redis,Oidc}` (opt-in drivers), `Lanes.Testing` (fakes &

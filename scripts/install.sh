@@ -166,18 +166,18 @@ main() {
   fetch_api "$api_url" > "$json_file" \
     || die "failed to fetch release metadata from ${api_url}"
 
-  local resolved
-  resolved="$(resolve_asset "$json_file" "$target_prefix")" \
+  local resolved_file="${tmpdir}/asset.txt"
+  resolve_asset "$json_file" "$target_prefix" > "$resolved_file" \
     || die "no release archive matching '${target_prefix}*.tar.gz' found in release"
 
-  local tag asset_name asset_url expected_sha256 checksum_url
+  local tag="" asset_name="" asset_url="" expected_sha256="" checksum_url=""
   {
-    IFS= read -r tag
-    IFS= read -r asset_name
-    IFS= read -r asset_url
-    IFS= read -r expected_sha256
-    IFS= read -r checksum_url
-  } <<< "$resolved"
+    IFS= read -r tag || true
+    IFS= read -r asset_name || true
+    IFS= read -r asset_url || true
+    IFS= read -r expected_sha256 || true
+    IFS= read -r checksum_url || true
+  } < "$resolved_file"
 
   [ -n "$asset_url" ] || die "missing download URL for ${asset_name}"
 

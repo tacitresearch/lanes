@@ -18,14 +18,14 @@ curl -fsSL https://raw.githubusercontent.com/tacitresearch/lanes/main/scripts/in
 Create a new application directly — no throwaway host project needed:
 
 ```bash
-lanes new my-app
+lanes new my-app --rev v0.1.0
 cd my-app
 ```
 
-When run as a standalone binary, `lanes new` pins `lakefile.toml` to the Lanes release tag compiled
-into the CLI (`v0.1.0`), so `lake` downloads prebuilt release artifacts automatically. Pass
-`--rev <tag>` to target a different release, or `--lanes-path <dir>` when developing against a local
-Lanes checkout.
+Pass `--rev v0.1.0` with the `v0.1.0` release binary so `lakefile.toml` pins the release tag and
+`lake` downloads prebuilt release artifacts automatically (releases after `v0.1.0` compile in their
+own release tag and default `--rev` automatically). Pass `--lanes-path <dir>` when developing
+against a local Lanes checkout.
 
 ## 2. Run the app and its checks
 
