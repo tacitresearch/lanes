@@ -107,8 +107,11 @@ gitignored.
 ## Assets
 
 Stylesheets and scripts are files under `assets/`, embedded with `include_str` into a
-`Static.Asset`. Lake does not track `include_str`, so the lakefile declares `assets/` an
-`[[input_dir]]` the library `needs`, and an edit rebuilds it (`examples/counter/lakefile.toml`):
+`Static.Asset`. Call `Static.Asset.fingerprinted` to insert a short SHA-256 content hash into the
+URL (`style.<hash>.css`) with `Cache-Control: public, max-age=31536000, immutable`, and link to it
+in views with `Static.Asset.url`. Lake does not track `include_str`, so the lakefile declares
+`assets/` an `[[input_dir]]` the library `needs`, and an edit rebuilds it
+(`examples/counter/lakefile.toml`):
 
 ```toml
 [[input_dir]]

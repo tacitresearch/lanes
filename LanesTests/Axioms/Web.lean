@@ -1293,6 +1293,18 @@ info: 'Lanes.Http.TrustedProxyConfig.resolveClient_empty_trusted_ignores_xff' de
 /-- info: 'Lanes.Http.Static.respond_range_not_satisfiable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Static.respond_range_not_satisfiable
 
+/-- info: 'Lanes.Http.Static.fingerprintPath_ne_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Static.fingerprintPath_ne_nil
+
+/-- info: 'Lanes.Http.Static.Asset.fingerprinted_path_nonempty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Static.Asset.fingerprinted_path_nonempty
+
+/-- info: 'Lanes.Http.Static.Asset.fingerprinted_serves_url' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Static.Asset.fingerprinted_serves_url
+
+/-- info: 'Lanes.Http.Static.Asset.fingerprinted_not_modified' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Static.Asset.fingerprinted_not_modified
+
 -- Lanes.Web.Http.Router
 /-- info: 'Lanes.Http.guard_maxBody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.guard_maxBody

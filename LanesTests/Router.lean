@@ -1846,6 +1846,48 @@ where
           && stGzip.status == 200 && stGzip.header? "content-encoding" == some "gzip"
           && bodyText stGzip == "GZIPBYTES"
           && stGzipZero.status == 200 && (stGzipZero.header? "content-encoding").isNone),
+      ("static: Asset.fingerprinted inserts content hash into URL, marks immutable, and serves 200/304",
+        let bodyA := "body{color:#111}"
+        let bodyB := "body{color:#222}"
+        let hashA := Static.fingerprintOf bodyA.toUTF8
+        let hashB := Static.fingerprintOf bodyB.toUTF8
+        let fpCss := (Static.Asset.ofText ["style.css"] bodyA).fingerprinted
+        let fpCssB := (Static.Asset.ofText ["style.css"] bodyB).fingerprinted
+        let fpMultiDot := (Static.Asset.ofText ["app.min.js"] bodyA).fingerprinted
+        let fpNoExt := (Static.Asset.ofText ["LICENSE"] bodyA).fingerprinted
+        let fpDotfile := (Static.Asset.ofText [".hidden"] bodyA).fingerprinted
+        let fpNested := (Static.Asset.ofText ["static", "css", "site.css"] bodyA).fingerprinted
+        let fpEmpty := (Static.Asset.ofText [] bodyA).fingerprinted
+        let served200 := Static.serve [fpCss] { method := .get, path := fpCss.path }
+        let servedUnhashed := Static.serve [fpCss] { method := .get, path := ["style.css"] }
+        let served304 := Static.serve [fpCss] {
+          method := .get, path := fpCss.path
+          headers := [("if-none-match", fpCss.etag)] }
+        hashA.length == 16 && hashA != hashB
+          && fpCss.path == [s!"style.{hashA}.css"]
+          && fpCss.url == s!"/style.{hashA}.css"
+          && fpCss.url != fpCssB.url
+          && fpCss.contentType == "text/css; charset=utf-8"
+          && fpCss.cacheControl == Static.immutableCacheControl
+          && fpMultiDot.path == [s!"app.min.{hashA}.js"]
+          && fpNoExt.path == [s!"LICENSE.{hashA}"]
+          && fpDotfile.path == [s!".hidden.{hashA}"]
+          && fpNested.path == ["static", "css", s!"site.{hashA}.css"]
+          && fpNested.url == s!"/static/css/site.{hashA}.css"
+          && fpEmpty.path == [hashA]
+          && servedUnhashed.isNone
+          && (match served200 with
+              | some r =>
+                r.status == 200 && bodyText r == bodyA
+                  && r.header? "etag" == some fpCss.etag
+                  && r.header? "cache-control" == some Static.immutableCacheControl
+                  && r.header? "content-type" == some "text/css; charset=utf-8"
+              | none => false)
+          && (match served304 with
+              | some r =>
+                r.status == 304 && r.body.isEmpty
+                  && r.header? "cache-control" == some Static.immutableCacheControl
+              | none => false)),
       ("router: sub-router cors attaches Access-Control-Allow-Origin on 429 rate-limit refusals in Loopback.send and Serving.enter",
         let subCors : Cors.Config := { origins := .allowList ["https://sub.example"] }
         let subRl : RateLimitPolicy := {
