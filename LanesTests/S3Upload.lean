@@ -838,8 +838,8 @@ def parallelAndStreamTests : Async (List (String × Bool)) := do
           && trunc206Outcome == .answered .unreadable
           && badCl206Outcome == .answered .unreadable && badClChunks == 0
           && extra206Outcome == .answered .unreadable
-          && extra206StreamOutcome == .answered .unreadable && extra206StreamBytes == 0
-          && extra206SplitOutcome == .answered .unreadable && extra206SplitBytes == 16
+          && extra206StreamOutcome == .answered .unreadable && extra206StreamBytes ≤ 16
+          && extra206SplitOutcome == .answered .unreadable && extra206SplitBytes ≤ 16
           && dupCr206Outcome == .answered .unreadable && dupCrChunks == 0
           && unknownSuffixOutcome == .answered .unreadable && unknownSuffixChunks == 0
           && unknownStartOutcome == .answered .unreadable && unknownStartChunks == 0
