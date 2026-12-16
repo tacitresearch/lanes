@@ -722,7 +722,77 @@ def psqlTests : IO (List (String × Bool)) := do
     && flag (Script.exec (.batch none [{ sql := "DELETE FROM t" }])) == some true
     && flag (Script.exec (.begin .serializable)) == some false
     && flag (Script.exec .rollback) == some false
+  -- Regression tests for CoreMachine fuel boundaries (drainLoop 255/256/260 local draws,
+  -- advanceOnLine 63/64/65 local draws) and Core.Config.announced_max bound.
+  let rec mkNeedIdChain (n slot : Nat) (inTx : Bool) (tail : Core.StepOf String) : Core.StepOf String :=
+    match n with
+    | 0 => tail
+    | k + 1 => .needId slot (fun _ => mkNeedIdChain k (slot + 1) inTx tail) inTx
+  let fuelCfg : Core.Config := {
+    client := clientCfg
+    policy := { max := 1, waiting_max := 8 }
+    flow := {}
+    checkout_ms := 1000
+    announced_max := 4
+    sequence := some { name := "test_seq", block := 512 } }
+  let fuelSupply : Lanes.Db.Ids.Supply := ({} : Lanes.Db.Ids.Supply).refill 1 1 512 0
+  let runDrainBoundary (n : Nat) : Bool :=
+    let step := mkNeedIdChain n 0 false (.done (.committed ()) (some "delivered"))
+    let st0 : Core.State Tls.Session String Unit := { supply := fuelSupply }
+    let (st1, acts1) := Core.turn fuelCfg st0 (.start 1 .uncounted step () 100)
+    let deliv1 := acts1.any fun | .deliver s => s == "delivered" | _ => false
+    if deliv1 then st1.pending.isEmpty && st1.rstates.isEmpty
+    else
+      let wakesNow := Core.wakeAt fuelCfg st1 100 == some 100
+      let (st2, acts2) := Core.turn fuelCfg st1 (.tick 100)
+      let deliv2 := acts2.any fun | .deliver s => s == "delivered" | _ => false
+      !st1.pending.isEmpty && wakesNow && deliv2 && st2.pending.isEmpty && st2.rstates.isEmpty
+  let drainFuelOk := runDrainBoundary 254 && runDrainBoundary 255
+    && runDrainBoundary 256 && runDrainBoundary 260
+  let runAdvanceBoundary (n : Nat) : Bool :=
+    let commitStep : Core.StepOf String :=
+      .send .commit (fun _ => .done (.committed ()) (some "committed")) true
+    let chain := mkNeedIdChain n 0 true commitStep
+    let job : Core.JobOf String Unit := {
+      id := 1, reqId := 1, call := .uncounted, startStep := chain, onFail := () }
+    let w : Wire.Line := wire true
+    let line : Core.LineOf Tls.Session String Unit := {
+      wire := w, use := .attempt job (fun _ => chain) false 1 }
+    let st0 : Core.State Tls.Session String Unit := {
+      supply := fuelSupply
+      rstates := Std.HashMap.emptyWithCapacity.insert 1 { started_ms := 0 } }
+    let (st1, acts1) := Core.turn fuelCfg st0
+      (.wireDone 1 line w #[.reply 1 (.rows { columns := [], rows := [], tag := "BEGIN" })] false 0 100)
+    let sentCommit := acts1.any fun
+      | .runWire 1 line' _ => (line'.use matches .attempt _ _ true _)
+      | _ => false
+    let noFail := !(acts1.any fun | .fail .. => true | _ => false)
+    sentCommit && noFail && st1.pending.isEmpty
+  let advanceLine64Ok := runAdvanceBoundary 63 && runAdvanceBoundary 64 && runAdvanceBoundary 65
+  let announcedBoundOk : Bool :=
+    let w : Wire.Line := wire true
+    let line : Core.LineOf Tls.Session String Unit := { wire := w, use := .idle }
+    let (pool1, _) := Lanes.Pool.step fuelCfg.policy {} (.checkout 0)
+    let (pool2, _) := Lanes.Pool.step fuelCfg.policy pool1 (.opened 2)
+    let (pool3, _) := Lanes.Pool.step fuelCfg.policy pool2 (.checkin 2 true)
+    let st0 : Core.State Tls.Session String Unit := {
+      pool := pool3
+      lines := Std.HashMap.emptyWithCapacity.insert 2 line }
+    let (_, acts) := Core.turn fuelCfg st0 (.startPrune 100)
+    let pruned := acts.any fun
+      | .runWire 2 line' _ => (line'.use matches .prune _)
+      | _ => false
+    let cfgAt := { fuelCfg with announced_max := 4 }
+    let cfgPast := { fuelCfg with announced_max := 5 }
+    pruned && Live.pruneEvery cfgAt.announced_max > 0
+      && Live.pruneExcess cfgAt.announced_max != Live.pruneExcess cfgPast.announced_max
   return results ++ [
+    ("postgres: Core.turn preserves pending work across drainLoop fuel boundaries (254/255/256/260 local draws)",
+      drainFuelOk),
+    ("postgres: Core.advanceOnLine resumes across 63/64/65 consecutive local freshId draws without dropping",
+      advanceLine64Ok),
+    ("postgres: Core.Config.announced_max governs startPrune and pruneExcess at and past the bound",
+      announcedBoundOk),
     ("postgres: a script's statement outside a transaction, in flight when the client stops, is unknown like a COMMIT",
       stopUnknown),
     ("postgres: a script's statement inside its own transaction, in flight when the client stops, has changed nothing; its COMMIT is unknown",

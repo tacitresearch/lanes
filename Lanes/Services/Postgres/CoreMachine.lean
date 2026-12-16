@@ -159,6 +159,7 @@ inductive TodoOf (D F : Type) where
   | pool (event : Lanes.Pool.Event)
   | start (job : JobOf D F)
   | step (job : JobOf D F) (next : StepOf D)
+  | advanceLine (id : Nat) (job : JobOf D F) (next : StepOf D)
   | ended (job : JobOf D F) (attempt : Attempt Unit Unit) (deliver : Option D)
 
 /-! ## Pure planners (cancel, deadline, stop) -/
@@ -171,14 +172,14 @@ def filterRetriesForCancel {D F : Type} (reqId : ReqId) (retries : Array (Nat ×
     Array (Nat × TodoOf D F) :=
   retries.filter fun (_, item) =>
     match item with
-    | .start job | .step job _ | .ended job _ _ => job.reqId != reqId
+    | .start job | .step job _ | .advanceLine _ job _ | .ended job _ _ => job.reqId != reqId
     | .pool _ => true
 
 def filterTodoForCancel {D F : Type} (reqId : ReqId) (todo : Array (TodoOf D F)) :
     Array (TodoOf D F) :=
   todo.filter fun item =>
     match item with
-    | .start job | .step job _ | .ended job _ _ => job.reqId != reqId
+    | .start job | .step job _ | .advanceLine _ job _ | .ended job _ _ => job.reqId != reqId
     | .pool _ => true
 
 def clientsMatchingReq {D F : Type} (reqId : ReqId) (clients : Std.HashMap Nat (WantOf D F × Nat)) :
@@ -258,7 +259,8 @@ def collectStopFinishes {S D F : Type} (lines : List (Nat × LineOf S D F))
       (item : TodoOf D F) :=
     match item with
     | .pool _ => (seen, out)
-    | .start job | .step job _ | .ended job _ _ => add seen out job (.failed .unavailable)
+    | .start job | .step job _ | .advanceLine _ job _ | .ended job _ _ =>
+      add seen out job (.failed .unavailable)
   for (_, line) in lines do
     match line.use with
     | .idle => pure ()
@@ -301,6 +303,9 @@ structure State (S D F : Type) where
   rstates : Std.HashMap Nat CallFlow.RetryState := {}
   fresh : Nat := 0
   retries : Array (Nat × TodoOf D F) := #[]
+  /-- Deferred work preserved across turns whenever `drainLoop` reaches its per-turn fuel bound,
+  so no pending step or completion is ever discarded. -/
+  pending : Array (TodoOf D F) := #[]
   supply : Ids.Supply := {}
   moreReadable : Array (UInt32 × UInt64) := #[]
   lastFailure : Option Closing := none
@@ -344,7 +349,7 @@ inductive Action (S D F : Type) where
 
 /-- Next wakeup timestamp for `Loop.wait`, computed purely from `State`. -/
 def wakeAt {S D F : Type} (cfg : Config) (st : State S D F) (now : Nat) : Option Nat :=
-  if !st.moreReadable.isEmpty then some now
+  if !st.moreReadable.isEmpty || !st.pending.isEmpty then some now
   else
     let due := [nextRetryAt st.retries,
       nextDeadline cfg.client st.clients st.lines,
@@ -413,9 +418,8 @@ def giveUpOnLine (ctx : TurnCtx S D F) (id : Nat) (line : LineOf S D F)
 
 def advanceOnLine (cfg : Config) (now : Nat) (id : Nat) (job : JobOf D F) :
     Nat → LineOf S D F → StepOf D → TurnCtx S D F → LineOf S D F × Bool × TurnCtx S D F
-  | 0, line, _, ctx =>
-    let (line', ctx') := giveUpOnLine ctx id line job
-    (line', false, ctx')
+  | 0, line, step, ctx =>
+    (line, false, pushTodo ctx (.advanceLine id job step))
   | fuel + 1, line, step, ctx =>
     match step with
     | .send request onReply isCommit =>
@@ -658,7 +662,12 @@ def ended (cfg : Config) (now : Nat) (job : JobOf D F)
 
 def drainLoop (cfg : Config) (now : Nat) :
     Nat → TurnCtx S D F → TurnCtx S D F
-  | 0, ctx => ctx
+  | 0, ctx =>
+    if ctx.todo.isEmpty then ctx
+    else
+      let pending := ctx.st.pending
+      let st : State S D F := { ctx.st with pending := #[] }
+      { ctx with st := { st with pending := pending ++ ctx.todo }, todo := #[] }
   | fuel + 1, ctx =>
     if ctx.todo.isEmpty then ctx
     else
@@ -669,10 +678,34 @@ def drainLoop (cfg : Config) (now : Nat) :
         | .pool ev => pooled cfg now ev ctx
         | .start job => stepJob cfg now job job.startStep ctx
         | .step job next => stepJob cfg now job next ctx
+        | .advanceLine id job next =>
+          let lines := ctx.st.lines
+          match lines[id]? with
+          | none => ctx
+          | some line =>
+            let st : State S D F := { ctx.st with lines := {} }
+            let lines := lines.erase id
+            let (line', handedOff, ctx') :=
+              advanceOnLine cfg now id job 64 line next { ctx with st := { st with lines } }
+            if handedOff then ctx'
+            else if line'.wire.closed && !line'.wire.opened then
+              let sockets := ctx'.st.sockets
+              let st : State S D F := { ctx'.st with sockets := {} }
+              { ctx' with st := { st with sockets := sockets.erase line'.wire.socket } }
+            else
+              let lines := ctx'.st.lines
+              let st : State S D F := { ctx'.st with lines := {} }
+              { ctx' with st := { st with lines := lines.insert id line' } }
         | .ended job attempt deliver => ended cfg now job attempt deliver ctx
       drainLoop cfg now fuel ctx
 
 def drain (cfg : Config) (now : Nat) (ctx : TurnCtx S D F) : TurnCtx S D F :=
+  let ctx : TurnCtx S D F :=
+    if ctx.st.pending.isEmpty then ctx
+    else
+      let pending := ctx.st.pending
+      let st : State S D F := { ctx.st with pending := #[] }
+      { ctx with st, todo := pending ++ ctx.todo }
   let fuel := max 256 (ctx.st.clients.size * 4 + ctx.st.lines.size * 4 + ctx.st.retries.size * 4 + 256)
   drainLoop cfg now fuel ctx
 
@@ -784,12 +817,28 @@ def turn (cfg : Config) (st : State S D F) (ev : Event S D F) :
       let (keptRetries, droppedRetries) := retries.partition fun (_, item) =>
         match item with
         | .start job | .step job _ | .ended job _ _ => job.reqId != reqId
-        | .pool _ => true
+        | .advanceLine _ _ _ | .pool _ => true
       let rstates := droppedRetries.foldl (init := st.rstates) fun m (_, item) =>
         match item with
         | .start job | .step job _ | .ended job _ _ => m.erase job.id
-        | .pool _ => m
-      let st : State S D F := { st with retries := keptRetries, rstates }
+        | .advanceLine _ _ _ | .pool _ => m
+      -- Drop deferred pending steps for reqId (keeping advanceLine so its line checks in cleanly)
+      let pending := st.pending
+      let st : State S D F := { st with pending := #[] }
+      let (keptPending, droppedPending) := pending.partition fun item =>
+        match item with
+        | .start job | .step job _ | .ended job _ _ => job.reqId != reqId
+        | .advanceLine _ _ _ | .pool _ => true
+      let rstates := droppedPending.foldl (init := rstates) fun m item =>
+        match item with
+        | .start job | .step job _ | .ended job _ _ => m.erase job.id
+        | .advanceLine _ _ _ | .pool _ => m
+      let rstates := keptPending.foldl (init := rstates) fun m item =>
+        match item with
+        | .advanceLine _ job _ =>
+          if job.reqId == reqId then m.modify job.id ({ · with cancelled := true }) else m
+        | _ => m
+      let st : State S D F := { st with retries := keptRetries, pending := keptPending, rstates }
       let waiting := clientsMatchingReq reqId st.clients
       let active := activeLinesMatchingReq reqId st.lines
       let toMark := cancelledJobs waiting st.clients active
@@ -808,12 +857,13 @@ def turn (cfg : Config) (st : State S D F) (ev : Event S D F) :
       if waiting.isEmpty then ctx else drain cfg now ctx
     | .stop now =>
       let (finishes, clearedPrune) :=
-        collectStopFinishes ctx.st.lines.toList ctx.st.clients.toList ctx.st.retries #[]
+        collectStopFinishes ctx.st.lines.toList ctx.st.clients.toList ctx.st.retries ctx.st.pending
       let ctx : TurnCtx S D F := if clearedPrune then emit ctx .pruneFinished else ctx
       let ctx : TurnCtx S D F := finishes.foldl (init := ctx) fun ctx (job, res) =>
         emit (emit ctx (.count job.call (.endedEmpty res))) (.fail job.onFail res)
       let opening := ctx.st.opening
-      let ctx : TurnCtx S D F := { ctx with st := { ctx.st with clients := {}, rstates := {}, opening := [] } }
+      let ctx : TurnCtx S D F :=
+        { ctx with st := { ctx.st with clients := {}, rstates := {}, opening := [], pending := #[] } }
       let ctx := pushTodo ctx (.pool .close)
       let ctx := opening.foldl (init := ctx) fun ctx _ => pushTodo ctx (.pool .failed)
       let ctx := drain cfg now ctx
@@ -824,7 +874,8 @@ def turn (cfg : Config) (st : State S D F) (ev : Event S D F) :
         emit ctx (.dropWire id line.wire)
       -- Close any remaining cancel sockets
       let remCancels := ctx.st.cancels.toList
-      let ctx : TurnCtx S D F := { ctx with st := { ctx.st with cancels := {}, moreReadable := #[], retries := #[] } }
+      let ctx : TurnCtx S D F :=
+        { ctx with st := { ctx.st with cancels := {}, moreReadable := #[], retries := #[], pending := #[] } }
       remCancels.foldl (init := ctx) fun ctx (sock, _) => emit ctx (.closeSocket sock)
   (ctx.st, ctx.acts)
 

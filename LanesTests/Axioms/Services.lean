@@ -317,6 +317,7 @@ lanes_gate [
 -- Lanes.Services.Postgres.CoreMachineSound
 lanes_gate [
   Lanes.Postgres.Core.wakeAt_moreReadable_immediate,
+  Lanes.Postgres.Core.wakeAt_pending_immediate,
   Lanes.Postgres.Core.tryDrawLocalId_no_source_fails_closed,
   Lanes.Postgres.Core.applyDecision_done_retries,
   Lanes.Postgres.Core.ended_cancelled_no_retry,

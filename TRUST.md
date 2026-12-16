@@ -971,7 +971,7 @@ the store `main` chooses.
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
-`Lanes/Services/Postgres/CoreMachine.lean`, 833 lines\
+`Lanes/Services/Postgres/CoreMachine.lean`, 884 lines\
 `Lanes/Services/Postgres/EngineState.lean`, 214 lines\
 `Lanes/Web/LiveState.lean`, 633 lines
 
