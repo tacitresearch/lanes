@@ -88,10 +88,26 @@ def expire (d : State K Q A S) (k : K) : State K Q A S :=
   { d with slots := d.slots.map fun slot =>
       if slot.key == some k then { slot with retained := false } else slot }
 
-/-- `inner` behind keys (assuming keys never expire during the run). `refusal` says which answers
-refuse a repeat without effect: Stripe's `409` while the first is being handled and `400` when the
-parameters differ. -/
-def server (inner : Rpc.Server S Q A E) (refusal : A → Bool) :
+/-- How an idempotent server classifies answers `A`. -/
+structure Policy (A : Type) where
+  /-- Answers that refuse a repeat with the same request without effect (e.g. Stripe `409`). -/
+  repeatRefusal : A → Bool := fun _ => false
+  /-- Answers that refuse a repeat whose request differs from the slot's first request
+  (e.g. Stripe `400`, or a mail provider's `.rejected`/`.retryable`). -/
+  mismatchRefusal : A → Bool := fun _ => false
+  /-- Transient nonterminal answers (e.g. HTTP 429/5xx): when a slot has no terminal result yet,
+  the call may be answered via `inner` without finalizing `slot.result`. -/
+  retryable : A → Bool := fun _ => false
+
+/-- The standard policy where `refusal` refuses any repeat (same or mismatched) and every
+non-refusal answer from `inner` is immediately terminal. -/
+def Policy.ofRefusal (refusal : A → Bool) : Policy A where
+  repeatRefusal := refusal
+  mismatchRefusal := refusal
+  retryable := fun _ => false
+
+/-- `inner` behind keys with an explicit answer classification `policy`. -/
+def serverWithPolicy (inner : Rpc.Server S Q A E) (policy : Policy A) :
     Rpc.Server (State K Q A S) (Keyed K Q) A E where
   init := ⟨[], [], inner.init⟩
   receive d call :=
@@ -107,8 +123,12 @@ def server (inner : Rpc.Server S Q A E) (refusal : A → Bool) :
     match d.routes.find? (·.call == call) with
     | none => none
     | some r =>
-      if !r.first && refusal a then some d
-      else if !r.same then none
+      if !r.first && !r.same then
+        if policy.mismatchRefusal a then some d else none
+      else if !r.first && policy.repeatRefusal a then
+        some d
+      else if !r.same then
+        none
       else
         match d.slots[r.slot]? with
         | none => none
@@ -117,8 +137,16 @@ def server (inner : Rpc.Server S Q A E) (refusal : A → Bool) :
           | some first => if a = first then some d else none
           | none =>
             (inner.answer d.inner r.slot a).map fun s =>
-              { d with slots := d.slots.set r.slot { slot with result := some a }, inner := s }
+              if policy.retryable a then { d with inner := s }
+              else { d with slots := d.slots.set r.slot { slot with result := some a }, inner := s }
   event d e := (inner.event d.inner e).map ({ d with inner := · })
+
+/-- `inner` behind keys (assuming keys never expire during the run). `refusal` says which answers
+refuse a repeat without effect: Stripe's `409` while the first is being handled and `400` when the
+parameters differ. -/
+def server (inner : Rpc.Server S Q A E) (refusal : A → Bool) :
+    Rpc.Server (State K Q A S) (Keyed K Q) A E :=
+  serverWithPolicy inner (Policy.ofRefusal refusal)
 
 /-- `inner` behind keys with finite vendor key retention: `.expire k` models the vendor forgetting
 idempotency key `k` after its TTL, allowing subsequent retries under `k` to create duplicate slots. -/
@@ -149,11 +177,11 @@ def Holds (good : Option K × Q → Prop) (d : State K Q A S) : Prop :=
   ((requests d).filterMap (·.1)).Nodup ∧ (∀ r ∈ requests d, good r) ∧
     ∀ slot ∈ d.slots, slot.retained = true
 
-theorem holds_receive {good : Option K × Q → Prop} (inner : Rpc.Server S Q A E)
-    (refusal : A → Bool) {d : State K Q A S} {call : Rpc.Call (Keyed K Q)} (h : Holds good d)
+theorem holds_receive_with {good : Option K × Q → Prop} (inner : Rpc.Server S Q A E)
+    (policy : Policy A) {d : State K Q A S} {call : Rpc.Call (Keyed K Q)} (h : Holds good d)
     (hcall : good (call.request.key, call.request.request)) :
-    Holds good ((server inner refusal).receive d call) := by
-  simp only [server]
+    Holds good ((serverWithPolicy inner policy).receive d call) := by
+  simp only [serverWithPolicy]
   split
   · exact h
   · next hholder =>
@@ -189,31 +217,82 @@ theorem holds_receive {good : Option K × Q → Prop} (inner : Rpc.Server S Q A 
       · exact h.2.2 slot hslot
       · rfl
 
+theorem holds_receive {good : Option K × Q → Prop} (inner : Rpc.Server S Q A E)
+    (refusal : A → Bool) {d : State K Q A S} {call : Rpc.Call (Keyed K Q)} (h : Holds good d)
+    (hcall : good (call.request.key, call.request.request)) :
+    Holds good ((server inner refusal).receive d call) :=
+  holds_receive_with inner (Policy.ofRefusal refusal) h hcall
+
+/-- Case decomposition of a successful `(serverWithPolicy inner policy).answer` step: either the state is
+unchanged (repeat/mismatch refusal, or replay of a previously recorded terminal result), or `inner`
+answered an undecided slot (recording `some a` unless `policy.retryable a`). -/
+theorem answer_cases {inner : Rpc.Server S Q A E} {policy : Policy A}
+    {d d' : State K Q A S} {call : Nat} {a : A}
+    (h : (serverWithPolicy inner policy).answer d call a = some d') :
+    (d' = d ∧ ∃ r, d.routes.find? (·.call == call) = some r ∧
+      ((r.first = false ∧ r.same = false ∧ policy.mismatchRefusal a = true) ∨
+       (r.first = false ∧ r.same = true ∧ policy.repeatRefusal a = true) ∨
+       (r.same = true ∧ ∃ slot, d.slots[r.slot]? = some slot ∧ slot.result = some a))) ∨
+    (∃ r slot s, d.routes.find? (·.call == call) = some r ∧ r.same = true ∧
+      d.slots[r.slot]? = some slot ∧ slot.result = none ∧
+      inner.answer d.inner r.slot a = some s ∧
+      d' = if policy.retryable a then { d with inner := s }
+           else { d with slots := d.slots.set r.slot { slot with result := some a }, inner := s }) := by
+  simp only [serverWithPolicy] at h
+  split at h
+  · simp at h
+  · next r hr =>
+    split at h
+    · next hmis =>
+      split at h
+      · next href =>
+        obtain rfl := Option.some.inj h
+        simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at hmis
+        exact .inl ⟨rfl, r, hr, .inl ⟨hmis.1, hmis.2, href⟩⟩
+      · simp at h
+    · next hmis =>
+      split at h
+      · next href =>
+        obtain rfl := Option.some.inj h
+        simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at href
+        have hsame : r.same = true := by
+          cases hs : r.same <;> simp [href.1, hs] at hmis; rfl
+        exact .inl ⟨rfl, r, hr, .inr (.inl ⟨href.1, hsame, href.2⟩)⟩
+      · split at h
+        · simp at h
+        · next hsame =>
+          have hsame' : r.same = true := by simpa using hsame
+          split at h
+          · simp at h
+          · next slot hslot =>
+            split at h
+            · next first hfirst =>
+              split at h
+              · next heq =>
+                obtain rfl := Option.some.inj h
+                exact .inl ⟨rfl, r, hr, .inr (.inr ⟨hsame', slot, hslot, heq ▸ hfirst⟩)⟩
+              · simp at h
+            · next hnone =>
+              obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp h
+              exact .inr ⟨r, slot, s, hr, hsame', hslot, hnone, hs, rfl⟩
+
+theorem holds_answer_with {good : Option K × Q → Prop} (inner : Rpc.Server S Q A E)
+    (policy : Policy A) {d d' : State K Q A S} {call : Nat} {a : A} (h : Holds good d)
+    (hanswer : (serverWithPolicy inner policy).answer d call a = some d') : Holds good d' := by
+  rcases answer_cases hanswer with ⟨rfl, -⟩ | ⟨r, slot, s, -, -, hslot, -, -, rfl⟩
+  · exact h
+  · split
+    · exact h
+    · refine ⟨by rw [requests_set hslot]; exact h.1, by rw [requests_set hslot]; exact h.2.1, ?_⟩
+      intro sl hsl
+      rcases List.mem_or_eq_of_mem_set hsl with hmem | rfl
+      · exact h.2.2 sl hmem
+      · exact h.2.2 slot (List.mem_of_getElem? hslot)
+
 theorem holds_answer {good : Option K × Q → Prop} (inner : Rpc.Server S Q A E)
     (refusal : A → Bool) {d d' : State K Q A S} {call : Nat} {a : A} (h : Holds good d)
-    (hanswer : (server inner refusal).answer d call a = some d') : Holds good d' := by
-  simp only [server] at hanswer
-  split at hanswer
-  · simp at hanswer
-  · split at hanswer
-    · obtain rfl := Option.some.inj hanswer; exact h
-    · split at hanswer
-      · simp at hanswer
-      · split at hanswer
-        · simp at hanswer
-        · next slot hslot =>
-          split at hanswer
-          · split at hanswer
-            · obtain rfl := Option.some.inj hanswer; exact h
-            · simp at hanswer
-          · obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hanswer
-            refine ⟨?_, ?_, ?_⟩
-            · rw [requests_set hslot]; exact h.1
-            · rw [requests_set hslot]; exact h.2.1
-            · intro sl hsl
-              rcases List.mem_or_eq_of_mem_set hsl with hmem | rfl
-              · exact h.2.2 sl hmem
-              · exact h.2.2 slot (List.mem_of_getElem? hslot)
+    (hanswer : (server inner refusal).answer d call a = some d') : Holds good d' :=
+  holds_answer_with inner (Policy.ofRefusal refusal) h hanswer
 
 /-- A server whose slots are made only by the first call under each key, as `server`'s are:
 whatever holds of the slots' keys and requests, its steps keep. -/
@@ -226,14 +305,18 @@ structure Slotted {R : Type} (srv : Rpc.Server (State K Q A S) (Keyed K Q) R E) 
   event : ∀ {good : Option K × Q → Prop} {d e d'}, Holds good d → srv.event d e = some d' →
     Holds good d'
 
-theorem slotted (inner : Rpc.Server S Q A E) (refusal : A → Bool) :
-    Slotted (K := K) (server inner refusal) where
+theorem slotted_with (inner : Rpc.Server S Q A E) (policy : Policy A) :
+    Slotted (K := K) (serverWithPolicy inner policy) where
   init := rfl
-  receive h hcall := holds_receive inner refusal h hcall
-  answer h hanswer := holds_answer inner refusal h hanswer
+  receive h hcall := holds_receive_with inner policy h hcall
+  answer h hanswer := holds_answer_with inner policy h hanswer
   event h hevent := by
     obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hevent
     exact h
+
+theorem slotted (inner : Rpc.Server S Q A E) (refusal : A → Bool) :
+    Slotted (K := K) (server inner refusal) :=
+  slotted_with inner (Policy.ofRefusal refusal)
 
 omit [DecidableEq K] [DecidableEq Q] [DecidableEq A] in
 theorem Slotted.read {R : Type} {srv : Rpc.Server (State K Q A S) (Keyed K Q) A E}
@@ -247,6 +330,32 @@ theorem Slotted.read {R : Type} {srv : Rpc.Server (State K Q A S) (Keyed K Q) A 
     · exact h.answer hd hanswer
     · obtain rfl := Option.some.inj hanswer; exact hd
   event := h.event
+
+omit [DecidableEq K] [DecidableEq Q] [DecidableEq A] in
+/-- Two slots holding the same idempotency key under `Holds` must be the same slot index. -/
+theorem Holds.eq_idx_of_key {good : Option K × Q → Prop} {d : State K Q A S} (h : Holds good d)
+    {i j : Nat} {s₁ s₂ : Slot K Q A} {k : K}
+    (hi : d.slots[i]? = some s₁) (hj : d.slots[j]? = some s₂)
+    (hk₁ : s₁.key = some k) (hk₂ : s₂.key = some k) : i = j := by
+  have hnodup : (d.slots.filterMap (·.key)).Nodup := by
+    simpa [requests, List.filterMap_map, Function.comp_def] using h.1
+  generalize d.slots = slots at hnodup hi hj
+  induction slots generalizing i j with
+  | nil => simp at hi
+  | cons hd tl ih =>
+    cases i <;> cases j
+    · rfl
+    · simp only [List.getElem?_cons_zero, Option.some.injEq] at hi; subst hi
+      simp only [List.getElem?_cons_succ] at hj
+      simp only [List.filterMap_cons, hk₁, List.nodup_cons] at hnodup
+      exact absurd (List.mem_filterMap.mpr ⟨s₂, List.mem_of_getElem? hj, hk₂⟩) hnodup.1
+    · simp only [List.getElem?_cons_zero, Option.some.injEq] at hj; subst hj
+      simp only [List.getElem?_cons_succ] at hi
+      simp only [List.filterMap_cons, hk₂, List.nodup_cons] at hnodup
+      exact absurd (List.mem_filterMap.mpr ⟨s₁, List.mem_of_getElem? hi, hk₁⟩) hnodup.1
+    · exact congrArg Nat.succ (ih (by
+        simp only [List.filterMap_cons] at hnodup
+        cases hdk : hd.key <;> simp_all [List.nodup_cons]) hi hj)
 
 omit [DecidableEq K] [DecidableEq Q] [DecidableEq A] in
 /-- At most one slot is of a request `p` picks, when every such request `good` admits is under
@@ -274,6 +383,26 @@ theorem Holds.at_most_once {good : Option K × Q → Prop} {d : State K Q A S} (
   rw [hkeys] at hn
   exact List.nodup_replicate.mp hn
 
+/-- A repeat is answered as the first was, or refused: an answer `serverWithPolicy` allows to a call
+whose slot was answered before is that answer, or a repeat/mismatch refusal. -/
+theorem answer_repeat_with (inner : Rpc.Server S Q A E) (policy : Policy A)
+    {d d' : State K Q A S} {call : Nat} {a first : A} {r : CallSlot} {slot : Slot K Q A}
+    (hroute : d.routes.find? (·.call == call) = some r) (hslot : d.slots[r.slot]? = some slot)
+    (hfirst : slot.result = some first)
+    (h : (serverWithPolicy inner policy).answer d call a = some d') :
+    a = first ∨ (r.first = false ∧
+      (policy.repeatRefusal a = true ∨ (r.same = false ∧ policy.mismatchRefusal a = true))) := by
+  rcases answer_cases h with ⟨-, r', hr', hcase⟩ | ⟨r', slot', -, hr', -, hslot', hnone, -, -⟩
+  · rw [hroute, Option.some.injEq] at hr'; subst hr'
+    rcases hcase with ⟨hf, hs, hm⟩ | ⟨hf, -, hr⟩ | ⟨-, slot', hslot', hres⟩
+    · exact .inr ⟨hf, .inr ⟨hs, hm⟩⟩
+    · exact .inr ⟨hf, .inl hr⟩
+    · rw [hslot, Option.some.injEq] at hslot'; subst hslot'
+      exact .inl (Option.some.inj (hres.symm.trans hfirst))
+  · rw [hroute, Option.some.injEq] at hr'; subst hr'
+    rw [hslot, Option.some.injEq] at hslot'; subst hslot'
+    simp [hfirst] at hnone
+
 /-- A repeat is answered as the first was, or refused: an answer the model allows to a call
 whose slot was answered before is that answer, or a refusal of a repeat. -/
 theorem answer_repeat (inner : Rpc.Server S Q A E) (refusal : A → Bool)
@@ -282,16 +411,11 @@ theorem answer_repeat (inner : Rpc.Server S Q A E) (refusal : A → Bool)
     (hfirst : slot.result = some first)
     (h : (server inner refusal).answer d call a = some d') :
     a = first ∨ (r.first = false ∧ refusal a = true) := by
-  simp only [server, hroute, hslot, hfirst] at h
-  by_cases hrefused : (!r.first && refusal a) = true
-  · simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at hrefused
-    exact .inr hrefused
-  · simp only [hrefused, Bool.false_eq_true, ↓reduceIte] at h
-    split at h
-    · simp at h
-    · split at h
-      · next heq => exact .inl heq
-      · simp at h
+  rcases answer_repeat_with inner (Policy.ofRefusal refusal) hroute hslot hfirst h with
+    heq | ⟨hfirst', href | ⟨-, href⟩⟩
+  · exact .inl heq
+  · exact .inr ⟨hfirst', href⟩
+  · exact .inr ⟨hfirst', href⟩
 
 /-- While all slots remain retained (no `.expire` fired for an active key), `serverWithExpiry`
 preserves `Holds` on `receive`. -/
@@ -326,7 +450,7 @@ theorem expire_allows_duplicate (inner : Rpc.Server S Q A E) (refusal : A → Bo
   have hrec : d₂ = { slots := d₁.slots ++ [⟨some k, call.request.request, none, true⟩]
                      routes := ⟨call.id, d₁.slots.length, true, true⟩ :: d₁.routes
                      inner := inner.receive d₁.inner ⟨d₁.slots.length, call.deadline_ms, call.request.request⟩ } := by
-    simp [d₂, serverWithExpiry, server, hkey, hholder]
+    simp [d₂, serverWithExpiry, server, serverWithPolicy, hkey, hholder]
   rw [hrec]
   simp only [List.filter_append, List.filter_cons, List.filter_nil, beq_self_eq_true, ↓reduceIte,
     List.length_append, List.length_singleton]
@@ -353,7 +477,7 @@ theorem serverWithExpiry_holdsFor_receive {good : Option K × Q → Prop} {live 
     {call : Rpc.Call (Keyed K Q)} (h : HoldsFor good live d)
     (hcall : good (call.request.key, call.request.request)) :
     HoldsFor good live ((serverWithExpiry inner refusal).receive d call) := by
-  simp only [serverWithExpiry, server]
+  simp only [serverWithExpiry, server, serverWithPolicy]
   split
   · exact h
   · next hholder =>
@@ -390,44 +514,25 @@ theorem serverWithExpiry_holdsFor_answer {good : Option K × Q → Prop} {live :
     (h : HoldsFor good live d)
     (hanswer : (serverWithExpiry inner refusal).answer d call a = some d') :
     HoldsFor good live d' := by
-  simp only [serverWithExpiry, server] at hanswer
-  split at hanswer
-  · simp at hanswer
-  · next r _ =>
-    split at hanswer
-    · obtain rfl := Option.some.inj hanswer; exact h
-    · split at hanswer
-      · simp at hanswer
-      · split at hanswer
-        · simp at hanswer
-        · next slot hslot =>
-          split at hanswer
-          · split at hanswer
-            · obtain rfl := Option.some.inj hanswer; exact h
-            · simp at hanswer
-          · obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hanswer
-            have hkeys : (d.slots.set r.slot { slot with result := some a }).map (·.key) =
-                d.slots.map (·.key) := by
-              have hn : r.slot < d.slots.length := (List.getElem?_eq_some_iff.mp hslot).1
-              have hsl : d.slots[r.slot] = slot := (List.getElem?_eq_some_iff.mp hslot).2
-              rw [List.map_set]
-              have hget : (d.slots.map (·.key))[r.slot]'(by simpa using hn) = slot.key := by simp [hsl]
-              rw [← hget, List.set_getElem_self]
-            refine ⟨?_, ?_, ?_⟩
-            · rw [requests_set hslot]; exact h.1
-            · intro k hk
-              have hlen : ((d.slots.set r.slot { slot with result := some a }).filter (·.key == some k)).length =
-                  (d.slots.filter (·.key == some k)).length := by
-                have h1 : ∀ l : List (Slot K Q A), (l.filter (·.key == some k)).length =
-                    ((l.map (·.key)).filter (· == some k)).length := by
-                  intro l; rw [List.filter_map, List.length_map]; rfl
-                rw [h1, h1, hkeys]
-              rw [hlen]
-              exact h.2.1 k hk
-            · intro sl hsl k hkey hk
-              rcases List.mem_or_eq_of_mem_set hsl with hmem | rfl
-              · exact h.2.2 sl hmem k hkey hk
-              · exact h.2.2 slot (List.mem_of_getElem? hslot) k hkey hk
+  rcases answer_cases hanswer with ⟨rfl, -⟩ | ⟨r, slot, s, -, -, hslot, -, -, rfl⟩
+  · exact h
+  · simp only [Policy.ofRefusal, Bool.false_eq_true, ↓reduceIte]
+    have hkeys : (d.slots.set r.slot { slot with result := some a }).map (·.key) =
+        d.slots.map (·.key) := by
+      have hn : r.slot < d.slots.length := (List.getElem?_eq_some_iff.mp hslot).1
+      have hsl : d.slots[r.slot] = slot := (List.getElem?_eq_some_iff.mp hslot).2
+      rw [List.map_set]
+      have hget : (d.slots.map (·.key))[r.slot]'(by simpa using hn) = slot.key := by simp [hsl]
+      rw [← hget, List.set_getElem_self]
+    refine ⟨by rw [requests_set hslot]; exact h.1, fun k hk => ?_, fun sl hsl k hkey hk => ?_⟩
+    · have h1 : ∀ l : List (Slot K Q A), (l.filter (·.key == some k)).length =
+          ((l.map (·.key)).filter (· == some k)).length := by
+        intro l; rw [List.filter_map, List.length_map]; rfl
+      rw [h1, hkeys, ← h1]
+      exact h.2.1 k hk
+    · rcases List.mem_or_eq_of_mem_set hsl with hmem | rfl
+      · exact h.2.2 sl hmem k hkey hk
+      · exact h.2.2 slot (List.mem_of_getElem? hslot) k hkey hk
 
 omit [DecidableEq Q] [DecidableEq A] in
 /-- Expiring an unrelated key `k'` (`¬ live k'`) preserves `HoldsFor good live`. -/
