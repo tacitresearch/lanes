@@ -696,7 +696,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 327 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 340 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 208 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 54 lines
 

@@ -839,7 +839,43 @@ def psqlTests : IO (List (String × Bool)) := do
     let connReturnedIdle := st2.pool.idle.contains 2 && st2.lines.contains 2
     checkoutPending && failedUnavail && noSubmit && noDeliver && connReturnedIdle
       && st2.clients.isEmpty && st2.rstates.isEmpty && st2.retries.isEmpty && st2.pending.isEmpty
+  -- Consecutive immediate dial failures at waiting_max must drain iteratively without stack overflow
+  let failNow ← IO.mkRef false
+  let nowRef ← IO.mkRef (0 : Nat)
+  let dialCount ← IO.mkRef (0 : Nat)
+  let failedCount ← IO.mkRef (0 : Nat)
+  let failNet : Loop.Ops := { Loop.Ops.real with
+    connect := fun _ _ => do
+      dialCount.modify (· + 1)
+      if ← failNow.get then pure Loop.failed else pure 100
+    close := fun _ => pure () }
+  let failPlace : Runtime.LoopPlace :=
+    { index := 0, cores := 1, watch := fun _ => pure true, close := fun _ => pure ()
+      now_ms := nowRef.get, wall_ms := pure 0, offloadCancellable := fun _ _ => pure (pure ()) }
+  let waiterLimit := 2048
+  let failCore ← Core.openOnPlace (← Pool.new clientCfg) { max := 1, waiting_max := waiterLimit }
+    none none { attempts_max := 1 } 60000 0 failPlace failNet
+    (fun n => pure (.ok (ByteArray.mk (Array.replicate n 0))))
+  for i in [0:waiterLimit] do
+    failCore.script (E := Empty) i none (Db.Attempt.committed <$> Script.exec .commit) fun o => do
+      if o matches .failed _ then failedCount.modify (· + 1)
+  let queuedAtLimit := (← failCore.state.get).pool.waiting.length
+  failNow.set true
+  nowRef.set 20000
+  failCore.hooks.tick
+  let stAfterCascade ← failCore.state.get
+  let finalFailed ← failedCount.get
+  let finalDials ← dialCount.get
+  let dialCascadeOk := queuedAtLimit == waiterLimit
+    && finalFailed == waiterLimit
+    && finalDials == waiterLimit
+    && stAfterCascade.clients.isEmpty
+    && stAfterCascade.pool.waiting.isEmpty
+    && stAfterCascade.rstates.isEmpty
+  failCore.stop
   return results ++ [
+    ("postgres: Core.execActions drains consecutive immediate dial failures at waiting_max iteratively without stack overflow",
+      dialCascadeOk),
     ("postgres: Core.turn does not dispatch a cancelled pending checkout when an idle connection is available",
       cancelPendingCheckoutOk),
     ("postgres: Core.turn terminates a cancelled job as unavailable on a successful sequence ID reply without submitting",

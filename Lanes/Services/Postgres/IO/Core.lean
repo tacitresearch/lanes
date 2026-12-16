@@ -109,59 +109,72 @@ private def keepLine (core : Core) (id : Nat) (line : Line) : BaseIO Unit :=
       let st : IOState := { st with lines := {} }
       { st with lines := lines.insert id line }
 
+private def turnOnce (core : Core) (ev : IOEvent) : BaseIO (Array IOAction) :=
+  core.state.modifyGet fun st =>
+    let (st', acts) := turn core.cfg st ev
+    (acts, st')
+
 private def finishWire (core : Core) (id : Nat) (line : Line) (w' : Wire.Line)
     (sigs : Array Wire.Signal) (hitCap : Bool) (flags : UInt64) : BaseIO (Array IOAction) := do
   if sigs.isEmpty && !hitCap then
     core.keepLine id { line with wire := w' }
     return #[]
   let now ← core.place.now_ms
-  core.state.modifyGet fun st =>
-    let (st', acts) := turn core.cfg st (.wireDone id line w' sigs hitCap flags now)
-    (acts, st')
+  core.turnOnce (.wireDone id line w' sigs hitCap flags now)
 
-mutual
+private def execActions (core : Core) (initial : Array IOAction) : BaseIO Unit := do
+  let mut queue := initial
+  let mut idx := 0
+  while h : idx < queue.size do
+    let act := queue[idx]
+    idx := idx + 1
+    let more : Array IOAction ← match act with
+      | .dial =>
+        let cfg := core.pool.cfg
+        let opened ← Wire.dialPlan core.place.watch (core.closeSocket) (← core.place.now_ms)
+          cfg core.hosts cfg.dialPlan none core.net core.randomBytesFn
+        core.turnOnce (.dialed opened (← core.place.now_ms))
+      | .runWire id line connActs =>
+        let (w', sigs) ← Wire.run core.place.watch (core.closeSocket) core.place.now_ms
+          core.pool.cfg core.trusted core.hosts line.wire connActs core.net core.randomBytesFn
+        core.finishWire id line w' sigs false 0
+      | .dropWire _ wire =>
+        let (w', _) ← Wire.tell core.place.watch (core.closeSocket) core.place.now_ms
+          core.pool.cfg core.trusted core.hosts { wire with opened := false } .stop core.net core.randomBytesFn
+        discard <| Wire.shutSocket (core.closeSocket) w'
+        pure #[]
+      | .fireCancel id peerAddr peerPort bytes retireLine =>
+        if let some c ← Wire.startCancel core.place.watch peerAddr peerPort bytes
+            (← core.place.now_ms) core.net then
+          core.turnOnce (.cancelStarted id c retireLine)
+        else pure #[]
+      | .needJitter job attempt =>
+        let jitter ← core.jitterFn
+        core.turnOnce (.retryJitter job attempt jitter (← core.place.now_ms))
+      | .closeSocket sock =>
+        core.place.close sock
+        pure #[]
+      | .deliver d => d; pure #[]
+      | .fail f outcome => f outcome; pure #[]
+      | .count call ev => core.applyCount call ev; pure #[]
+      | .pruneFinished => core.pool.pruner.modify (·.finished); pure #[]
+      | .pruneWrote =>
+        if ← core.pool.pruner.modifyGet (·.wrote (Live.pruneEvery core.cfg.announced_max)) then
+          core.turnOnce (.startPrune (← core.place.now_ms))
+        else pure #[]
+    if !more.isEmpty then
+      if idx >= 64 then
+        queue := queue.extract idx queue.size ++ more
+        idx := 0
+      else
+        queue := queue ++ more
+    else if idx >= 64 && idx == queue.size then
+      queue := #[]
+      idx := 0
 
-private partial def execActions (core : Core) (acts : Array IOAction) : BaseIO Unit := do
-  for act in acts do
-    match act with
-    | .dial =>
-      let cfg := core.pool.cfg
-      let opened ← Wire.dialPlan core.place.watch (core.closeSocket) (← core.place.now_ms)
-        cfg core.hosts cfg.dialPlan none core.net core.randomBytesFn
-      core.step (.dialed opened (← core.place.now_ms))
-    | .runWire id line connActs =>
-      let (w', sigs) ← Wire.run core.place.watch (core.closeSocket) core.place.now_ms
-        core.pool.cfg core.trusted core.hosts line.wire connActs core.net core.randomBytesFn
-      let more ← core.finishWire id line w' sigs false 0
-      if !more.isEmpty then core.execActions more
-    | .dropWire _ wire =>
-      let (w', _) ← Wire.tell core.place.watch (core.closeSocket) core.place.now_ms
-        core.pool.cfg core.trusted core.hosts { wire with opened := false } .stop core.net core.randomBytesFn
-      discard <| Wire.shutSocket (core.closeSocket) w'
-    | .fireCancel id peerAddr peerPort bytes retireLine =>
-      if let some c ← Wire.startCancel core.place.watch peerAddr peerPort bytes
-          (← core.place.now_ms) core.net then
-        core.step (.cancelStarted id c retireLine)
-    | .needJitter job attempt =>
-      let jitter ← core.jitterFn
-      core.step (.retryJitter job attempt jitter (← core.place.now_ms))
-    | .closeSocket sock =>
-      core.place.close sock
-    | .deliver d => d
-    | .fail f outcome => f outcome
-    | .count call ev => core.applyCount call ev
-    | .pruneFinished => core.pool.pruner.modify (·.finished)
-    | .pruneWrote =>
-      if ← core.pool.pruner.modifyGet (·.wrote (Live.pruneEvery core.cfg.announced_max)) then
-        core.step (.startPrune (← core.place.now_ms))
-
-private partial def step (core : Core) (ev : IOEvent) : BaseIO Unit := do
-  let acts ← core.state.modifyGet fun st =>
-    let (st', acts) := turn core.cfg st ev
-    (acts, st')
+private def step (core : Core) (ev : IOEvent) : BaseIO Unit := do
+  let acts ← core.turnOnce ev
   if !acts.isEmpty then core.execActions acts
-
-end
 
 private def ready (core : Core) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   -- Fast check for cancel socket vs data socket in one state lock
