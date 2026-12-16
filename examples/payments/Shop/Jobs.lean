@@ -85,7 +85,7 @@ def onChargeAnswered (j : Job Charge) (a : Stripe.Answer) (_ : Verdict) :
 def chargeWorker (config : Config) : App.Worker ShopDb ShopError where
   W := Charge
   A := Stripe.Answer
-  queue := charges
+  queue := ShopDb.chargesQueue
   lease := config.lease
   onAnswer := onChargeAnswered
   poll_ms := config.poll_ms

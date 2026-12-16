@@ -155,6 +155,9 @@ theorem stepTask_stepped {s b : State X S A R D} {i : Nat} {r : Running X S A} {
       · split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
         obtain ⟨-, rfl⟩ := h
         exact put_stepped hr _ rfl rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => nomatch h)
+  · simp only [List.mem_map, Prod.mk.injEq] at h
+    obtain ⟨_, -, -, rfl⟩ := h
+    exact put_stepped hr _ rfl rfl rfl rfl (.inl ⟨rfl, rfl⟩) (fun _ _ _ _ h => nomatch h)
 
 variable [BEq X]
 
@@ -470,12 +473,12 @@ structure Recorded (s : State X S A R D) : Prop where
   now : s.history[s.base.commits]? = some s.base.db
   seen : ∀ r ∈ s.base.tasks, At s.history r.seen
   shown : ∀ c v r, s.shown[c]? = some (some (v, r)) → ∃ t x seen,
-    lv.sub? x = some c ∧ rest seen (lv.app.runTask t x) = .done r ∧ At s.history seen
+    lv.sub? x = some c ∧ restProgram seen (lv.app.runProgram t x) = .done r ∧ At s.history seen
 
 theorem fetched_some {s₀ : Service.State X S A R D} {l : Service.Label X A OE} {c : Nat} {r : R}
     (h : lv.fetched s₀ l = some (c, some r)) :
     ∃ r₀ ∈ s₀.tasks, lv.sub? r₀.start = some c ∧
-      rest r₀.seen (lv.app.runTask r₀.started_ms r₀.start) = .done r := by
+      restProgram r₀.seen (lv.app.runProgram r₀.started_ms r₀.start) = .done r := by
   unfold Served.fetched at h
   split at h
   · next i _ =>

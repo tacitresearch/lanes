@@ -38,7 +38,7 @@ theorem charged_at_most_once {F R : Type} [BEq (F ⊕ Lease.Of Charge)]
       ∀ order, (s.outside.slots.filter (·.request.order == order)).length ≤ 1 := by
   intro s hs order
   obtain ⟨⟨hK, -⟩, -, hholds⟩ :=
-    (Lease.calls_claimed (q := charges) (cfg := config.lease) ShopInv
+    (Lease.calls_claimed (q := ShopDb.chargesQueue) (cfg := config.lease) ShopInv
       first_keeps (idWell_of_allKeyed first_keeps.1)
       ((Outside.Idempotent.slotted _ _).read _)
       (fun f => (hfront f).imp fun t ⟨cmd, ht⟩ => ht ▸ cmdHandler_safe cmd)

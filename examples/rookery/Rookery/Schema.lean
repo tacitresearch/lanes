@@ -208,13 +208,30 @@ abbrev sessionsTable : TableCodec Int64 Auth.Rows.SessionRow :=
   let c := Auth.Rows.Sessions.tableCodec {}
   { c with table := { c.table with live := true } }
 
+/-- What an action answers. -/
+lanes_data inductive ActReply where
+  | posted (post : Int64)
+  /-- The account's window holds `Config.maxPerWindow` posts already. -/
+  | rateLimited
+  | deleted
+  /-- The account has no post with that number. -/
+  | notYours
+  | followed
+  /-- The account follows `maxFollowed` accounts already. -/
+  | followLimit
+  /-- An account follows itself already: its timeline holds its own posts. -/
+  | ownAccount
+  | unfollowed
+  | noSuchAccount
+  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
+
 /-- Rookery's database. The library's tables key accounts by their names as text. -/
 lanes_data schema RookeryDb where
   members
   posts
   follows
   windows
-  apiKeys : (IdempotencyKeys.Entry.tableCodec "api_keys")
+  apiKeys : IdempotencyKeys ActReply
   failures
   sessions : sessionsTable
 

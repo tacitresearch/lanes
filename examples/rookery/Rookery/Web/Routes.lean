@@ -16,7 +16,7 @@ def cursorQuery : Query (Option TimelineCursor) :=
     (fun | some c => (some c.before_s, some c.before_id) | none => (none, none))
 
 /-- The home page: the log-in page to no one, the timeline to a member. -/
-def home : Route Unit (Option TimelineCursor) := (Route.get .root).params cursorQuery
+def home : Route Unit (Option TimelineCursor) := .get .root cursorQuery
 /-- The log-in and sign-up page. -/
 def login : Route Unit := .get (.seg "login")
 /-- Log in. -/
@@ -38,11 +38,11 @@ def unfollow : Route Unit := .post (.seg "unfollow")
 /-- A member's profile and posts, a page at a time: `/u/<name>`. A segment that is no name
 matches no route, so it is answered `404` before a handler runs. -/
 def profile : Route Name (Option TimelineCursor) :=
-  (Route.get ("u" /> Path.slug.refine Name.ofSlug? Name.slug Name.ofSlug?_slug
-    Name.slug_of_ofSlug?)).params cursorQuery
+  .get ("u" /> Path.slug.refine Name.ofSlug? Name.slug Name.ofSlug?_slug Name.slug_of_ofSlug?)
+    cursorQuery
 /-- A bot's timeline, a page at a time: the API's alone. -/
 def timeline : Route Unit (Option TimelineCursor) :=
-  (Route.get (.seg "timeline")).params cursorQuery
+  .get (.seg "timeline") cursorQuery
 
 /-- The prefix the API is served under: `/api`. -/
 def apiPrefix : List String := ["api"]

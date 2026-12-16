@@ -60,11 +60,13 @@ abbrev HeadDeadline := { ms : Nat // 0 < ms ∧ ms ≤ 60_000 }
 abbrev SessionLife := { s : Nat // 0 < s ∧ s ≤ 30 * 24 * 3600 }
 
 /-- The shelf's limits and who its members are: the writes, the router and the sign-in take the
-same one. `setup` reads `maxFiles` and `members` from the environment; the other fields are
-these defaults, which no variable changes. -/
+same one. `setup` reads `maxFiles`, `pendingMax` and `members` from the environment; the other
+fields are these defaults, which no variable changes. -/
 structure Config where
   /-- Uploads on the shelf at once, begun or stored. -/
   maxFiles : MaxFiles := ⟨100, by decide⟩
+  /-- Pending uploads one member may hold at once. -/
+  pendingMax : MaxFiles := ⟨10, by decide⟩
   /-- Who may sign in: no one when it is empty. -/
   members : List Admit := []
   /-- The sizes of a file the store takes, in bytes. -/
@@ -79,8 +81,21 @@ structure Config where
   link_s : SigV4.Expiry := ⟨3600, by decide⟩
   /-- How long the store has to say whether it holds a file. -/
   head_ms : HeadDeadline := ⟨5000, by decide⟩
-  /-- How long a session's cookie lets its member in. -/
+  /-- How long a session lasts before expiring. -/
   session_s : SessionLife := ⟨7 * 24 * 3600, by decide⟩
+  /-- How the outbox of S3 object deletes is worked: attempts, lease and backoff. -/
+  jobs : Db.Jobs.Config := { attempts_max := 5, lease_ms := 30000, backoff_ms := 1000 }
+  /-- How long a delete attempt waits for S3: under the lease, so that it has ended before another
+  worker may claim its job. -/
+  attempt_ms : Nat := 10000
+  attempt_lt_lease : attempt_ms < jobs.lease_ms := by decide
+  /-- How long the delete worker waits between rounds that find nothing due. -/
+  poll_ms : Nat := 1000
+
+/-- The sessions table's lifetime configuration: both idle and absolute lifetime are
+`Config.session_s`, matching the sealed cookie's expiry. -/
+def Config.sessions (config : Config) : Auth.Rows.Sessions.Config :=
+  { idle_s := config.session_s.val, absolute_s := config.session_s.val }
 
 /-- A provider the environment configures: its name as a path segment, and its client's id and
 secret. -/
@@ -128,6 +143,8 @@ def setup : Environment.Reader Setup := do
   let env ← App.envReader .store
   let maxFiles ← get "SHELF_MAX_FILES" ({} : Config).maxFiles
     (doc := s!"Uploads on the shelf at once, begun or stored: from 1 to {Db.Sql.Scan.limit_max}.")
+  let pendingMax ← get "SHELF_MAX_PENDING" ({} : Config).pendingMax
+    (doc := s!"Pending uploads one member may hold at once: from 1 to {Db.Sql.Scan.limit_max}.")
   let members ← get "SHELF_MEMBERS" ([] : List Admit)
     (doc := "Who may sign in, by the email address their provider verified, separated by commas: \
       an address, or @ and a domain for every address at it of an account the provider says \
@@ -139,7 +156,7 @@ def setup : Environment.Reader Setup := do
   distinct [("SHELF_SESSION_KEY", some sessionKey.bytes), ("SHELF_OAUTH_KEY", some oauthKey.bytes)]
   return {
     env, sessionKey, oauthKey
-    config := { maxFiles, members }
+    config := { maxFiles, pendingMax, members }
     bucket := {
       name := (← need "S3_BUCKET" (doc := "S3 bucket name for uploaded files."))
       region := (← get "S3_REGION" "us-east-1" (doc := "S3 region for SigV4 signing."))

@@ -92,6 +92,37 @@ theorem readBalance_preserves (acctId : Int64) :
     DbM.Preserves (readBalance acctId) NonNegBalances :=
   QueryM.preserves_all (readBalance acctId) NonNegBalances
 
+/-! ### `int64_omega` and `DbM.ofTotal` / `QueryM.ofTotal` ergonomics tests -/
+
+private example (a b c : Int64) (h1 : a ≤ b) (h2 : b < c) : a < c := by int64_omega
+private example (a b : Int64) (h1 : a ≤ b) (h2 : b ≤ a) : a = b := by int64_omega
+private example (a b : Int64) (h1 : a < b) : a ≠ b := by int64_omega
+private example (n : Nat) (h : n < 2 ^ 63) : (0 : Int64) ≤ Int64.ofNat n := by int64_omega
+private example (m n : Nat) (h1 : m < n) (h2 : n < 2 ^ 63) :
+    Int64.ofNat m < Int64.ofNat n := by int64_omega
+private example (a : Int64) (h1 : (0 : Int64) ≤ a) (h2 : a < 10) : a ≤ 9 := by int64_omega
+private example (a : Int64) (h : (-10 : Int64) < a) : (-11 : Int64) < a := by int64_omega
+private example (z : Int) (h1 : -(2 ^ 63 : Int) ≤ z) (h2 : z < 2 ^ 63) (h3 : 0 ≤ z) :
+    (0 : Int64) ≤ Int64.ofInt z := by int64_omega
+private example (a b : Int64) (h1 : (0 : Int64) ≤ a) (h2 : a < 100)
+    (h3 : (0 : Int64) ≤ b) (h4 : b < 100) : a + b < 200 := by int64_omega
+private example (a b : Int64) (h1 : (0 : Int64) ≤ b) (h2 : b ≤ a) (h3 : a < 100) :
+    (0 : Int64) ≤ a - b := by int64_omega
+
+private def totalBalance (acctId : Int64) : QueryM LedgerDb Empty (Option Int64) := do
+  return (← LedgerDb.accountsRef.get acctId).map (·.balance)
+
+private example (acctId : Int64) (m : Moment) (db : LedgerDb) :
+    (QueryM.ofTotal (E := String) (totalBalance acctId)).wp
+      (fun bal? db' => db' = db ∧ bal? = (db.accounts.get acctId).map (·.balance)) m db := by
+  unfold totalBalance
+  db_wp
+
+private example (acctId : Int64) (m : Moment) (db : LedgerDb) :
+    (QueryM.ofTotal (E := String) (totalBalance acctId)).runQuery m db =
+      .ok ((db.accounts.get acctId).map (·.balance)) := by
+  simp [totalBalance, DbM.runQuery_ofTotal, DbM.runQuery_map, Except.map, Except.mapError]
+
 theorem depositTxn_preserves (acctId amount : Int64) :
     DbM.Preserves (depositTxn acctId amount) NonNegBalances := by
   intro m db hinv
@@ -185,6 +216,41 @@ example (t : TableRef LedgerDb Int64 Account) (db : LedgerDb) (h : t.getMap db =
     t.getMap db = db.accounts := by
   fail_if_success simp only [tableRefGetMap]
   exact h
+
+/-! ## Generated table independence (`TableRef.Disjoint`) & `DbM.wp_frame` -/
+
+/-- `lanes_data schema` generates pairwise independence lemmas and `TableRef.Disjoint` instances. -/
+example (db : LedgerDb) (m : TableMap Int64 Account) :
+    LedgerDb.entriesRef.getMap (LedgerDb.accountsRef.setMap db m) = LedgerDb.entriesRef.getMap db := by
+  simp
+
+example : TableRef.Disjoint LedgerDb.accountsRef LedgerDb.entriesRef := inferInstance
+
+example : TableRef.Disjoint LedgerDb.entriesRef LedgerDb.accountsRef := inferInstance
+
+/-- `db_frame` simplifies concrete schema lens updates and abstract disjoint lenses alike. -/
+example {Db K₁ V₁ K₂ V₂ : Type} [DbState Db] (r₁ : TableRef Db K₁ V₁) (r₂ : TableRef Db K₂ V₂)
+    [TableRef.Disjoint r₁ r₂] (db : Db) (m : TableMap K₂ V₂) :
+    r₁.getMap (r₂.setMap db m) = r₁.getMap db := by
+  db_frame
+
+/-- `DbM.wp_preserves_disjoint_one` proves a single-table write leaves every disjoint table as it
+was, using the auto-generated `TableRef.Disjoint` instance. -/
+example (db : LedgerDb) (m : Moment) (a : Account) :
+    (LedgerDb.accountsRef.upsert (E := String) a).wp
+      (fun _ db' => db'.entries = db.entries) m db :=
+  DbM.wp_preserves_disjoint_one LedgerDb.entriesRef
+    (TableRef.writesOnly_upsert LedgerDb.accountsRef a) m db
+
+/-- `DbM.wp_frame` composes across multi-step transactions writing through a list of handles. -/
+example {Db K₁ V₁ K₂ V₂ : Type} [DbState Db] [BEq K₁] [LawfulBEq K₁]
+    (r₁ : TableRef Db K₁ V₁) (r₂ : TableRef Db K₂ V₂) [TableRef.Disjoint r₂ r₁]
+    (v : V₁) (k : K₁) (m : Moment) (db : Db) :
+    (do let _ ← r₁.upsert (E := String) v; r₁.delete_ k).wp
+      (fun _ db' => r₂.getMap db' = r₂.getMap db) m db := by
+  have hw : (do let _ ← r₁.upsert (E := String) v; r₁.delete_ k).WritesOnly [⟨r₁⟩] :=
+    DbM.writesOnly_bind (TableRef.writesOnly_upsert r₁ v) fun _ => TableRef.writesOnly_delete_ r₁ k
+  exact DbM.wp_preserves_disjoint_one r₂ hw m db
 
 /-! ## Mixed logged + `unlogged` `Semantics.invariant_sql` crash soundness -/
 
@@ -470,6 +536,11 @@ def testOncePrune : Bool :=
     | _ => false
   prunedOk
 
+structure AccountCursor where
+  balance : Int64
+  id : Int64
+  deriving DecidableEq, Repr
+
 def sqlParityReadTxn : QueryM LedgerDb String (Option Account × Bool × List Account × Nat × Bool ×
     List Account × List Account × Int64 × Option Int64 × Option Int64 × Option (Int64 × Nat)) := do
   let a := LedgerDb.accountsRef
@@ -480,10 +551,10 @@ def sqlParityReadTxn : QueryM LedgerDb String (Option Account × Bool × List Ac
   let wFiltered := wVipOrNull.and (accounts.col.balance.ge 50)
   let cnt ← a.countWhere wFiltered
   let ex ← a.existsWhere ((accounts.col.name.ilike "ali%").and (accounts.col.balance.lt 200))
-  let ord := accounts.col.balance.asc ++ accounts.col.id.asc
-  let scanned ← a.scanWhere (accounts.col.tag.isNotNull.and (accounts.col.name.ne "Cara")) ord 10
-  let cursor := KeysetCursor.of2 accounts.col.balance (50 : Int64) accounts.col.id (3 : Int64)
-  let paged ← a.scanKeyset WhereClause.true_ ord (some cursor) 2
+  let keysetOrd := KeysetOrder.of2 accounts.col.balance accounts.col.id .asc
+    (·.balance) (·.id) AccountCursor.mk
+  let scanned ← a.scanWhere (accounts.col.tag.isNotNull.and (accounts.col.name.ne "Cara")) keysetOrd.toOrderBy 10
+  let paged ← a.scanKeyset WhereClause.true_ keysetOrd (.after { balance := 50, id := 3 }) 2
   let tot ← a.sumWhere (accounts.col.id.anyOf [1, 2, 4]) accounts.col.balance
   let mn ← a.minWhere accounts.col.tag.isNotNull accounts.col.balance
   let mx ← a.maxWhere (WhereClause.not accounts.col.tag.isNull) accounts.col.balance
@@ -886,17 +957,23 @@ def testOnceAndAuthDbM : Bool :=
       get_set := fun _ _ => rfl, set_get := fun _ => rfl, set_set := fun _ _ _ => rfl
       stores_get := fun _ _ h => h.elim, stores_set := fun _ _ _ _ h _ _ _ => h.elim }
   let sessTxn : TxnM (TableMap Int64 Auth.Rows.SessionRow) String
-      (Bool × Bool × Option String × Option String × Nat × Option String) := do
+      (Bool × Bool × Option Int64 × Option Int64 × Option String × Option String × Nat × Option String) := do
     let o1 ← Auth.Rows.Sessions.create sessRef 1 "alice" 100
     let oDup ← Auth.Rows.Sessions.create sessRef 1 "bob" 100
+    let freshSid ← Auth.Rows.Sessions.createFresh sessRef "carol" 101
+    let collideSid ← Auth.Rows.Sessions.createFresh sessRef "dave" 102
     let h1 ← Auth.Rows.Sessions.holder sCfg sessRef 1 105
     let a1 ← Auth.Rows.Sessions.accepts sCfg sessRef 1 120
     let mine ← Auth.Rows.Sessions.ofUser sessRef "alice" 10
     Auth.Rows.Sessions.close sessRef 1
+    if let some sid := freshSid then
+      Auth.Rows.Sessions.close sessRef sid
     let afterClose ← Auth.Rows.Sessions.accepts sCfg sessRef 1 125
-    return (o1, oDup, h1, a1, mine.length, afterClose)
-  let sessOk := match sessTxn.run m ids 0 {} with
-    | .ok ((true, false, some "alice", some "alice", 1, none), dbS, _) => dbS.size == 0
+    return (o1, oDup, freshSid, collideSid, h1, a1, mine.length, afterClose)
+  let idsDup : Nat → Int64 := fun i => if i == 0 then ids 0 else 1
+  let sessOk := match sessTxn.run m idsDup 0 {} with
+    | .ok ((true, false, some sid, none, some "alice", some "alice", 1, none), dbS, used) =>
+      sid == ids 0 && used == 2 && dbS.size == 0
     | _ => false
   -- 3. Auth.Rows.Failures DbM API
   let fCfg : Auth.Rows.Failures.Config := { limit := 2, lockout_s := 120 }
@@ -1204,8 +1281,162 @@ def live : IO (List (String × Bool)) := do
     ("jobs worker DbM: Worker.start drains 32 jobs with poll_ms=1000 in <1500ms (no 16 jobs/s cap)",
       enqOk && finishedInTime && finalDone == totalJobs && noneDue && elapsed_ms < 1500) ]
 
+def testKeysetOrderAfterRow : Bool :=
+  let a1 : Account := { id := 1, name := "Alice", balance := 100, tag := some "vip" }
+  let a2 : Account := { id := 2, name := "Bob", balance := 200, tag := none }
+  let a3 : Account := { id := 3, name := "Cara", balance := 100, tag := some "std" }
+  let a4 : Account := { id := 4, name := "Dan", balance := 50, tag := none }
+  let db : LedgerDb := { accounts := TableMap.ofList [(1, a1), (2, a2), (3, a3), (4, a4)] }
+  let ordAsc := KeysetOrder.of2 accounts.col.balance accounts.col.id .asc
+    (·.balance) (·.id) AccountCursor.mk
+  let ordDesc := KeysetOrder.of2 accounts.col.balance accounts.col.id .desc
+    (·.balance) (·.id) AccountCursor.mk
+  -- Ascending order: a4 (50,4), a1 (100,1), a3 (100,3), a2 (200,2)
+  let strictAsc := ordAsc.afterRow a1
+  let incAsc := ordAsc.atOrAfterRow a1
+  let evalAscOk :=
+    !strictAsc.eval a4 && !strictAsc.eval a1 && strictAsc.eval a3 && strictAsc.eval a2 &&
+    !incAsc.eval a4 && incAsc.eval a1 && incAsc.eval a3 && incAsc.eval a2
+  -- Descending order: a2 (200,2), a3 (100,3), a1 (100,1), a4 (50,4)
+  let strictDesc := ordDesc.afterRow a3
+  let incDesc := ordDesc.atOrAfterRow a3
+  let evalDescOk :=
+    !strictDesc.eval a2 && !strictDesc.eval a3 && strictDesc.eval a1 && strictDesc.eval a4 &&
+    !incDesc.eval a2 && incDesc.eval a3 && incDesc.eval a1 && incDesc.eval a4
+  -- Page-chaining via cursorOf and KeysetPage through TableRef.scanKeyset
+  let m : Moment := { now_ms := 0, seed := 0 }
+  let p1 := (LedgerDb.accountsRef.scanKeyset (E := String) .true_ ordDesc .first 2).runQuery m db
+  let pagingOk := match p1 with
+    | .ok [r1, r2] =>
+      let p2 := (LedgerDb.accountsRef.scanKeyset (E := String) .true_ ordDesc
+        (.after (ordDesc.cursorOf r2)) 2).runQuery m db
+      let p2Inc := (LedgerDb.accountsRef.scanKeyset (E := String) .true_ ordDesc
+        (.atOrAfter (ordDesc.cursorOf r2)) 2).runQuery m db
+      match p2, p2Inc with
+      | .ok [r3, r4], .ok [i1, i2] =>
+        r1 == a2 && r2 == a3 && r3 == a1 && r4 == a4 && i1 == a3 && i2 == a1
+      | _, _ => false
+    | _ => false
+  evalAscOk && evalDescOk && pagingOk
+
+def testQueryFilter : Bool :=
+  let db : LedgerDb :=
+    { accounts := TableMap.empty
+        |>.upsert 1 { id := 1, name := "alice", balance := 100 }
+        |>.upsert 2 { id := 2, name := "bob", balance := 200 }
+        |>.upsert 3 { id := 3, name := "carol", balance := 50 },
+      entries := TableMap.empty
+        |>.upsert 10 { id := 10, account := 1, delta := 25, createdAt := 1 }
+        |>.upsert 11 { id := 11, account := 2, delta := -5, createdAt := 2 }
+        |>.upsert 12 { id := 12, account := 2, delta := 40, createdAt := 3 } }
+  let raw : Sql.State :=
+    ((Sql.State.empty LedgerDb.schema).setRows accounts.table.name
+      (db.accounts.entries.map fun kv => accounts.toRow kv.2)).setRows entries.table.name
+      (db.entries.entries.map fun kv => entries.toRow kv.2)
+  let m : Moment := { now_ms := 0, seed := 0 }
+  let hasPosEntry : QueryFilter LedgerDb.accountsRef :=
+    QueryFilter.inSubquery accounts.col.id LedgerDb.entriesRef entries.col.account
+      (entries.col.delta.gt 0)
+  let richOrPos : QueryFilter LedgerDb.accountsRef :=
+    (QueryFilter.ofWhere (accounts.col.name.eq "carol")).or hasPosEntry
+  let ord := KeysetOrder.of2 accounts.col.balance accounts.col.id .desc
+    Prod.fst Prod.snd Prod.mk
+  let qScan : QueryM LedgerDb String (List Account) :=
+    LedgerDb.accountsRef.scanFilter richOrPos accounts.col.id.asc 10
+  let qKeyset : QueryM LedgerDb String (List Account) :=
+    LedgerDb.accountsRef.scanKeysetFilter hasPosEntry ord .first 1
+  let qCount : QueryM LedgerDb String Nat :=
+    LedgerDb.accountsRef.countFilter hasPosEntry.not
+  let qExists : QueryM LedgerDb String Bool :=
+    LedgerDb.accountsRef.existsFilter ((QueryFilter.ofWhere (accounts.col.balance.ge 200)).and hasPosEntry)
+  let scanOk := (qScan.runQuery m db).toOption == some [
+      { id := 1, name := "alice", balance := 100 },
+      { id := 2, name := "bob", balance := 200 },
+      { id := 3, name := "carol", balance := 50 }]
+    && (qScan.runQueryViaSql m raw).toOption == (qScan.runQuery m db).toOption
+  let keysetOk := (qKeyset.runQuery m db).toOption == some [{ id := 2, name := "bob", balance := 200 }]
+    && (qKeyset.runQueryViaSql m raw).toOption == (qKeyset.runQuery m db).toOption
+  let countOk := (qCount.runQuery m db).toOption == some 1
+    && (qCount.runQueryViaSql m raw).toOption == (qCount.runQuery m db).toOption
+  let existsOk := (qExists.runQuery m db).toOption == some true
+    && (qExists.runQueryViaSql m raw).toOption == (qExists.runQuery m db).toOption
+  -- Bound check: subquery_max (8) accepted, 9 refused
+  let oneSub : Sql.Filter := .inSubquery 0 { table := entries.table, col := 1 }
+  let rec repAnd : Nat → Sql.Filter
+    | 0 => .base .true_
+    | 1 => oneSub
+    | n + 1 => .and oneSub (repAnd n)
+  let boundOk := (repAnd 8).valid accounts.table && !(repAnd 9).valid accounts.table
+  scanOk && keysetOk && countOk && existsOk && boundOk
+
+def testCountBy : Bool :=
+  let db : LedgerDb :=
+    { accounts := TableMap.empty
+        |>.upsert 1 { id := 1, name := "alice", balance := 100, tag := some "vip" }
+        |>.upsert 2 { id := 2, name := "bob", balance := 200, tag := some "std" }
+        |>.upsert 3 { id := 3, name := "carol", balance := 50, tag := none }
+        |>.upsert 4 { id := 4, name := "dave", balance := 300, tag := some "vip" }
+        |>.upsert 5 { id := 5, name := "eve", balance := 150, tag := none }
+        |>.upsert 6 { id := 6, name := "frank", balance := 10, tag := some "beta" },
+      entries := TableMap.empty }
+  let raw : Sql.State :=
+    ((Sql.State.empty LedgerDb.schema).setRows accounts.table.name
+      (db.accounts.entries.map fun kv => accounts.toRow kv.2)).setRows entries.table.name []
+  let m : Moment := { now_ms := 0, seed := 0 }
+  let a := LedgerDb.accountsRef
+  -- All 4 GroupOrders on nullable Option String column `tag`
+  -- Groups: none -> 2, some "beta" -> 1, some "std" -> 1, some "vip" -> 2
+  let qKeyAsc : QueryM LedgerDb String (List (Option String × Nat)) :=
+    a.countBy accounts.col.tag .true_ .keyAsc
+  let qKeyDesc : QueryM LedgerDb String (List (Option String × Nat)) :=
+    a.countBy accounts.col.tag .true_ .keyDesc
+  let qCountDesc : QueryM LedgerDb String (List (Option String × Nat)) :=
+    a.countBy accounts.col.tag .true_ .countDesc
+  let qCountAsc : QueryM LedgerDb String (List (Option String × Nat)) :=
+    a.countBy accounts.col.tag .true_ .countAsc
+  let qFilteredLim : QueryM LedgerDb String (List (Option String × Nat)) :=
+    a.countBy accounts.col.tag (accounts.col.balance.ge 50) .countDesc 2
+  let keyAscOk := (qKeyAsc.runQuery m db).toOption ==
+      some [(none, 2), (some "beta", 1), (some "std", 1), (some "vip", 2)]
+    && (qKeyAsc.runQueryViaSql m raw).toOption == (qKeyAsc.runQuery m db).toOption
+  let keyDescOk := (qKeyDesc.runQuery m db).toOption ==
+      some [(some "vip", 2), (some "std", 1), (some "beta", 1), (none, 2)]
+    && (qKeyDesc.runQueryViaSql m raw).toOption == (qKeyDesc.runQuery m db).toOption
+  let countDescOk := (qCountDesc.runQuery m db).toOption ==
+      some [(none, 2), (some "vip", 2), (some "beta", 1), (some "std", 1)]
+    && (qCountDesc.runQueryViaSql m raw).toOption == (qCountDesc.runQuery m db).toOption
+  let countAscOk := (qCountAsc.runQuery m db).toOption ==
+      some [(some "beta", 1), (some "std", 1), (none, 2), (some "vip", 2)]
+    && (qCountAsc.runQueryViaSql m raw).toOption == (qCountAsc.runQuery m db).toOption
+  let filtLimOk := (qFilteredLim.runQuery m db).toOption ==
+      some [(none, 2), (some "vip", 2)]
+    && (qFilteredLim.runQueryViaSql m raw).toOption == (qFilteredLim.runQuery m db).toOption
+  -- Empty table & validity guards (limit_max, keyset rejected, invalid col rejected)
+  let emptyDb : LedgerDb := { accounts := TableMap.empty, entries := TableMap.empty }
+  let emptyOk := (qKeyAsc.runQuery m emptyDb).toOption == some []
+  let validAtMax := (Sql.Op.countBy { table := accounts.table, limit := Sql.Scan.limit_max } 3 .keyAsc).valid
+  let invalidPastMax := !(Sql.Op.countBy { table := accounts.table, limit := Sql.Scan.limit_max + 1 } 3 .keyAsc).valid
+  let invalidCol := !(Sql.Op.countBy { table := accounts.table } 99 .keyAsc).valid
+  let invalidKeyset := !(Sql.Op.countBy
+    { table := accounts.table, keyset := some { columns := [0], values := [.int 1] } } 3 .keyAsc).valid
+  -- High-cardinality regression (25,000 distinct keys): must be stack-safe and O(n log n)
+  let hiN : Nat := 25000
+  let hiKeys : List Sql.Value := (List.range hiN).map fun i => Sql.Value.int (Int64.ofNat i)
+  let hiGroups := TableMap.groupCountsOf Sql.Value.compare hiKeys
+  let hiOk := hiGroups.length == hiN
+    && hiGroups.head? == some (Sql.Value.int 0, 1)
+    && hiGroups.getLast? == some (Sql.Value.int (Int64.ofNat (hiN - 1)), 1)
+  keyAscOk && keyDescOk && countDescOk && countAscOk && filtLimOk
+    && emptyOk && validAtMax && invalidPastMax && invalidCol && invalidKeyset && hiOk
+
 def tests : List (String × Bool) :=
   [ ("TableMap: relational ops, predicates, aggregates, keyset, returning", testTableMap),
+    ("KeysetOrder: afterRow strict/inclusive (asc/desc) and cursorOf scanKeyset paging",
+      testKeysetOrderAfterRow),
+    ("QueryFilter: semi-join combinators, scanFilter/scanKeysetFilter/countFilter/existsFilter SQL parity & subquery_max bound",
+      testQueryFilter),
+    ("TableRef.countBy: GROUP BY count across all 4 GroupOrders, NULLs, WHERE, LIMIT, empty table, and validity bounds",
+      testCountBy),
     ("DbM & lanes_data schema: pipelined both, freshId, query & DDL", testDbMAndSchema),
     ("DbM.runViaSql parity: SQL-executable ReadOp/WriteOp matches TableMap semantics", testRunViaSqlParity),
     ("DbM.refused: SQL the schema does not admit is refused, at one past each bound and not at it, and not after an abort", testRefused),

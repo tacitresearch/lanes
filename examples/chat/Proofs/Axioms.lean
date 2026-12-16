@@ -8,44 +8,21 @@ The axiom gate: each headline theorem depends only on Lean's three standard axio
 If a `sorry` or a new axiom reaches one, this file stops compiling.
 -/
 
-/-- info: 'Chat.cmd_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.cmd_preserves
-
-/-- info: 'Chat.say_above' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.say_above
-
-/-- info: 'Chat.say_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.say_commits
-
-/-- info: 'Chat.first_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.first_keeps
-
-/-- info: 'Chat.valid_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.valid_always
-
-/-- info: 'Chat.valid_served' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.valid_served
-
-/-- info: 'Chat.valid_live' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.valid_live
-
-/-- info: 'Chat.migration_0002_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.migration_0002_keeps
-
-/-- info: 'Chat.say_refused_full' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.say_refused_full
-
-/-- info: 'Chat.parse_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.parse_ok
-
-/-- info: 'Chat.Web.router_routesDisjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.Web.router_routesDisjoint
-
-/-- info: 'Chat.Web.router_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.Web.router_enforces_csrf
-
-/-- info: 'Chat.Web.router_405_on_wrong_method' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.Web.router_405_on_wrong_method
-
-/-- info: 'Chat.Web.home_shows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Chat.Web.home_shows
+lanes_gate [
+  Chat.cmd_preserves,
+  Chat.say_shrinks,
+  Chat.say_above,
+  Chat.nextLineId_some_of_empty_or_lt_max,
+  Chat.say_commits,
+  Chat.first_keeps,
+  Chat.valid_always,
+  Chat.valid_served,
+  Chat.valid_live,
+  Chat.migration_0002_keeps,
+  Chat.say_refused_full,
+  Chat.parse_ok,
+  Chat.Web.router_routesDisjoint,
+  Chat.Web.router_enforces_csrf,
+  Chat.Web.router_405_on_wrong_method,
+  Chat.Web.home_shows
+]

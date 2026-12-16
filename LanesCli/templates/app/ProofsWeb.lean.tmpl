@@ -18,15 +18,14 @@ theorem router_routesDisjoint (origin : String) : (router origin).routesDisjoint
 mutating method that fails `sameOrigin origin` is answered without a query or a transaction. -/
 theorem router_enforces_csrf (origin : String) (req : Request)
     (hmut : req.method.isMutating = true) (hbad : req.sameOrigin origin = false) :
-    ((router origin).decide req).isDone = true := by
+    ((router origin).decide req).isDone = true :=
   -- No route is named: each endpoint a mutating method reaches checks CSRF, a fact of the
   -- sub-router computed by `rfl` (`SubRouter.mutatingChecksCsrf`), so a route added changes no proof.
-  refine Router.forall_mutating_routes _ req hmut (Router.forall_mem_of fun sub hsub ep hep hm => ?_)
-  simp only [List.mem_singleton] at hsub
-  subst hsub
-  rw [Router.normalizeReq_strict (router origin) req] at hm ⊢
-  exact .inr (SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
-    (AuthScheme.checkCsrf_cross_origin _ req rfl rfl hbad rfl))
+  Router.enforces_csrf_of_subrouters req hmut fun sub hsub ep hep hm => by
+    simp only [List.mem_singleton] at hsub
+    subst hsub
+    exact SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
+      (AuthScheme.checkCsrf_cross_origin _ req rfl rfl hbad rfl)
 
 /-- **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a
 request whose path some route serves, but by none of the request's method, is answered `405` at

@@ -59,10 +59,8 @@ theorem router_routesDisjoint (s : Web.Settings) :
 /-- The browser's scheme reads its credentials only from the session cookie. -/
 private theorem browserAuth_cookie (s : Web.Settings) (now_s : Nat) (req : Http.Request)
     (v : Auth.Verified Web.SessionCred) (h : (Web.browserAuth s).verify now_s req = some v) :
-    v.source.isCookie = true := by
-  simp only [Web.browserAuth, Option.map_eq_some_iff] at h
-  obtain ⟨_, _, rfl⟩ := h
-  rfl
+    v.source.isCookie = true :=
+  Auth.cookieScheme_viaCookie h
 
 /-- **Every state-changing form needs its origin and its session's token
 (`Rookery.Web.router_enforces_csrf`).** A request of a mutating method to any of the browser's routes
@@ -85,13 +83,13 @@ theorem router_enforces_csrf (s : Web.Settings) (req : Http.Request)
         (AuthScheme.extract_viaCookie _ req (browserAuth_cookie s))
     · rw [hraw]
       exact AuthScheme.checkCsrf_cookie_token _ req rfl rfl hsrc htok
-  refine Router.forall_mutating_routes (Web.router s) req hmut
-    (forall_endpoint s (fun e he hm => ?_) fun e _ hm => ?_) <;>
-    rw [Router.normalizeReq_strict (Web.router s) req] at hm ⊢
-  · exact .inr (SubRouter.csrf_of_mem_mount _ rfl ((SubRouter.mem_mount _ _).mpr ⟨e, he, rfl⟩)
-      hmut hm hfail)
-  · have hpre := SubRouter.stripPrefix_of_matchesReq _ hm
-    simp [Web.apiSubRouter, hnotApi] at hpre
+  exact Router.enforces_csrf_of_subrouters req hmut fun sub hsub ep hep hm => by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hsub
+    rcases hsub with rfl | rfl
+    · exact SubRouter.csrf_of_mem_mount _ rfl hep hmut hm hfail
+    · obtain ⟨e, _, rfl⟩ := (SubRouter.mem_mount _ ep).mp hep
+      have hpre := SubRouter.stripPrefix_of_matchesReq _ hm
+      simp [Web.apiSubRouter, hnotApi] at hpre
 
 /-! ## Principal → command write authorization (`Rookery.Web.api_commands_as_token`) -/
 
@@ -210,7 +208,8 @@ Each route's theorem gives `Loopback.read_confidential` the rows the route's que
 the browser's routes that read a credential, the row of the session the request's cookie names,
 which the scheme reads before the route (`Web.sessionUserQuery`). The two stores may fail or not answer a read, by one
 rule of the moment, the query and its outcome (`Loopback.FaultsBy`). `GET /` asks a live query,
-whose token carries the store's commit count, and has no theorem here. -/
+whose token carries the store's commit count, and is covered by `home_confidential` via
+`Loopback.liveRead_confidential`. -/
 
 /-- The browser's scheme reads the row of the cookie's session alone. -/
 private theorem sessionUserQuery_runQuery_congr (config : Config) (c : Web.SessionCred) (m : Moment)
@@ -265,7 +264,7 @@ private theorem browser_extract_at (s : Web.Settings) {req : Http.Request}
     {raw : AuthenticatedAs Web.SessionCred} (h : (Web.browserAuth s).extract req = some raw) :
     raw.user.at_s = Int64.ofNat (req.arrived_ms / 1000) := by
   obtain ⟨v, hv, hu, -⟩ := AuthScheme.extract_eq_some _ _ h
-  simp only [Web.browserAuth, Option.map_eq_some_iff] at hv
+  simp only [Web.browserAuth, Auth.cookieScheme_verify, Option.map_eq_some_iff] at hv
   obtain ⟨c, _, rfl⟩ := hv
   rw [hu]
 
@@ -309,14 +308,185 @@ private theorem browser_admits (s : Web.Settings)
   let ⟨raw, hraw, huser, _, _⟩ := browser_session_open s faults req h
   ⟨raw, hraw, huser⟩
 
+/-! ## Browser cookie-session principal → command authorization (`Rookery.Web.browser_commands_as_session_member`) -/
+
+/-- The session a command carries: a browser session command's (`logOut`, `newToken`, `web`),
+which its transaction checks is still open for the member (`Auth.Rows.Sessions.holder`); none for
+entry (`signUp`, `logIn`) or API (`api`) commands. Each command is named, with no default, so one
+added later is classified when it is written. -/
+def _root_.Rookery.Op.session? {β : Type} : Op β → Option SessionId
+  | .logOut _ session | .newToken _ session | .web _ session _ => some session
+  | .signUp .. | .logIn .. | .api .. => none
+
+private theorem sessionAuth_names (config : Config) (c : Web.SessionCred) (_src : Auth.Source)
+    (m : Moment) (db : RookeryDb) (u : Web.BrowserUser)
+    (h : ((Web.sessionUserQuery config c).mapError (E' := RookeryError) nofun).runQuery m db =
+      .ok (some u)) :
+    u = c.user := by
+  rw [DbM.runQuery_mapError] at h
+  cases hq : (Web.sessionUserQuery config c).runQuery m db with
+  | error e => exact e.elim
+  | ok v =>
+    rw [hq] at h
+    cases h
+    exact (sessionUserQuery_ok config c hq).1
+
+private theorem refusedHome_commandsHold (r : Web.BrowserIn Unit Unit .required)
+    (refused : Form.Data) (status : Nat) (notice : Option String)
+    {Allowed : ∀ {γ : Type}, Cmd γ → Prop} :
+    RouteM.CommandsHold Allowed (HandlerM.run (Web.refusedHome r refused status notice)) :=
+  HandlerM.commandsHold_bind (HandlerM.commandsHold_total _) fun _ =>
+    HandlerM.commandsHold_pure _
+
+private theorem refusedOnHome_commandsHold (r : Web.BrowserIn Unit Unit .required)
+    (why : Web.Refusal) {Allowed : ∀ {γ : Type}, Cmd γ → Prop} :
+    RouteM.CommandsHold Allowed (HandlerM.run (Web.refusedOnHome r why)) :=
+  refusedHome_commandsHold r _ _ _
+
+private theorem refusedAction_commandsHold (r : Web.BrowserIn Unit Unit .required)
+    (op : Action) (why : Web.Refusal) {Allowed : ∀ {γ : Type}, Cmd γ → Prop} :
+    RouteM.CommandsHold Allowed (HandlerM.run (Web.refusedAction r op why)) := by
+  unfold Web.refusedAction
+  cases op.next with
+  | home => exact refusedOnHome_commandsHold r why
+  | profile whom =>
+    refine HandlerM.commandsHold_bind (HandlerM.commandsHold_total _) fun res => ?_
+    rcases res with ⟨_ | _, _⟩
+    · exact refusedOnHome_commandsHold r why
+    · exact HandlerM.commandsHold_pure _
+
+private theorem saidBrowse_commandsHold {α : Type} (r : Ctx Web.Settings)
+    (refused : Web.Refusal → HandlerM RookeryDb RookeryError Cmd Http.Response)
+    (done : α → String → HandlerM RookeryDb RookeryError Cmd Http.Response)
+    (said : Web.Said α) {Allowed : ∀ {γ : Type}, Cmd γ → Prop}
+    (href : ∀ why, RouteM.CommandsHold Allowed (HandlerM.run (refused why)))
+    (hdone : ∀ a text, RouteM.CommandsHold Allowed (HandlerM.run (done a text))) :
+    RouteM.CommandsHold Allowed (HandlerM.run (said.browse r refused done)) := by
+  cases said with
+  | done a _ text => exact hdone a text
+  | refused why => exact href why
+  | loggedOut => exact HandlerM.commandsHold_pure _
+  | retry => exact HandlerM.commandsHold_fail _
+
+private theorem act_commandsHold (form : Form.Parser Action)
+    (r : Web.BrowserIn Unit Unit .required) {Allowed : ∀ {γ : Type}, Cmd γ → Prop}
+    (hown : ∀ at_s op, Allowed ⟨r.me.user.name, .web at_s r.me.user.session op⟩) :
+    RouteM.CommandsHold Allowed (HandlerM.run (Web.act form r)) := by
+  unfold Web.act
+  cases Form.run form r.request with
+  | error data => exact refusedHome_commandsHold r data 422 none
+  | ok op =>
+    refine HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd (hown _ op)) fun o => ?_
+    exact saidBrowse_commandsHold _ _ _ _
+      (fun why => refusedAction_commandsHold r op why)
+      (fun _ _ => HandlerM.commandsHold_pure _)
+
+private theorem logOut_commandsHold (r : Web.BrowserIn Unit Unit .required)
+    {Allowed : ∀ {γ : Type}, Cmd γ → Prop}
+    (hown : ∀ at_s, Allowed ⟨r.me.user.name, .logOut at_s r.me.user.session⟩) :
+    RouteM.CommandsHold Allowed (HandlerM.run (Web.logOut r)) := by
+  unfold Web.logOut
+  refine HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd (hown _)) fun o => ?_
+  exact saidBrowse_commandsHold _ _ _ _
+    (fun why => refusedOnHome_commandsHold r why)
+    (fun _ _ => HandlerM.commandsHold_pure _)
+
+private theorem newToken_commandsHold (r : Web.BrowserIn Unit Unit .required)
+    {Allowed : ∀ {γ : Type}, Cmd γ → Prop}
+    (hown : ∀ at_s, Allowed ⟨r.me.user.name, .newToken at_s r.me.user.session⟩) :
+    RouteM.CommandsHold Allowed (HandlerM.run (Web.newToken r)) := by
+  unfold Web.newToken
+  refine HandlerM.commandsHold_bind (HandlerM.commandsHold_cmd (hown _)) fun o => ?_
+  refine saidBrowse_commandsHold _ _ _ _ (fun why => refusedOnHome_commandsHold r why)
+    fun gen _ => ?_
+  dsimp only
+  split
+  · split <;> exact HandlerM.commandsHold_pure _
+  · exact HandlerM.commandsHold_fail _
+
+/-- **A browser commands as its cookie's session alone (`Rookery.Web.browser_commands_as_session_member`).**
+For any request outside `/api`, `/signup`, and `/login` — covering all browser cookie-session form
+mutations (`POST /post`, `POST /delete`, `POST /follow`, `POST /unfollow`, `POST /logout`,
+`POST /token`) as well as all read and static routes — every command `(Web.router s).decide req`
+can reach, past every answer a store may give a read, names the member extracted from the request's
+session cookie (`browserAuth.extract`, never one named in the form body) and carries that cookie's
+session id (`Op.session?`). -/
+theorem browser_commands_as_session_member (s : Web.Settings) (req : Http.Request)
+    (hnotApi : Http.Endpoint.stripPrefix Web.Routes.apiPrefix req.path = none)
+    (hnotSignUp : req.path ≠ Web.Routes.signUp.path.print ())
+    (hnotLogIn : req.path ≠ Web.Routes.logIn.path.print ()) :
+    RouteM.CommandsHold (fun c => ∃ raw, (Web.browserAuth s).extract req = some raw ∧
+      c.name = raw.user.user.name ∧ c.op.session? = some raw.user.user.session)
+      ((Web.router s).decide req) := by
+  refine Router.commands_allowed (Web.router s) req _
+    (forall_endpoint s (fun e he eff hrun => ?_) (fun e _ eff hrun => ?_))
+  · rw [Router.normalizeReq_strict (Web.router s) req] at hrun
+    have hstep : ∀ r, (r = req ∨ r = { req with method := .get }) →
+        ((Web.browserSubRouter s).mountEndpoint e).run (Web.router s).proxy r = some eff →
+        RouteM.CommandsHold (fun c => ∃ raw, (Web.browserAuth s).extract req = some raw ∧
+          c.name = raw.user.user.name ∧ c.op.session? = some raw.user.user.session) eff := by
+      intro r hr hrun'
+      have hmat : ((Web.browserSubRouter s).mountEndpoint e).matchesReq r = true := by
+        rw [← ((Web.browserSubRouter s).mountEndpoint e).run_some_iff (Web.router s).proxy r, hrun']; rfl
+      have hfit := ((Web.browserSubRouter s).mountEndpoint e).fitsPattern r hmat
+      simp only [Web.browserSubRouter, List.mem_cons, List.not_mem_nil, or_false] at he
+      repeat' rcases he with rfl | he
+      all_goals
+        refine SubRouter.mountEndpoint_commandsHold _ _ _ hrun' fun _ fn ctx auth' _ _ hres hm => ?_
+        first
+          | exact Endpoint.static_commandsHold _ _ _ hm _ _ _
+          | exact Endpoint.read_commandsHold _ _ _ _ _ _ _ hm _ _ _
+          | (have hpath : r.path = req.path := by rcases hr with rfl | rfl <;> rfl
+             have hacc := hfit.2
+             rw [hpath] at hacc
+             exact absurd ((PathPat.accepts_exact_lit ["signup"] req.path).mp hacc) hnotSignUp)
+          | (have hpath : r.path = req.path := by rcases hr with rfl | rfl <;> rfl
+             have hacc := hfit.2
+             rw [hpath] at hacc
+             exact absurd ((PathPat.accepts_exact_lit ["login"] req.path).mp hacc) hnotLogIn)
+          | (have hreq : r = req := by
+               rcases hr with rfl | rfl
+               · rfl
+               · cases hfit.1
+             subst hreq
+             refine Endpoint.write_commandsHold _ _ _ _ _ _ _ hm _ ctx auth' fun _ _ cap hcap => ?_
+             have hauth : auth' = some cap := by
+               cases auth' with
+               | none => cases hcap
+               | some a => exact (Access.resolve_required _ cap).mp hcap
+             obtain ⟨raw, hex, hu⟩ :=
+               (hres _ cap (browserAuth_resolve s) hauth).names
+                 (Names := fun c u => u = c.user) (sessionAuth_names s.config)
+             first
+               | exact act_commandsHold _ { toCtx := ctx, captures := _, params := _, me := cap }
+                   fun _ _ => ⟨raw, hex, by simp [hu], by simp [Op.session?, hu]⟩
+               | exact logOut_commandsHold { toCtx := ctx, captures := _, params := _, me := cap }
+                   fun _ => ⟨raw, hex, by simp [hu], by simp [Op.session?, hu]⟩
+               | exact newToken_commandsHold { toCtx := ctx, captures := _, params := _, me := cap }
+                   fun _ => ⟨raw, hex, by simp [hu], by simp [Op.session?, hu]⟩)
+    rcases hrun with hd | ⟨_, hg⟩
+    · exact hstep req (.inl rfl) hd
+    · exact hstep { req with method := .get } (.inr rfl) hg
+  · rw [Router.normalizeReq_strict (Web.router s) req] at hrun
+    have hcontra : ∀ r, (r = req ∨ r = { req with method := .get }) →
+        ((Web.apiSubRouter s).mountEndpoint e).run (Web.router s).proxy r = some eff → False := by
+      intro r hr hrun'
+      have hm : ((Web.apiSubRouter s).mountEndpoint e).matchesReq r = true := by
+        rw [← ((Web.apiSubRouter s).mountEndpoint e).run_some_iff (Web.router s).proxy r, hrun']; rfl
+      have hpre := SubRouter.stripPrefix_of_matchesReq _ hm
+      rcases hr with rfl | rfl <;> simp [Web.apiSubRouter, hnotApi] at hpre
+    rcases hrun with hd | ⟨_, hg⟩
+    · exact False.elim (hcontra req (.inl rfl) hd)
+    · exact False.elim (hcontra { req with method := .get } (.inr rfl) hg)
+
 private theorem postsOf_runQuery_congr (config : Config) (name : Name)
     (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb}
     (hposts : db₁.posts.filter (·.author == name) = db₂.posts.filter (·.author == name)) :
     (postsOf config name cursor?).runQuery m db₁ = (postsOf config name cursor?).runQuery m db₂ := by
-  let keyset? := cursor?.map (·.keyset)
-  change Except.ok (db₁.posts.scanKeyset (·.author == name) postOrder.before keyset?
+  let keyset? := postOrder.cursorOfPage (.ofAfter? cursor?)
+  change Except.ok (db₁.posts.scanKeyset (·.author == name) postOrder.toOrderBy.before keyset?
       (fun c v => c.eval v) config.timelineMax) =
-    Except.ok (db₂.posts.scanKeyset (·.author == name) postOrder.before keyset?
+    Except.ok (db₂.posts.scanKeyset (·.author == name) postOrder.toOrderBy.before keyset?
       (fun c v => c.eval v) config.timelineMax)
   refine congrArg Except.ok (TableMap.scanKeyset_eq_of_filter_eq _ _ _ _ ?_)
   rw [TableMap.filter_and, TableMap.filter_and, hposts]
@@ -409,42 +579,111 @@ private theorem timelineQuery_runQuery_congr (config : Config) (n : Name)
     (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb} (h : SameTimeline n db₁ db₂) :
     (timelineQuery config n cursor?).runQuery m db₁ = (timelineQuery config n cursor?).runQuery m db₂ := by
   unfold timelineQuery
-  refine DbM.bind_runQuery_congr ?_ fun following hf => ?_
-  · exact congrArg Except.ok
-      (TableMap.scanInOrder_eq_of_filter_eq (p := fun f : Follow => f.follower == n) _ _ h.follows)
-  · have hfollowing : db₁.follows.scanInOrder (fun f : Follow => f.follower == n)
-        (OrderBy.pk (t := RookeryDb.followsCodec)).before maxFollowed = following := Except.ok.inj hf
-    have hposts := h.posts (n :: following.map (·.followee)) fun a ha => by
-      rcases List.mem_cons.mp ha with rfl | ha
-      · exact .inl rfl
-      · obtain ⟨f, hfm, rfl⟩ := List.mem_map.mp ha
-        exact .inr ⟨f, List.mem_mergeSort.mp (List.mem_of_mem_take (hfollowing ▸ hfm)), rfl⟩
-    let keyset? := cursor?.map (·.keyset)
-    change Except.ok (db₁.posts.scanKeyset (fun p => (n :: following.map (·.followee)).contains p.author)
-        postOrder.before keyset? (fun c v => c.eval v) config.timelineMax) =
-      Except.ok (db₂.posts.scanKeyset (fun p => (n :: following.map (·.followee)).contains p.author)
-        postOrder.before keyset? (fun c v => c.eval v) config.timelineMax)
-    refine congrArg Except.ok (TableMap.scanKeyset_eq_of_filter_eq _ _ _ _ ?_)
-    rw [TableMap.filter_and, TableMap.filter_and, hposts]
+  let authors (db : RookeryDb) : List Name := n :: (db.follows.filter (·.follower == n)).map (·.followee)
+  have heval : ∀ (db : RookeryDb) (p : Post),
+      ((QueryFilter.ofWhere (t := RookeryDb.postsRef) (posts.col.author.eq n)).or
+        (QueryFilter.inSubquery posts.col.author RookeryDb.followsRef follows.col.followee
+          (follows.col.follower.eq n))).eval db p = (authors db).contains p.author := by
+    intro db p
+    apply Bool.eq_iff_iff.mpr
+    rw [List.contains_iff_mem]
+    change ((p.author == n || db.follows.existsWhere fun iv =>
+        (iv.follower == n) && (p.author == iv.followee)) = true) ↔ p.author ∈ authors db
+    simp only [Bool.or_eq_true, TableMap.existsWhere_iff, Bool.and_eq_true, authors,
+      List.mem_cons, List.mem_map, TableMap.mem_filter]
+    constructor
+    · rintro (h | ⟨k, fl, hget, hfol, hfe⟩)
+      · exact .inl (beq_iff_eq.mp h)
+      · exact .inr ⟨fl, ⟨⟨k, hget⟩, hfol⟩, (beq_iff_eq.mp hfe).symm⟩
+    · rintro (h | ⟨fl, ⟨⟨k, hget⟩, hfol⟩, hfe⟩)
+      · exact .inl (beq_iff_eq.mpr h)
+      · exact .inr ⟨k, fl, hget, hfol, beq_iff_eq.mpr hfe.symm⟩
+  have hauthors : authors db₁ = authors db₂ := by
+    dsimp only [authors]
+    rw [h.follows]
+  refine TableRef.scanKeysetFilter_congr _ _ _ _ _ m
+    (fun p => by rw [heval db₁ p, heval db₂ p, hauthors]) ?_
+  have hpred₁ : ((QueryFilter.ofWhere (t := RookeryDb.postsRef) (posts.col.author.eq n)).or
+      (QueryFilter.inSubquery posts.col.author RookeryDb.followsRef follows.col.followee
+        (follows.col.follower.eq n))).eval db₁ = fun p => (authors db₁).contains p.author :=
+    funext (heval db₁)
+  have hpred₂ : ((QueryFilter.ofWhere (t := RookeryDb.postsRef) (posts.col.author.eq n)).or
+      (QueryFilter.inSubquery posts.col.author RookeryDb.followsRef follows.col.followee
+        (follows.col.follower.eq n))).eval db₂ = fun p => (authors db₁).contains p.author :=
+    funext fun p => by rw [heval db₂ p, hauthors]
+  rw [hpred₁, hpred₂]
+  exact h.posts (authors db₁) fun a ha => by
+    rcases List.mem_cons.mp ha with rfl | ha
+    · exact .inl rfl
+    · obtain ⟨f, hfm, rfl⟩ := List.mem_map.mp ha
+      exact .inr ⟨f, hfm, rfl⟩
 
 /-- **What a member's timeline reads (`Rookery.Web.timeline_confidential`).** The query the home
 page asks, live, of a member's session (`watchTimelineQuery`) answers alike on any two databases
-that agree on that session's row and on the member's timeline (`SameTimeline`): their follow rows,
-and the posts of whom they follow and their own. Whatever else differs — `members`, `windows`,
-`failures`, `apiKeys`, every other session, every other account's follow rows and the posts of
-accounts the member does not follow — it answers the same. The page is live, which
-`Loopback.read_confidential` does not cover, so this is said of its query. -/
+that agree on that session's row and, when that session is open for the member at `at_s`, on the
+member's timeline (`SameTimeline`): their follow rows, and the posts of whom they follow and
+their own. When the session is not open for the member at `at_s`, the query's result depends only
+on that session's row, regardless of any follow or post rows. Whatever else differs — `members`,
+`windows`, `failures`, `apiKeys`, every other session, every other account's follow rows and the
+posts of accounts the member does not follow — it answers the same. -/
 theorem timeline_confidential (config : Config) (at_s : Int64) (n : Name)
     (sid : SessionId) (cursor? : Option TimelineCursor) (m : Moment) {db₁ db₂ : RookeryDb}
-    (hsession : db₁.sessions.get sid.val = db₂.sessions.get sid.val) (h : SameTimeline n db₁ db₂) :
+    (hsession : db₁.sessions.get sid.val = db₂.sessions.get sid.val)
+    (h : (Auth.Rows.Sessions.holder (E := Empty) config.sessions RookeryDb.sessionsRef sid.val at_s).runQuery
+      m db₁ = .ok (some n.val) → SameTimeline n db₁ db₂) :
     (watchTimelineQuery config at_s n sid cursor?).runQuery m db₁ =
       (watchTimelineQuery config at_s n sid cursor?).runQuery m db₂ := by
   unfold watchTimelineQuery
-  refine DbM.bind_runQuery_congr ?_ fun holder _ => ?_
+  refine DbM.bind_runQuery_congr ?_ fun holder hh => ?_
   · exact Auth.Rows.Sessions.holder_runQuery_congr _ RookeryDb.sessionsRef sid.val _ m hsession
   · split
-    · exact DbM.bind_runQuery_congr (timelineQuery_runQuery_congr config n cursor? m h) fun _ _ => rfl
+    · rename_i heq
+      have hopen : holder = some n.val := by simpa using heq
+      exact DbM.bind_runQuery_congr
+        (timelineQuery_runQuery_congr config n cursor? m (h (hopen ▸ hh))) fun _ _ => rfl
     · rfl
+
+/-- **Read confidentiality on `GET /` (`Rookery.Web.home_confidential`).** Across any two
+`Loopback` states serving `Web.router s` alike (`Loopback.Alike`) with the same commit count
+(`lb₁.commits = lb₂.commits`, so the rendered live token's version matches), whose stores may fail
+or not answer a read by one rule (`Loopback.FaultsBy`) — whatever else differs (`members`,
+`windows`, `failures`, `apiKeys`, every other session, every other account's follow rows, and the
+posts of accounts the member does not follow) — `Loopback.send` produces the exact same
+`Http.Response` if, for the member and session the request's cookie names (`AuthScheme.extract`),
+the databases agree on that session's row and on their timeline (`SameTimeline`). -/
+theorem home_confidential (s : Web.Settings)
+    (lb₁ lb₂ : Loopback RookeryDb RookeryError Cmd) (req : Http.Request)
+    (hmethod : req.method = Web.Routes.home.method := by rfl)
+    (hpath : req.path = Web.Routes.home.path.print () := by rfl)
+    (alike : Loopback.Alike (Web.router s) lb₁ lb₂ := by constructor <;> rfl)
+    (hcommits : lb₁.commits = lb₂.commits)
+    (rule : Loopback.FaultRule RookeryDb RookeryError := Loopback.neverFaults)
+    (faults₁ : lb₁.FaultsBy rule := by intro _ _ _; rfl)
+    (faults₂ : lb₂.FaultsBy rule := by intro _ _ _; rfl)
+    (hsee : ∀ raw : AuthenticatedAs Web.SessionCred,
+      (Web.browserAuth s).extract (Loopback.arriving lb₁.now_ms req) = some raw →
+      lb₁.db.sessions.get raw.user.user.session.val = lb₂.db.sessions.get raw.user.user.session.val ∧
+        SameTimeline raw.user.user.name lb₁.db lb₂.db) :
+    (lb₁.send req).2 = (lb₂.send req).2 := by
+  have hmem : (Web.browserSubRouter s).mountEndpoint
+      (.read "home" Web.Routes.home .optional Web.home) ∈
+      (Web.router s).endpoints :=
+    SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [Web.browserSubRouter])
+  refine Loopback.liveRead_confidential alike hcommits hmem () req hmethod hpath
+    (fun auth cursor? _ hauth hres => ?_)
+    (hscheme := fun q raw _ => browser_scheme_alike s faults₁ faults₂ _ (fun raw h => (hsee raw h).1) q raw)
+  cases hres
+  dsimp only [Web.home, AuthScheme.context_env, Web.browserSubRouter]
+  cases auth with
+  | none => exact Loopback.ReadQueriesAgree.handlerPure _
+  | some me =>
+    obtain ⟨raw, hraw, huser⟩ := browser_admits s faults₁ _ (hauth me rfl)
+    refine Loopback.ReadQueriesAgree.handlerLiveTotal _ _ _ ?_ fun res _ => by
+      cases res <;> exact Loopback.ReadQueriesAgree.handlerPure _
+    refine faults₁.runQuery_eq faults₂ _ _ ?_
+    rw [DbM.runQuery_mapError, DbM.runQuery_mapError, huser,
+      timeline_confidential s.config _ raw.user.user.name raw.user.user.session cursor? _
+        (hsee raw hraw).1 (fun _ => (hsee raw hraw).2)]
 
 /-- The API's scheme reads the row of the token's member alone. -/
 private theorem api_scheme_alike (s : Web.Settings)
@@ -456,7 +695,7 @@ private theorem api_scheme_alike (s : Web.Settings)
       lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source) =
         lb₂.runQuery lb₁.moment lb₂.db (q raw.user raw.source) := by
   intro q raw hq hraw
-  simp only [Web.apiAuth, AuthResolver.db.injEq] at hq
+  simp only [Web.apiAuth, Auth.bearerScheme_resolve, AuthResolver.db.injEq] at hq
   subst hq
   refine faults₁.runQuery_eq faults₂ _ _ ?_
   simp only [DbM.liftM_mapError, DbM.runQuery_mapError, Web.botUserQuery, bearerQuery, DbM.runQuery_map,

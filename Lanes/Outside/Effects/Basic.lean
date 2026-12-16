@@ -10,10 +10,10 @@ public import Lanes.Data.Declare
 public import Lanes.Data.Enum
 
 /-!
-# A keyedServer that holds resources which change on their own
+# A service that holds resources which change on their own
 
-A payment, a sent email, a shipment: the caller asks the keyedServer to make one, with a request
-under an idempotency key, and the keyedServer then moves it through the states of its `Lifecycle`
+A payment, a sent email, a shipment: the caller asks the service to make one, with a request
+under an idempotency key, and the service then moves it through the states of its `Lifecycle`
 (made, pending, then succeeded, failed or canceled) as the world outside both of them decides,
 and reports each move with an event. The caller learns of a resource from the answer to its request
 or from an event, whichever comes first, and may learn of it only from an event: the answer may
@@ -54,14 +54,14 @@ def Phase.final : Phase → Bool
 @[simp] theorem Phase.final_created : Phase.final .created = false := rfl
 @[simp] theorem Phase.final_pending : Phase.final .pending = false := rfl
 
-/-- The states a resource goes through, as the keyedServer documents them. -/
+/-- The states a resource goes through, as the service documents them. -/
 structure Lifecycle (St : Type) where
   /-- The states a resource may be in when the request that makes it is answered. -/
   first : St → Bool
-  /-- The moves the keyedServer may make on its own. -/
+  /-- The moves the service may make on its own. -/
   next : St → St → Bool
   phase : St → Phase
-  /-- The states the keyedServer sends an event about. -/
+  /-- The states the service sends an event about. -/
   reported : St → Bool
 
 variable {St : Type} [DecidableEq St] [Enum St]
@@ -262,7 +262,7 @@ section Sound
 
 variable {K : Type} [DecidableEq K] {f : St}
 
-/-- The keyedServer holds a resource, made by a request with parameters `p`, in state `f`. -/
+/-- The service holds a resource, made by a request with parameters `p`, in state `f`. -/
 def Shows (d : ComposedState K R St P) (f : St) (p : P) : Prop :=
   ∃ t ∈ d.inner.inner.resources, t.params = p ∧ t.state = f
 
@@ -373,12 +373,12 @@ theorem requests_set {d : ComposedState K R St P} {n k : Nat} {slot : Idempotent
 
 theorem sound_init : Sound f (keyedServer (K := K) (R := R) (P := P) lifecycle maxDeliveries).init := by
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;>
-    simp [ids, keyedServer, Idempotent.server, Events.bounded, server, Events.count]
+    simp [ids, keyedServer, Idempotent.server, Idempotent.serverWithPolicy, Events.bounded, server, Events.count]
 
 theorem Sound.receive {d : ComposedState K R St P} (h : Sound f d) (call : Rpc.Call (Idempotent.Keyed K P)) :
     Sound f ((keyedServer lifecycle maxDeliveries).receive d call) ∧
       Keeps f d.inner.inner ((keyedServer lifecycle maxDeliveries).receive d call).inner.inner := by
-  simp only [keyedServer, Idempotent.server]
+  simp only [keyedServer, Idempotent.server, Idempotent.serverWithPolicy]
   split
   · exact ⟨⟨h.ids, h.params, h.unseen, h.answered, h.reported⟩, fun t ht _ => ht⟩
   · refine ⟨⟨h.ids, ?_, ?_, ?_, h.reported⟩, fun t ht _ => ht⟩
@@ -399,67 +399,52 @@ theorem Sound.receive {d : ComposedState K R St P} (h : Sound f d) (call : Rpc.C
 theorem Sound.answer (hf : lifecycle.Terminal f) {d d' : ComposedState K R St P} (h : Sound f d)
     {call : Nat} {a : Answer R St} (ha : (keyedServer lifecycle maxDeliveries).answer d call a = some d') :
     Sound f d' ∧ Keeps f d.inner.inner d'.inner.inner := by
-  simp only [keyedServer, Idempotent.server] at ha
-  split at ha
-  · simp at ha
-  · next r hr =>
-    split at ha
-    · obtain rfl := Option.some.inj ha
-      exact ⟨h, fun t ht _ => ht⟩
-    · split at ha
-      · simp at ha
-      · split at ha
-        · simp at ha
-        · next slot hslot =>
-          split at ha
-          · split at ha
-            · obtain rfl := Option.some.inj ha
-              exact ⟨h, fun t ht _ => ht⟩
-            · simp at ha
-          · obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp ha
-            simp only [Events.bounded] at hs
-            obtain ⟨x, hx, rfl⟩ := Option.map_eq_some_iff.mp hs
-            cases a with
-            | refused => simp [server] at hx
-            | made id st =>
-              simp only [server] at hx
-              have hkeeps : Keeps f d.inner.inner x := keeps_answered hx
-              refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, hkeeps⟩
-              · rcases answered_cases hx with ⟨rfl, -⟩ | ⟨p, -, hid, rfl⟩
-                · exact h.ids
-                · exact nodup_ids_append h.ids hid
-              · intro t ht
-                show ((d.slots.set r.slot _)[t.slot]?).map _ = _
-                rw [requests_set hslot]
-                rcases answered_cases hx with ⟨rfl, -⟩ | ⟨p, hp, -, rfl⟩
-                · exact h.params t ht
-                · simp only [List.mem_append, List.mem_singleton] at ht
-                  rcases ht with ht | rfl
-                  · exact h.params t ht
-                  · exact h.unseen _ hp
-              · intro q hq
-                show ((d.slots.set r.slot _)[q.1]?).map _ = _
-                rw [requests_set hslot]
-                rcases answered_cases hx with ⟨rfl, -⟩ | ⟨p, -, -, rfl⟩
-                · exact h.unseen q hq
-                · exact h.unseen q (List.mem_of_mem_erase hq)
-              · intro n slot' id' hslot' hres
-                simp only [List.getElem?_set] at hslot'
-                split at hslot'
-                · next hn =>
-                  subst hn
-                  have hlt : r.slot < d.slots.length := (List.getElem?_eq_some_iff.mp hslot).1
-                  simp only [hlt, ↓reduceIte, Option.some.injEq] at hslot'
-                  subst hslot'
-                  simp only [Option.some.injEq, Answer.made.injEq] at hres
-                  obtain ⟨rfl, rfl⟩ := hres
-                  rcases answered_cases hx with ⟨rfl, t, ht, hts, hr⟩ | ⟨p, -, -, rfl⟩
-                  · exact ⟨t, ht, hts, (Lifecycle.reaches_terminal hf hr)⟩
-                  · exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl⟩
-                · obtain ⟨t, ht, hts, htf⟩ := h.answered n slot' id' hslot' hres
-                  exact ⟨t, hkeeps t ht htf, hts, htf⟩
-              · intro e he hst
-                exact Keeps.shows (d := d) hkeeps (h.reported e he hst)
+  rcases Idempotent.answer_cases ha with ⟨rfl, -⟩ | ⟨r, slot, s, -, -, hslot, -, hs, rfl⟩
+  · exact ⟨h, fun t ht _ => ht⟩
+  · simp only [Idempotent.Policy.ofRefusal, Bool.false_eq_true, ↓reduceIte]
+    simp only [Events.bounded] at hs
+    obtain ⟨x, hx, rfl⟩ := Option.map_eq_some_iff.mp hs
+    cases a with
+    | refused => simp [server] at hx
+    | made id st =>
+      simp only [server] at hx
+      have hkeeps : Keeps f d.inner.inner x := keeps_answered hx
+      refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, hkeeps⟩
+      · rcases answered_cases hx with ⟨rfl, -⟩ | ⟨p, -, hid, rfl⟩
+        · exact h.ids
+        · exact nodup_ids_append h.ids hid
+      · intro t ht
+        show ((d.slots.set r.slot _)[t.slot]?).map _ = _
+        rw [requests_set hslot]
+        rcases answered_cases hx with ⟨rfl, -⟩ | ⟨p, hp, -, rfl⟩
+        · exact h.params t ht
+        · simp only [List.mem_append, List.mem_singleton] at ht
+          rcases ht with ht | rfl
+          · exact h.params t ht
+          · exact h.unseen _ hp
+      · intro q hq
+        show ((d.slots.set r.slot _)[q.1]?).map _ = _
+        rw [requests_set hslot]
+        rcases answered_cases hx with ⟨rfl, -⟩ | ⟨p, -, -, rfl⟩
+        · exact h.unseen q hq
+        · exact h.unseen q (List.mem_of_mem_erase hq)
+      · intro n slot' id' hslot' hres
+        simp only [List.getElem?_set] at hslot'
+        split at hslot'
+        · next hn =>
+          subst hn
+          have hlt : r.slot < d.slots.length := (List.getElem?_eq_some_iff.mp hslot).1
+          simp only [hlt, ↓reduceIte, Option.some.injEq] at hslot'
+          subst hslot'
+          simp only [Option.some.injEq, Answer.made.injEq] at hres
+          obtain ⟨rfl, rfl⟩ := hres
+          rcases answered_cases hx with ⟨rfl, t, ht, hts, hr⟩ | ⟨p, -, -, rfl⟩
+          · exact ⟨t, ht, hts, (Lifecycle.reaches_terminal hf hr)⟩
+          · exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl⟩
+        · obtain ⟨t, ht, hts, htf⟩ := h.answered n slot' id' hslot' hres
+          exact ⟨t, hkeeps t ht htf, hts, htf⟩
+      · intro e he hst
+        exact Keeps.shows (d := d) hkeeps (h.reported e he hst)
 
 end Sound
 
@@ -507,7 +492,7 @@ theorem Sound.reported_inner (hf : lifecycle.Terminal f) {d : ComposedState K R 
 theorem Sound.event (hf : lifecycle.Terminal f) {d d' : ComposedState K R St P} (h : Sound f d)
     {e : Event R St P} (he : (keyedServer lifecycle maxDeliveries).event d e = some d') :
     Sound f d' ∧ Keeps f d.inner.inner d'.inner.inner := by
-  simp only [keyedServer, Idempotent.server, Events.bounded] at he
+  simp only [keyedServer, Idempotent.server, Idempotent.serverWithPolicy, Events.bounded] at he
   obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp he
   split at hs
   · split at hs
@@ -534,37 +519,22 @@ theorem Sound.event (hf : lifecycle.Terminal f) {d d' : ComposedState K R St P} 
           exact Keeps.shows (d := d) hkeeps (h.reported e' he' hst)
   · simp at hs
 
-/-- How the keyedServer answers a call `.made id st`: through the route of the call, to a request
+/-- How the service answers a call `.made id st`: through the route of the call, to a request
 whose slot is answered so from now on. -/
 theorem answer_made {d d' : ComposedState K R St P} {call : Nat} {id : R} {st : St}
     (ha : (keyedServer lifecycle maxDeliveries).answer d call (.made id st) = some d') :
     ∃ r, d.routes.find? (·.call == call) = some r ∧ r.same = true ∧
       ∃ slot, d.slots[r.slot]? = some slot ∧ ∃ slot', d'.slots[r.slot]? = some slot' ∧
         slot'.request = slot.request ∧ slot'.result = some (.made id st) := by
-  simp only [keyedServer, Idempotent.server] at ha
-  split at ha
-  · simp at ha
-  · next r hr =>
-    split at ha
-    · simp [Answer.isRefused] at *
-    · split at ha
-      · simp at ha
-      · next hsame =>
-        refine ⟨r, hr, by simpa using hsame, ?_⟩
-        split at ha
-        · simp at ha
-        · next slot hslot =>
-          refine ⟨slot, hslot, ?_⟩
-          split at ha
-          · next first hfirst =>
-            split at ha
-            · next heq =>
-              obtain rfl := Option.some.inj ha
-              exact ⟨slot, hslot, rfl, heq ▸ hfirst⟩
-            · simp at ha
-          · obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp ha
-            have hlt : r.slot < d.slots.length := (List.getElem?_eq_some_iff.mp hslot).1
-            exact ⟨{ slot with result := some (.made id st) }, by simp [hlt], rfl, rfl⟩
+  rcases Idempotent.answer_cases ha with
+    ⟨rfl, r, hr, ⟨-, -, href⟩ | ⟨-, -, href⟩ | ⟨hsame, slot, hslot, hres⟩⟩ |
+    ⟨r, slot, s, hr, hsame, hslot, -, -, rfl⟩
+  · simp [Idempotent.Policy.ofRefusal, Answer.isRefused] at href
+  · simp [Idempotent.Policy.ofRefusal, Answer.isRefused] at href
+  · exact ⟨r, hr, hsame, slot, hslot, slot, hslot, rfl, hres⟩
+  · simp only [Idempotent.Policy.ofRefusal, Bool.false_eq_true, ↓reduceIte]
+    have hlt : r.slot < d.slots.length := (List.getElem?_eq_some_iff.mp hslot).1
+    exact ⟨r, hr, hsame, slot, hslot, { slot with result := some (.made id st) }, by simp [hlt], rfl, rfl⟩
 
 /-- An answer that a resource is in `f` shows the request of the call's slot made a resource now
 in `f`. -/

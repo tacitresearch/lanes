@@ -34,7 +34,8 @@ def Fed : List (Seen S A) → Workflow S E Q A R → Prop
     | .call _ _ k, .replied reply => Fed seen (k reply)
     | .done _, _ | .query .., .replied _ | .txn .., .replied _ | .call .., .ran ..
     | .call .., .failed | .call .., .unknown | .query .., .watched .. | .txn .., .watched ..
-    | .watch .., .replied _ | .watch .., .ran .. | .call .., .watched .. => False
+    | .watch .., .replied _ | .watch .., .ran .. | .call .., .watched ..
+    | .query .., .drew _ | .txn .., .drew _ | .watch .., .drew _ | .call .., .drew _ => False
 
 theorem rest_append : ∀ (seen more : List (Seen S A)) {t : Workflow S E Q A R}, Fed seen t →
     rest (seen ++ more) t = rest more (rest seen t)
@@ -63,8 +64,12 @@ structure Seat (X S E Q A R : Type) [DbState S] where
   call : Option Nat
   left : Workflow S E Q A R
 
+/-- Remaining `Workflow` of a task in a `taskAt = none` setup (`app.left r = Program.ofWorkflow (app.leftWorkflow r)`). -/
+def Setup.leftWorkflow (app : Setup X S E Q A R D OE) (r : Running X S A) : Workflow S E Q A R :=
+  rest r.seen (app.task r.start)
+
 def Setup.seat (app : Setup X S E Q A R D OE) (r : Running X S A) : Seat X S E Q A R :=
-  ⟨r.start, r.call, app.left r⟩
+  ⟨r.start, r.call, app.leftWorkflow r⟩
 
 /-- A proof by tasks. `World` is of the database, the outside and the next call's number; `Task`
 of a task in flight, given those; `Apart` of each two tasks in flight; `Txn` of a transaction
@@ -77,17 +82,18 @@ structure Tasks (app : Setup X S E Q A R D OE) where
   Txn : S → D → ∀ {β : Type}, TxnM S E β → Prop
   /-- The runs the proof is of: those whose databases all fit. -/
   fits : S → Bool := fun _ => true
+  taskAt_none : app.taskAt = none := by rfl
   symm : ∀ {a b}, Apart a b → Apart b a
   init : World app.db app.outside.init 0
-  begin : ∀ {db d n now_ms x}, World db d n →
+  begin : ∀ {db d n x}, World db d n →
     (x ∈ app.todo ∨ ∃ t inFlight, x ∈ app.recur db t inFlight) →
-    Task db d n ⟨x, none, app.runTask now_ms x⟩ ∧
-      ∀ z, Task db d n z → Apart ⟨x, none, app.runTask now_ms x⟩ z
-  done : ∀ {db d n now_ms x c result}, World db d n → Task db d n ⟨x, c, .done result⟩ →
-    (∀ y ∈ app.follow x result, Task db d n ⟨y, none, app.runTask now_ms y⟩ ∧
-      ∀ z, Task db d n z → Apart ⟨x, c, .done result⟩ z → Apart ⟨y, none, app.runTask now_ms y⟩ z) ∧
+    Task db d n ⟨x, none, app.task x⟩ ∧
+      ∀ z, Task db d n z → Apart ⟨x, none, app.task x⟩ z
+  done : ∀ {db d n x c result}, World db d n → Task db d n ⟨x, c, .done result⟩ →
+    (∀ y ∈ app.follow x result, Task db d n ⟨y, none, app.task y⟩ ∧
+      ∀ z, Task db d n z → Apart ⟨x, c, .done result⟩ z → Apart ⟨y, none, app.task y⟩ z) ∧
     (app.follow x result).Pairwise fun y y' =>
-      Apart ⟨y, none, app.runTask now_ms y⟩ ⟨y', none, app.runTask now_ms y'⟩
+      Apart ⟨y, none, app.task y⟩ ⟨y', none, app.task y'⟩
   query : ∀ {db d n x c β} {q : QueryM S E β} {k}, World db d n → Task db d n ⟨x, c, .query q k⟩ →
     ∀ o, Task db d n ⟨x, c, k o⟩ ∧ ∀ z, Apart ⟨x, c, .query q k⟩ z → Apart ⟨x, c, k o⟩ z
   watch : ∀ {db d n x c β} {q : QueryM S E β} {k}, World db d n → Task db d n ⟨x, c, .watch q k⟩ →
@@ -119,12 +125,12 @@ structure Tasks (app : Setup X S E Q A R D OE) where
     Task db d n ⟨x, some id, .call q deadline_ms k⟩ →
     Task db d n ⟨x, none, k .unknown⟩ ∧
     ∀ z, Apart ⟨x, some id, .call q deadline_ms k⟩ z → Apart ⟨x, none, k .unknown⟩ z
-  event : ∀ {db d n e xs d' now_ms}, World db d n → (e, xs) ∈ app.events d →
+  event : ∀ {db d n e xs d'}, World db d n → (e, xs) ∈ app.events d →
     app.outside.event d e = some d' →
     World db d' n ∧ (∀ z, Task db d n z → Task db d' n z) ∧
-    (∀ x ∈ xs, Task db d' n ⟨x, none, app.runTask now_ms x⟩ ∧
-      ∀ z, Task db d n z → Apart ⟨x, none, app.runTask now_ms x⟩ z) ∧
-    (xs.Pairwise fun y y' => Apart ⟨y, none, app.runTask now_ms y⟩ ⟨y', none, app.runTask now_ms y'⟩) ∧
+    (∀ x ∈ xs, Task db d' n ⟨x, none, app.task x⟩ ∧
+      ∀ z, Task db d n z → Apart ⟨x, none, app.task x⟩ z) ∧
+    (xs.Pairwise fun y y' => Apart ⟨y, none, app.task y⟩ ⟨y', none, app.task y'⟩) ∧
     ∀ {γ : Type} (t : TxnM S E γ), Txn db d t → Txn db d' t
   dbCrash : ∀ {db d n}, World db d n → World (DbState.clearUnlogged db) d n
 
@@ -137,8 +143,8 @@ structure Holds (s : State X S A R D) : Prop where
   world : p.World s.db s.outside s.nextCall
   task : ∀ r ∈ s.tasks, p.Task s.db s.outside s.nextCall (app.seat r)
   apart : s.tasks.Pairwise fun r r' => p.Apart (app.seat r) (app.seat r')
-  fed : ∀ r ∈ s.tasks, Fed r.seen (app.runTask r.started_ms r.start)
-  lost : ∀ r ∈ s.lost, ∀ {β : Type} (t : TxnM S E β) k, app.left r = .txn t k →
+  fed : ∀ r ∈ s.tasks, Fed r.seen (app.task r.start)
+  lost : ∀ r ∈ s.lost, ∀ {β : Type} (t : TxnM S E β) k, app.leftWorkflow r = .txn t k →
     p.Txn s.db s.outside t
   todo : ∀ x ∈ s.todo, x ∈ app.todo
 
@@ -178,8 +184,8 @@ theorem Holds.replace (h : p.Holds s) {i : Nat} {r r' : Running X S A} (hi : s.t
     (htask : p.Task s'.db s'.outside s'.nextCall (app.seat r'))
     (hapart : ∀ z, p.Task s.db s.outside s.nextCall z → p.Apart (app.seat r) z →
       p.Apart (app.seat r') z)
-    (hfed : Fed r'.seen (app.runTask r'.started_ms r'.start))
-    (hlost : ∀ r ∈ s'.lost, ∀ {β : Type} (t : TxnM S E β) k, app.left r = .txn t k →
+    (hfed : Fed r'.seen (app.task r'.start))
+    (hlost : ∀ r ∈ s'.lost, ∀ {β : Type} (t : TxnM S E β) k, app.leftWorkflow r = .txn t k →
       p.Txn s'.db s'.outside t)
     (htodo : s'.todo = s.todo) : p.Holds s' where
   world := hworld
@@ -206,11 +212,11 @@ theorem Holds.swap (h : p.Holds s) {i : Nat} {r : Running X S A} (hi : s.tasks[i
     {xs : List X}
     (htasks : s'.tasks = s.tasks.eraseIdx i ++ xs.map ({ start := ·, started_ms := s.now_ms }))
     (hdb : s'.db = s.db) (hout : s'.outside = s.outside) (hcall : s'.nextCall = s.nextCall)
-    (hxs : ∀ x ∈ xs, p.Task s.db s.outside s.nextCall ⟨x, none, app.runTask s.now_ms x⟩ ∧
+    (hxs : ∀ x ∈ xs, p.Task s.db s.outside s.nextCall ⟨x, none, app.task x⟩ ∧
       ∀ z, p.Task s.db s.outside s.nextCall z → p.Apart (app.seat r) z →
-        p.Apart ⟨x, none, app.runTask s.now_ms x⟩ z)
+        p.Apart ⟨x, none, app.task x⟩ z)
     (hpair : xs.Pairwise fun y y' =>
-      p.Apart ⟨y, none, app.runTask s.now_ms y⟩ ⟨y', none, app.runTask s.now_ms y'⟩)
+      p.Apart ⟨y, none, app.task y⟩ ⟨y', none, app.task y'⟩)
     (hlost : s'.lost = s.lost) (htodo : s'.todo = s.todo) : p.Holds s' where
   world := by rw [hdb, hout, hcall]; exact h.world
   task r₀ hr₀ := by
@@ -241,10 +247,10 @@ theorem Holds.add (h : p.Holds s) {xs : List X}
     (htasks : s'.tasks = s.tasks ++ xs.map ({ start := ·, started_ms := s.now_ms }))
     (hworld : p.World s'.db s'.outside s'.nextCall)
     (hstable : ∀ z, p.Task s.db s.outside s.nextCall z → p.Task s'.db s'.outside s'.nextCall z)
-    (hxs : ∀ x ∈ xs, p.Task s'.db s'.outside s'.nextCall ⟨x, none, app.runTask s.now_ms x⟩ ∧
-      ∀ z, p.Task s.db s.outside s.nextCall z → p.Apart ⟨x, none, app.runTask s.now_ms x⟩ z)
+    (hxs : ∀ x ∈ xs, p.Task s'.db s'.outside s'.nextCall ⟨x, none, app.task x⟩ ∧
+      ∀ z, p.Task s.db s.outside s.nextCall z → p.Apart ⟨x, none, app.task x⟩ z)
     (hpair : xs.Pairwise fun y y' =>
-      p.Apart ⟨y, none, app.runTask s.now_ms y⟩ ⟨y', none, app.runTask s.now_ms y'⟩)
+      p.Apart ⟨y, none, app.task y⟩ ⟨y', none, app.task y'⟩)
     (hlost : s'.lost = s.lost)
     (hlate : ∀ {γ : Type} (t : TxnM S E γ), p.Txn s.db s.outside t → p.Txn s'.db s'.outside t)
     (htodo : ∀ x ∈ s'.todo, x ∈ s.todo) : p.Holds s' where
@@ -270,8 +276,8 @@ theorem Holds.add (h : p.Holds s) {xs : List X}
   todo x hx := h.todo x (htodo x hx)
 
 theorem left_saw {r : Running X S A} {saw : Seen S A}
-    (hfed : Fed r.seen (app.runTask r.started_ms r.start)) :
-    app.left { r with seen := r.seen ++ [saw] } = rest [saw] (app.left r) :=
+    (hfed : Fed r.seen (app.task r.start)) :
+    app.leftWorkflow { r with seen := r.seen ++ [saw] } = rest [saw] (app.leftWorkflow r) :=
   rest_append r.seen [saw] hfed
 
 theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label X A OE}
@@ -282,22 +288,28 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
   have hfed := h.fed r hr
   unfold Setup.seat at hT
   unfold Setup.stepTask at hstep
-  split at hstep
-  · next result heq =>
+  have hlp : app.left r = Program.ofWorkflow (app.leftWorkflow r) := by
+    simp [Setup.left, Setup.runProgram, p.taskAt_none, restProgram_ofWorkflow, Setup.leftWorkflow]
+  rw [hlp] at hstep
+  cases heq : app.leftWorkflow r with
+  | offload op => exact nomatch op
+  | done result =>
+    simp only [heq, Program.ofWorkflow] at hstep
     rw [heq] at hT
     simp only [List.mem_singleton, Prod.mk.injEq] at hstep
     obtain ⟨-, rfl⟩ := hstep
-    obtain ⟨hys, hpair⟩ := p.done (now_ms := s.now_ms) h.world hT
+    obtain ⟨hys, hpair⟩ := p.done h.world hT
     refine h.swap p hi rfl rfl rfl rfl (fun y hy => ⟨(hys y hy).1, fun z hz hz' => ?_⟩) hpair rfl rfl
     exact (hys y hy).2 z hz (by simpa [Setup.seat, heq] using hz')
-  · next β q k heq =>
+  | @query β q k =>
+    simp only [heq, Program.ofWorkflow] at hstep
     rw [heq] at hT
-    have hsaw : ∀ (saw : Seen S A) (o : Outcome E β), rest [saw] (app.left r) = k o →
-        Fed [saw] (app.left r) → ∀ {s₁ : State X S A R D}, s₁.db = s.db → s₁.outside = s.outside →
+    have hsaw : ∀ (saw : Seen S A) (o : Outcome E β), rest [saw] (app.leftWorkflow r) = k o →
+        Fed [saw] (app.leftWorkflow r) → ∀ {s₁ : State X S A R D}, s₁.db = s.db → s₁.outside = s.outside →
         s₁.nextCall = s.nextCall → s₁.tasks = s.tasks.set i { r with seen := r.seen ++ [saw] } →
         s₁.lost = s.lost → s₁.todo = s.todo → p.Holds s₁ := by
       intro saw o hrest hfed' s₁ hdb hout hcall htasks hlost htodo
-      have hleft : app.left { r with seen := r.seen ++ [saw] } = k o := (left_saw hfed).trans hrest
+      have hleft : app.leftWorkflow { r with seen := r.seen ++ [saw] } = k o := (left_saw hfed).trans hrest
       obtain ⟨hT', hA⟩ := p.query h.world hT o
       refine h.replace p hi htasks (by rw [hdb, hout, hcall]; exact h.world)
         (fun z hz => by rw [hdb, hout, hcall]; exact hz) ?_ (fun z _ hz => ?_)
@@ -314,16 +326,17 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
         exact hsaw .failed _ (by rw [heq]; rfl) (by rw [heq]; trivial) rfl rfl rfl rfl rfl rfl
       · obtain ⟨-, rfl⟩ := hstep
         exact hsaw .unknown _ (by rw [heq]; rfl) (by rw [heq]; trivial) rfl rfl rfl rfl rfl rfl
-  · next β c k heq =>
+  | @txn β c k =>
+    simp only [heq, Program.ofWorkflow] at hstep
     rw [heq] at hT
     obtain ⟨htxn, hother, hok⟩ := p.txn h.world hT
     have hsaw : ∀ (saw : Seen S A) (o : Outcome E β), (∀ a, o ≠ .ok a) →
-        rest [saw] (app.left r) = k o → Fed [saw] (app.left r) → ∀ {s₁ : State X S A R D},
+        rest [saw] (app.leftWorkflow r) = k o → Fed [saw] (app.leftWorkflow r) → ∀ {s₁ : State X S A R D},
         s₁.db = s.db → s₁.outside = s.outside → s₁.nextCall = s.nextCall →
         s₁.tasks = s.tasks.set i { r with seen := r.seen ++ [saw] } →
         (s₁.lost = s.lost ∨ s₁.lost = s.lost ++ [r]) → s₁.todo = s.todo → p.Holds s₁ := by
       intro saw o hne hrest hfed' s₁ hdb hout hcall htasks hlost htodo
-      have hleft : app.left { r with seen := r.seen ++ [saw] } = k o := (left_saw hfed).trans hrest
+      have hleft : app.leftWorkflow { r with seen := r.seen ++ [saw] } = k o := (left_saw hfed).trans hrest
       obtain ⟨hT', hA⟩ := hother o hne
       refine h.replace p hi htasks (by rw [hdb, hout, hcall]; exact h.world)
         (fun z hz => by rw [hdb, hout, hcall]; exact hz) ?_ (fun z _ hz => ?_)
@@ -355,12 +368,12 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
                      commits := app.counted c s } := by
           simp [Setup.commit, hrun]
         rw [hcommit] at hfits ⊢
-        have hleft : app.left { r with seen := r.seen ++ [.ran s.db (app.moment s) s.nextId] } = k (.ok a) :=
+        have hleft : app.leftWorkflow { r with seen := r.seen ++ [.ran s.db (app.moment s) s.nextId] } = k (.ok a) :=
           (left_saw hfed).trans (by rw [heq]; simp [rest, said, hrun])
         obtain ⟨hworld, hstable, hlate⟩ := p.commit htxn h.world hrun hfits
         obtain ⟨hT', hA⟩ := hok _ _ a db' used hrun hfits
         refine h.replace p hi rfl hworld hstable ?_ (fun z hz hz' => ?_)
-          (Fed.append _ _ hfed (by show Fed _ (app.left r); rw [heq]; trivial))
+          (Fed.append _ _ hfed (by show Fed _ (app.leftWorkflow r); rw [heq]; trivial))
           (fun r₀ hr₀ _ t k' hl => hlate t (h.lost r₀ hr₀ t k' hl)) rfl
         · simpa [Setup.seat, Setup.put, hleft] using hT'
         · simpa [Setup.seat, Setup.put, hleft] using hA z hz (by simpa [Setup.seat, heq] using hz')
@@ -373,15 +386,16 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
       · obtain ⟨-, rfl⟩ := hstep
         exact hsaw .unknown (.unknown Outcome.lostCommit) (fun _ h => by cases h) (by rw [heq]; rfl)
           (by rw [heq]; trivial) rfl rfl rfl rfl (.inr rfl) rfl
-  · next β q k heq =>
+  | @watch β q k =>
+    simp only [heq, Program.ofWorkflow] at hstep
     rw [heq] at hT
     have hsaw : ∀ (saw : Seen S A) (o : Outcome E (β × Version × List Span)),
-        rest [saw] (app.left r) = k o →
-        Fed [saw] (app.left r) → ∀ {s₁ : State X S A R D}, s₁.db = s.db → s₁.outside = s.outside →
+        rest [saw] (app.leftWorkflow r) = k o →
+        Fed [saw] (app.leftWorkflow r) → ∀ {s₁ : State X S A R D}, s₁.db = s.db → s₁.outside = s.outside →
         s₁.nextCall = s.nextCall → s₁.tasks = s.tasks.set i { r with seen := r.seen ++ [saw] } →
         s₁.lost = s.lost → s₁.todo = s.todo → p.Holds s₁ := by
       intro saw o hrest hfed' s₁ hdb hout hcall htasks hlost htodo
-      have hleft : app.left { r with seen := r.seen ++ [saw] } = k o := (left_saw hfed).trans hrest
+      have hleft : app.leftWorkflow { r with seen := r.seen ++ [saw] } = k o := (left_saw hfed).trans hrest
       obtain ⟨hT', hA⟩ := p.watch h.world hT o
       refine h.replace p hi htasks (by rw [hdb, hout, hcall]; exact h.world)
         (fun z hz => by rw [hdb, hout, hcall]; exact hz) ?_ (fun z _ hz => ?_)
@@ -398,7 +412,8 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
         exact hsaw .failed _ (by rw [heq]; rfl) (by rw [heq]; trivial) rfl rfl rfl rfl rfl rfl
       · obtain ⟨-, rfl⟩ := hstep
         exact hsaw .unknown _ (by rw [heq]; rfl) (by rw [heq]; trivial) rfl rfl rfl rfl rfl rfl
-  · next request deadline_ms k heq =>
+  | call request deadline_ms k =>
+    simp only [heq, Program.ofWorkflow] at hstep
     rw [heq] at hT
     split at hstep
     · next hcall =>
@@ -406,33 +421,33 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
       simp only [List.mem_singleton, Prod.mk.injEq] at hstep
       obtain ⟨-, rfl⟩ := hstep
       obtain ⟨hworld, hT', hstable, hA, hlate⟩ := p.send h.world hT
-      have heq' : rest r.seen (app.runTask r.started_ms r.start) = .call request deadline_ms k := heq
+      have heq' : rest r.seen (app.task r.start) = .call request deadline_ms k := heq
       refine h.replace p hi rfl hworld hstable ?_ (fun z _ hz => ?_) hfed
         (fun r₀ hr₀ _ t k' hl => hlate t (h.lost r₀ hr₀ t k' hl)) rfl
-      · simpa [Setup.seat, Setup.left, heq'] using hT'
+      · simpa [Setup.seat, Setup.leftWorkflow, heq'] using hT'
       · have := hA z (by simpa [Setup.seat, heq, hcall] using hz)
-        simpa [Setup.seat, Setup.left, heq'] using this
+        simpa [Setup.seat, Setup.leftWorkflow, heq'] using this
     · next id hcall =>
       rw [hcall] at hT
       simp only [List.mem_append, List.mem_filterMap, Option.map_eq_some_iff, Prod.mk.injEq] at hstep
       rcases hstep with ⟨a, -, d', hanswer, -, rfl⟩ | hstep
-      · have hleft : app.left { r with seen := r.seen ++ [.replied (.answer a)], call := none } =
+      · have hleft : app.leftWorkflow { r with seen := r.seen ++ [.replied (.answer a)], call := none } =
             k (.answer a) := (left_saw (r := { r with call := none }) hfed).trans (by
-              show rest _ (app.left r) = _; rw [heq]; rfl)
+              show rest _ (app.leftWorkflow r) = _; rw [heq]; rfl)
         obtain ⟨hworld, hT', hstable, hA, hlate⟩ := p.answer h.world hT hanswer
         refine h.replace p hi rfl hworld hstable ?_ (fun z _ hz => ?_)
-          (Fed.append _ _ hfed (by show Fed _ (app.left r); rw [heq]; trivial))
+          (Fed.append _ _ hfed (by show Fed _ (app.leftWorkflow r); rw [heq]; trivial))
           (fun r₀ hr₀ _ t k' hl => hlate t (h.lost r₀ hr₀ t k' hl)) rfl
         · simpa [Setup.seat, Setup.put, hleft] using hT'
         · simpa [Setup.seat, Setup.put, hleft] using hA z (by simpa [Setup.seat, heq, hcall] using hz)
       · split at hstep <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at hstep
         obtain ⟨-, rfl⟩ := hstep
-        have hleft : app.left { r with seen := r.seen ++ [.replied .unknown], call := none } =
+        have hleft : app.leftWorkflow { r with seen := r.seen ++ [.replied .unknown], call := none } =
             k .unknown := (left_saw (r := { r with call := none }) hfed).trans (by
-              show rest _ (app.left r) = _; rw [heq]; rfl)
+              show rest _ (app.leftWorkflow r) = _; rw [heq]; rfl)
         obtain ⟨hT', hA⟩ := p.unanswered h.world hT
         refine h.replace p hi rfl h.world (fun _ hz => hz) ?_ (fun z _ hz => ?_)
-          (Fed.append _ _ hfed (by show Fed _ (app.left r); rw [heq]; trivial)) h.lost rfl
+          (Fed.append _ _ hfed (by show Fed _ (app.leftWorkflow r); rw [heq]; trivial)) h.lost rfl
         · simpa [Setup.seat, Setup.put, hleft] using hT'
         · simpa [Setup.seat, Setup.put, hleft] using hA z (by simpa [Setup.seat, heq, hcall] using hz)
 
@@ -470,8 +485,13 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
       (List.eraseIdx_sublist ..).subset hr₀
     have hsame : p.Holds { s with lost := s.lost.eraseIdx i } :=
       { h with lost := fun r₀ hr₀ => h.lost r₀ (hless r₀ hr₀) }
-    split at hstep
-    · next β c k heq =>
+    have hlp : app.left r = Program.ofWorkflow (app.leftWorkflow r) := by
+      simp [Setup.left, Setup.runProgram, p.taskAt_none, restProgram_ofWorkflow, Setup.leftWorkflow]
+    rw [hlp] at hstep
+    cases heq : app.leftWorkflow r with
+    | offload op => exact nomatch op
+    | @txn β c k =>
+      simp only [heq, Program.ofWorkflow] at hstep
       obtain ⟨-, rfl⟩ := Prod.mk.inj hstep
       have htxn := h.lost r hr c k heq
       cases hrun : c.run (app.moment s) (ids s.nextId) 0 s.db with
@@ -491,13 +511,15 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
         exact { world := hworld, task := fun r₀ hr₀ => hstable _ (h.task r₀ hr₀), apart := h.apart,
                 fed := h.fed, todo := h.todo
                 lost := fun r₀ hr₀ _ t k' hl => hlate t (h.lost r₀ (hless r₀ hr₀) t k' hl) }
-    all_goals obtain ⟨-, rfl⟩ := Prod.mk.inj hstep; exact hsame
+    | done _ | query _ _ | watch _ _ | call _ _ _ =>
+      simp only [heq, Program.ofWorkflow] at hstep
+      obtain ⟨-, rfl⟩ := Prod.mk.inj hstep; exact hsame
   · simp only [Setup.eventSteps, List.mem_filterMap] at hstep
     obtain ⟨⟨e, xs⟩, hmem, hstep⟩ := hstep
     split at hstep
     · obtain ⟨d', hevent, hstep⟩ := Option.map_eq_some_iff.mp hstep
       obtain ⟨-, rfl⟩ := Prod.mk.inj hstep
-      obtain ⟨hworld, hstable, hxs, hpair, hlate⟩ := p.event (now_ms := s.now_ms) h.world hmem hevent
+      obtain ⟨hworld, hstable, hxs, hpair, hlate⟩ := p.event h.world hmem hevent
       exact h.add p rfl hworld hstable hxs hpair rfl hlate fun _ hy => hy
     · simp at hstep
   · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at hstep

@@ -56,14 +56,14 @@ variable {F R : Type}
 def orders (s : State F R) : List Order := s.db.orders.entries.map (·.2)
 
 /-- The jobs of the outbox of charges. -/
-def jobs (s : State F R) : List (Jobs.Job Charge) := Lease.jobs charges s.db
+def jobs (s : State F R) : List (Jobs.Job Charge) := Lease.jobs ShopDb.chargesQueue s.db
 
 /-- The payments the service made. -/
 def resources (s : State F R) := s.outside.inner.inner.resources
 
 /-- The state as the lease's invariants read it. -/
 def view (s : State F R) : Lease.View Charge (Stripe.ModelAnswer Stripe.IntentId) :=
-  Lease.World.view charges s
+  Lease.World.view ShopDb.chargesQueue s
 
 /-- Whether `order` is paid. -/
 def paid (s : State F R) (order : OrderId := ⟨0, by decide⟩) : Bool :=

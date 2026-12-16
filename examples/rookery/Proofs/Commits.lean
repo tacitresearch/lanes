@@ -40,7 +40,7 @@ private theorem sessionTxn_open (at_s : Int64) (n : Name) (sid : SessionId) (m :
       m db := by
   unfold sessionTxn
   db_wp [hget, huser]
-  refine ⟨fun _ => Auth.Rows.Sessions.wpTotal_accepts _ _ _ _ _ _ _ (by simp [hget])
+  refine ⟨Auth.Rows.Sessions.wpTotal_accepts _ _ _ _ _ _ _ (by simp [hget])
     (fun r' hr' _ => ?_) (fun r' hr' hl => ?_), nofun⟩ <;>
     simp only [RookeryDb.sessionsRef_getMap, hget, Option.some.injEq] at hr' <;> subst hr'
   · simp [huser, hid]
@@ -134,8 +134,8 @@ private theorem followTxn_new (n whom : Name) (m : Moment) {db : RookeryDb} (hne
   unfold followTxn
   db_wp [hne, hme, hwhom, hnew]
   simp only [not_false_eq_true, true_imp_iff, false_imp_iff, true_and]
-  simp [TableMap.insert_of_get_none hnew, TableMap.length_scanInOrder]
-  exact Nat.lt_of_le_of_lt (Nat.min_le_right _ _) hfew
+  simp [TableMap.insert_of_get_none hnew]
+  exact hfew
 
 /-- **A signed-in member's follow is stored:** following another member, not yet followed and
 under the follow limit, commits `.followed` with the edge `(n, whom)`; only it and the session's
@@ -200,7 +200,7 @@ theorem apiTxn_fresh_under (fresh : Int64 → RookeryDb → Prop) (at_s : Int64)
       post (.replied a) { db₁ with
         members := (db₁.members.update n fun _ => { mem with lastSeq := seq }).2,
         apiKeys := (db.apiKeys.deleteReturning (keyOf n mem.lastSeq)).2.upsert (keyOf n seq)
-          { key := keyOf n seq, requestHash := op.text, answer := apiKeysCodec.payload.encode a,
+          { key := keyOf n seq, requestHash := op.text, answer := RookeryDb.apiKeysKeys.payload.encode a,
             created_at_ms := Int64.ofNat m.now_ms } }) m db) :
     (apiTxn config at_s n token seq op).wpTotalFresh fresh post m db := by
   subst hname
@@ -210,8 +210,8 @@ theorem apiTxn_fresh_under (fresh : Int64 → RookeryDb → Prop) (at_s : Int64)
   unfold apiTxn bearerQuery
   db_wp [hmem, hfilter, hnot]
   unfold apiChangeTxn
-  refine ⟨False.elim, fun _ => apiKeysCodec.wpTotalFresh_once _ _ _ _ _ _ _ _ (by simpa using hkey) ?_⟩
-  db_wp [hseq, apiKeysCodec_ref]
+  refine ⟨False.elim, fun _ => RookeryDb.apiKeysKeys.wpTotalFresh_once _ _ _ _ _ _ _ _ (by simpa using hkey) ?_⟩
+  db_wp [hseq, RookeryDb.apiKeysKeys_ref]
   refine DbM.wpTotalFresh_mono hact (fun _ _ h => h) fun a db₁ ⟨hkeys, hpost⟩ => ?_
   simpa [hkeys, hkey] using hpost
 
@@ -223,7 +223,7 @@ private theorem apiTxn_fresh (at_s : Int64) (n : Name) (token : Generation) (seq
     (hact : (actTxn config at_s n op).wpTotal (fun a db₁ => db₁.apiKeys = db.apiKeys ∧ post (.replied a) { db₁ with
       members := (db₁.members.update n fun _ => { mem with lastSeq := seq }).2,
       apiKeys := (db.apiKeys.deleteReturning (keyOf n mem.lastSeq)).2.upsert (keyOf n seq)
-        { key := keyOf n seq, requestHash := op.text, answer := apiKeysCodec.payload.encode a,
+        { key := keyOf n seq, requestHash := op.text, answer := RookeryDb.apiKeysKeys.payload.encode a,
           created_at_ms := Int64.ofNat m.now_ms } }) m db) :
     (apiTxn config at_s n token seq op).wpTotal post m db :=
   (DbM.wpTotalFresh_true _ post m db).mp (apiTxn_fresh_under config _ at_s n token seq op m hmem hname
@@ -246,7 +246,7 @@ theorem api_follow_commits (at_s : Int64) (n : Name) (token : Generation) (seq :
       (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
       db'.apiKeys.get (keyOf n seq) = some
         { key := keyOf n seq, requestHash := (Action.follow whom).text,
-          answer := apiKeysCodec.payload.encode .followed, created_at_ms := Int64.ofNat m.now_ms } ∧
+          answer := RookeryDb.apiKeysKeys.payload.encode .followed, created_at_ms := Int64.ofNat m.now_ms } ∧
       (∀ k, k ≠ keyOf n seq → k ≠ keyOf n mem.lastSeq → db'.apiKeys.get k = db.apiKeys.get k) ∧
       { db' with members := db.members, follows := db.follows, apiKeys := db.apiKeys } = db) m db := by
   refine apiTxn_fresh config at_s n token seq _ m hmem hname htoken hseq hkey _ ?_
@@ -269,7 +269,7 @@ theorem api_delete_commits (at_s : Int64) (n : Name) (token : Generation) (seq :
       (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
       db'.apiKeys.get (keyOf n seq) = some
         { key := keyOf n seq, requestHash := (Action.delete postId).text,
-          answer := apiKeysCodec.payload.encode .deleted, created_at_ms := Int64.ofNat m.now_ms } ∧
+          answer := RookeryDb.apiKeysKeys.payload.encode .deleted, created_at_ms := Int64.ofNat m.now_ms } ∧
       (∀ k, k ≠ keyOf n seq → k ≠ keyOf n mem.lastSeq → db'.apiKeys.get k = db.apiKeys.get k) ∧
       { db' with members := db.members, posts := db.posts, apiKeys := db.apiKeys } = db) m db := by
   refine apiTxn_fresh config at_s n token seq _ m hmem hname htoken hseq hkey _ ?_
@@ -290,7 +290,7 @@ theorem api_unfollow_commits (at_s : Int64) (n : Name) (token : Generation) (seq
       (∀ k, k ≠ n → db'.members.get k = db.members.get k) ∧
       db'.apiKeys.get (keyOf n seq) = some
         { key := keyOf n seq, requestHash := (Action.unfollow whom).text,
-          answer := apiKeysCodec.payload.encode .unfollowed, created_at_ms := Int64.ofNat m.now_ms } ∧
+          answer := RookeryDb.apiKeysKeys.payload.encode .unfollowed, created_at_ms := Int64.ofNat m.now_ms } ∧
       (∀ k, k ≠ keyOf n seq → k ≠ keyOf n mem.lastSeq → db'.apiKeys.get k = db.apiKeys.get k) ∧
       { db' with members := db.members, follows := db.follows, apiKeys := db.apiKeys } = db) m db := by
   refine apiTxn_fresh config at_s n token seq _ m hmem hname htoken hseq hkey _ ?_

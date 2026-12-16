@@ -21,29 +21,8 @@ namespace Shop
 
 open Lanes Lanes.Db Lanes.Db.Jobs
 
-/-- The charge payload as the outbox stores it: JSON. -/
-def chargePayload : Payload Charge := Payload.json
-
 /-- The key of an order's charge in the outbox: one charge for each order. -/
 def chargeKey (order : OrderId) : String := s!"charge-{order.val.toInt}"
-
-/-- The outbox of charges. -/
-def charges : Queue ShopDb Charge := { ref := ShopDb.chargesRef, payload := chargePayload }
-
-@[simp] theorem charges_ref : charges.ref = ShopDb.chargesRef := rfl
-
-/-- What placing an order answers, and what its idempotency key records. -/
-lanes_data inductive Placed where
-  /-- The order is placed, with its charge. -/
-  | placed
-  /-- The order was placed already, under another key. -/
-  | refused
-  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
-
-/-- The customers' idempotency keys, each with what its request was answered. -/
-def placed : IdempotencyKeys ShopDb Placed := { ref := ShopDb.placedRef, payload := Payload.json }
-
-@[simp] theorem placed_ref : placed.ref = ShopDb.placedRef := rfl
 
 /-- What a verified webhook says to the shop: the PaymentIntent Stripe made for a charge of the
 shop's, and the status it entered. -/
@@ -82,7 +61,7 @@ order is there. A charge that cannot be added aborts the transaction. -/
 def addOrder (now_ms : Int64) (order : OrderId) (amount : Amount) :
     TxnM ShopDb ShopError Placed := do
   if ← ShopDb.ordersRef.insert { id := order, amount, status := .placed } then
-    match ← charges.enqueueWithId
+    match ← ShopDb.chargesQueue.enqueueWithId
         { id := order.val, key := chargeKey order
           work := { order, amount, placed_ms := now_ms }
           due_ms := now_ms, created_at_ms := now_ms } (chargeError order) with
@@ -93,7 +72,7 @@ def addOrder (now_ms : Int64) (order : OrderId) (amount : Amount) :
 /-- Place an order under `key`, rejecting reuse of `key` with a different `(order, amount)`. -/
 def placeOrder (key : IdempotencyKeys.Key) (order : OrderId) (amount : Amount) :
     TxnM ShopDb ShopError Placed :=
-  placed.once key.val (placeHash order amount)
+  ShopDb.placedKeys.once key.val (placeHash order amount)
     (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)
     (.keyPayloadMismatch key)
 
@@ -150,7 +129,7 @@ def cmdHandler : CmdHandler ShopDb ShopError Cmd where
 /-- What the pruner deletes: placed keys past their time. A charge row is never pruned, since
 every order keeps its charge (`Charged`). -/
 def pruneTasks (config : Config) : List (Db.PruneTask ShopDb ShopError) :=
-  [Db.PruneTask.keys Shop.placed (name := "prune.placed") (retention_ms := config.key_ms)]
+  [Db.PruneTask.keys ShopDb.placedKeys (name := "prune.placed") (retention_ms := config.key_ms)]
 
 /-! ## The invariant every write keeps -/
 
@@ -162,25 +141,19 @@ def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order ∧ j.every_
 is under its order's key, runs once, and has the row's id, its order's. -/
 def AllKeyed (db : ShopDb) : Prop :=
   db.charges.EveryEntry fun id r =>
-    r.id = id ∧ ∀ j ∈ charges.decodeJobRow r, Keyed j ∧ j.id = id ∧ j.work.order.val = id
+    r.id = id ∧ ∀ j ∈ ShopDb.chargesQueue.decodeJobRow r, Keyed j ∧ j.id = id ∧ j.work.order.val = id
   deriving Decidable
 
 /-- Every order of `ShopDb.orders` has its charge in `ShopDb.charges`, under the order's id. -/
 def Charged (db : ShopDb) : Prop :=
   db.orders.EveryEntry fun id _ =>
-    ∃ r ∈ db.charges.get id.val, ∃ j ∈ charges.decodeJobRow r, j.id = id.val ∧ j.work.order = id
+    ∃ r ∈ db.charges.get id.val, ∃ j ∈ ShopDb.chargesQueue.decodeJobRow r, j.id = id.val ∧ j.work.order = id
   deriving Decidable
 
-/-- Every order of `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`). Every state
-a database stores has it (`TableRef.keyed_of_stores`), but the preservation proofs quantify over
-every typed state, so it is a conjunct of `ShopInv` until a preservation may assume a stored
-pre-state (known-limit #1207). -/
-def OrdersKeyed (db : ShopDb) : Prop := ShopDb.ordersRef.Keyed db
-  deriving Decidable
-
-/-- The shop's invariant: every charge row is keyed by its order and runs once, every order has
-its charge, and every order is stored under its own id. -/
-def ShopInv (db : ShopDb) : Prop := AllKeyed db ∧ Charged db ∧ OrdersKeyed db
+/-- The shop's invariant: every charge row is stored under its own id with any decoded job
+non-recurring (`every_ms = 0`) and keyed by its order (`AllKeyed`), and every order has a
+matching charge (`Charged`). -/
+def ShopInv (db : ShopDb) : Prop := AllKeyed db ∧ Charged db
   deriving Decidable
 
 /-- `ShopInv`, as the model check and the counterexample search check it. -/

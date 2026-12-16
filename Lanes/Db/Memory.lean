@@ -126,6 +126,27 @@ def ended {E α : Type} : Except (SqlError E) α → Attempt E α
 /-- The id a call numbered `next` gives at `idx`: of its block, then of the blocks after. -/
 def idAt (next idx : Nat) : Int64 := Int64.ofNat (first (next + idx / block) + idx % block)
 
+/-- **The in-memory sequence never repeats an id**: any two allocations `(n₁, i₁)` and `(n₂, i₂)`
+below `next_max` that yield the same `Int64` came from the same block and offset within that block.
+In particular, distinct draws within a call or across calls whose blocks do not overlap never
+collide. -/
+theorem idAt_inj {n₁ i₁ n₂ i₂ : Nat}
+    (h₁ : n₁ + i₁ / block < next_max) (h₂ : n₂ + i₂ / block < next_max)
+    (heq : idAt n₁ i₁ = idAt n₂ i₂) :
+    n₁ + i₁ / block = n₂ + i₂ / block ∧ i₁ % block = i₂ % block := by
+  have hlt₁ : first (n₁ + i₁ / block) + i₁ % block < 2 ^ 63 := by
+    simp only [first, slot, block, next_max] at h₁ ⊢
+    omega
+  have hlt₂ : first (n₂ + i₂ / block) + i₂ % block < 2 ^ 63 := by
+    simp only [first, slot, block, next_max] at h₂ ⊢
+    omega
+  have hint : (idAt n₁ i₁).toInt = (idAt n₂ i₂).toInt := congrArg Int64.toInt heq
+  simp only [idAt, Int64.toInt_ofNat_of_lt hlt₁, Int64.toInt_ofNat_of_lt hlt₂] at hint
+  have hnat : first (n₁ + i₁ / block) + i₁ % block = first (n₂ + i₂ / block) + i₂ % block :=
+    Int.ofNat.inj hint
+  simp only [first, slot, block] at hnat ⊢
+  omega
+
 /-- A transaction's one attempt on what the store holds: how it ended, the changes it made, and
 what the store holds after, the call's blocks of ids taken. -/
 def Held.txn {S E α : Type} [DbState S] (trackChanges : Bool) (moment : Moment) (t : TxnM S E α)

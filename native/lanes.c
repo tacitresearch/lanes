@@ -22,6 +22,11 @@ static lean_obj_res lanes_some(lean_obj_arg val) {
     return res;
 }
 
+/* Fail closed on unexpected OpenSSL error rather than running a timing-unsafe Lean reference. */
+LEAN_EXPORT lean_obj_res lanes_crypto_fatal(b_lean_obj_arg msg) {
+    lean_internal_panic(lean_string_cstr(msg));
+}
+
 LEAN_EXPORT lean_obj_res lanes_sha256(b_lean_obj_arg msg) {
     lean_object *out = lanes_bytes(32);
     if (!SHA256(lean_sarray_cptr(msg), lean_sarray_size(msg), lean_sarray_cptr(out))) {

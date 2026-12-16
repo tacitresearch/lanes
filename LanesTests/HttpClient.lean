@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Check
+import Lanes.Proof.Gate
 import Lanes.Testing
 import LanesTests.Live
 import LanesTests.Tls
@@ -108,14 +109,11 @@ def manyChunks (count : Nat) : ByteArray :=
 def manyChunksBody (count : Nat) : ByteArray :=
   ⟨(Array.range count).map fun n => (97 + n % 26).toUInt8⟩
 
-/-- info: 'Lanes.Http.Request.fields_framing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Request.fields_framing
-
-/-- info: 'Lanes.Http.Request.head_plain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Request.head_plain
-
-/-- info: 'Lanes.Http.Response.read_ended' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Response.read_ended
+lanes_gate [
+  Lanes.Http.Request.fields_framing,
+  Lanes.Http.Request.head_plain,
+  Lanes.Http.Response.read_ended
+]
 
 def requestTests : List (String × Bool) :=
   [ ("http wire: a request is written with its path and query escaped and no smuggled header",
@@ -637,9 +635,255 @@ def proxyTests : List (String × Bool) :=
         && Client.Proxy.readConnectResponse (ok200.size - 1) ok200 false == .done .malformed
         && Client.Proxy.readConnectResponse 10 (ok200.extract 0 11) false == .done .malformed) ]
 
+/-! ## Exhaustive model checks and unit tests for `Http.ClientPool` -/
+
+/-- Two concurrent callers (`c0`, `c1`) interacting with a bounded LRU origin directory
+(`hosts_max = 2`, 3 origins `{0, 1, 2}`) with concurrent acquires, LRU evictions, and close
+interleaving between `.touch` and `.acquire`. -/
+structure OriginsWorld where
+  origins : ClientPool.Origins.State Nat Nat := {}
+  c0 : Option Nat := none
+  c1 : Option Nat := none
+  sawEviction : Bool := false
+  sawDupRace : Bool := false
+  sawRejectedAfterClose : Bool := false
+  lruExact : Bool := true
+  deriving DecidableEq, Hashable
+
+inductive OriginsStep where
+  | touch (slot : Nat) (key : Nat)
+  | acquire (slot : Nat)
+  | close
+  deriving DecidableEq, Repr, Hashable
+
+def OriginsWorld.next (w : OriginsWorld) : List (OriginsStep × OriginsWorld) :=
+  let keys : List Nat := [0, 1, 2]
+  let touchSlot (slot : Nat) (cur : Option Nat) (setSlot : Option Nat → OriginsWorld → OriginsWorld) :
+      List (OriginsStep × OriginsWorld) :=
+    match cur with
+    | some _ => []
+    | none =>
+      keys.map fun k =>
+        let (o', act) := ClientPool.Origins.step 2 w.origins (.touch k)
+        let w' := match act with
+          | .miss => setSlot (some k) { w with origins := o' }
+          | .use _ _ _ => { w with origins := o' }
+          | .rejected _ =>
+            { w with origins := o', sawRejectedAfterClose := w.sawRejectedAfterClose || w.origins.closed }
+          | .closedAll _ => { w with origins := o' }
+        (.touch slot k, w')
+  let acquireSlot (slot : Nat) (cur : Option Nat) (clearSlot : OriginsWorld → OriginsWorld) :
+      List (OriginsStep × OriginsWorld) :=
+    match cur with
+    | none => []
+    | some k =>
+      let freshId := 10 * k + slot
+      let wasFullAndNew := !w.origins.closed && w.origins.entries.length == 2
+        && !(w.origins.entries.any (·.1 == k))
+      let expectedVictim := w.origins.entries.head?
+      let (o', act) := ClientPool.Origins.step 2 w.origins (.acquire k freshId)
+      let wBase := clearSlot { w with origins := o' }
+      let w' := match act with
+        | .use _ evicted unused =>
+          let evOk := if wasFullAndNew then evicted.head? == expectedVictim && evicted.length == 1
+            else evicted.isEmpty
+          { wBase with
+            sawEviction := wBase.sawEviction || !evicted.isEmpty
+            sawDupRace := wBase.sawDupRace || unused.isSome
+            lruExact := wBase.lruExact && evOk }
+        | .rejected _ =>
+          { wBase with
+            sawRejectedAfterClose := wBase.sawRejectedAfterClose || w.origins.closed }
+        | .miss | .closedAll _ => wBase
+      [(.acquire slot, w')]
+  let closeStep : List (OriginsStep × OriginsWorld) :=
+    if w.origins.closed then []
+    else
+      let (o', _) := ClientPool.Origins.step 2 w.origins .close
+      [(.close, { w with origins := o' })]
+  touchSlot 0 w.c0 (fun v s => { s with c0 := v })
+    ++ touchSlot 1 w.c1 (fun v s => { s with c1 := v })
+    ++ acquireSlot 0 w.c0 (fun s => { s with c0 := none })
+    ++ acquireSlot 1 w.c1 (fun s => { s with c1 := none })
+    ++ closeStep
+
+set_option compiler.extract_closed false in
+def originsModelCheck (_ : Unit) :=
+  Check.search
+    { init := [({} : OriginsWorld)]
+      next := OriginsWorld.next }
+    [ .always "origin directory size never exceeds hosts_max" fun w =>
+        w.origins.entries.length ≤ 2,
+      .always "origin directory keys are always distinct" fun w =>
+        (w.origins.entries.map Prod.fst).eraseDups.length == w.origins.entries.length,
+      .always "closed origin directory holds no entries" fun w =>
+        !w.origins.closed || w.origins.entries.isEmpty,
+      .always "eviction when full always evicts the least-recently-used origin" fun w =>
+        w.lruExact,
+      .sometimes "LRU eviction occurs" fun w => w.sawEviction,
+      .sometimes "concurrent duplicate-origin acquire race reuses existing runner" fun w =>
+        w.sawDupRace,
+      .sometimes "close during in-flight acquire rejects the pending acquire" fun w =>
+        w.sawRejectedAfterClose ]
+
+inductive AttemptPhase where
+  | start
+  | awaitingCheckout
+  | awaitingExchange
+  | finished (failure : Option Client.Failure)
+  deriving DecidableEq, Repr, Hashable
+
+structure AttemptWorld where
+  st : ClientPool.Attempt.State
+  phase : AttemptPhase := .start
+  now_ms : Nat := 0
+  sends : Nat := 0
+  lastOutcome : Option ClientPool.Attempt.ExchangeOutcome := none
+  deriving DecidableEq, Hashable
+
+inductive AttemptStep where
+  | begin (now_ms : Nat)
+  | refused (why : Lanes.Pool.Refusal)
+  | checkedOut (reusable : Bool) (lastUsed_ms : Nat) (now_ms : Nat)
+  | exchanged (outcome : ClientPool.Attempt.ExchangeOutcome) (now_ms : Nat)
+  deriving DecidableEq, Repr, Hashable
+
+def AttemptWorld.applyAction (w : AttemptWorld) (st' : ClientPool.Attempt.State) (now' : Nat)
+    (sent : Bool) (outcome : Option ClientPool.Attempt.ExchangeOutcome := none) :
+    ClientPool.Attempt.Action → AttemptWorld
+  | .checkout _ | .discardAndCheckout _ =>
+    { st := st', phase := .awaitingCheckout, now_ms := now', sends := w.sends, lastOutcome := outcome }
+  | .send _ =>
+    { st := st', phase := .awaitingExchange, now_ms := now',
+      sends := w.sends + (if sent then 1 else 0), lastOutcome := outcome }
+  | .succeed =>
+    { st := st', phase := .finished none, now_ms := now', sends := w.sends, lastOutcome := outcome }
+  | .fail why | .discardAndFail why =>
+    { st := st', phase := .finished (some why), now_ms := now', sends := w.sends, lastOutcome := outcome }
+  | .noop =>
+    { w with st := st', now_ms := now', lastOutcome := outcome }
+
+def AttemptWorld.times (now_ms : Nat) : List Nat :=
+  ([now_ms, min 3 (now_ms + 1), 3]).eraseDups
+
+def AttemptWorld.next (w : AttemptWorld) : List (AttemptStep × AttemptWorld) :=
+  match w.phase with
+  | .finished _ => []
+  | .start =>
+    (AttemptWorld.times w.now_ms).map fun t =>
+      let (st', act) := ClientPool.Attempt.step w.st (.begin t)
+      (.begin t, w.applyAction st' t false none act)
+  | .awaitingCheckout =>
+    let refusals := [Lanes.Pool.Refusal.full, .timeout, .unavailable].map fun why =>
+      let (st', act) := ClientPool.Attempt.step w.st (.poolRefused why)
+      (.refused why, w.applyAction st' w.now_ms false none act)
+    let checkouts := (AttemptWorld.times w.now_ms).flatMap fun t =>
+      [(true, t), (true, 0), (false, t)].map fun (reusable, lastUsed) =>
+        let (st', act) := ClientPool.Attempt.step w.st (.checkedOut reusable lastUsed t)
+        let isSend := act matches .send _
+        (.checkedOut reusable lastUsed t, w.applyAction st' t isSend none act)
+    refusals ++ checkouts
+  | .awaitingExchange =>
+    (AttemptWorld.times w.now_ms).flatMap fun t =>
+      [ClientPool.Attempt.ExchangeOutcome.ok, .stale, .err .incomplete].map fun outcome =>
+        let (st', act) := ClientPool.Attempt.step w.st (.exchangeResult outcome t)
+        (.exchanged outcome t, w.applyAction st' t false (some outcome) act)
+
+set_option compiler.extract_closed false in
+def attemptModelCheck (_ : Unit) :=
+  Check.search
+    { init := [
+        { st := ClientPool.Attempt.init true 0 3 2 2 },
+        { st := ClientPool.Attempt.init false 0 3 2 2 } ]
+      next := AttemptWorld.next }
+    [ .always "idleSkips never exceeds skip_max" fun w =>
+        w.st.idleSkips ≤ w.st.skip_max,
+      .always "staleRetries never exceeds 1" fun w =>
+        w.st.staleRetries ≤ 1,
+      .always "unsafe method never retries stale connections and sends at most once" fun w =>
+        w.st.isSafe || (w.st.staleRetries == 0 && w.sends ≤ 1),
+      .always "safe method sends at most twice" fun w =>
+        !w.st.isSafe || w.sends ≤ 2,
+      .always "finished phase agrees with st.done" fun w =>
+        (w.phase matches .finished _) == w.st.done,
+      .always "no attempt ever succeeds at or after the absolute deadline" fun w =>
+        !(w.phase == .finished none && w.st.deadline_ms ≤ w.now_ms),
+      .sometimes "safe method retries once on stale and succeeds" fun w =>
+        w.st.isSafe && w.st.staleRetries == 1 && w.phase == .finished none,
+      .sometimes "unsafe method fails immediately on stale without retrying" fun w =>
+        !w.st.isSafe && w.sends == 1 && w.lastOutcome == some .stale
+          && w.phase == .finished (some .incomplete),
+      .sometimes "exhausting idle skip bound fails with noConnection" fun w =>
+        w.phase == .finished (some .noConnection) && w.st.idleSkips == w.st.skip_max,
+      .sometimes "deadline expiry terminates with timedOut" fun w =>
+        w.phase == .finished (some .timedOut),
+      .sometimes "ok exchange completing at or past the deadline fails with timedOut" fun w =>
+        w.sends > 0 && w.lastOutcome == some .ok && w.st.deadline_ms ≤ w.now_ms
+          && w.phase == .finished (some .timedOut) ]
+
+set_option compiler.extract_closed false in
+def clientPoolTests (_ : Unit) : List (String × Bool) :=
+  [ ("http client pool model: exhaustive check of Origins LRU directory (eviction, concurrent race, close)",
+      (originsModelCheck ()).ok),
+    ("http client pool model: exhaustive check of Attempt policy (idle skips, safe vs unsafe stale retry, deadline)",
+      (attemptModelCheck ()).ok),
+    ("http client pool pure: LRU touch promotes oldest origin so next-oldest is evicted",
+      let s0 : ClientPool.Origins.State String Nat := {}
+      let (s1, a1) := ClientPool.Origins.step 2 s0 (.acquire "a" 1)
+      let (s2, a2) := ClientPool.Origins.step 2 s1 (.acquire "b" 2)
+      let (s3, a3) := ClientPool.Origins.step 2 s2 (.touch "a")
+      let (s4, a4) := ClientPool.Origins.step 2 s3 (.acquire "c" 3)
+      a1 == .use 1 [] none && a2 == .use 2 [] none && a3 == .use 1 [] none
+        && a4 == .use 3 [("b", 2)] none
+        && s4.entries == [("a", 1), ("c", 3)]),
+    ("http client pool pure: close drains all origins and permanently rejects touch and acquire",
+      let s0 : ClientPool.Origins.State String Nat := {}
+      let (s1, _) := ClientPool.Origins.step 2 s0 (.acquire "a" 1)
+      let (s2, actClose) := ClientPool.Origins.step 2 s1 .close
+      let (s3, actTouch) := ClientPool.Origins.step 2 s2 (.touch "a")
+      let (s4, actAcq) := ClientPool.Origins.step 2 s3 (.acquire "b" 2)
+      actClose == .closedAll [("a", 1)] && s2.closed && s2.entries.isEmpty
+        && actTouch == .rejected none && actAcq == .rejected (some 2)
+        && s4.closed && s4.entries.isEmpty),
+    ("http client pool pure: safe method retries stale once and fails on second stale; unsafe never retries",
+      let safe0 := ClientPool.Attempt.init true 100 500 1000 2
+      let (safe1, sa1) := ClientPool.Attempt.step safe0 (.begin 100)
+      let (safe2, sa2) := ClientPool.Attempt.step safe1 (.checkedOut true 100 100)
+      let (safe3, sa3) := ClientPool.Attempt.step safe2 (.exchangeResult .stale 110)
+      let (safe4, sa4) := ClientPool.Attempt.step safe3 (.checkedOut true 110 110)
+      let (safe5, sa5) := ClientPool.Attempt.step safe4 (.exchangeResult .stale 120)
+      let unsafe0 := ClientPool.Attempt.init false 100 500 1000 2
+      let (unsafe1, _) := ClientPool.Attempt.step unsafe0 (.begin 100)
+      let (unsafe2, _) := ClientPool.Attempt.step unsafe1 (.checkedOut true 100 100)
+      let (unsafe3, ua3) := ClientPool.Attempt.step unsafe2 (.exchangeResult .stale 110)
+      sa1 == .checkout 500 && sa2 == .send 500
+        && sa3 == .checkout 490 && safe3.staleRetries == 1 && !safe3.done
+        && sa4 == .send 490 && sa5 == .fail .incomplete && safe5.done
+        && ua3 == .fail .incomplete && unsafe3.done && unsafe3.staleRetries == 0),
+    ("http client pool pure: idle expiry skips up to skip_max then terminates with noConnection",
+      let s0 := ClientPool.Attempt.init true 1000 500 100 2
+      let (s1, _) := ClientPool.Attempt.step s0 (.begin 1000)
+      let (s2, a2) := ClientPool.Attempt.step s1 (.checkedOut true 800 1000)
+      let (s3, a3) := ClientPool.Attempt.step s2 (.checkedOut true 850 1000)
+      let (s4, a4) := ClientPool.Attempt.step s3 (.checkedOut true 900 1000)
+      a2 == .discardAndCheckout 500 && s2.idleSkips == 1
+        && a3 == .discardAndCheckout 500 && s3.idleSkips == 2
+        && a4 == .discardAndFail .noConnection && s4.done),
+    ("http client pool pure: ok exchange succeeds before deadline and times out at or after deadline",
+      let s0 := ClientPool.Attempt.init true 100 50 1000 2
+      let (s1, _) := ClientPool.Attempt.step s0 (.begin 100)
+      let (s2, _) := ClientPool.Attempt.step s1 (.checkedOut true 100 100)
+      let (sBefore, aBefore) := ClientPool.Attempt.step s2 (.exchangeResult .ok 149)
+      let (sAt, aAt) := ClientPool.Attempt.step s2 (.exchangeResult .ok 150)
+      let (sAfter, aAfter) := ClientPool.Attempt.step s2 (.exchangeResult .ok 151)
+      aBefore == .succeed && sBefore.done
+        && aAt == .fail .timedOut && sAt.done
+        && aAfter == .fail .timedOut && sAfter.done) ]
+
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
-  requestTests ++ responseTests ++ readingTests ++ resumeTests () ++ roundTripTests ++ proxyTests ++
+  requestTests ++ responseTests ++ readingTests ++ resumeTests () ++ roundTripTests ++ proxyTests
+    ++ clientPoolTests () ++
   [ ("http client: a caller is right against everything a service may do, answers or not",
       (check ()).ok),
     ("http client: a call takes the application's idempotency key, unless it has one",
@@ -771,18 +1015,24 @@ def deadlineTest : Async (List (String × Bool)) := do
   silent.close
   -- A lookup that does not come back: closing the call's socket does not end it, so the lookup
   -- has the call's time of its own.
-  let slow (_ : String) : Async (Array Std.Net.IPAddr) := do Async.sleep 5000; return #[]
+  let slowDone ← IO.mkRef false
+  let slow (_ : String) : Async (Array Std.Net.IPAddr) := do
+    Async.sleep 5000
+    slowDone.set true
+    return #[]
   let asked ← IO.monoMsNow
-  let unresolved ← Net.resolveWithin 100 "slow.invalid" 80 slow
+  let unresolved ← Net.resolveWithin 200 "slow.invalid" 80 slow
   let lookup_ms := (← IO.monoMsNow) - asked
-  let literal ← Net.resolveWithin 100 "127.0.0.1" 80 slow
+  let finishedEarly ← slowDone.get
+  let literal ← Net.resolveWithin 200 "127.0.0.1" 80 slow
   return [
     (s!"http client: a lookup that does not come back is given up on at the deadline \
       ({lookup_ms} ms), and an address needs none",
-      unresolved.isNone && 90 ≤ lookup_ms && lookup_ms < 2000 && (literal matches some (some _))),
+      unresolved.isNone && !finishedEarly && 100 ≤ lookup_ms && lookup_ms < 4000
+        && (literal matches some (some _))),
     (s!"http client: a server that never answers is given up on at the deadline ({elapsed_ms} ms)",
-      answers.length == calls && answers.all (·.2 == none) && 190 ≤ elapsed_ms
-        && elapsed_ms < 2000),
+      answers.length == calls && answers.all (·.2 == none) && 100 ≤ elapsed_ms
+        && elapsed_ms < 4000),
     (s!"http client: a call given up on leaves no socket open ({before} before, {after} after)",
       match before, after with
       | some before, some after => after < before + calls

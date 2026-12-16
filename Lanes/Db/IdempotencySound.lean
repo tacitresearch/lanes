@@ -6,6 +6,7 @@ module
 
 public import Lanes.Db.Idempotency
 public import Lanes.Db.DbMSound
+public import Lanes.Lib.Encoding.Json.PlainSound
 
 /-!
 A run under a key that committed records its answer (`wp_once_recorded`), which makes every later
@@ -17,6 +18,14 @@ run under it, of any body, a no-op that answers the same (`wpTotal_once_recorded
 @[expose] public section
 
 namespace Lanes.Db.IdempotencyKeys
+
+/-- A JSON-encoded idempotency-keys table's payload is lawful whenever `A` has `LawfulJson` and
+`PlainJson`. -/
+instance json_lawful {Db A : Type} [DbState Db] [ToJson A] [FromJson A]
+    [LawfulJson A] [PlainJson A]
+    (ref : TableRef Db String Entry) (layout : Entry.Layout ref.codec) :
+    (IdempotencyKeys.json (A := A) ref layout).payload.Lawful :=
+  ⟨Json.ofText?_text⟩
 
 variable {S A : Type} [DbState S] (k : IdempotencyKeys S A)
 
@@ -51,17 +60,17 @@ private theorem check_run {E : Type} {eff : Effect}
       cases k.payload.decode entry.answer <;> rfl
     · simp only [h]; rfl
 
-theorem wp_check {E : Type} {eff : Effect} (key reqHash : String)
-    (post : CheckResult A → S → Prop) (m : Moment) (db : S) :
-    (k.check (E := E) (eff := eff) key reqHash).wp post m db ↔
+theorem wpGen_check {E : Type} {eff : Effect} (fresh : Int64 → S → Prop) (key reqHash : String)
+    (postOk : CheckResult A → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (k.check (E := E) (eff := eff) key reqHash).wpGen fresh postOk postErr m db ↔
       match (k.ref.getMap db).get key with
-      | none => post .fresh db
+      | none => postOk .fresh db
       | some entry =>
         if entry.requestHash == reqHash then
           match k.payload.decode entry.answer with
-          | some a => post (.replay a) db
-          | none => post .mismatch db
-        else post .mismatch db := by
+          | some a => postOk (.replay a) db
+          | none => postOk .mismatch db
+        else postOk .mismatch db := by
   unfold check
   db_wp
   cases (k.ref.getMap db).get key with
@@ -72,16 +81,16 @@ theorem wp_check {E : Type} {eff : Effect} (key reqHash : String)
       cases k.payload.decode entry.answer <;> rfl
     · simp only [h]; rfl
 
-theorem wp_record {E : Type} (key reqHash : String) (answer : A) (now_ms : Int64)
-    (post : Bool → S → Prop) (m : Moment) (db : S) :
-    (k.record (E := E) key reqHash answer now_ms).wp post m db ↔
+theorem wpGen_record {E : Type} (fresh : Int64 → S → Prop) (key reqHash : String) (answer : A)
+    (now_ms : Int64) (postOk : Bool → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (k.record (E := E) key reqHash answer now_ms).wpGen fresh postOk postErr m db ↔
       let entry : Entry :=
         { key, requestHash := reqHash, answer := k.payload.encode answer, created_at_ms := now_ms }
-      if k.ref.clashes (k.ref.getMap db) entry then post false db
-      else post ((k.ref.getMap db).insert key entry).1
+      if k.ref.clashes (k.ref.getMap db) entry then postOk false db
+      else postOk ((k.ref.getMap db).insert key entry).1
         (k.ref.setMap db ((k.ref.getMap db).insert key entry).2) := by
   unfold record
-  rw [TableRef.wp_insert, k.layout.keyOf_eq]
+  rw [TableRef.wpGen_insert, k.layout.keyOf_eq]
 
 /-- Composable weakest precondition for `IdempotencyKeys.once`: prove `post` on matching replay (unchanged
 `db`) and on fresh execution of `body` followed by inserting the recorded `Entry`. -/
@@ -99,7 +108,7 @@ theorem wp_once {E : Type} (key reqHash : String) (body : TxnM S E A) (onMismatc
         post a (k.ref.setMap db₁ ((k.ref.getMap db₁).insert key entry).2)) m db) :
     (k.once key reqHash body onMismatch).wp post m db := by
   unfold once
-  rw [DbM.bind_eq, DbM.wp_bind, wp_check]
+  rw [DbM.bind_eq, DbM.wp_bind, DbM.wp, wpGen_check]
   cases hget : (k.ref.getMap db).get key with
   | some entry =>
     by_cases heq : (entry.requestHash == reqHash) = true
@@ -112,30 +121,28 @@ theorem wp_once {E : Type} (key reqHash : String) (body : TxnM S E A) (onMismatc
   | none =>
     simp only [DbM.bind_eq, DbM.wp_bind, DbM.wp_nowMs]
     refine DbM.wp_mono (hfresh hget) fun a db₁ hpost => ?_
-    rw [wp_record]
+    rw [DbM.wp, wpGen_record]
     dsimp only
     let entry : Entry :=
       { key, requestHash := reqHash, answer := k.payload.encode a,
         created_at_ms := Int64.ofNat m.now_ms }
     cases hcl : k.ref.clashes (k.ref.getMap db₁) entry with
-    | true => simp [DbM.wp_abort]
+    | true => simp
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte]
       cases hc : (k.ref.getMap db₁).contains key with
-      | true => simp [TableMap.insert, hc, DbM.wp_abort]
+      | true => simp [TableMap.insert, hc]
       | false =>
         simp only [TableMap.insert, hc, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.wp_pure]
         simpa [TableMap.insert, hc] using hpost hcl hc
 
-theorem wp_pruneBefore {E : Type} (cutoff_ms : Int64)
-    (post : Nat → S → Prop) (m : Moment) (db : S) :
-    (k.pruneBefore (E := E) cutoff_ms).wp post m db ↔
-      post ((k.ref.getMap db).deleteWhere ((Entry.colCreatedAt k.layout).lt cutoff_ms).eval).1.length
+theorem wpGen_pruneBefore {E : Type} (fresh : Int64 → S → Prop) (cutoff_ms : Int64)
+    (postOk : Nat → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (k.pruneBefore (E := E) cutoff_ms).wpGen fresh postOk postErr m db ↔
+      postOk ((k.ref.getMap db).deleteWhere ((Entry.colCreatedAt k.layout).lt cutoff_ms).eval).1.length
         (k.ref.setMap db
           ((k.ref.getMap db).deleteWhere ((Entry.colCreatedAt k.layout).lt cutoff_ms).eval).2) :=
-  TableRef.wp_deleteWhereCount _ _ _ _ _
-
-/-! ### `wpTotal` twins: that a check, a record and a run under a key commit -/
+  TableRef.wpGen_deleteWhereCount _ _ _ _ _ _ _
 
 theorem wpTotal_check {E : Type} {eff : Effect} (key reqHash : String)
     (post : CheckResult A → S → Prop) (m : Moment) (db : S) :
@@ -147,16 +154,8 @@ theorem wpTotal_check {E : Type} {eff : Effect} (key reqHash : String)
           match k.payload.decode entry.answer with
           | some a => post (.replay a) db
           | none => post .mismatch db
-        else post .mismatch db := by
-  unfold check
-  db_wp
-  cases (k.ref.getMap db).get key with
-  | none => rfl
-  | some entry =>
-    by_cases h : (entry.requestHash == reqHash) = true
-    · simp only [h, ↓reduceIte]
-      cases k.payload.decode entry.answer <;> rfl
-    · simp only [h]; rfl
+        else post .mismatch db :=
+  wpGen_check k _ key reqHash post _ m db
 
 theorem wpTotal_record {E : Type} (key reqHash : String) (answer : A) (now_ms : Int64)
     (post : Bool → S → Prop) (m : Moment) (db : S) :
@@ -165,9 +164,8 @@ theorem wpTotal_record {E : Type} (key reqHash : String) (answer : A) (now_ms : 
         { key, requestHash := reqHash, answer := k.payload.encode answer, created_at_ms := now_ms }
       if k.ref.clashes (k.ref.getMap db) entry then post false db
       else post ((k.ref.getMap db).insert key entry).1
-        (k.ref.setMap db ((k.ref.getMap db).insert key entry).2) := by
-  unfold record
-  rw [TableRef.wpTotal_insert, k.layout.keyOf_eq]
+        (k.ref.setMap db ((k.ref.getMap db).insert key entry).2) :=
+  wpGen_record k _ key reqHash answer now_ms post _ m db
 
 /-- **A first run under a key commits when its body does.** With no entry under `key`, `once`
 commits `post` when `body` commits, for the ids `fresh` admits, to an answer whose entry clashes
@@ -183,11 +181,10 @@ theorem wpTotalFresh_once {E : Type} (fresh : Int64 → S → Prop) (key reqHash
         post a (k.ref.setMap db₁ ((k.ref.getMap db₁).upsert key entry))) m db) :
     (k.once key reqHash body onMismatch).wpTotalFresh fresh post m db := by
   unfold once
-  rw [DbM.bind_eq, DbM.wpTotalFresh_bind]
-  refine DbM.wpTotalFresh_of_wpTotal ((wpTotal_check k key reqHash _ m db).mpr ?_)
+  rw [DbM.bind_eq, DbM.wpTotalFresh_bind, DbM.wpTotalFresh, wpGen_check]
   simp only [hfree, DbM.bind_eq, DbM.wpTotalFresh_bind, DbM.wpTotalFresh_nowMs]
   refine DbM.wpTotalFresh_mono hbody (fun _ _ h => h) fun a db₁ ⟨hclash, hnone, hpost⟩ => ?_
-  refine DbM.wpTotalFresh_of_wpTotal ((wpTotal_record k key reqHash a _ _ m db₁).mpr ?_)
+  rw [DbM.wpTotalFresh, wpGen_record]
   simp only [hclash, Bool.false_eq_true, ↓reduceIte, TableMap.insert_of_get_none hnone,
     DbM.pure_eq, DbM.wpTotalFresh_pure]
   exact hpost
@@ -218,7 +215,7 @@ theorem wpTotal_once_replay {E : Type} (key reqHash : String) (body : TxnM S E A
   rw [DbM.bind_eq, DbM.wpTotal_bind, wpTotal_check]
   simpa [hget, hhash, hdecode, DbM.pure_eq, DbM.wpTotal_pure] using hpost
 
-attribute [db_wp_simps] wp_check wp_record wp_pruneBefore wpTotal_check wpTotal_record
+attribute [db_wp_simps] wpGen_check wpGen_record wpGen_pruneBefore
 
 /-- What a run under `key` that committed leaves: the entry under `key` holds the run's request
 fingerprint `reqHash` and records its answer `a`. -/
@@ -257,7 +254,7 @@ theorem wpResult_once_mismatch {E : Type} {key reqHash reqHash' : String} {a : A
   obtain ⟨entry, hget, hhash, -⟩ := hrec
   have hb : entry.requestHash ≠ reqHash' := hhash ▸ Ne.symm hne
   unfold once check
-  simp [DbM.bind_eq, DbM.pure_eq, DbM.wpResult_bind, TableRef.wpResult_get, hget, hb]
+  simp [DbM.bind_eq, DbM.pure_eq, DbM.wpResult_bind, hget, hb]
 
 /-- **Idempotent replay (`DbM`).** Once `k.once key reqHash body onMismatch` commits with
 `(a, db')`, any subsequent `k.once key reqHash body' onMismatch'` on `db'` returns `a`

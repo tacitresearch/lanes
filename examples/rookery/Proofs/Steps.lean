@@ -64,17 +64,13 @@ private theorem failures_upsert_stepOk {config} {n : Name} {key : String} {db : 
 private theorem apiKeys_delete_stepOk {config} {v : Option String} {n : Name} {db : RookeryDb} (h : Valid.Get config db) (seq : Seq) :
     StepOk config n v db (RookeryDb.apiKeysRef.setMap db (db.apiKeys.deleteReturning (keyOf n seq)).2) :=
   ⟨h, fun _ ha => ha,
-   { apiKeys := fun k hk => by
-       simp only [RookeryDb.apiKeysRef_setMap]; rw [TableMap.get_deleteReturning_snd]
-       simp [beq_eq_false_iff_ne.mpr (hk seq)] }⟩
+   { apiKeys := fun k hk => by db_frame; simp [hk seq] }⟩
 
 private theorem apiKeys_insert_stepOk {config} {v : Option String} {n : Name} {db : RookeryDb} (h : Valid.Get config db)
     (seq : Seq) (e : IdempotencyKeys.Entry) (he : e.key = keyOf n seq) :
     StepOk config n v db (RookeryDb.apiKeysRef.setMap db (db.apiKeys.insert e.key e).2) :=
   ⟨h, fun _ ha => ha,
-   { apiKeys := fun k hk => by
-       simp only [RookeryDb.apiKeysRef_setMap]; rw [TableMap.get_insert_snd, he]
-       simp [beq_eq_false_iff_ne.mpr (hk seq)] }⟩
+   { apiKeys := fun k hk => by db_frame [he]; simp [hk seq] }⟩
 
 /-! ## Session, auth, and social transaction preservation via `db_wp` -/
 
@@ -87,9 +83,8 @@ private theorem close_stepOk {config} {v : Option String} (n : Name) (sid : Int6
     fun _ ha => ha,
     { sessionsFwd := fun k r hget hne => ?_
       sessionsBwd := fun _ _ hget _ => TableMap.get_deleteReturning_mem hget }⟩
-  simp only [RookeryDb.sessionsRef_setMap, RookeryDb.sessionsRef_getMap, TableMap.get_deleteReturning_snd]
   have hkne : k ≠ sid := fun heq => hne (hown r (heq ▸ hget))
-  simp [beq_eq_false_iff_ne.mpr hkne, hget]
+  db_frame; simp [hkne, hget]
 
 /-- A live session's row touched at `at_s` keeps the step, and the session still the member's. -/
 private theorem touch_stepOk {config} {v : Option String} (n : Name) (sid at_s : Int64) {db : RookeryDb}
@@ -192,7 +187,10 @@ theorem openSessionTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : N
     (openSessionTxn config at_s n).wp (fun _ db' => StepOk config n v db db') m db := by
   unfold openSessionTxn
   db_wp
-  intro id _
+  intro id
+  split
+  case h_2 => trivial
+  db_wp
   let row : Auth.Rows.SessionRow := { id, user := n, started_s := at_s, used_s := at_s }
   let db₁ := RookeryDb.sessionsRef.setMap db (db.sessions.insert id row).2
   have h1 : StepOk config n v db db₁ := insertSession_stepOk n id at_s h
@@ -287,7 +285,11 @@ private theorem postTxn_stepOk {config} {v : Option String} (at_s : Int64) (n : 
     obtain ⟨hwn, hwle⟩ := Window.step_some hs
     dsimp only
     db_wp
-    refine fun id _ => ⟨⟨⟨fun k row hw => ?_, h.1.2⟩, fun k p hp => ?_, h.2.2⟩, fun _ ha => ha,
+    intro id
+    split
+    case h_2 => trivial
+    db_wp
+    refine ⟨⟨⟨fun k row hw => ?_, h.1.2⟩, fun k p hp => ?_, h.2.2⟩, fun _ ha => ha,
       { posts := fun k hk => ?_, windows := fun k hk => ?_ }⟩
     · rw [hwn, TableMap.get_upsert] at hw
       by_cases hkeq : k = n
@@ -363,7 +365,7 @@ private theorem apiChangeTxn_stepOk {config} {v : Option String} (at_s : Int64) 
     (seq : Seq) (op : Action) (m : Moment) {db : RookeryDb} (h : Valid.Get config db) :
     (apiChangeTxn config at_s n mem seq op).wp (fun _ db' => StepOk config n v db db') m db := by
   unfold apiChangeTxn
-  refine apiKeysCodec.wp_once (keyOf n seq) op.text _ _ _ m db
+  refine RookeryDb.apiKeysKeys.wp_once (keyOf n seq) op.text _ _ _ m db
     (fun _ _ _ _ _ => stepOk_refl n h) fun _ => ?_
   have hbody : (do
       let reply ← actTxn config at_s n op
@@ -379,9 +381,9 @@ private theorem apiChangeTxn_stepOk {config} {v : Option String} (at_s : Int64) 
           fun _ _ h₄ => by db_wp; exact stepOk_refl n h₄.1
     · simp only [hlt, ↓reduceIte]; db_wp; exact stepOk_refl n h₂.1
   refine DbM.wp_mono hbody fun code db₁ h₁ _ _ => ?_
-  rw [apiKeysCodec_ref, RookeryDb.apiKeysRef_getMap]
+  rw [RookeryDb.apiKeysKeys_ref, RookeryDb.apiKeysRef_getMap]
   exact stepOk_trans h₁ (apiKeys_insert_stepOk h₁.1 seq
-    { key := keyOf n seq, requestHash := op.text, answer := apiKeysCodec.payload.encode code,
+    { key := keyOf n seq, requestHash := op.text, answer := RookeryDb.apiKeysKeys.payload.encode code,
       created_at_ms := Int64.ofNat m.now_ms } rfl)
 
 /-- A command under a session keeps `StepOk` when its body does, from a database the session

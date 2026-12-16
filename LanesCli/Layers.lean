@@ -113,11 +113,14 @@ def extensionModules : List String := [
   "Lanes/Web/IO/App.lean",
   "Lanes/Web/Auth/Rows.lean",
   "Lanes/Web/Auth/OAuth.lean",
+  "Lanes/Web/Auth/Refresh.lean",
   "Lanes/Web/Auth/Callback.lean",
   "Lanes/Web/Auth/IdToken.lean",
   "Lanes/Web/Auth/Jose.lean",
   "Lanes/Web/IO/Jobs.lean",
-  "Lanes/Web/IO/SignIn.lean"
+  "Lanes/Web/IO/Mail.lean",
+  "Lanes/Web/IO/SignIn.lean",
+  "Lanes/Web/Mail.lean"
 ]
 
 /-- Base directory package of `path` by longest prefix in `homes`. -/

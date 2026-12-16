@@ -48,6 +48,7 @@ lanes_data structure OAuthDummyRow where
 lanes_data schema OAuthDummyDb where
   dummy : oauth_dummy
   oauthStates : (Auth.Rows.OAuthStates.tableCodec {})
+  oauthTokens : (Auth.Rows.OAuthTokens.tableCodec {})
 
 lanes_data inductive OAuthCmd : Type → Type where
   | claimState (state : String) (expires_ms : Int64) : OAuthCmd Bool
@@ -173,28 +174,109 @@ def flowTests : List (String × Bool) :=
           let (ok, db') := claimStatePure db tk.state (Int64.ofNat tk.expires_ms)
           (db', if ok then acc ++ [tk.state] else acc)) (OAuthDummyDb.empty, [])).2
       runClaims [t, t, ticketOf 1 0, t] == [t.state, (ticketOf 1 0).state]),
-    ("oauth: the provider's answer is a code and the state, or an error",
+    ("oauth: the provider's answer is a code and the state, or an error, with optional RFC 9207 iss",
       (match Answer.read [("state", "s"), ("code", "c")] with
-        | .code c s => c == ⟨"c"⟩ && s == "s" | _ => false)
-      && (match Answer.read [("error", "access_denied"), ("state", "s")] with
-        | .error e s => e == "access_denied" && s == some "s" | _ => false)
+        | .code c s iss => c == ⟨"c"⟩ && s == "s" && iss == none | _ => false)
+      && (match Answer.read [("state", "s"), ("code", "c"), ("iss", "https://id.example")] with
+        | .code c s iss => c == ⟨"c"⟩ && s == "s" && iss == some "https://id.example" | _ => false)
+      && (match Answer.read [("error", "access_denied"), ("state", "s"), ("iss", "https://id.example")] with
+        | .error e s iss => e == "access_denied" && s == some "s" && iss == some "https://id.example" | _ => false)
+      && (Answer.read [("state", "s"), ("code", "c"), ("iss", "a"), ("iss", "b")] matches .malformed)
       && (Answer.read [("code", "c")] matches .malformed)
       && (Answer.read [] matches .malformed)),
-    ("oauth: a discovery document gives a provider of OpenID Connect",
+    ("oauth: a discovery document gives a provider of OpenID Connect, respecting RFC 9207 metadata and userinfo_endpoint",
       let doc := "{\"issuer\":\"https://id.example\",\"authorization_endpoint\":\"https://id.example/a\",\
         \"token_endpoint\":\"https://id.example/t\",\"jwks_uri\":\"https://id.example/k\",\
+        \"userinfo_endpoint\":\"https://id.example/u\",\
         \"id_token_signing_alg_values_supported\":[\"RS256\",\"ES256\"],\
         \"code_challenge_methods_supported\":[\"S256\"]}"
-      match Discovery.read doc with
-      | some d =>
-        let p := d.provider "id"
-        d.algs == ["RS256", "ES256"] && d.challenges == ["S256"] && p.authorize == "https://id.example/a"
-          && p.token == "https://id.example/t"
-          && (match p.source with
-            | .idToken issuers jwks => issuers == ["https://id.example"] && jwks == "https://id.example/k"
-            | .userApi .. => false)
-          && (Discovery.read "{\"issuer\":\"i\"}").isNone
-      | none => false),
+      let docNoUi := "{\"issuer\":\"https://id.example\",\"authorization_endpoint\":\"https://id.example/a\",\
+        \"token_endpoint\":\"https://id.example/t\",\"jwks_uri\":\"https://id.example/k\"}"
+      let doc9207 := doc.replace "}" ",\"authorization_response_iss_parameter_supported\":true}"
+      let docHttp := doc.replace "https://id.example/u" "http://id.example/u"
+      Discovery.url "https://id.example" == "https://id.example/.well-known/openid-configuration"
+        && Discovery.url "https://id.example/" == "https://id.example/.well-known/openid-configuration"
+        && Discovery.url "https://id.example/tenant" == "https://id.example/tenant/.well-known/openid-configuration"
+        && (match Discovery.read doc with
+          | some d =>
+            d.algs == ["RS256", "ES256"] && d.challenges == ["S256"] && !d.issuerParamSupported
+              && d.userinfo == some "https://id.example/u"
+              && (match d.provider "id" with
+                | .ok p =>
+                  p.authorize == "https://id.example/a" && p.token == "https://id.example/t"
+                    && p.userinfo == none
+                    && p.issuerCheck == .ifPresent ["https://id.example"]
+                    && (match p.source with
+                      | .idToken issuers jwks => issuers == ["https://id.example"] && jwks == "https://id.example/k"
+                      | .userApi .. => false)
+                | .error _ => false)
+              && (match d.provider "id" (userInfo := .ignore) with
+                | .ok pIgn => pIgn.userinfo == none
+                | .error _ => false)
+              && (match d.provider "id" (userInfo := .ifAdvertised) with
+                | .ok pAdv => pAdv.userinfo == some "https://id.example/u"
+                | .error _ => false)
+              && (match d.provider "id" (userInfo := .required) with
+                | .ok pUi => pUi.userinfo == some "https://id.example/u"
+                    && pUi.called == ["https://id.example/t", "https://id.example/k", "https://id.example/u"]
+                | .error _ => false)
+              && (Discovery.read "{\"issuer\":\"i\"}").isNone
+          | none => false)
+        && (match Discovery.read docNoUi with
+          | some dNoUi =>
+            (dNoUi.provider "id" (userInfo := .required) matches .error .missingUserInfoEndpoint)
+              && (match dNoUi.provider "id" (userInfo := .ifAdvertised) with
+                | .ok pAdv => pAdv.userinfo == none
+                | .error _ => false)
+          | none => false)
+        && (match Discovery.read doc9207 with
+          | some d => d.issuerParamSupported
+              && (match d.provider "id" with
+                | .ok p => p.issuerCheck == .required ["https://id.example"]
+                | .error _ => false)
+          | none => false)
+        && (Discovery.verify "https://id.example" doc true .required).toOption.isSome
+        && (Discovery.verify "https://id.example" docNoUi true .required
+          matches .error .missingUserInfoEndpoint)
+        && (Discovery.verify "https://id.example" docNoUi true .ifAdvertised).toOption.isSome
+        && (Discovery.verify "https://other.example" doc true
+          matches .error (.issuerMismatch "https://other.example" "https://id.example"))
+        && (Discovery.verify "https://id.example" docHttp true
+          matches .error (.invalidUrl "http://id.example/u"))
+        && (Discovery.verify "https://id.example" docHttp false).toOption.isSome
+        && (Discovery.verify "https://id.example" "{bad" true matches .error .malformed)),
+    ("oauth: UserInfo.verify enforces OIDC Core §5.3.4 sub match and UserInfo.merge preserves key and emailVerified safety",
+      let id0 : Identity :=
+        { issuer := "https://id.example", subject := "u1",
+          email := some "u1@corp.example", emailVerified := true }
+      let goodBody := "{\"sub\":\"u1\",\"name\":\" Ada <L>\\n\",\"picture\":\"https://id.example/p.png\",\"hd\":\"corp.example\"}".toUTF8
+      let swapSubBody := "{\"sub\":\"u2\",\"email\":\"admin@corp.example\",\"email_verified\":true}".toUTF8
+      let diffEmailBody := "{\"sub\":\"u1\",\"email\":\"other@evil.example\"}".toUTF8
+      let dupSubBody := "{\"sub\":\"u1\",\"sub\":\"u2\"}".toUTF8
+      (match UserInfo.verify "u1" goodBody with
+        | .ok u =>
+          let merged := u.merge id0
+          u.sub == "u1" && merged.issuer == "https://id.example" && merged.subject == "u1"
+            && merged.email == some "u1@corp.example" && merged.emailVerified == true
+            && merged.name.map (·.val) == some "Ada <L>"
+            && merged.picture == some "https://id.example/p.png"
+            && merged.hostedDomain == some "corp.example"
+        | .error _ => false)
+        && (UserInfo.verify "u1" swapSubBody matches .error .subjectMismatch)
+        && (UserInfo.verify "u1" dupSubBody matches .error .malformed)
+        && (UserInfo.verify "u1" "{\"sub\":\"\"}".toUTF8 matches .error .malformed)
+        && (match UserInfo.verify "u1" diffEmailBody with
+          | .ok u =>
+            let merged := u.merge id0
+            merged.email == some "other@evil.example" && merged.emailVerified == false
+          | .error _ => false)
+        && (UserInfo.apply id0 (.ok (.text "{}" 500)) matches .error (.userInfo (.status 500)))
+        && (UserInfo.apply id0 (.error .timedOut) matches .error (.userInfo (.http _)))),
+    ("oauth: max_age and acr_values on Provider are sent on the authorization URL",
+      let p : Provider := { oidc with maxAge_s := some 300, allowedAcrs := ["urn:mfa", "urn:hw"] }
+      let (u, _) := (begin settings key p client 1000 (stateOf 0)).getD ("", "")
+      let q' := queryOf u
+      get q' "max_age" == some "300" && get q' "acr_values" == some "urn:mfa urn:hw"),
     ("oauth: the state of the provider's answer, an error's included",
       (Answer.read [("state", "s"), ("code", "c")]).state == some "s"
         && (Answer.read [("error", "e"), ("state", "s")]).state == some "s"
@@ -214,7 +296,9 @@ def flowTests : List (String × Bool) :=
       let r := refusedResponse (.denied "access_denied")
       r.status == 403 && String.fromUTF8? r.body == some "sign-in refused: the provider said access_denied\n"
         && [OAuth.Refusal.unknownProvider, .unknownState, .otherBrowser, .otherProvider, .expired,
-            .used, .malformed, .token "x", .idToken .nonce, .userApi "y", .unfinished].all (!·.describe.isEmpty)),
+            .used, .malformed, .issuerMismatch, .missingIssuer, .token "x", .idToken .nonce,
+            .userInfo .subjectMismatch, .userInfo .malformed, .userInfo (.status 500),
+            .userInfo (.http "x"), .userApi "y", .unfinished].all (!·.describe.isEmpty)),
     ("oauth: the code is exchanged with the verifier and the client's secret",
       tokenForm client ⟨"c"⟩ ⟨"v"⟩ == [("grant_type", "authorization_code"), ("code", "c"),
         ("redirect_uri", client.redirect), ("client_id", "app"), ("client_secret", "s3cret"),
@@ -254,7 +338,7 @@ def callbackTests : List (String × Bool) :=
   let hub : Source := .userApi ["u1", "u2"] fun _ => .ok id
   let asks (source : Source) (answered : Except Client.Failure Response) : String :=
     match Callback.exchanged source answered with
-    | .ok (.keys issuers jwks token) => s!"keys {issuers} {jwks} {token.kid}"
+    | .ok (.keys issuers jwks token _) => s!"keys {issuers} {jwks} {token.kid}"
     | .ok (.users urls _ access) => s!"users {urls} {access.reveal}"
     | .error why => why.describe
   let idToken (header : String) : Response :=
@@ -340,6 +424,26 @@ def callbackTests : List (String × Bool) :=
             && refusal (Callback.finish t.expires_ms x.ticket id) == some .expired
         | .error _ => false)
         && refusal replay == some .used),
+    ("oauth callback: RFC 9207 iss parameter is checked before code exchange",
+      let codeWithIss (i : String) := code ++ [("iss", i)]
+      let deniedWithIss (i : String) := denied ++ [("iss", i)]
+      let ifPres := IssuerCheck.ifPresent ["https://id.example"]
+      let req := IssuerCheck.required ["https://id.example"]
+      (Callback.validate key "id" client 2000 (some cookie) code ifPres).toOption.isSome
+        && (Callback.validate key "id" client 2000 (some cookie) (codeWithIss "https://id.example") ifPres).toOption.isSome
+        && refusal (Callback.validate key "id" client 2000 (some cookie) (codeWithIss "https://evil.example") ifPres)
+          == some .issuerMismatch
+        && refusal (Callback.validate key "id" client 2000 (some cookie) code req)
+          == some .missingIssuer
+        && (Callback.validate key "id" client 2000 (some cookie) (codeWithIss "https://id.example") req).toOption.isSome
+        && refusal (Callback.validate key "id" client 2000 (some cookie) (codeWithIss "https://evil.example") req)
+          == some .issuerMismatch
+        && refusal (Callback.validate key "id" client 2000 (some cookie) (deniedWithIss "https://evil.example") ifPres)
+          == some .issuerMismatch
+        && refusal (Callback.validate key "id" client 2000 (some cookie) denied req)
+          == some .missingIssuer
+        && refusal (Callback.validate key "id" client 2000 (some cookie) (deniedWithIss "https://id.example") req)
+          == some (.denied "access_denied")),
     ("oauth callback: the URLs a provider is called at",
       oidc.called == ["https://id.example/token", "https://id.example/jwks"]
         && { plain with source := hub }.called == ["https://id.example/token", "u1", "u2"]) ]
@@ -458,6 +562,55 @@ def claimTests : List (String × Bool) :=
         && named "\x01 " == none
         && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5}").any
           (·.identity.name.isNone)),
+    ("id token: iat in the future beyond skew is refused, within skew accepted, non-integer malformed",
+      checked { claims with iat := some 1000 } == none
+        && checked { claims with iat := some 1060 } == none
+        && checked { claims with iat := some 1061 } == some .issuedInFuture
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"iat\":10}").any
+          (·.iat == some 10)
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"iat\":\"10\"}").isNone
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"iat\":10.5}").isNone),
+    ("id token: auth_time is checked against maxAge_s + skew and rejected if in the future",
+      let xAge : IdToken.Expect := { expect with maxAge_s := some 300 }
+      checked { claims with authTime := some 1060 } == none
+        && checked { claims with authTime := some 1061 } == some .authTime
+        && checked claims xAge == some .authTime
+        && checked { claims with authTime := some 640 } xAge == none
+        && checked { claims with authTime := some 639 } xAge == some .authTime
+        && checked { claims with authTime := some 1061 } xAge == some .authTime
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"auth_time\":900}").any
+          (fun c => c.authTime == some 900 && c.identity.authTime == some 900)
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"auth_time\":\"900\"}").isNone),
+    ("id token: acr is checked against allowedAcrs when configured and exposed on Identity",
+      let xAcr : IdToken.Expect := { expect with allowedAcrs := ["urn:mfa", "urn:hw"] }
+      checked { claims with acr := some "urn:pw" } == none
+        && checked claims xAcr == some .acr
+        && checked { claims with acr := some "urn:pw" } xAcr == some .acr
+        && checked { claims with acr := some "urn:mfa" } xAcr == none
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"acr\":\"urn:mfa\"}").any
+          (fun c => c.acr == some "urn:mfa" && c.identity.acr == some "urn:mfa")
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"acr\":1}").isNone),
+    ("id token: at_hash matches OIDC Core §3.1.3.6 (SHA-256 for RS256/ES256/PS256, SHA-512 for EdDSA)",
+      let tok := "jHkWEdUXMU1BwAsC4vtUsZwnNvTIxEl0z9K3vx5KF0Y"
+      let h256 := IdToken.atHash .rs256 tok
+      let h512 := IdToken.atHash .eddsa tok
+      let xOpt : IdToken.Expect := { expect with atHash := .ifPresent ⟨tok⟩ }
+      let xReq : IdToken.Expect := { expect with atHash := .required ⟨tok⟩ }
+      -- OIDC Core §3.1.3.8 / RFC 7515: SHA-256 left-128-bit base64url of jHkWEd... is 77QmUPtjPfzWtF2AnpK9RQ
+      h256 == "77QmUPtjPfzWtF2AnpK9RQ"
+        && IdToken.atHash .es256 tok == h256 && IdToken.atHash .ps256 tok == h256
+        && h512 != h256 && h512.length == 43
+        && checked claims xOpt == none
+        && checked { claims with atHash := some h256 } xOpt == none
+        && checked { claims with atHash := some "wrong" } xOpt == some .atHash
+        && checked claims xReq == some .atHash
+        && checked { claims with atHash := some h256 } xReq == none
+        && checked { claims with atHash := some "wrong" } xReq == some .atHash
+        && (IdToken.check xReq { claims with atHash := some h512 } .eddsa).toOption.isSome
+        && (IdToken.check xReq { claims with atHash := some h256 } .eddsa matches .error .atHash)
+        && (readClaims "{\"iss\":\"i\",\"sub\":\"s\",\"aud\":\"a\",\"exp\":5,\"at_hash\":1}").isNone
+        && ((reprStr (IdToken.AtHashCheck.ifPresent ⟨tok⟩)).splitOn tok).length == 1
+        && ((reprStr (IdToken.AtHashCheck.required ⟨tok⟩)).splitOn tok).length == 1),
     ("id token: a display name is of 1 to 64 allowed characters",
       (DisplayName.of? "Ada").isSome && (DisplayName.of? "").isNone
         && (DisplayName.of? "a\nb").isNone && (DisplayName.of? "a\u2066b").isNone
@@ -785,9 +938,133 @@ def callbackFaultTests : List (String × Bool) :=
 def unitTests : List (String × Bool) :=
   flowTests ++ callbackTests ++ callbackFaultTests ++ keysTests ++ claimTests ++ edgeTests
 
+def refreshTests : List (String × Bool) :=
+  let keys0 := Auth.Keys.of key
+  let key2 : Hmac.Key := .of "a second encryption key, at least thirty-two bytes".toUTF8
+  let keysRot := keys0.rotate ⟨1, key2⟩
+  let rt : Secret := ⟨"rt-super-secret-value-12345"⟩
+  let atTok : Secret := ⟨"at-super-secret-value-67890"⟩
+  let encRt := TokenCipher.encrypt keys0 "hub" "alice" .refresh rt
+  let encAt := TokenCipher.encrypt keys0 "hub" "alice" .access atTok
+  let db0 := OAuthDummyDb.empty
+  let db1 := (runStateTxn db0 (Auth.Rows.OAuthTokens.store OAuthDummyDb.oauthTokensRef
+    "hub" "alice" encRt (some encAt) 2000 (some "read:user") 1000)).map (·.2) |>.getD db0
+  let encRt2 := TokenCipher.encrypt keys0 "hub" "alice" .refresh ⟨"rt-rotated"⟩
+  let encAt2 := TokenCipher.encrypt keys0 "hub" "alice" .access ⟨"at-rotated"⟩
+  let rotRes := runStateTxn db1 (Auth.Rows.OAuthTokens.rotate OAuthDummyDb.oauthTokensRef
+    "hub" "alice" 0 encAt2 5000 (some encRt2) none 2000)
+  let db2 := (rotRes.map (·.2)).getD db1
+  let staleRot := runStateTxn db2 (Auth.Rows.OAuthTokens.rotate OAuthDummyDb.oauthTokensRef
+    "hub" "alice" 0 encAt 9999 (some encRt) none 2500)
+  let staleRev := runStateTxn db2 (Auth.Rows.OAuthTokens.revoke OAuthDummyDb.oauthTokensRef
+    "hub" "alice" 0 2500)
+  let revRes := runStateTxn db2 (Auth.Rows.OAuthTokens.revoke OAuthDummyDb.oauthTokensRef
+    "hub" "alice" 1 3000)
+  let db3 := (revRes.map (·.2)).getD db2
+  let rotAfterRev := runStateTxn db3 (Auth.Rows.OAuthTokens.rotate OAuthDummyDb.oauthTokensRef
+    "hub" "alice" 2 encAt2 9000 (some encRt2) none 4000)
+  [ ("oauth refresh: TokenCipher encrypt/decrypt round-trip, key rotation, and AAD user/provider/kind binding",
+      TokenCipher.decrypt? keys0 "hub" "alice" .refresh encRt == some rt
+        && TokenCipher.decrypt? keysRot "hub" "alice" .refresh encRt == some rt
+        && (encRt.splitOn rt.reveal).length == 1
+        && TokenCipher.decrypt? keys0 "hub" "bob" .refresh encRt == none
+        && TokenCipher.decrypt? keys0 "other" "alice" .refresh encRt == none
+        && TokenCipher.decrypt? keys0 "hub" "alice" .access encRt == none
+        && TokenCipher.decrypt? (Auth.Keys.of key2) "hub" "alice" .refresh encRt == none),
+    ("oauth refresh: TokenCipher preserves v1 key/nonce derivation and decrypts pre-upgrade ciphertexts",
+      let preUpgradeV1 :=
+        "v1.0.4voMfCkf96Af8ZvOTMvftyz7BEEBqtuCVSHfnTENrTl4eykgEnoVYJV_yMuo4TC3e24cM3Y5VA"
+      TokenCipher.decrypt? keys0 "hub" "alice" .refresh preUpgradeV1 == some rt
+        && encRt == preUpgradeV1),
+    ("oauth refresh: Refresh.request builds RFC 6749 §6 form body with optional scope",
+      Refresh.request client rt == [("grant_type", "refresh_token"), ("refresh_token", rt.reveal),
+          ("client_id", "app"), ("client_secret", "s3cret")]
+        && Refresh.request client rt (some "read:user") ==
+          [("grant_type", "refresh_token"), ("refresh_token", rt.reveal),
+           ("client_id", "app"), ("client_secret", "s3cret"), ("scope", "read:user")]),
+    ("oauth refresh: Refresh.answer classifies refreshed, invalid_grant revoked, transient 5xx/429/network, and rejected 4xx",
+      (Refresh.answer (.ok (.text "{\"access_token\":\"a2\",\"token_type\":\"Bearer\",\"expires_in\":1800,\"refresh_token\":\"r2\",\"scope\":\"s\"}"))
+        == .refreshed ⟨"a2"⟩ (some 1800) (some ⟨"r2"⟩) (some "s"))
+        && (Refresh.answer (.ok (.text "{\"error\":\"invalid_grant\"}" 400)) == .revoked "invalid_grant")
+        && (Refresh.answer (.ok (.text "Service Unavailable" 503)) matches .transient _)
+        && (Refresh.answer (.ok (.text "{\"error\":\"invalid_grant\"}" 500)) matches .transient _)
+        && (Refresh.answer (.ok (.text "{\"error\":\"rate_limited\"}" 429)) matches .transient _)
+        && (Refresh.answer (.ok (.text "{\"error\":\"temporarily_unavailable\"}" 400)) == .transient "temporarily_unavailable")
+        && (Refresh.answer (.error .timedOut) matches .transient _)
+        && (Refresh.answer (.ok (.text "{\"error\":\"invalid_client\"}" 401)) == .rejected "invalid_client")
+        && (Refresh.answer (.ok (.text "{\"access_token\":\"a2\",\"token_type\":\"mac\"}" 200)) matches .rejected _)),
+    ("oauth refresh: Repr of Refresh.Result and Tokens never leaks plaintext Secret values",
+      let res := Refresh.Result.refreshed atTok (some 3600) (some rt) (some "read")
+      let toks : Tokens := { access := atTok, refresh := some rt, expiresIn_s := some 3600 }
+      let s1 := toString (repr res)
+      let s2 := toString (repr toks)
+      (s1.splitOn atTok.reveal).length == 1 && (s1.splitOn rt.reveal).length == 1
+        && (s2.splitOn atTok.reveal).length == 1 && (s2.splitOn rt.reveal).length == 1),
+    ("oauth refresh: Refresh.needsRefresh checks exact boundary around expiresAt_s - skew_s",
+      !Refresh.needsRefresh 1000 1061 60
+        && Refresh.needsRefresh 1000 1060 60
+        && Refresh.needsRefresh 1000 1059 60),
+    ("oauth refresh: OAuthTokens CAS rotate/revoke preserves newer grant on stale version and never resurrects revoked grant",
+      (rotRes.map (·.1)) == some .applied
+        && (db2.oauthTokens.get ("hub", "alice")).any (fun r =>
+          r.state == .active && r.version == 1 && r.refreshTokenEnc == encRt2
+            && r.accessTokenEnc == some encAt2 && r.expiresAt_s == 5000 && r.scope == some "read:user")
+        && (staleRot.map (·.1)) == some .stale && (staleRot.map (·.2)) == some db2
+        && (staleRev.map (·.1)) == some .stale && (staleRev.map (·.2)) == some db2
+        && (revRes.map (·.1)) == some .applied
+        && (db3.oauthTokens.get ("hub", "alice")).any (fun r =>
+          r.state == .revoked && r.version == 2 && r.refreshTokenEnc == "" && r.accessTokenEnc == none)
+        && (rotAfterRev.map (·.1)) == some .revoked
+        && (rotAfterRev.map (·.2)) == some db3),
+    ("oauth refresh: OAuthTokens.claimRefresh enforces durable lease, allows expiry takeover, rejects revoked/absent, and releaseRefreshLease clears lease under CAS",
+      let claimAbsent := runStateTxn db0 (Auth.Rows.OAuthTokens.claimRefresh OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 1000 15)
+      let claim1 := runStateTxn db1 (Auth.Rows.OAuthTokens.claimRefresh OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 1000 15)
+      let dbClaimed := (claim1.map (·.2)).getD db1
+      let claimInFlight := runStateTxn dbClaimed (Auth.Rows.OAuthTokens.claimRefresh OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 1010 15)
+      let claimAtExpiry := runStateTxn dbClaimed (Auth.Rows.OAuthTokens.claimRefresh OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 1015 15)
+      let dbTakeover := (claimAtExpiry.map (·.2)).getD dbClaimed
+      let releaseStale := runStateTxn dbTakeover (Auth.Rows.OAuthTokens.releaseRefreshLease OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 1)
+      let releaseOk := runStateTxn dbTakeover (Auth.Rows.OAuthTokens.releaseRefreshLease OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 2)
+      let dbReleased := (releaseOk.map (·.2)).getD dbTakeover
+      let claimAfterRelease := runStateTxn dbReleased (Auth.Rows.OAuthTokens.claimRefresh OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 1016 15)
+      let dbClaimedAgain := (claimAfterRelease.map (·.2)).getD dbReleased
+      let rotClearsLease := runStateTxn dbClaimedAgain (Auth.Rows.OAuthTokens.rotate OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 4 encAt2 5000 (some encRt2) none 1017)
+      let dbAfterRot := (rotClearsLease.map (·.2)).getD dbClaimedAgain
+      let claimRevoked := runStateTxn db3 (Auth.Rows.OAuthTokens.claimRefresh OAuthDummyDb.oauthTokensRef
+        "hub" "alice" 4000 15)
+      (claimAbsent.map (·.1)) == some .absent
+        && (match claim1 with
+            | some (.claimed r, _) => r.version == 1 && r.refreshLeaseUntil_s == 1015
+            | _ => false)
+        && (claimInFlight.map (·.1)) == some (.inFlight 1015)
+        && (claimInFlight.map (·.2)) == some dbClaimed
+        && (match claimAtExpiry with
+            | some (.claimed r, _) => r.version == 2 && r.refreshLeaseUntil_s == 1030
+            | _ => false)
+        && (releaseStale.map (·.1)) == some .stale && (releaseStale.map (·.2)) == some dbTakeover
+        && (releaseOk.map (·.1)) == some .applied
+        && (dbReleased.oauthTokens.get ("hub", "alice")).any (fun r =>
+            r.state == .active && r.version == 3 && r.refreshLeaseUntil_s == 0)
+        && (match claimAfterRelease with
+            | some (.claimed r, _) => r.version == 4 && r.refreshLeaseUntil_s == 1031
+            | _ => false)
+        && (rotClearsLease.map (·.1)) == some .applied
+        && (dbAfterRot.oauthTokens.get ("hub", "alice")).any (fun r =>
+            r.state == .active && r.version == 5 && r.refreshLeaseUntil_s == 0)
+        && (claimRevoked.map (·.1)) == some .revoked
+        && (claimRevoked.map (·.2)) == some db3) ]
+
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
-  unitTests ++ modelTests ()
+  unitTests ++ modelTests () ++ refreshTests
 
 /-! ## End to end, against the test kit's provider (`Lanes/Testing/OAuth.lean`) -/
 
@@ -857,7 +1134,8 @@ def live : Async (List (String × Bool)) := do
           ({ p.oidc "silent" with token := "http://127.0.0.1:1/token" }, p.client origin "silent"),
           ({ p.oidc "bare" with source := .idToken [p.issuer] (p.at "bare/jwks") },
             p.client origin "bare")]
-        ++ (discovered.map fun d => (d.provider "found", p.client origin "found")).toList
+        ++ (discovered.bind fun d => (d.provider "found").toOption.map fun prov =>
+            (prov, p.client origin "found")).toList
       key := testKey
       secure := false, http := { timeout_ms := 5000 } }
     let app ← serveOAuth signIn
@@ -972,6 +1250,238 @@ def live : Async (List (String × Bool)) := do
           app1.stop
       finally
         sharedMem.close
+      let discResults ← do
+        let pDisc ← Fake.start (sendIss := true) (localIssuer := true)
+        try
+          let discMismatch ← SignIn.discoverAt "https://wrong-issuer.example"
+            (Discovery.url pDisc.issuer) (http := { timeout_ms := 5000 }) (requireHttps := false)
+          let discHttps ← SignIn.discover pDisc.issuer (http := { timeout_ms := 5000 })
+            (requireHttps := true)
+          let provRes ← Provider.discover "disc" pDisc.issuer
+            (scopes := ["openid", "email", "profile"]) (userInfo := .required)
+            (http := { timeout_ms := 5000 }) (requireHttps := false)
+          match provRes with
+          | .error why =>
+            pure [("oauth live discovery: Provider.discover succeeds (" ++ why.describe ++ ")", false)]
+          | .ok prov =>
+            let discSignIn ← SignIn.start {
+              providers := [(prov, pDisc.client origin "disc")]
+              key := testKey, secure := false, http := { timeout_ms := 5000 } }
+            discSignIn.warmJwks
+            let jwksAfterWarm ← pDisc.jwksFetches.get
+            let discMem ← newOAuthMemory
+            try
+              let discRouter := oauthRouter discSignIn.config (onSignedIn := fun _ id _ =>
+                return Http.Response.text
+                  s!"{id.issuer} {id.subject} pic={id.picture.getD "-"} name={(id.name.map (·.val)).getD "-"}")
+              let discApp ← serveOAuthOn discSignIn (discMem.store OAuthDummyDb String) discRouter
+              try
+                let userWithPic : User := { user with picture := some "https://id.example/avatar.png" }
+                let (e2eGood, _, _) ← flow discApp.port pDisc "disc" .good (who := userWithPic)
+                let jwksAfterLogin ← pDisc.jwksFetches.get
+                let uiFetchesAfterLogin ← pDisc.userInfoFetches.get
+                -- Callback missing RFC 9207 `iss` parameter is rejected when discovery advertises it
+                let bNoIss ← Browser.new discApp.port origin
+                let begunNoIss ← bNoIss.get ["sign-in", "disc"]
+                let qNoIss := (← pDisc.approve (location begunNoIss) userWithPic .good).filter (·.1 != "iss")
+                let missingIss ← bNoIss.get ["sign-in", "disc", "callback"] qNoIss
+                -- UserInfo sub mismatch rejected (OIDC Core §5.3.4) without leaking access token
+                pDisc.userInfoMode.set (.wrongSub "attacker")
+                let (uiSubMismatch, _, _) ← flow discApp.port pDisc "disc" .good (who := userWithPic)
+                -- UserInfo HTTP 500 error rejected cleanly without leaking access token
+                pDisc.userInfoMode.set (.status 500)
+                let (uiHttp500, _, _) ← flow discApp.port pDisc "disc" .good (who := userWithPic)
+                -- UserInfo timeout rejected cleanly without leaking access token
+                pDisc.userInfoMode.set (.slow 1500)
+                let shortSignIn ← SignIn.start {
+                  providers := [(prov, pDisc.client origin "disc")]
+                  key := testKey, secure := false, http := { timeout_ms := 250 } }
+                let shortApp ← serveOAuth shortSignIn
+                let uiTimeout ← try
+                  let (r, _, _) ← flow shortApp.port pDisc "disc" .good (who := userWithPic)
+                  pure r
+                finally
+                  shortApp.stop
+                pure [
+                  ("oauth live discovery: end-to-end discovery, JWKS warm, RFC 9207 iss, token, JWKS verify, and UserInfo merge",
+                    jwksAfterWarm == 1 && jwksAfterLogin == 1 && uiFetchesAfterLogin == 1
+                      && status e2eGood == 200
+                      && text e2eGood == s!"{pDisc.issuer} user-1 pic=https://id.example/avatar.png name=Ada <L>"),
+                  ("oauth live discovery: RFC 9207 callback missing iss is refused when discovery requires it",
+                    refused missingIss "did not name the provider's issuer"),
+                  ("oauth live discovery: issuer mismatch in discovery document is rejected (OIDC Discovery §4.3)",
+                    match discMismatch with
+                    | .error (.issuerMismatch "https://wrong-issuer.example" actual) => actual == pDisc.issuer
+                    | _ => false),
+                  ("oauth live discovery: http:// discovery URL is rejected when requireHttps = true",
+                    discHttps matches .error (.invalidUrl _)),
+                  ("oauth live userinfo: sub mismatch is rejected (OIDC Core §5.3.4) without leaking tokens",
+                    refused uiSubMismatch "subject mismatch" && !shows uiSubMismatch "at-code-"),
+                  ("oauth live userinfo: HTTP 500 error is handled cleanly without leaking tokens",
+                    refused uiHttp500 "status 500" && !shows uiHttp500 "at-code-"),
+                  ("oauth live userinfo: timeout is handled cleanly without leaking tokens",
+                    refused uiTimeout "no answer" && !shows uiTimeout "at-code-") ]
+              finally
+                discApp.stop
+            finally
+              discMem.close
+        finally
+          pDisc.stop
+      -- End-to-end encrypted token storage, refresh/rotation, 401 retry, transient 503, and revocation
+      let refreshMem ← newOAuthMemory
+      let refreshLive ← try
+        let store := refreshMem.store OAuthDummyDb String
+        let tokenKey : Hmac.Key := .of "token-at-rest-encryption-key-thirty-two-bytes!".toUTF8
+        let apiCfg : ApiClient.Config := { tokenKeys := Auth.Keys.of tokenKey }
+        let hubProvider := p.userApi "hub"
+        let hubClient := p.client origin "hub"
+        let now_ms ← Clock.wallMs
+        let (authUrl, bindingCookie) :=
+          (OAuth.begin {} key hubProvider hubClient now_ms (stateOf 77)).getD ("", "")
+        let hubUser : User := { subject := "42", login := "octo", email := some "o@example.com" }
+        let cbQuery ← p.approve authUrl hubUser .good
+        let exchange ← match Callback.validate key "hub" hubClient now_ms (some bindingCookie) cbQuery with
+          | .ok x => pure x
+          | .error why => throw (IO.userError s!"validate failed: {why.describe}")
+        let (id, toks) ← match ← signIn.exchangeWithTokens hubProvider hubClient exchange with
+          | .ok pair => pure pair
+          | .error why => throw (IO.userError s!"exchangeWithTokens failed: {why.describe}")
+        let storedRes ← SignIn.storeTokens apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject toks
+        -- Inspect raw DB row: ciphertext must not contain plaintext and wrong AAD must fail decryption
+        let m0 : Moment := { now_ms, seed := 1 }
+        let rawRow := match ← (store.query "test.get_row" m0
+            (Auth.Rows.OAuthTokens.get OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+          | .ok r => r
+          | _ => none
+        let encryptedOk := match rawRow, toks.refresh with
+          | some r, some rt =>
+            (r.refreshTokenEnc.splitOn rt.reveal).length == 1
+              && r.accessTokenEnc.any (fun a => (a.splitOn toks.access.reveal).length == 1)
+              && TokenCipher.decrypt? apiCfg.tokenKeys "hub" id.subject .refresh r.refreshTokenEnc == some rt
+              && TokenCipher.decrypt? apiCfg.tokenKeys "hub" "other-user" .refresh r.refreshTokenEnc == none
+              && TokenCipher.decrypt? apiCfg.tokenKeys "other-prov" id.subject .refresh r.refreshTokenEnc == none
+              && TokenCipher.decrypt? apiCfg.tokenKeys "hub" id.subject .access r.refreshTokenEnc == none
+          | _, _ => false
+        -- 1. API call with valid cached access token (0 refreshes)
+        p.refreshCalls.set 0
+        let protectedUrl := p.at "api/protected"
+        let call1 ← signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl
+        let callsAfter1 ← p.refreshCalls.get
+        -- 2. Expire cached access token in DB + enable refresh-token rotation -> auto-refresh & persist rotated token
+        let _ ← match rawRow with
+          | some r => (store.txn "test.expire_row" m0
+              (Auth.Rows.OAuthTokens.store OAuthDummyDb.oauthTokensRef
+                r.provider r.subject r.refreshTokenEnc r.accessTokenEnc 0 r.scope 0)).block
+          | none => pure (.ok ())
+        p.setRefreshMode .rotate
+        let call2 ← signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl
+        let callsAfter2 ← p.refreshCalls.get
+        let rowAfterRot := match ← (store.query "test.get_rot" m0
+            (Auth.Rows.OAuthTokens.get OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+          | .ok r => r
+          | _ => none
+        let rotatedRt := rowAfterRot.bind fun r =>
+          TokenCipher.decrypt? apiCfg.tokenKeys "hub" id.subject .refresh r.refreshTokenEnc
+        let rotatedAt := rowAfterRot.bind fun r =>
+          r.accessTokenEnc.bind (TokenCipher.decrypt? apiCfg.tokenKeys "hub" id.subject .access)
+        let rotationOk :=
+          (rotatedRt.any fun rt => toks.refresh.any fun oldRt => rt != oldRt)
+            && (rotatedAt.any fun at' => at' != toks.access)
+        -- 3. Invalidate access token on server while DB says unexpired -> /api/user & /api/emails return 401,
+        --    and callAsUser triggers 1 bounded refresh + retry
+        if let some at' := rotatedAt then p.expireAccess at'.reveal
+        let expiredUserResp ← match rotatedAt with
+          | some at' => Testing.S3.follow (p.at "api/user") .get (headers := [("authorization", s!"Bearer {at'.reveal}")])
+          | none => pure none
+        let expiredEmailsResp ← match rotatedAt with
+          | some at' => Testing.S3.follow (p.at "api/emails") .get (headers := [("authorization", s!"Bearer {at'.reveal}")])
+          | none => pure none
+        p.setRefreshMode .normal
+        let call3 ← signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl
+        let callsAfter3 ← p.refreshCalls.get
+        -- 3b. Concurrent refresh-token rotation race (5 iterations): two callers race on an expired
+        --     grant while the provider rotates refresh tokens; the durable refresh lease ensures only
+        --     one caller hits the provider per race while the other waits and gets the fresh token
+        p.setRefreshMode .rotate
+        let mut raceAllOk := true
+        for _ in [:5] do
+          let rowBeforeRace := match ← (store.query "test.get_race" m0
+              (Auth.Rows.OAuthTokens.get OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+            | .ok r => r
+            | _ => none
+          let _ ← match rowBeforeRace with
+            | some r => (store.txn "test.expire_race" m0
+                (Auth.Rows.OAuthTokens.store OAuthDummyDb.oauthTokensRef
+                  r.provider r.subject r.refreshTokenEnc r.accessTokenEnc 0 r.scope 0)).block
+            | none => pure (.ok ())
+          let callsBefore ← p.refreshCalls.get
+          let tRace1 ← IO.asTask (signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl)
+          let tRace2 ← IO.asTask (signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl)
+          let race1 ← IO.ofExcept tRace1.get
+          let race2 ← IO.ofExcept tRace2.get
+          let callsAfter ← p.refreshCalls.get
+          let rowAfterRace := match ← (store.query "test.after_race" m0
+              (Auth.Rows.OAuthTokens.getActive OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+            | .ok r => r
+            | _ => none
+          let iterOk :=
+            (match race1 with | .ok r => r.status == 200 | _ => false)
+              && (match race2 with | .ok r => r.status == 200 | _ => false)
+              && callsAfter == callsBefore + 1
+              && rowAfterRace.any (fun r => r.state == .active && !r.refreshTokenEnc.isEmpty && r.refreshLeaseUntil_s == 0)
+          if !iterOk then raceAllOk := false
+        -- 4. Transient 503 on refresh must NOT revoke the stored grant and must release the lease
+        let rowBefore503 := match ← (store.query "test.get_503" m0
+            (Auth.Rows.OAuthTokens.get OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+          | .ok r => r
+          | _ => none
+        let _ ← match rowBefore503 with
+          | some r => (store.txn "test.expire_503" m0
+              (Auth.Rows.OAuthTokens.store OAuthDummyDb.oauthTokensRef
+                r.provider r.subject r.refreshTokenEnc r.accessTokenEnc 0 r.scope 0)).block
+          | none => pure (.ok ())
+        p.setRefreshMode .transient503
+        let call503 ← signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl
+        let rowAfter503 := match ← (store.query "test.after_503" m0
+            (Auth.Rows.OAuthTokens.getActive OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+          | .ok r => r
+          | _ => none
+        -- 5. invalid_grant revokes the stored grant and wipes its tokens
+        p.setRefreshMode .revoke
+        let callRevoked ← signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl
+        let rowAfterRevoke := match ← (store.query "test.after_rev" m0
+            (Auth.Rows.OAuthTokens.get OAuthDummyDb.oauthTokensRef "hub" id.subject)).block with
+          | .ok r => r
+          | _ => none
+        let callsBeforeAfterRevoke ← p.refreshCalls.get
+        let callAfterRevoke ← signIn.callAsUser apiCfg store OAuthDummyDb.oauthTokensRef "hub" id.subject protectedUrl
+        let callsAfterAfterRevoke ← p.refreshCalls.get
+        pure [
+          ("oauth live: code exchange returns refresh token and storeTokens encrypts at rest with AAD binding",
+            storedRes.isOk && toks.refresh.isSome && encryptedOk),
+          ("oauth live: callAsUser calls protected API with cached access token without refreshing",
+            (match call1 with | .ok r => r.status == 200 && ((String.fromUTF8? r.body).getD "").contains "\"subject\":\"42\"" | _ => false)
+              && callsAfter1 == 0),
+          ("oauth live: callAsUser auto-refreshes expired token and persists rotated refresh token",
+            (match call2 with | .ok r => r.status == 200 && ((String.fromUTF8? r.body).getD "").contains "at-refreshed-" | _ => false)
+              && callsAfter2 == 1 && rotationOk),
+          ("oauth live: Fake.expireAccess rejects expired access tokens on /api/user and /api/emails",
+            status expiredUserResp == 401 && status expiredEmailsResp == 401),
+          ("oauth live: callAsUser retries once on 401 after refreshing an invalidated access token",
+            (match call3 with | .ok r => r.status == 200 | _ => false) && callsAfter3 == 2),
+          ("oauth live: concurrent refresh rotation race (5 iterations) single-flights via durable lease and both callers succeed",
+            raceAllOk),
+          ("oauth live: transient 503 during refresh returns refreshTransient, releases lease, and does NOT revoke stored grant",
+            (call503 matches .error (.refreshTransient _))
+              && rowAfter503.any (fun r => r.state == .active && !r.refreshTokenEnc.isEmpty && r.refreshLeaseUntil_s == 0)),
+          ("oauth live: invalid_grant revokes stored grant, wipes tokens, and subsequent calls fail with noGrant",
+            (callRevoked matches .error (.grantRevoked "invalid_grant"))
+              && rowAfterRevoke.any (fun r => r.state == .revoked && r.refreshTokenEnc == "" && r.accessTokenEnc == none)
+              && (callAfterRevoke matches .error .noGrant)
+              && callsAfterAfterRevoke == callsBeforeAfterRevoke)
+        ]
+      finally
+        refreshMem.close
       return [
         ("oauth live: a sign-in is begun with a redirect and a cookie, over plain HTTP without __Host-",
           begun.any fun r => r.status == 302
@@ -1025,7 +1535,7 @@ def live : Async (List (String × Bool)) := do
         ("oauth live: state is claimed before contacting the provider token endpoint",
           refused preClaimed "used already"),
         ("oauth live: a callback replayed on a second instance sharing a key and store is refused via OAuthStates.claim",
-          status clusterGood == 200 && refused clusterReplay "used already") ]
+          status clusterGood == 200 && refused clusterReplay "used already") ] ++ discResults ++ refreshLive
     finally
       app.stop
   finally

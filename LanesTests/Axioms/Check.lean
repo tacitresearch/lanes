@@ -7,180 +7,92 @@ import Lanes.Proofs
 /-! The axiom gate (see `LanesTests/Axioms.lean`) for the theorems of `Lanes/Check/`. -/
 
 -- Lanes.Check.LassoSound
-/-- info: 'Lanes.Check.Lasso.check_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Lasso.check_sound
-
-/-- info: 'Lanes.Check.Lasso.check_sound_of_respects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Lasso.check_sound_of_respects
-
-/-- info: 'Lanes.Check.live_starved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.live_starved
-
-/-- info: 'Lanes.Check.live_starved_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.live_starved_sound
-
-/-- info: 'Lanes.Check.live_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.live_sound
-
-/-- info: 'Lanes.Check.live_sound_of_lawful' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.live_sound_of_lawful
-
-/-- info: 'Lanes.Check.live_ok_spec_fair' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.live_ok_spec_fair
-
-/-- info: 'Lanes.Check.live_starved_spec_fair' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.live_starved_spec_fair
+lanes_gate [
+  Lanes.Check.Lasso.check_sound,
+  Lanes.Check.Lasso.check_sound_of_respects,
+  Lanes.Check.live_starved,
+  Lanes.Check.live_starved_sound,
+  Lanes.Check.live_sound,
+  Lanes.Check.live_sound_of_lawful,
+  Lanes.Check.live_ok_spec_fair,
+  Lanes.Check.live_starved_spec_fair
+]
 
 -- Lanes.Check.Search
-/-- info: 'Lanes.Check.Report.passed_iff' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Check.Report.passed_iff
-
-/-- info: 'Lanes.Check.Report.exitCode_eq_zero_iff' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Check.Report.exitCode_eq_zero_iff
-
-/-- info: 'Lanes.Check.Report.ok_iff' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Check.Report.ok_iff
-
-/-- info: 'Lanes.Db.Invariant.always_holds' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Db.Invariant.always_holds
+lanes_gate [
+  Lanes.Check.Report.passed_iff,
+  Lanes.Check.Report.exitCode_eq_zero_iff,
+  Lanes.Check.Report.ok_iff,
+  Lanes.Db.Invariant.always_holds
+]
 
 -- Lanes.Check.SearchSound
-/-- info: 'Lanes.Check.search_violated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_violated
-
-/-- info: 'Lanes.Check.search_deadlock' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_deadlock
-
-/-- info: 'Lanes.Check.search_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_witness
-
-/-- info: 'Lanes.Check.search_states_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_states_le
-
-/-- info: 'Lanes.Check.search_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_sound
-
-/-- info: 'Lanes.Check.search_sound_of_lawful' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_sound_of_lawful
-
-/-- info: 'Lanes.Check.search_ok_spec_invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_ok_spec_invariant
-
-/-- info: 'Lanes.Check.search_violated_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_violated_spec
-
-/-- info: 'Lanes.Check.search_witness_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_witness_spec
-
-/-- info: 'Lanes.Check.search_unreached' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_unreached
-
-/-- info: 'Lanes.Check.search_deadlock_free' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_deadlock_free
-
-/-- info: 'Lanes.Check.search_reached' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_reached
-
-/-- info: 'Lanes.Check.search_unreached_exists' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_unreached_exists
+lanes_gate [
+  Lanes.Check.search_violated,
+  Lanes.Check.search_deadlock,
+  Lanes.Check.search_witness,
+  Lanes.Check.search_states_le,
+  Lanes.Check.search_sound,
+  Lanes.Check.search_sound_of_lawful,
+  Lanes.Check.search_ok_spec_invariant,
+  Lanes.Check.search_violated_spec,
+  Lanes.Check.search_witness_spec,
+  Lanes.Check.search_unreached,
+  Lanes.Check.search_deadlock_free,
+  Lanes.Check.search_reached,
+  Lanes.Check.search_unreached_exists
+]
 
 -- Lanes.Check.DstSound
-/-- info: 'Lanes.Check.shrinkTrace_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.shrinkTrace_sound
-
-/-- info: 'Lanes.Check.fuzzModel_failure_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.fuzzModel_failure_valid
-
-/-- info: 'Lanes.Check.fuzzModel_reached_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.fuzzModel_reached_sound
-
-/-- info: 'Lanes.Check.dstWithRole_sound_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.dstWithRole_sound_spec
-
-/-- info: 'Lanes.Check.dstWithRole_reached_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.dstWithRole_reached_spec
-
-/-- info: 'Lanes.Check.dstWithPolicy_sound_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.dstWithPolicy_sound_spec
-
-/-- info: 'Lanes.Check.dstWithPolicy_reached_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.dstWithPolicy_reached_spec
+lanes_gate [
+  Lanes.Check.shrinkTrace_sound,
+  Lanes.Check.fuzzModel_failure_valid,
+  Lanes.Check.fuzzModel_reached_sound,
+  Lanes.Check.dstWithRole_sound_spec,
+  Lanes.Check.dstWithRole_reached_spec,
+  Lanes.Check.dstWithPolicy_sound_spec,
+  Lanes.Check.dstWithPolicy_reached_spec
+]
 
 -- Lanes.Check.ServiceSound
-/-- info: 'Lanes.Check.Service.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.invariant
-
-/-- info: 'Lanes.Check.Service.invariantAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.invariantAt
-
-/-- info: 'Lanes.Check.Service.Handler.preserves_of_cmd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.Handler.preserves_of_cmd
-
-/-- info: 'Lanes.Check.Service.Routes.task_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.Routes.task_preserves
-
-/-- info: 'Lanes.Check.Service.Routes.task_noCalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.Routes.task_noCalls
-
-/-- info: 'Lanes.Check.Service.within' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.within
-
-/-- info: 'Lanes.Check.Service.tasks_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.tasks_le
-
-/-- info: 'Lanes.Check.Service.next_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.next_owed
-
-/-- info: 'Lanes.Check.Service.startable_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.startable_iff
-
-/-- info: 'Lanes.Check.Service.eventSteps_fits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.eventSteps_fits
-
-/-- info: 'Lanes.Check.Service.tickSteps_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.tickSteps_iff
-
-/-- info: 'Lanes.Check.Service.Routes.serving_mint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.Routes.serving_mint
-
-/-- info: 'Lanes.Check.Service.ofApp_invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.ofApp_invariant
+lanes_gate [
+  Lanes.Check.Service.invariant,
+  Lanes.Check.Service.invariantAt,
+  Lanes.Check.Service.invariantProgram,
+  Lanes.Check.Service.Handler.preserves_of_cmd,
+  Lanes.Check.Service.Routes.task_preserves,
+  Lanes.Check.Service.Routes.program_preserves,
+  Lanes.Check.Service.Routes.task_noCalls,
+  Lanes.Check.Service.within,
+  Lanes.Check.Service.tasks_le,
+  Lanes.Check.Service.next_owed,
+  Lanes.Check.Service.startable_iff,
+  Lanes.Check.Service.eventSteps_fits,
+  Lanes.Check.Service.tickSteps_iff,
+  Lanes.Check.Service.Routes.serving_mint,
+  Lanes.Check.Service.ofApp_invariant
+]
 
 -- Lanes.Check.ServiceStoreSound
-/-- info: 'Lanes.Check.Service.refines_store' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.refines_store
-
-/-- info: 'Lanes.Check.Service.refines_storeAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.refines_storeAt
-
-/-- info: 'Lanes.Check.Service.invariant_of_store' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.invariant_of_store
+lanes_gate [
+  Lanes.Check.Service.refines_store,
+  Lanes.Check.Service.refines_storeAt,
+  Lanes.Check.Service.invariant_of_store
+]
 
 -- Lanes.Check.ServiceTasksSound
-/-- info: 'Lanes.Check.Service.Tasks.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.Tasks.invariant
-
-/-- info: 'Lanes.Check.Service.Tasks.invariant_all' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.Tasks.invariant_all
+lanes_gate [
+  Lanes.Check.Service.Tasks.invariant,
+  Lanes.Check.Service.Tasks.invariant_all
+]
 
 -- Lanes.Check.ServiceLiveSound
-/-- info: 'Lanes.Check.Service.next_stepped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.next_stepped
-
-/-- info: 'Lanes.Check.Service.Live.base_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.Live.base_step
-
-/-- info: 'Lanes.Check.Service.Live.invariant_of_served' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.Live.invariant_of_served
-
-/-- info: 'Lanes.Check.Service.Live.shown_forward' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.Live.shown_forward
-
-/-- info: 'Lanes.Check.Service.Live.recorded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.Live.recorded
-
-/-- info: 'Lanes.Check.Service.run_of_not_wrote' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.run_of_not_wrote
-
-/-- info: 'Lanes.Check.Service.commit_store' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Service.commit_store
+lanes_gate [
+  Lanes.Check.Service.next_stepped,
+  Lanes.Check.Service.Live.base_step,
+  Lanes.Check.Service.Live.invariant_of_served,
+  Lanes.Check.Service.Live.shown_forward,
+  Lanes.Check.Service.Live.recorded,
+  Lanes.Check.Service.run_of_not_wrote,
+  Lanes.Check.Service.commit_store
+]

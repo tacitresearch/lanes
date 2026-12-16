@@ -17,11 +17,14 @@ public import Lanes.Check.ServiceLiveSound
 public import Lanes.Outside.Effects.Basic
 public import Lanes.Outside.Events
 public import Lanes.Outside.Idempotent
+public import Lanes.Outside.Mail
 public import Lanes.Outside.ObjectStore
 public import Lanes.Outside.PubSub
 public import Lanes.Proof.DbSimp
+public import Lanes.Proof.Gate
 public import Lanes.Proof.UnfoldsLibrary
 public import Lanes.Proof.List
+public import Lanes.Data.TimeSound
 public import Lanes.Db.DbMModel
 public import Lanes.Db.DbMSound
 public import Lanes.Db.DbMStoreSound
@@ -47,7 +50,9 @@ public import Lanes.Lib.Net.DialSound
 public import Lanes.Lib.Net.UrlSound
 public import Lanes.Web.Auth.RowsSound
 public import Lanes.Web.Auth.TokenSound
+public import Lanes.Web.Auth.TotpSound
 public import Lanes.Web.Auth.OAuthSound
+public import Lanes.Web.Auth.RefreshSound
 public import Lanes.Web.Http.SealedCookieSound
 public import Lanes.Web.Html.BasicSound
 public import Lanes.Web.Html.HtmxSound
@@ -56,8 +61,10 @@ public import Lanes.Runtime.OffloadSound
 public import Lanes.Web.Http.StreamingSound
 public import Lanes.Web.Http.LiveWireSound
 public import Lanes.Web.LiveStateSound
+public import Lanes.Web.MailSound
 public import Lanes.Web.ServerConfigSound
 public import Lanes.Web.Http.ClientSound
+public import Lanes.Web.Http.ClientPoolSound
 public import Lanes.Web.Http.GateSound
 public import Lanes.Web.Http.ConnSound
 public import Lanes.Web.Http.Router.ServingSound
@@ -75,6 +82,7 @@ public import Lanes.Web.Http.SseSound
 public import Lanes.Web.Http.SigV4Sound
 public import Lanes.Web.Http.CorsSound
 public import Lanes.Web.Http.WireSound
+public import Lanes.Web.Http.WsTopicSound
 
 /-!
 The framework's soundness theorems, verification models, and proof helpers: what the kernel, the

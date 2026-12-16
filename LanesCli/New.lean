@@ -2,6 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
+import LanesCli.Args
 import LanesCli.Lint
 import LanesCli.Toml
 
@@ -20,6 +21,7 @@ inductive Source where
   | git (url rev : String) (why : List String := [])
   /-- A local checkout, for developing Lanes itself. -/
   | path (dir : String)
+  deriving DecidableEq, Repr
 
 def Source.toToml : Source → String
   | .git url rev why =>
@@ -27,6 +29,46 @@ def Source.toToml : Source → String
   | .path dir => s!"path = \"{dir}\""
 
 def repository : String := "https://github.com/tacitresearch/lanes"
+
+/-- The release tag compiled into this `lanes` binary, matching `version` in `lakefile.lean`.
+Used when `lanes new` runs outside a Lanes git checkout (for example, as a standalone installed
+binary) without `--rev` or `--lanes-path`. -/
+def defaultRev : String := "v0.2.0"
+
+/-- The source written to `lakefile.toml` when `lanes new` runs standalone (outside a Lanes git
+checkout) without `--rev` or `--lanes-path`. -/
+def defaultSource : Source :=
+  .git repository defaultRev
+    [ s!"Lanes {defaultRev}, the release this `lanes` binary was built for.",
+      "To move to another version, change `rev` and run `lake update lanes`." ]
+
+/-- Result of inspecting whether `lanes` is running from a Lanes git checkout. -/
+inductive CheckoutStatus where
+  /-- Installed standalone outside a Lanes checkout. -/
+  | standalone
+  /-- Running inside a Lanes git checkout, whose commit/tag was resolved by `git`. -/
+  | ok (source : Source) (warnings : List String)
+  /-- Running inside a recognized Lanes checkout, but `git` could not resolve `HEAD`. -/
+  | gitUnavailable
+  deriving DecidableEq, Repr
+
+/-- Resolve the Lanes dependency source and any warnings for `lanes new`.
+Explicit `--lanes-path` and `--rev` always win; otherwise uses the git checkout when
+`status` is `.ok`, falls back cleanly to `defaultSource` when `.standalone`, and warns while
+falling back to `defaultSource` when `.gitUnavailable` inside a recognized checkout. -/
+def resolveSource (opt : NewSourceOpt) (status : CheckoutStatus) :
+    Source × List String :=
+  match opt with
+  | .path p => (.path p, [])
+  | .rev r => (.git repository r, [])
+  | .checkout =>
+    match status with
+    | .ok source warns => (source, warns)
+    | .standalone => (defaultSource, [])
+    | .gitUnavailable =>
+      (defaultSource,
+        [s!"git cannot say which commit this checkout of Lanes is at, so the app requires \
+          `{defaultRev}`; give `--rev` to pin another version"])
 
 /-- What the lakefile requires when `lanes new` is given no `--rev`: the release tag of the
 checkout it runs from, else that checkout's commit. Either way the app builds against the Lanes
@@ -70,18 +112,20 @@ def checkoutOf (appPath : System.FilePath) : Option System.FilePath := do
     && lakeDir.fileName == some ".lake")
   return dir
 
-/-- What `pinned` gives for the checkout this executable was built in
-(`<checkout>/.lake/build/bin/lanes`), and what to warn of, or `none` if git cannot say. -/
-def ofCheckout : IO (Option (Source × List String)) := do
-  let some dir := checkoutOf (← IO.appPath) | return none
+/-- Inspect whether this executable was built inside a Lanes git checkout
+(`<checkout>/.lake/build/bin/lanes`), returning `.standalone` when installed elsewhere,
+`.gitUnavailable` when inside a recognized checkout whose `git` cannot resolve `HEAD`, or `.ok`
+with the pinned source and any warnings. -/
+def ofCheckout : IO CheckoutStatus := do
+  let some dir := checkoutOf (← IO.appPath) | return .standalone
   for marker in ["Lanes.lean", "LanesCli/New.lean", ".git"] do
-    unless ← (dir / marker).pathExists do return none
-  let some commit ← runGit dir ["rev-parse", "HEAD"] | return none
+    unless ← (dir / marker).pathExists do return .standalone
+  let some commit ← runGit dir ["rev-parse", "HEAD"] | return .gitUnavailable
   let tag? ← runGit dir ["describe", "--tags", "--exact-match", "--match", "v*", "HEAD"]
   let released := (← runGit dir ["tag", "--list", "v*"]).isSome
   let onRemote := (← runGit dir ["branch", "--remotes", "--contains", "HEAD"]).isSome
   let dirty := (← runGit dir ["status", "--porcelain", "--untracked-files=no"]).isSome
-  return some (pinned tag? commit released, warnings commit onRemote dirty)
+  return .ok (pinned tag? commit released) (warnings commit onRemote dirty)
 
 /-- The package's name as a `lakefile.toml` gives it: its top-level key `name`, before the first
 table (`[[require]]` has a `name` too). It is also the name of the application's executable that

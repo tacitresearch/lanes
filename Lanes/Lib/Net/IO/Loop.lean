@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Init.System.IO
+public import Lanes.Lib.Time.IO.Clock
 
 /-!
 The bindings of `native/loop.c`: non-blocking TCP sockets and their readiness, for a loop a
@@ -135,5 +136,47 @@ opaque read (socket : UInt32) (max : USize) : BaseIO Read
 `broken`. -/
 @[extern "lanes_loop_write"]
 opaque write (socket : UInt32) (bytes : @& ByteArray) (start : USize) : BaseIO UInt64
+
+/-- Event loop, non-blocking socket, pipe, and clock operations used by the serving path.
+`Ops.real` binds the OS calls (`native/loop.c`, `IO.monoMsNow`, `Clock.wallMs`); deterministic
+simulation tests supply a virtual in-memory implementation. -/
+structure Ops where
+  new : BaseIO UInt32
+  pin : UInt32 → BaseIO Bool
+  add : UInt32 → UInt32 → BaseIO Bool
+  wait : UInt32 → ByteArray → UInt32 → BaseIO ByteArray
+  event : ByteArray → USize → UInt64
+  read : UInt32 → USize → BaseIO Read
+  write : UInt32 → ByteArray → USize → BaseIO UInt64
+  shutdown : UInt32 → BaseIO Unit
+  close : UInt32 → BaseIO Unit
+  connect : ByteArray → UInt16 → BaseIO UInt32
+  accept : UInt32 → BaseIO UInt32
+  peer : UInt32 → BaseIO ByteArray
+  pipe : BaseIO UInt64
+  give : UInt32 → UInt32 → BaseIO Bool
+  receive : UInt32 → BaseIO UInt32
+  monoMsNow : BaseIO Nat
+  wallMs : IO Nat
+
+def Ops.real : Ops := {
+  new := Loop.new
+  pin := Loop.pin
+  add := Loop.add
+  wait := Loop.wait
+  event := Loop.event
+  read := Loop.read
+  write := Loop.write
+  shutdown := Loop.shutdown
+  close := Loop.close
+  connect := Loop.connect
+  accept := Loop.accept
+  peer := Loop.peer
+  pipe := Loop.pipe
+  give := Loop.give
+  receive := Loop.receive
+  monoMsNow := IO.monoMsNow
+  wallMs := Lanes.Clock.wallMs
+}
 
 end Lanes.Loop

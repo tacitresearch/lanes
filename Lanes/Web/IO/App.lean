@@ -255,7 +255,9 @@ def start {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] 
     (workers_eq : workers.map (·.worker) = writes.workers := by rfl) : IO Running := do
   let _ := workers_eq
   let runningWorkers ← workers.mapM fun bw =>
-    Lanes.block (Db.Worker.start bw.worker.lease.jobs bw.worker.workflow store bw.call bw.worker.poll_ms)
+    Lanes.block (Db.Worker.start bw.worker.lease.jobs bw.worker.workflow store bw.call bw.worker.poll_ms
+      (claimStep := some fun m lim =>
+        store.claimDue "jobs.claim" m bw.worker.queue bw.worker.lease.jobs bw.worker.onEnd lim))
   let pruner ← Db.Pruner.start store writes.prunes
   let stopBg : Async Unit := do
     pruner.stop

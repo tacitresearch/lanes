@@ -156,7 +156,7 @@ theorem api_again (at_s at_s' : Int64) (n : Name) (mem mem' : Member) (seq : Seq
     (h : (apiChangeTxn config at_s n mem seq op).run m ids i db = .ok (rem, db', i')) :
     (apiChangeTxn config at_s' n mem' seq op).run m' ids' i₂ db' = .ok (rem, db', i₂) := by
   unfold apiChangeTxn at h ⊢
-  exact apiKeysCodec.once_replay (keyOf n seq) op.text _ _ RookeryError.reusedSeq RookeryError.reusedSeq m m'
+  exact RookeryDb.apiKeysKeys.once_replay (keyOf n seq) op.text _ _ RookeryError.reusedSeq RookeryError.reusedSeq m m'
     ids ids' i i' i₂ h
 
 /-- Idempotency key reuse rejection: running `apiChangeTxn` under a committed `(n, seq)` for an
@@ -168,7 +168,7 @@ theorem api_reused (at_s at_s' : Int64) (n : Name) (mem mem' : Member) (seq : Se
     (h : (apiChangeTxn config at_s n mem seq op).run m ids i db = .ok (rem, db', i')) :
     (apiChangeTxn config at_s' n mem' seq op').run m' ids' i₂ db' = .error .reusedSeq := by
   unfold apiChangeTxn at h ⊢
-  exact apiKeysCodec.once_mismatch (keyOf n seq) op.text op'.text hne _ _ RookeryError.reusedSeq RookeryError.reusedSeq
+  exact RookeryDb.apiKeysKeys.once_mismatch (keyOf n seq) op.text op'.text hne _ _ RookeryError.reusedSeq RookeryError.reusedSeq
     m m' ids ids' i i' i₂ h
 
 /-! ## Whole-program SQL simulation (`App.Writes.Always`) -/

@@ -18,7 +18,7 @@ IO, the **same code you ship** runs through unit tests, property-based tests wit
 an exhaustive model checker, and Lean 4 kernel proofs.
 
 > [!NOTE]
-> **Status (`v0.1.0` — early, experimental):** Expect rough edges, breaking API changes before
+> **Status (`v0.2.0` — early, experimental):** Expect rough edges, breaking API changes before
 > `1.0`, and bugs (especially in the unproved runtime and adapter layers). Every verified claim,
 > known limit, and unproved file is listed in `TRUST.md`. Linux and macOS are primary platforms;
 > Windows (`wepoll`) is experimental.
@@ -30,22 +30,12 @@ an exhaustive model checker, and Lean 4 kernel proofs.
 Requires [elan](https://github.com/leanprover/elan), git, and a C compiler (`build-essential` or
 `xcode-select --install`).
 
-Add Lanes to your `lakefile.toml` — `lake update` downloads the prebuilt libraries and `lanes` CLI
-for a tagged release with no build from source:
-
-```toml
-[[require]]
-name = "lanes"
-git = "https://github.com/tacitresearch/lanes"
-rev = "v0.1.0"
-```
-
-Then scaffold a full application (`App`, `Proofs`, `Tests`, migrations, `Dockerfile`, `.env.example`)
-and run it:
+Install the standalone `lanes` CLI from the latest GitHub Release (into `~/.local/bin` by default;
+see `scripts/install.sh`) and scaffold an application directly — no host project required:
 
 ```bash
-lake update
-lake exe lanes new my-app --rev v0.1.0
+curl -fsSL https://raw.githubusercontent.com/tacitresearch/lanes/main/scripts/install.sh | bash
+lanes new my-app
 cd my-app
 
 # Run unit, property, live, and model-check suites
@@ -57,6 +47,13 @@ lake exe lanes dev
 # List each route (method, path, name, access, CSRF check)
 lake exe lanes routes
 ```
+
+The standalone `lanes` binary pins `lakefile.toml` to its own release tag (`v0.2.0`) by default so
+`lake` downloads prebuilt libraries with no build from source (override with `--rev <tag>` or
+`--lanes-path <dir>`). To add Lanes to an existing Lean project, add a `[[require]]` entry in
+`lakefile.toml` with `git = "https://github.com/tacitresearch/lanes"` and `rev = "v0.2.0"`, then
+run `lake update && lake exe lanes new my-app`. For a step-by-step walkthrough of adding a route,
+test, and proof, see `docs/TUTORIAL.md`.
 
 - **Imports:** `Lanes` (production, zero proof/checker code),
   `Lanes.Services.{Postgres,Sqlite,S3,Redis,Oidc}` (opt-in drivers), `Lanes.Testing` (fakes &
@@ -210,7 +207,7 @@ A property of a deployed app is only as strong as its weakest link (`TRUST.md`):
   the build when stale.
 - **Tested or assumed, not proved:** The IO shell, TLS, database drivers, C bindings, and unproved
   pure modules like SQL text generation — locked to
-  about 15,000 lines as `lake exe lanes stats` prints it
+  about 17,000 lines as `lake exe lanes stats` prints it
   in `TRUST.md`. SQL semantics and protocol codecs are differentially tested against PostgreSQL
   16/17/18, SQLite, Redis, Moto/S3, Go, and Python (`oracles/README.md`), and nightly mutation runs
   (`scripts/mutants.py`) verify tests and proofs fail closed.
@@ -244,6 +241,7 @@ or the API docs search.
 
 | Document | Contents |
 | :--- | :--- |
+| `docs/TUTORIAL.md` | End-to-end walkthrough: install `lanes`, scaffold, add a route & command, test, and prove |
 | `docs/COOKBOOK.md` | Copyable idioms: tables, queries, routes, auth, outbox workers, `Loopback` tests, and proofs |
 | `docs/APP_LAYOUT.md` | Application slots, import layering rules, and example layouts |
 | `docs/SCHEMA.md` & `docs/ROUTES.md` | `lanes_data` schemas, migrations, and typed routes with captures & query params |

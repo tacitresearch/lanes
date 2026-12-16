@@ -256,6 +256,18 @@ private def sqlWhereSql (t : Table) (pre : String) : Sql.Where → Build String
   | .or a b => do return s!"({← sqlWhereSql t pre a} OR {← sqlWhereSql t pre b})"
   | .not w => do return s!"NOT COALESCE(({← sqlWhereSql t pre w}), 0)"
 
+/-- Lower `Sql.Filter` to two-valued SQLite boolean SQL. -/
+private def sqlFilterSql (t : Table) : Sql.Filter → Build String
+  | .base w => sqlWhereSql t "" w
+  | .inSubquery col sub => do
+    let innerWhere ← match sub.where_ with
+      | .true_ => pure ""
+      | w => do pure s!" WHERE {← sqlWhereSql sub.table "" w}"
+    return s!"COALESCE({colName t col} IN (SELECT {colName sub.table sub.col} FROM {quote sub.table.name}{innerWhere}), 0)"
+  | .and a b => do return s!"({← sqlFilterSql t a} AND {← sqlFilterSql t b})"
+  | .or a b => do return s!"({← sqlFilterSql t a} OR {← sqlFilterSql t b})"
+  | .not f => do return s!"NOT COALESCE(({← sqlFilterSql t f}), 0)"
+
 private def keysetSql (t : Table) (pre : String) (kb : KeysetBound) : Build String := do
   let op := match kb.order, kb.inclusive with
     | .asc, false => ">"
@@ -277,6 +289,13 @@ private def richWhereParts (t : Table) (pre : String)
   if let some kb := keyset then
     parts := parts ++ [← keysetSql t pre kb]
   return parts
+
+private def richFilterParts (t : Table) (where_ : Sql.Where) (keyset : Option KeysetBound)
+    (filter : Sql.Filter) : Build (List String) := do
+  let base ← richWhereParts t "" where_ keyset
+  match filter with
+  | .base .true_ => return base
+  | f => return base ++ [← sqlFilterSql t f]
 
 private def richOrderSql (s : Sql.Scan) : Build String := do
   let specs := s.orderBy.map fun sp =>
@@ -325,8 +344,16 @@ private def sqlWhereHasAnyOf : Sql.Where → Bool
   | .and a b | .or a b => sqlWhereHasAnyOf a || sqlWhereHasAnyOf b
   | .not w => sqlWhereHasAnyOf w
 
+private def sqlFilterHasAnyOf : Sql.Filter → Bool
+  | .base w => sqlWhereHasAnyOf w
+  | .inSubquery _ sub => sqlWhereHasAnyOf sub.where_
+  | .and a b | .or a b => sqlFilterHasAnyOf a || sqlFilterHasAnyOf b
+  | .not f => sqlFilterHasAnyOf f
+
 private def sqlOpHasAnyOf : Sql.Op → Bool
-  | .scan s | .count s | .exists_ s | .aggregate s _ _ => sqlWhereHasAnyOf s.where_
+  | .scan s | .count s | .exists_ s | .aggregate s _ _ | .countBy s _ _ => sqlWhereHasAnyOf s.where_
+  | .scanFilter s f | .countFilter s f | .existsFilter s f =>
+    sqlWhereHasAnyOf s.where_ || sqlFilterHasAnyOf f
   | .updateWhere _ _ _ where_ | .deleteWhere _ _ where_ => sqlWhereHasAnyOf where_
   | .get .. | .insert .. | .upsert .. | .update .. | .patch .. | .delete .. => false
 
@@ -343,6 +370,15 @@ private def sqlOpSql (o : Sql.Op) (trackLive : Bool := false) : Build String :=
   | .exists_ s => do
     let parts ← richWhereParts s.table "" s.where_ s.keyset
     return s!"SELECT EXISTS(SELECT 1 FROM {quote s.table.name}{whereClause parts})"
+  | .scanFilter s f => do
+    let parts ← richFilterParts s.table s.where_ s.keyset f
+    return selectSql s.table parts (← richOrderSql s)
+  | .countFilter s f => do
+    let parts ← richFilterParts s.table s.where_ s.keyset f
+    return s!"SELECT COUNT(*) FROM {quote s.table.name}{whereClause parts}"
+  | .existsFilter s f => do
+    let parts ← richFilterParts s.table s.where_ s.keyset f
+    return s!"SELECT EXISTS(SELECT 1 FROM {quote s.table.name}{whereClause parts})"
   | .aggregate s fn col => do
     let parts ← richWhereParts s.table "" s.where_ s.keyset
     let colS := colName s.table col
@@ -355,6 +391,18 @@ private def sqlOpSql (o : Sql.Op) (trackLive : Bool := false) : Build String :=
       | .max => s!"MAX({colS})"
       | .avg => s!"{halves}, COUNT({colS})"
     return s!"SELECT {sel} FROM {quote s.table.name}{whereClause parts}"
+  | .countBy s col order => do
+    let parts ← richWhereParts s.table "" s.where_ s.keyset
+    let tbl := quote s.table.name
+    let c := s!"{tbl}.{colName s.table col}"
+    let grp := if s.table.columns[col]?.any (·.ty == .text) then s!"{c} COLLATE BINARY" else c
+    let ord := match order with
+      | .keyAsc => s!"{grp} ASC NULLS FIRST"
+      | .keyDesc => s!"{grp} DESC NULLS LAST"
+      | .countDesc => s!"COUNT(*) DESC, {grp} ASC NULLS FIRST"
+      | .countAsc => s!"COUNT(*) ASC, {grp} ASC NULLS FIRST"
+    let lim ← argNat s.limit
+    return s!"SELECT {c}, COUNT(*) FROM {tbl}{whereClause parts} GROUP BY {grp} ORDER BY {ord} LIMIT {lim}"
   | .insert t r => do
     let vals ← values r
     let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"
@@ -420,18 +468,18 @@ def exactSum (hi lo : Int64) : Option Int64 :=
     | [] => some (.row none, [])
     | [row] => (decodeRow t row).map fun r => (.row (some r), [r])
     | _ :: _ :: _ => none
-  | .scan s =>
+  | .scan s | .scanFilter s _ =>
     if rows.size ≤ s.limit then
       (rows.toList.mapM (decodeRow s.table)).map fun rs => (.rows rs, rs)
     else none
-  | .count _ =>
+  | .count _ | .countFilter _ _ =>
     match rows.toList with
     | [row] =>
       match row.toList with
       | [.int i] => if 0 ≤ i.toInt then some (.count i.toInt.toNat, []) else none
       | [] | [.null] | [.text _] | [.blob _] | _ :: _ :: _ => none
     | [] | _ :: _ :: _ => none
-  | .exists_ _ =>
+  | .exists_ _ | .existsFilter _ _ =>
     match rows.toList with
     | [row] =>
       match row.toList with
@@ -458,6 +506,19 @@ def exactSum (hi lo : Int64) : Option Int64 :=
         else none
       | _ => none
     | _, _ => none
+  | .countBy s col _ =>
+    if rows.size ≤ s.limit then
+      match s.table.columns[col]? with
+      | none => none
+      | some c =>
+        (rows.toList.mapM fun (row : Array Sqlite.Value) =>
+          match row.toList with
+          | [vRaw, .int i] =>
+            if 0 ≤ i.toInt then
+              (decode c vRaw).map fun v => (v, i.toInt.toNat)
+            else none
+          | _ => none).map fun gs => (.groupCounts gs, [])
+    else none
   | .insert .. | .upsert .. =>
     match rows.toList with
     | [] => some (.bool false, [])

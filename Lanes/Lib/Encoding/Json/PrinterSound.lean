@@ -827,4 +827,237 @@ theorem fromUTF8?_pretty (j : Json) (indent : Nat) :
     String.fromUTF8? (j.pretty indent).toByteArray = some (j.pretty indent) :=
   fromUTF8?_toByteArray _
 
+/-! ### UTF-8 byte-size bounds -/
+
+private theorem utf8ByteSize_eq_sum (s : String) :
+    s.utf8ByteSize = (s.toList.map Char.utf8Size).sum := by
+  rw [← length_flatMap_utf8EncodeChar, List.length_flatMap]
+  congr 1
+  simp [String.length_utf8EncodeChar]
+
+private theorem utf8Size_digitChar : ∀ k < 16, (Nat.digitChar k).utf8Size = 1
+  | 0, _ => by rw [Nat.digitChar_eq_zero.mpr rfl]; decide
+  | 1, _ => by rw [Nat.digitChar_eq_one.mpr rfl]; decide
+  | 2, _ => by rw [Nat.digitChar_eq_two.mpr rfl]; decide
+  | 3, _ => by rw [Nat.digitChar_eq_three.mpr rfl]; decide
+  | 4, _ => by rw [Nat.digitChar_eq_four.mpr rfl]; decide
+  | 5, _ => by rw [Nat.digitChar_eq_five.mpr rfl]; decide
+  | 6, _ => by rw [Nat.digitChar_eq_six.mpr rfl]; decide
+  | 7, _ => by rw [Nat.digitChar_eq_seven.mpr rfl]; decide
+  | 8, _ => by rw [Nat.digitChar_eq_eight.mpr rfl]; decide
+  | 9, _ => by rw [Nat.digitChar_eq_nine.mpr rfl]; decide
+  | 10, _ => by rw [Nat.digitChar_eq_a.mpr rfl]; decide
+  | 11, _ => by rw [Nat.digitChar_eq_b.mpr rfl]; decide
+  | 12, _ => by rw [Nat.digitChar_eq_c.mpr rfl]; decide
+  | 13, _ => by rw [Nat.digitChar_eq_d.mpr rfl]; decide
+  | 14, _ => by rw [Nat.digitChar_eq_e.mpr rfl]; decide
+  | 15, _ => by rw [Nat.digitChar_eq_f.mpr rfl]; decide
+  | _ + 16, h => absurd h (by omega)
+
+private theorem sum_map_utf8Size_escapeChar (c : Char) :
+    ((escapeChar "" c).toList.map Char.utf8Size).sum ≤ 6 * c.utf8Size := by
+  have hpos := Char.utf8Size_pos c
+  unfold escapeChar
+  repeat' split
+  all_goals first
+    | (simp only [String.empty_append]
+       exact Nat.le_trans (by decide : _ ≤ 6) (by omega))
+    | (simp only [String.empty_append, String.toList_push, String.toList_empty, List.nil_append,
+         List.map_append, List.sum_append, List.map_cons, List.sum_cons, List.map_nil, List.sum_nil]
+       first
+       | omega
+       | (rename_i h
+          have h16 : c.toNat / 16 < 16 := by have : c.toNat < 32 := h; omega
+          have hmod : c.toNat % 16 < 16 := Nat.mod_lt _ (by decide)
+          rw [utf8Size_digitChar _ h16, utf8Size_digitChar _ hmod]
+          have hpre : (("\\u00".toList).map Char.utf8Size).sum = 4 := by decide
+          omega))
+
+theorem utf8ByteSize_renderString_le (s : String) :
+    (renderString s "").utf8ByteSize ≤ 2 + 6 * s.utf8ByteSize := by
+  rw [utf8ByteSize_eq_sum, renderString_toList, utf8ByteSize_eq_sum]
+  simp only [String.toList_empty, List.nil_append, List.cons_append, List.map_cons,
+    List.map_append, List.sum_cons, List.sum_append, List.map_nil, List.sum_nil]
+  have hflat : ∀ cs : List Char,
+      ((cs.flatMap fun c => (escapeChar "" c).toList).map Char.utf8Size).sum ≤
+        6 * (cs.map Char.utf8Size).sum := by
+    intro cs
+    induction cs with
+    | nil => simp
+    | cons c cs ih =>
+      simp only [List.flatMap_cons, List.map_append, List.sum_append, List.map_cons, List.sum_cons]
+      have hc := sum_map_utf8Size_escapeChar c
+      omega
+  have := hflat s.toList
+  have hq : ('"').utf8Size = 1 := by decide
+  rw [hq]
+  omega
+
+theorem utf8ByteSize_compress_null : (compress .null).utf8ByteSize = 4 := by
+  simp [compress, compressTo]; decide
+
+theorem utf8ByteSize_compress_bool (b : Bool) : (compress (.bool b)).utf8ByteSize ≤ 5 := by
+  cases b <;> (simp [compress, compressTo]; decide)
+
+theorem utf8ByteSize_compress_str (s : String) :
+    (compress (.str s)).utf8ByteSize ≤ 2 + 6 * s.utf8ByteSize := by
+  simp only [compress, compressTo]
+  exact utf8ByteSize_renderString_le s
+
+private theorem sum_map_utf8Size_toDigits (n : Nat) :
+    ((Nat.toDigits 10 n).map Char.utf8Size).sum = (Nat.toDigits 10 n).length := by
+  suffices ∀ cs : List Char, (∀ c ∈ cs, IsDigit c) → (cs.map Char.utf8Size).sum = cs.length from
+    this _ fun _ => isDigit_of_mem_toDigits
+  intro cs hcs
+  induction cs with
+  | nil => simp
+  | cons c cs ih =>
+    have hc : c.utf8Size = 1 := by
+      obtain ⟨_, h2⟩ := hcs c (by simp)
+      have h2' : c.val ≤ '9'.val := Char.le_def.mp h2
+      have hle : c.val ≤ 127 := UInt32.le_trans h2' (by decide)
+      simp [Char.utf8Size, hle]
+    simp [hc, ih fun d hd => hcs d (by simp [hd])]
+    omega
+
+theorem utf8ByteSize_toString_int64 (i : Int64) : (toString i.toInt).utf8ByteSize ≤ 20 := by
+  rw [utf8ByteSize_eq_sum, Int.toString_eq_repr, Int.repr_eq_ite]
+  have hmin : (-2 ^ 63 : Int) ≤ i.toInt := i.le_toInt
+  have hmax : i.toInt < 2 ^ 63 := i.toInt_lt
+  split
+  · next h =>
+    rw [Nat.toList_repr, sum_map_utf8Size_toDigits, ← Nat.toList_repr, String.length_toList]
+    have hlt : i.toInt.toNat < 10 ^ 19 := by omega
+    have hlen : i.toInt.toNat.repr.length ≤ 19 := (Nat.length_repr_le_iff (by decide)).mpr hlt
+    omega
+  · next h =>
+    simp only [String.toList_append, List.map_append, List.sum_append]
+    rw [Nat.toList_repr, sum_map_utf8Size_toDigits, ← Nat.toList_repr, String.length_toList]
+    have hlt : (-i.toInt).toNat < 10 ^ 19 := by omega
+    have hlen : (-i.toInt).toNat.repr.length ≤ 19 := (Nat.length_repr_le_iff (by decide)).mpr hlt
+    have hminus : (("-".toList).map Char.utf8Size).sum = 1 := by decide
+    omega
+
+theorem utf8ByteSize_compress_num_int64 (i : Int64) :
+    (compress (.num i.toInt)).utf8ByteSize ≤ 20 := by
+  have h : compress (.num i.toInt) = toString i.toInt := by
+    simp [compress, compressTo, JsonNumber.toString, JsonNumber.fromInt]
+  rw [h]
+  exact utf8ByteSize_toString_int64 i
+
+private theorem sum_map_intercalate_le (sep : List Char) (ls : List (List Char)) :
+    ((sep.intercalate ls).map Char.utf8Size).sum ≤
+      (ls.map fun l => (sep.map Char.utf8Size).sum + (l.map Char.utf8Size).sum).sum := by
+  induction ls with
+  | nil => simp [List.intercalate]
+  | cons a rest ih =>
+    cases rest with
+    | nil => simp [List.intercalate]
+    | cons b bs =>
+      have hstep : sep.intercalate (a :: b :: bs) = a ++ sep ++ sep.intercalate (b :: bs) := by
+        simp [List.intercalate, List.intersperse, List.append_assoc]
+      rw [hstep]
+      simp only [List.map_append, List.sum_append, List.map_cons, List.sum_cons] at ih ⊢
+      omega
+
+theorem utf8ByteSize_compress_arr (elems : Array Json) :
+    (compress (.arr elems)).utf8ByteSize ≤
+      2 + (elems.toList.map fun e => 1 + (compress e).utf8ByteSize).sum := by
+  rw [utf8ByteSize_eq_sum, compress_arr]
+  simp only [List.cons_append, List.map_cons, List.map_append, List.sum_cons, List.sum_append,
+    List.map_nil, List.sum_nil]
+  have h1 := sum_map_intercalate_le [','] (elems.toList.map fun e => (compress e).toList)
+  simp only [List.map_map, Function.comp_def, List.map_cons, List.map_nil, List.sum_cons,
+    List.sum_nil, Nat.add_zero] at h1
+  have hlb : ('[').utf8Size = 1 := by decide
+  have hrb : (']').utf8Size = 1 := by decide
+  have hc : (',').utf8Size = 1 := by decide
+  have hsum : (elems.toList.map fun x => (',').utf8Size + ((compress x).toList.map Char.utf8Size).sum).sum =
+      (elems.toList.map fun e => 1 + (compress e).utf8ByteSize).sum := by
+    congr 1; apply List.map_congr_left; intro e _; rw [hc, utf8ByteSize_eq_sum]
+  rw [hlb, hrb, ← hsum]
+  omega
+
+theorem utf8ByteSize_compress_obj (fields : Array (String × Json)) :
+    (compress (.obj fields)).utf8ByteSize ≤
+      2 + (fields.toList.map fun f =>
+        4 + 6 * f.1.utf8ByteSize + (compress f.2).utf8ByteSize).sum := by
+  rw [utf8ByteSize_eq_sum, compress_obj]
+  simp only [List.cons_append, List.map_cons, List.map_append, List.sum_cons, List.sum_append,
+    List.map_nil, List.sum_nil]
+  have h1 := sum_map_intercalate_le [','] (fields.toList.map fun f =>
+    (renderString f.1 "").toList ++ ':' :: (compress f.2).toList)
+  simp only [List.map_map, Function.comp_def, List.map_cons, List.map_nil, List.sum_cons,
+    List.sum_nil, Nat.add_zero, List.map_append, List.sum_append] at h1
+  have hlb : ('{').utf8Size = 1 := by decide
+  have hrb : ('}').utf8Size = 1 := by decide
+  have hc : (',').utf8Size = 1 := by decide
+  have hcol : (':').utf8Size = 1 := by decide
+  have hsum : (fields.toList.map fun x =>
+      (',').utf8Size + (((renderString x.1 "").toList.map Char.utf8Size).sum +
+        ((':').utf8Size + ((compress x.2).toList.map Char.utf8Size).sum))).sum ≤
+      (fields.toList.map fun f =>
+        4 + 6 * f.1.utf8ByteSize + (compress f.2).utf8ByteSize).sum := by
+    induction fields.toList with
+    | nil => simp
+    | cons f rest ih =>
+      simp only [List.map_cons, List.sum_cons]
+      have hr := utf8ByteSize_renderString_le f.1
+      have hf1 := utf8ByteSize_eq_sum (renderString f.1 "")
+      have hf2 := utf8ByteSize_eq_sum (compress f.2)
+      omega
+  rw [hlb, hrb]
+  omega
+
+private theorem perm_sum_eq {l₁ l₂ : List Nat} (h : l₁.Perm l₂) : l₁.sum = l₂.sum := by
+  induction h with
+  | nil => rfl
+  | cons _ _ ih => simp [ih]
+  | swap _ _ _ => simp; omega
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+
+private theorem sum_map_dedupFields_le (f : String × Json → Nat) (l : List (String × Json)) :
+    ((dedupFields l).map f).sum ≤ (l.map f).sum := by
+  induction l with
+  | nil => simp
+  | cons a rest ih =>
+    cases rest with
+    | nil => simp
+    | cons b tail =>
+      rw [dedupFields_cons_cons]
+      split
+      · simp only [List.map_cons, List.sum_cons] at ih ⊢; omega
+      · simp only [List.map_cons, List.sum_cons] at ih ⊢; omega
+
+private theorem sum_map_filter_le {α : Type} (p : α → Bool) (f : α → Nat) (l : List α) :
+    ((l.filter p).map f).sum ≤ (l.map f).sum := by
+  induction l with
+  | nil => simp
+  | cons a rest ih =>
+    simp only [List.filter_cons]
+    split <;> simp only [List.map_cons, List.sum_cons] <;> omega
+
+theorem utf8ByteSize_compress_mkObj (fields : List (String × Json)) :
+    (compress (mkObj fields)).utf8ByteSize ≤
+      2 + (fields.map fun f =>
+        4 + 6 * f.1.utf8ByteSize + (compress f.2).utf8ByteSize).sum := by
+  unfold mkObj
+  have h1 := utf8ByteSize_compress_obj (dedupFields (sortFields fields)).toArray
+  have h2 := sum_map_dedupFields_le
+    (fun f => 4 + 6 * f.1.utf8ByteSize + (compress f.2).utf8ByteSize)
+    (sortFields fields)
+  have h3 := perm_sum_eq ((List.mergeSort_perm fields (fun a b => a.1 ≤ b.1)).map
+    (fun f => 4 + 6 * f.1.utf8ByteSize + (compress f.2).utf8ByteSize))
+  exact Nat.le_trans h1 (Nat.add_le_add_left (Nat.le_trans h2 (Nat.le_of_eq h3)) 2)
+
+theorem utf8ByteSize_compress_mkObj_filter (p : String × Json → Bool)
+    (fields : List (String × Json)) :
+    (compress (mkObj (fields.filter p))).utf8ByteSize ≤
+      2 + (fields.map fun f =>
+        4 + 6 * f.1.utf8ByteSize + (compress f.2).utf8ByteSize).sum := by
+  have h1 := utf8ByteSize_compress_mkObj (fields.filter p)
+  have h2 := sum_map_filter_le p (fun f =>
+    4 + 6 * f.1.utf8ByteSize + (compress f.2).utf8ByteSize) fields
+  omega
+
 end Lanes.Json

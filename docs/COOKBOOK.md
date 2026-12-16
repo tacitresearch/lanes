@@ -132,18 +132,21 @@ Common `TableRef` operations (`Lanes.Db.DbM`):
 
 ## 3. Filter, order, and paginate queries
 
-Use `Column` combinators (`Column.eq`, `Column.lt`, `Column.anyOf`, `OrderBy`, `KeysetCursor`)
+Use `Column` combinators (`Column.eq`, `Column.lt`, `Column.anyOf`, `OrderBy`, `KeysetOrder`, `KeysetPage`)
 instead of scanning a table and filtering in Lean:
 
 ```lean
-def postOrder : OrderBy posts :=
-  posts.col.posted_s.desc ++ posts.col.id.desc
+structure PostCursor where
+  before_s : Int64
+  before_id : Int64
 
-def postsOf (author : String) (cursor? : Option (Int64 × Int64) := none) :
+def postOrder : KeysetOrder posts PostCursor :=
+  KeysetOrder.of2 posts.col.posted_s posts.col.id .desc
+    (·.before_s) (·.before_id) PostCursor.mk
+
+def postsOf (author : String) (cursor? : Option PostCursor := none) :
     QueryM AppDb Empty (List Post) :=
-  let keyset := cursor?.map fun (s, id) =>
-    KeysetCursor.of2 posts.col.posted_s s posts.col.id id .desc
-  AppDb.postsRef.scanKeyset (posts.col.author.eq author) postOrder keyset 20
+  AppDb.postsRef.scanKeyset (posts.col.author.eq author) postOrder (.ofAfter? cursor?) 20
 
 def profileQuery (name : String) : QueryM AppDb Empty (Bool × List Post) :=
   DbM.both (AppDb.membersRef.contains name) (postsOf name)
@@ -170,7 +173,7 @@ namespace Routes
 def home : Http.Route Unit := .get .root
 def increment : Http.Route Unit := .post (.seg "increment")
 def profile : Http.Route String (Option Int64) :=
-  (Http.Route.get ("u" /> Http.Path.slug)).params (Http.Query.optInt64 "before_id")
+  .get ("u" /> Http.Path.slug) (Http.Query.optInt64 "before_id")
 end Routes
 
 /-- Declare element IDs once as `Html.Id`; literal `id="..."` does not compile. -/
@@ -239,7 +242,13 @@ def router (s : Settings) : Http.Router AppDb AppError Cmd :=
 
 - Every endpoint declares `Http.Access` explicitly: `.anon`, `.required`, or `.optional`.
 - `.read` takes a `ReadHandlerM` — its type rules out issuing any `Cmd`.
+- For read-only queries that cannot abort (`QueryM AppDb Empty α`), use `Http.HandlerM.total` (or
+  `Http.HandlerM.liveTotal` for live pages), `Db.QueryM.ofTotal` / `Db.DbM.ofTotal` (instead of
+  `.mapError nofun`), and `Http.WsWatch.perSocketTotal` / `Http.WsWatch.topicTotal` on WebSockets.
 - Handlers receive one record (`r.captures`, `r.params`, `r.me`, `r.env`, `r.csrf`, `r.request`).
+- Unhashed `Http.Static.Asset.ofBytes` / `Http.Static.Asset.ofText` default to
+  `Cache-Control: no-cache` (revalidating via their automatic SHA-256 ETag → `304`); call
+  `Http.Static.Asset.fingerprinted` for content-hashed `immutable` URLs.
 - Store faults (`503`/`504`), `405 Method Not Allowed`, CSRF refusals (`403`), and security
   headers are handled by the router; do not re-implement them in handlers.
 - Parse and validate HTML forms with `Form.run` (and `Form.fieldError` for `422` field errors; see
@@ -409,15 +418,15 @@ theorem router_routesDisjoint (origin : String) : (router origin).routesDisjoint
 
 theorem router_enforces_csrf (origin : String) (req : Http.Request)
     (hmut : req.method.isMutating = true) (hbad : req.sameOrigin origin = false) :
-    ((router origin).decide req).isDone = true := by
-  refine Http.Router.forall_mutating_routes _ req hmut (Http.Router.forall_mem_of fun sub hsub ep hep hm => ?_)
-  simp only [List.mem_singleton] at hsub; subst hsub
-  rw [Http.Router.normalizeReq_strict (router origin) req] at hm ⊢
-  exact .inr (Http.SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
-    (Http.AuthScheme.checkCsrf_cross_origin _ req rfl rfl hbad rfl))
+    ((router origin).decide req).isDone = true :=
+  Http.Router.enforces_csrf_of_subrouters req hmut fun sub hsub ep hep hm => by
+    simp only [List.mem_singleton] at hsub; subst hsub
+    exact Http.SubRouter.csrf_of_mem_mount _ rfl hep hmut hm
+      (Http.AuthScheme.checkCsrf_cross_origin _ req rfl rfl hbad rfl)
 ```
 
-For protected routes (`.required`), use `Http.Router.forall_protected_routes` (see
+For `Int64` inequalities, ranges, and bounded arithmetic goals in domain or proof modules, use the
+`int64_omega` tactic. For protected routes (`.required`), use `Http.Router.forall_protected_routes` (see
 `examples/rookery/Proofs/Web.lean`). For a row-changing migration, prove `Migration.Keeps` using
 `Migration.rows_addColumn` (see `examples/chat/Proofs/Domain.lean`):
 
@@ -430,7 +439,7 @@ theorem migration_0002_keeps : migration0002.Keeps ValidV1Sql ValidV2Sql := by
   sorry
 ```
 
-- Gate headline theorems in `Proofs/Axioms.lean` with `#print axioms ...` (no `sorry`, no custom
+- Gate headline theorems in `Proofs/Axioms.lean` with `lanes_gate [...]` (no `sorry`, no custom
   axioms).
 - **Do not unfold library internals** in `Proofs/` — use `db_wp` and library simp/soundness lemmas
   (`lanes lint` rejects unfolding internal library definitions).

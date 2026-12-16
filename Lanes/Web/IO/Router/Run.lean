@@ -34,6 +34,8 @@ structure RouterOptions (C : Type := Empty) (A : Type := Empty) where
   announcements : Option Db.Announcements := none
   /-- Additional metrics families reported on `/metrics`. -/
   metrics : BaseIO (List Metrics.Family) := pure []
+  /-- Per-core WebSocket topic coalescing bounds (`WsWatch.topic`). -/
+  wsTopics : WsTopic.Config := {}
 
 def execOffloadIO {β : Type} (mint : String → Db.Version → List Db.Span → IO LiveToken) :
     OffloadOp β → IO β

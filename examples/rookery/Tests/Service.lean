@@ -202,7 +202,7 @@ def findProblem : Find.Db.Problem RookeryDb Asked Unit RookeryError :=
   let keyRows : List (String × IdempotencyKeys.Entry) :=
     [ (keyOf bob (seqOf 1),
         { key := keyOf bob (seqOf 1), requestHash := (Action.post hi).text,
-          answer := apiKeysCodec.payload.encode (.posted 1), created_at_ms := 0 }) ]
+          answer := RookeryDb.apiKeysKeys.payload.encode (.posted 1), created_at_ms := 0 }) ]
   let dbs : List RookeryDb :=
     (Find.Db.tableMaps memberRows 2).flatMap fun members =>
     (Find.Db.tableMaps postRows 1).flatMap fun posts =>

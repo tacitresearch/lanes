@@ -148,6 +148,80 @@ abbrev CrashTickSt := Service.State
 local instance : Hashable Empty := ⟨fun e => nomatch e⟩
 local instance : BEq CrashTickSt := instBEqOfDecidableEq
 
+lanes_data inductive TokenCmd : Type → Type where
+  | issueBuggy (key : String) (ownerId : Int64) : TokenCmd Unit
+  | issueSafe (key : String) (ownerId : Int64) : TokenCmd Unit
+  deriving CmdKind
+
+def tokenWrites : App.Writes CounterDb String TokenCmd where
+  commands := {
+    run
+      | .issueBuggy key ownerId =>
+        discard <| CounterDb.countersRef.upsert { name := key, value := ownerId }
+      | .issueSafe key ownerId => do
+        match ← CounterDb.countersRef.get key with
+        | some _ => DbM.abort "collision"
+        | none => discard <| CounterDb.countersRef.upsert { name := key, value := ownerId }
+  }
+
+def tokenRouter (rejectCollision : Bool) : Http.Router CounterDb String TokenCmd :=
+  let issueFor (ownerId : Int64) : Http.HandlerM CounterDb String TokenCmd Http.Response := do
+    let tok ← Http.HandlerM.randomBytes 1
+    let key := s!"tok-{tok.val.get! 0}"
+    let cmd : TokenCmd Unit :=
+      if rejectCollision then .issueSafe key ownerId else .issueBuggy key ownerId
+    match ← Http.HandlerM.cmd cmd with
+    | .ok _ => return Http.Response.text key 201
+    | .error _ => return Http.Response.text "collision" 409
+  let sub : Http.SubRouter CounterDb String TokenCmd Unit := {
+    name := "tokens"
+    endpoints := [
+      Http.Endpoint.write "issueAlice" (.post (.seg "issue-alice")) .anon
+        (policy := Http.RoutePolicy.api) fun _ => issueFor 1,
+      Http.Endpoint.write "issueBob" (.post (.seg "issue-bob")) .anon
+        (policy := Http.RoutePolicy.api) fun _ => issueFor 2
+    ]
+  }
+  Http.Router.of [sub.mount]
+
+abbrev TokenSt := Service.State
+  (Service.AppTask tokenWrites) CounterDb
+  (Service.AppReply tokenWrites Empty)
+  (Service.AppResult tokenWrites Nat) Unit
+
+local instance : BEq TokenSt := instBEqOfDecidableEq
+
+def randomBranchCollisionOk : Bool :=
+  let reqAlice : Http.Request := { method := .post, path := ["issue-alice"] }
+  let reqBob : Http.Request := { method := .post, path := ["issue-bob"] }
+  let reqs := [reqAlice, reqBob]
+  let alphabet := [ByteArray.mk #[1], ByteArray.mk #[2]]
+  let bothOwnersKept : Check.Property TokenSt :=
+    .always "every 201 owner still owns a stored token" fun s =>
+      !(s.todo.isEmpty && s.tasks.isEmpty && s.lost.isEmpty)
+        || !(s.results.all fun (_, r) => r == .response 201)
+        || (s.db.counters.rows.any (·.value == 1) && s.db.counters.rows.any (·.value == 2))
+  let streamSetup := Check.Service.ofApp tokenWrites (tokenRouter false) CounterDb.empty reqs
+    (·.status)
+    { random := .stream fun r =>
+        if r.path == ["issue-alice"] then [ByteArray.mk #[1]] else [ByteArray.mk #[2]] }
+  let branchBuggySetup := Check.Service.ofApp tokenWrites (tokenRouter false) CounterDb.empty reqs
+    (·.status) { random := .branch alphabet }
+  let branchFixedSetup := Check.Service.ofApp tokenWrites (tokenRouter true) CounterDb.empty reqs
+    (·.status) { random := .branch alphabet }
+  let rStream := Check.search (Check.Service.model streamSetup) [bothOwnersKept] {} Service.Label.kind
+  let rBranchBuggy := Check.search (Check.Service.model branchBuggySetup) [bothOwnersKept] {} Service.Label.kind
+  let rBranchFixed := Check.search (Check.Service.model branchFixedSetup)
+    [ bothOwnersKept,
+      .sometimes "collision branch aborts with 409" fun s =>
+        s.results.any fun (_, r) => r == .response 409,
+      .sometimes "distinct-draw branch succeeds with both 201" fun s =>
+        s.todo.isEmpty && s.tasks.isEmpty && s.results.length == 2
+          && s.results.all fun (_, r) => r == .response 201 ]
+    {} Service.Label.kind
+  rStream.ok && rBranchBuggy.failure.isSome && rBranchFixed.ok
+    && (rBranchFixed.coverage.lookup "drew").any (· > 0)
+
 def tests (_ : Unit) : List (String × Bool) :=
   let racy := check [readThenWrite, readThenWrite] [counted]
   let atomic := check [inOne, inOne]
@@ -200,7 +274,9 @@ def tests (_ : Unit) : List (String × Bool) :=
 where
   crashAndTickTests : List (String × Bool) :=
     [ ("Service.ofApp: dbCrashes clears unlogged tables while keeping logged rows, restarts wipe in-flight tasks, and .tick stamps Request.arrived_ms",
-        ofAppCrashTickOk) ]
+        ofAppCrashTickOk),
+      ("Service.ofApp: RandomMode.branch catches a token-collision overwrite that a distinct fixed .stream misses, and passes once collisions abort",
+        randomBranchCollisionOk) ]
 
   ofAppCrashTickOk : Bool :=
     let setup := Check.Service.ofApp crashTickWrites crashTickRouter CrashTickDb.empty

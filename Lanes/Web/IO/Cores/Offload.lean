@@ -51,6 +51,12 @@ def new (cap maxWorkers : Nat) : BaseIO JobQueue :=
   return { cap := max 1 cap, maxWorkers := max 1 maxWorkers
            mu := ← Std.Mutex.new {}, cv := ← Std.Condvar.new }
 
+/-- Create a bounded job queue with zero automatic worker threads (`maxWorkers := 0`), so a
+deterministic simulator can step queued jobs via `tryRecv` without spawning OS threads. -/
+def newManual (cap : Nat) : BaseIO JobQueue :=
+  return { cap := max 1 cap, maxWorkers := 0
+           mu := ← Std.Mutex.new {}, cv := ← Std.Condvar.new }
+
 def trySend (q : JobQueue) (job : Job) (spawn : BaseIO Unit) : BaseIO Bool := do
   let (accepted, needSpawn, notify) ← q.mu.atomically do
     let st ← get
@@ -64,6 +70,21 @@ def trySend (q : JobQueue) (job : Job) (spawn : BaseIO Unit) : BaseIO Bool := do
     if needSpawn then spawn
     else if notify then q.cv.notifyOne
   return accepted
+
+/-- Pop the next queued job without blocking, for deterministic simulation. -/
+def tryRecv (q : JobQueue) : BaseIO (Option Job) :=
+  q.mu.atomically do
+    let st ← get
+    match st.front with
+    | j :: rest =>
+      set { st with front := rest, size := st.size - 1 }
+      return some j
+    | [] =>
+      match st.back.reverse with
+      | j :: rest =>
+        set { st with front := rest, back := [], size := st.size - 1 }
+        return some j
+      | [] => return none
 
 private def recv (q : JobQueue) : BaseIO (Option Job) :=
   q.mu.atomically do
@@ -92,6 +113,17 @@ def close (q : JobQueue) : BaseIO Unit := do
 
 end JobQueue
 
+/-- Step one queued offload job using `net.monoMsNow` and `Offload.runs`; returns `true` if a job
+was popped. -/
+def stepOffloadJob (phase : IO.Ref Phase) (jobs : JobQueue) (net : Loop.Ops := .real) :
+    BaseIO Bool := do
+  let some job ← jobs.tryRecv | return false
+  let now ← net.monoMsNow
+  let cancelled ← job.cancelled.get
+  let waits := now < job.due_ms && !cancelled
+  if Offload.runs ((← phase.get) == .stopping) waits then job.run else job.skip
+  return true
+
 /-- An offload thread: takes each job in turn and runs its work unless the server stopped,
 its deadline passed, or it was cancelled (`Offload.runs`). The core that started it is pinned
 to one CPU, which the thread would inherit, so it unpins itself first. -/
@@ -105,10 +137,11 @@ def worker (phase : IO.Ref Phase) (jobs : JobQueue) : BaseIO Unit := do
     if Offload.runs ((← phase.get) == .stopping) waits then job.run else job.skip
 
 /-- Let go of the wake pipe: the last of the core and the jobs closes it. -/
-def releaseWake (holders : IO.Ref Nat) (wake waker : UInt32) : BaseIO Unit := do
+def releaseWake (holders : IO.Ref Nat) (wake waker : UInt32) (net : Loop.Ops := .real) :
+    BaseIO Unit := do
   if ← holders.modifyGet fun n => (n == 1, n - 1) then
-    Loop.close wake
-    Loop.close waker
+    net.close wake
+    net.close waker
 
 /-- Callbacks stored in a core's `Offload.Pool`: `(onLanded, onExpired, onStopped, cancelled)`. -/
 abbrev OffloadWaiter := BaseIO Unit × BaseIO Unit × BaseIO Unit × IO.Ref Bool
@@ -121,7 +154,7 @@ def offloadCancellableWith {β : Type} (phase : IO.Ref Phase) (offloaded : IO.Re
     (callDeadlines : IO.Ref (TimerQueue Nat)) (landed : IO.Ref (Array Nat))
     (wake waker : UInt32) (holders : IO.Ref Nat)
     (onExpired : BaseIO Unit := pure ()) (work : IO β)
-    (tell : Offload.Outcome β → BaseIO Unit) : BaseIO (BaseIO Unit) := do
+    (tell : Offload.Outcome β → BaseIO Unit) (net : Loop.Ops := .real) : BaseIO (BaseIO Unit) := do
   let stopped ← stopped.get
   let taken ← offloaded.modifyGet fun n =>
     match Offload.take stopped max n with
@@ -151,11 +184,11 @@ def offloadCancellableWith {β : Type} (phase : IO.Ref Phase) (offloaded : IO.Re
       -- Given back before the wake, so a request the result's answer lets the client send finds
       -- the place free.
       offloaded.modify (· - 1)
-      discard <| Loop.give waker 0
-      releaseWake holders wake waker
+      discard <| net.give waker 0
+      releaseWake holders wake waker net
     skip := do
       offloaded.modify (· - 1)
-      releaseWake holders wake waker }
+      releaseWake holders wake waker net }
   unless ← jobs.trySend job (discard <| BaseIO.asTask (prio := .dedicated) (worker phase jobs)) do
     job.skip
     let (_, pool) := Offload.finish id (← calls.get)
@@ -174,8 +207,8 @@ def offloadWith {β : Type} (phase : IO.Ref Phase) (offloaded : IO.Ref Nat)
     (now_ms : IO.Ref Nat) (calls : IO.Ref (Offload.Pool OffloadWaiter))
     (callDeadlines : IO.Ref (TimerQueue Nat)) (landed : IO.Ref (Array Nat))
     (wake waker : UInt32) (holders : IO.Ref Nat) (work : IO β)
-    (tell : Offload.Outcome β → BaseIO Unit) : BaseIO Unit :=
+    (tell : Offload.Outcome β → BaseIO Unit) (net : Loop.Ops := .real) : BaseIO Unit :=
   discard <| offloadCancellableWith phase offloaded jobs max timeout_ms stopped now_ms calls
-    callDeadlines landed wake waker holders (pure ()) work tell
+    callDeadlines landed wake waker holders (pure ()) work tell net
 
 end Lanes.Http.Cores

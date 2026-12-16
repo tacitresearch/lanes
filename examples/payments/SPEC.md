@@ -65,9 +65,9 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Shop.Config), (Shop.writes config).Preserves Shop.ShopInv
   ```
-- `Shop.writes_stepPreserves_paid`: Each component of `Shop.writes` keeps `.paid` orders and their amounts monotonic (`PaidMonotonic`) from every `ShopInv` state.
+- `Shop.writes_stepPreserves_paid`: Each component of `Shop.writes` keeps `.paid` orders and their amounts monotonic (`PaidMonotonic`) from every stored `ShopInv` state.
   ```lean
-  ∀ (config : Shop.Config), (Shop.writes config).StepPreserves Shop.ShopInv Shop.PaidMonotonic
+  ∀ (config : Shop.Config), (Shop.writes config).StepPreservesStored Shop.ShopInv Shop.PaidMonotonic
   ```
 - `Shop.paid_step_sql`: Every single SQL store step of the shop satisfies `PaidMonotonic` between its pre- and post-state `ShopDb` representations.
   ```lean
@@ -103,7 +103,7 @@ Commands (the top-level write transactions):
 - `Shop.cmdHandler_safe`: A router command of the shop is `Lease.Safe`: it keeps `ShopInv` and every job of the charges table.
   ```lean
   ∀ {R : Type} (cmd : Shop.Cmd R),
-    Lanes.Db.Lease.Safe Shop.ShopInv Shop.charges (Shop.cmdHandler.run cmd)
+    Lanes.Db.Lease.Safe Shop.ShopInv Shop.ShopDb.chargesQueue (Shop.cmdHandler.run cmd)
   ```
 - `Shop.route_noCalls`: Whatever the request, its task commits only the shop's router commands (`Cmd`) and calls nothing outside.
   ```lean
@@ -196,10 +196,10 @@ Commands (the top-level write transactions):
         ((Lanes.Check.Service.model
                   (Shop.service config front workers answers todo events faults maxDeliveries
                     idleRounds tasks_max)).constrainedSpec
-              fun s ↦ Lanes.Db.Lease.fits Shop.charges s.db).Invariant
+              fun s ↦ Lanes.Db.Lease.fits Shop.ShopDb.chargesQueue s.db).Invariant
           fun s ↦
-          Lanes.Db.Lease.OneLease (Lanes.Db.Lease.World.view Shop.charges s) = true ∧
-            Lanes.Db.Lease.LeasesApart (Lanes.Db.Lease.World.view Shop.charges s) = true
+          Lanes.Db.Lease.OneLease (Lanes.Db.Lease.World.view Shop.ShopDb.chargesQueue s) = true ∧
+            Lanes.Db.Lease.LeasesApart (Lanes.Db.Lease.World.view Shop.ShopDb.chargesQueue s) = true
   ```
 - `Shop.charges_doneAnswered`: **A charge recorded done had the call of its run answered.** In every state `Check.Service.model` reaches of the shop's charge workers beside any tasks that commit only what a request issues, and the payment service's model: the service answered a call under the run of every charge done, also when the finish was not answered and commits late.
   ```lean
@@ -216,31 +216,33 @@ Commands (the top-level write transactions):
         (Lanes.Check.Service.model
                 (Shop.service config front workers answers todo events faults maxDeliveries idleRounds
                   tasks_max)).toSpec.Invariant
-          fun s ↦ Lanes.Db.Lease.DoneAnswered (Lanes.Db.Lease.World.view Shop.charges s) = true
+          fun s ↦
+          Lanes.Db.Lease.DoneAnswered (Lanes.Db.Lease.World.view Shop.ShopDb.chargesQueue s) = true
   ```
 - `Shop.request_leaseKeeps`: A command a request issues keeps the charges' ids, their keys apart and every lease.
   ```lean
   ∀ {β : Type} {t : Lanes.Db.TxnM Shop.ShopDb Shop.ShopError β},
-    Shop.IsRequest t → Shop.charges.LeaseKeeps t
+    Shop.IsRequest t → Shop.ShopDb.chargesQueue.LeaseKeeps t
   ```
 - `Shop.request_keeps`: A command a request issues keeps every job of the charges table, and records none done.
   ```lean
   ∀ {β : Type} {t : Lanes.Db.TxnM Shop.ShopDb Shop.ShopError β},
-    Shop.IsRequest t → Shop.charges.Keeps t ∧ Shop.charges.KeepsDone t
+    Shop.IsRequest t → Shop.ShopDb.chargesQueue.Keeps t ∧ Shop.ShopDb.chargesQueue.KeepsDone t
   ```
-- `Shop.onChargeAnswered_fenced`: Lease-fencing of `onChargeAnswered`: when `charges.finishWith` returns `false` (for example on a stale lease), `Lease.finish` with `onChargeAnswered` commits `(false, db₁, i₁)` without modifying `orders` (`db₁.orders = db.orders`).
+- `Shop.onChargeAnswered_fenced`: Lease-fencing of `onChargeAnswered`: when `Queue.finishWith` on `ShopDb.chargesQueue` returns `false` (for example on a stale lease), `Lease.finish` with `onChargeAnswered` commits `(false, db₁, i₁)` without modifying `orders` (`db₁.orders = db.orders`).
   ```lean
   ∀ (config : Shop.Config) (job : Lanes.Db.Jobs.Job Shop.Charge) (verdict : Lanes.Db.Jobs.Verdict)
     (intent : Shop.Stripe.IntentId) (st : Shop.Stripe.Status) {m : Lanes.Moment} {ids : Nat → Int64}
     {i i₁ : Nat} {db db₁ : Shop.ShopDb},
     Lanes.Db.DbM.run
-          (Shop.charges.finishWith config.jobs (Shop.chargeWorker config).onEnd job.id job.lease
-            (Int64.ofNat m.now_ms) verdict)
+          (Shop.ShopDb.chargesQueue.finishWith config.jobs (Shop.chargeWorker config).onEnd job.id
+            job.lease (Int64.ofNat m.now_ms) verdict)
           m ids i db =
         Except.ok (false, db₁, i₁) →
       Lanes.Db.DbM.run
-            (Lanes.Db.Lease.finish Shop.charges config.jobs (Shop.chargeWorker config).onEnd job
-              verdict (some (Shop.Stripe.Answer.made intent st)) Shop.onChargeAnswered)
+            (Lanes.Db.Lease.finish Shop.ShopDb.chargesQueue config.jobs
+              (Shop.chargeWorker config).onEnd job verdict (some (Shop.Stripe.Answer.made intent st))
+              Shop.onChargeAnswered)
             m ids i db =
           Except.ok (false, db₁, i₁) ∧
         db₁.orders = db.orders
@@ -248,9 +250,9 @@ Commands (the top-level write transactions):
 - `Shop.onChargeAnswered_leases`: Recording Stripe's answer on the order keeps every lease and its bound, and records no job done.
   ```lean
   ∀ (j : Lanes.Db.Jobs.Job Shop.Charge) (a : Shop.Stripe.Answer) (v : Lanes.Db.Jobs.Verdict),
-    Shop.charges.LeaseKeeps (Shop.onChargeAnswered j a v) ∧
-      Shop.charges.KeepsDone (Shop.onChargeAnswered j a v) ∧
-        Shop.charges.BoundKeeps (Shop.onChargeAnswered j a v)
+    Shop.ShopDb.chargesQueue.LeaseKeeps (Shop.onChargeAnswered j a v) ∧
+      Shop.ShopDb.chargesQueue.KeepsDone (Shop.onChargeAnswered j a v) ∧
+        Shop.ShopDb.chargesQueue.BoundKeeps (Shop.onChargeAnswered j a v)
   ```
 - `Shop.stripe_records`: The payment service records each answer the shop's `classify` reads as `ok`: a payment made, never a repeat refused.
   ```lean
@@ -311,33 +313,32 @@ Commands (the top-level write transactions):
                       db'.charges = db.charges ∧ db'.placed = db.placed)
                 m db
   ```
-- `Shop.placeOrder_places`: **An order placed is stored with its charge and its key.** Under a key not used yet, for an order not placed yet whose charge the outbox can take (no row at its id or under its key, and the row fits), `placeOrder` commits, answers `placed`, and stores the order, its pending charge and the key's entry, leaving every other row of the three tables as it was.
+- `Shop.placeOrder_places`: **An order placed is stored with its charge and its key.** Under a key not used yet, for an order not placed yet whose charge the outbox can take (no row at its id or under its key), `placeOrder` commits, answers `placed`, and stores the order, its pending charge and the key's entry, leaving every other row of the three tables as it was.
   ```lean
   ∀ (key : Lanes.Db.IdempotencyKeys.Key) (order : Shop.OrderId) (amount : Shop.Amount)
     {m : Lanes.Moment} {db : Shop.ShopDb},
     db.placed.get key.val = none →
       db.orders.get order = none →
         db.charges.get order.val = none →
-          Shop.charges.fitsHeadroom (Shop.placedCharge (Int64.ofNat m.now_ms) order amount) = true →
-            Shop.ShopDb.chargesRef.clashes db.charges
-                  (Shop.charges.encodeJobRow
-                    (Shop.placedCharge (Int64.ofNat m.now_ms) order amount)) =
-                false →
-              Lanes.Db.DbM.wpTotal (Shop.placeOrder key order amount)
-                (fun r db' ↦
-                  r = Shop.Placed.placed ∧
-                    db'.orders.get order =
-                        some { id := order, amount := amount, status := Shop.Status.placed } ∧
-                      (∀ (k : Shop.OrderId), k ≠ order → db'.orders.get k = db.orders.get k) ∧
-                        db'.charges.get order.val =
-                            some
-                              (Shop.charges.encodeJobRow
-                                (Shop.placedCharge (Int64.ofNat m.now_ms) order amount)) ∧
-                          (∀ (k : Int64), k ≠ order.val → db'.charges.get k = db.charges.get k) ∧
-                            db'.placed.get key.val =
-                                some (Shop.placedEntry key order amount (Int64.ofNat m.now_ms)) ∧
-                              ∀ (k : String), k ≠ key.val → db'.placed.get k = db.placed.get k)
-                m db
+          Shop.ShopDb.chargesRef.clashes db.charges
+                (Shop.ShopDb.chargesQueue.encodeJobRow
+                  (Shop.placedCharge (Int64.ofNat m.now_ms) order amount)) =
+              false →
+            Lanes.Db.DbM.wpTotal (Shop.placeOrder key order amount)
+              (fun r db' ↦
+                r = Shop.Placed.placed ∧
+                  db'.orders.get order =
+                      some { id := order, amount := amount, status := Shop.Status.placed } ∧
+                    (∀ (k : Shop.OrderId), k ≠ order → db'.orders.get k = db.orders.get k) ∧
+                      db'.charges.get order.val =
+                          some
+                            (Shop.ShopDb.chargesQueue.encodeJobRow
+                              (Shop.placedCharge (Int64.ofNat m.now_ms) order amount)) ∧
+                        (∀ (k : Int64), k ≠ order.val → db'.charges.get k = db.charges.get k) ∧
+                          db'.placed.get key.val =
+                              some (Shop.placedEntry key order amount (Int64.ofNat m.now_ms)) ∧
+                            ∀ (k : String), k ≠ key.val → db'.placed.get k = db.placed.get k)
+              m db
   ```
 - `Shop.Expiry.charged_at_most_once`: **An order is charged at most once beside a Stripe whose keys expire.** While `key_ms` and twice the skew of the clocks are within the lifetime of Stripe's keys, in every state the worker's attempts reach beside Stripe, whichever steps are offered: Stripe has made at most one payment for each order, whenever its clock moves, whatever the shop's clocks read within `skew` of it, and whichever keys it forgets after their lifetime.
   ```lean
@@ -353,9 +354,10 @@ Commands (the top-level write transactions):
     c ∈ s.placed →
       Shop.Expiry.near skew read_ms s.now_ms = true →
         read_ms < c.placed_ms.toNatClampNeg + ↑config.key_ms →
-          (∀ (k : Shop.Expiry.Key),
+          (∀ (k : Lanes.Outside.Idempotent.Timed.Key String Shop.Charge),
               k ∈ s.keys → k.key ≠ (Shop.Expiry.call c).run.key config.name.toKeyName) →
-            Shop.Expiry.step config.send skew s (Shop.Expiry.Step.attempt c read_ms) =
+            Shop.Expiry.step config.send skew s
+                (Lanes.Outside.Idempotent.Timed.Step.attempt c read_ms) =
               some
                 { now_ms := s.now_ms, placed := s.placed,
                   keys :=
@@ -472,9 +474,9 @@ Commands (the top-level write transactions):
           (Lanes.Db.Sql.State.empty (Lanes.Db.DbState.schema S))).Invariant
       fun w ↦ ∃ s, Lanes.Db.DbState.Stores w.db s ∧ I s
   ```
-- `Shop.ShopInv`: The shop's invariant: every charge row is keyed by its order and runs once, every order has its charge, and every order is stored under its own id.
+- `Shop.ShopInv`: The shop's invariant: every charge row is stored under its own id with any decoded job non-recurring (`every_ms = 0`) and keyed by its order (`AllKeyed`), and every order has a matching charge (`Charged`).
   ```lean
-  fun db ↦ Shop.AllKeyed db ∧ Shop.Charged db ∧ Shop.OrdersKeyed db
+  fun db ↦ Shop.AllKeyed db ∧ Shop.Charged db
   ```
 - `Shop.PaidMonotonic`: Once an order reaches `.paid`, no transaction ever deletes it, changes its `.paid` status, or alters its `amount`.
   ```lean
@@ -495,14 +497,20 @@ Commands (the top-level write transactions):
   ```lean
   fun key order amount now_ms ↦
     { key := key.val, requestHash := Shop.placeHash order amount,
-      answer := Shop.placed.payload.encode Shop.Placed.placed, created_at_ms := now_ms }
+      answer := Shop.ShopDb.placedKeys.payload.encode Shop.Placed.placed, created_at_ms := now_ms }
+  ```
+- `Shop.Expiry.Inv`: What every step keeps: the charges placed, each key Stripe took, and one key at most for each order, kept or forgotten.
+  ```lean
+  fun config skew s ↦
+    Lanes.Outside.Idempotent.Timed.Inv (Shop.Expiry.params skew) (Shop.Expiry.keyOf config) s
   ```
 - `Shop.refusedEntry`: The entry `placeOrder` records under a key whose order was placed already.
   ```lean
   fun key order amount now_ms ↦
     have __src := Shop.placedEntry key order amount now_ms;
     { key := __src.key, requestHash := __src.requestHash,
-      answer := Shop.placed.payload.encode Shop.Placed.refused, created_at_ms := __src.created_at_ms }
+      answer := Shop.ShopDb.placedKeys.payload.encode Shop.Placed.refused,
+      created_at_ms := __src.created_at_ms }
   ```
 - `Shop.Web.SignedHooks`: The commands a request may issue: an order placed (its key guards it), and a webhook only when Stripe signed the request. Each command is named, with no default, so a command added later is classified when it is written.
   ```lean
@@ -518,7 +526,8 @@ Commands (the top-level write transactions):
       (fun id r ↦
         r.id = id ∧
           ∀ (j : Lanes.Db.Jobs.Job Shop.Charge),
-            j ∈ Shop.charges.decodeJobRow r → Shop.Keyed j ∧ j.id = id ∧ j.work.order.val = id)
+            j ∈ Shop.ShopDb.chargesQueue.decodeJobRow r →
+              Shop.Keyed j ∧ j.id = id ∧ j.work.order.val = id)
       db.charges
   ```
 - `Shop.Charged`: Every order of `ShopDb.orders` has its charge in `ShopDb.charges`, under the order's id.
@@ -528,12 +537,12 @@ Commands (the top-level write transactions):
       (fun id x ↦
         ∃ r,
           r ∈ db.charges.get id.val ∧
-            ∃ j, j ∈ Shop.charges.decodeJobRow r ∧ j.id = id.val ∧ j.work.order = id)
+            ∃ j, j ∈ Shop.ShopDb.chargesQueue.decodeJobRow r ∧ j.id = id.val ∧ j.work.order = id)
       db.orders
   ```
-- `Shop.OrdersKeyed`: Every order of `ShopDb.orders` is stored under its own `o.id` (`TableRef.Keyed`). Every state a database stores has it (`TableRef.keyed_of_stores`), but the preservation proofs quantify over every typed state, so it is a conjunct of `ShopInv` until a preservation may assume a stored pre-state (known-limit #1207).
+- `Shop.Expiry.keyOf`: The idempotency key `config` assigns to a charge.
   ```lean
-  fun db ↦ Shop.ShopDb.ordersRef.Keyed db
+  fun config c ↦ (Shop.Expiry.call c).run.key config.name.toKeyName
   ```
 - `Shop.Web.Signed`: Whether Stripe signed `req`: it has a `Stripe-Signature`, which names a time within `tolerance_s` of when the request arrived, and one of its `v1` signatures is the HMAC of that time and the body with the endpoint's secret.
   ```lean

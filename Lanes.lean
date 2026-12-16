@@ -5,6 +5,7 @@ public import Lanes.Data.Enum
 public import Lanes.Data.Rpc
 public import Lanes.Data.Sample
 public import Lanes.Data.Secret
+public import Lanes.Data.Time
 public import Lanes.Db.AppWrites
 public import Lanes.Db.Basic
 public import Lanes.Db.CallFlow
@@ -29,7 +30,6 @@ public import Lanes.Db.Store
 public import Lanes.Db.TableMap
 public import Lanes.Db.Version
 public import Lanes.Lib.Crypto.Certificate
-public import Lanes.Lib.Crypto.Digest
 public import Lanes.Lib.Crypto.Hkdf
 public import Lanes.Lib.Crypto.Hmac
 public import Lanes.Lib.Crypto.Md5
@@ -79,14 +79,18 @@ public import Lanes.Web.Auth.Jose
 public import Lanes.Web.Auth.Login
 public import Lanes.Web.Auth.OAuth
 public import Lanes.Web.Auth.Password
+public import Lanes.Web.Auth.Refresh
 public import Lanes.Web.Auth.Rows
+public import Lanes.Web.Auth.Scheme
 public import Lanes.Web.Auth.Token
+public import Lanes.Web.Auth.Totp
 public import Lanes.Web.Html.Basic
 public import Lanes.Web.Html.Form
 public import Lanes.Web.Html.Htmx
 public import Lanes.Web.Html.Syntax
 public import Lanes.Web.Http.Basic
 public import Lanes.Web.Http.Client
+public import Lanes.Web.Http.ClientPool
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.Http.Cookie
 public import Lanes.Web.Http.Cors
@@ -118,6 +122,7 @@ public import Lanes.Web.Http.Static
 public import Lanes.Web.Http.Stream
 public import Lanes.Web.Http.Streaming
 public import Lanes.Web.Http.TrustedProxy
+public import Lanes.Web.Http.WsTopic
 public import Lanes.Web.Http.Waiting
 public import Lanes.Web.Http.Wire
 public import Lanes.Web.Http.WireSpec
@@ -126,11 +131,13 @@ public import Lanes.Web.IO.App
 public import Lanes.Web.IO.Client
 public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Jobs
+public import Lanes.Web.IO.Mail
 public import Lanes.Web.IO.Ops
 public import Lanes.Web.IO.Router
 public import Lanes.Web.IO.SigV4
 public import Lanes.Web.IO.SignIn
 public import Lanes.Web.LiveState
+public import Lanes.Web.Mail
 public import Lanes.Web.ServerConfig
 
 /-!
@@ -173,8 +180,9 @@ has is proved or tested once; a copy in an application is neither.
 - Settings from the environment: `Lanes.Lib.Environment`, `Lanes.Runtime.IO.Environment`,
   `Lanes.Lib.Dotenv`; secrets: `Lanes.Data.Secret`. Running the binary (`App.Config`,
   `App.run`): `Lanes.Web.IO.App`.
-- Calls to other services: `Lanes.Web.Http.Client`, `Lanes.Web.IO.Client`; time:
-  `Lanes.Lib.Time.Civil`, `Lanes.Lib.Time.Format`.
+- Calls to other services: `Lanes.Web.Http.Client`, `Lanes.Web.IO.Client`; email outbox and
+  transports: `Lanes.Web.Mail`, `Lanes.Web.IO.Mail`; time: `Lanes.Lib.Time.Civil`,
+  `Lanes.Lib.Time.Format`.
 - The router with no socket, for tests and proofs (`import Lanes`):
   `Lanes.Web.Http.Router.Loopback`. Tests, `import Lanes.Testing`: `Lanes.Testing`, whose
   `Lanes.Testing.Http` runs requests on a `Loopback` in order (`Loopback.session`). The

@@ -56,7 +56,7 @@ build`, which builds every proof and gate, then `lanesTest`, and for a file of `
 also `lanesCheck`. Each mutant ends as one of these:
 
 - proved: `lake build` stopped with a Lean error at a line of a `theorem`, a `lemma`, an
-  `example` or a command such as a gate's `#print axioms`.
+  `example` or a command such as `lanes_gate`.
 - killed: a Lean error at a line of another definition only, or a test that failed.
 - invalid: a Lean error inside the mutated declaration itself. It is no mutant.
 - ERROR: the build did not end in time, was stopped by a signal, failed on the machine (a full
@@ -121,7 +121,8 @@ MUTANTS = [
      "SigV4.Outcome.ofClient (interpret op)",
      "SigV4.Outcome.ofClient (interpret .list)"),
     ("s3: an upload sends no part's checksum", "Lanes/Services/S3/IO/Client.lean",
-     "    let mut f := flow.checksummed body", "    let mut f := flow"),
+     "            let digest := if f.checksums then some (Base64.encode .std (Sha256.hash chunk)) else none",
+     "            let digest := none"),
     ("tls: the certificate is not verified", "native/tls.c",
      "SSL_set_verify(ssl, SSL_VERIFY_PEER, NULL);", "SSL_set_verify(ssl, 0, NULL);"),
     ("tls: the name the certificate is for is not checked", "native/tls.c",
@@ -146,11 +147,11 @@ MUTANTS = [
      "Lanes/Services/Postgres/IO/Engine.lean",
      "  | .up =>\n    let some sealed ← Channel.encrypt line.session bytes | return none\n    writeRaw line sealed",
      "  | .up => writeRaw line bytes"),
-    ("postgres client: a request has no deadline", "Lanes/Services/Postgres/IO/CoreState.lean",
+    ("postgres client: a request has no deadline", "Lanes/Services/Postgres/CoreMachine.lean",
      "    if !line.wire.closed && waits && line.wire.since_ms + allowed ≤ now then id :: slow else slow",
      "    if false then id :: slow else slow", "postgres"),
     ("postgres client: a statement outside a transaction cut off in flight is told it failed",
-     "Lanes/Services/Postgres/IO/CoreState.lean",
+     "Lanes/Services/Postgres/CoreMachine.lean",
      "  | .statement _ | .batch none _ => !inTx\n  | .begin _ | .beginThen .. | .batch (some _) _ | .rollback => false",
      "  | .statement _ | .batch none _ => false\n  | .begin _ | .beginThen .. | .batch (some _) _ | .rollback => false",
      "postgres"),
@@ -189,13 +190,15 @@ MUTANTS = [
      "  if let some s := tls then discard s.shutdown.toBaseIO\n  pending tls",
      "  if let some s := tls then discard s.shutdown.toBaseIO\n  return .empty"),
     ("signature: every signature checks", "native/verify.c",
-     "        ok = ctx && EVP_DigestVerifyInit_ex(", "        ok = 1 || EVP_DigestVerifyInit_ex("),
+     "        ok = ctx && EVP_DigestVerifyInit_ex(ctx, NULL, \"SHA256\", NULL, NULL, key, NULL)",
+     "        ok = 1 || EVP_DigestVerifyInit_ex(ctx, NULL, \"SHA256\", NULL, NULL, key, NULL)"),
     ("signature: an ECDSA signature is handed over as JWS writes it, not as DER",
      "Lanes/Lib/Crypto/PublicKey.lean",
      "      if 0 < r && r < p256Order && 0 < s && s < p256Order then\n        some (Der.sequence",
      "      if 0 < r && r < p256Order && 0 < s && s < p256Order then some sig else if false then\n        some (Der.sequence"),
     ("jose: a key checks a signature of the other algorithm", "Lanes/Web/Auth/Jose.lean",
-     "    | .es256, .p256 .. => true\n    | _, _ => false", "    | .es256, .p256 .. => true\n    | _, _ => true"),
+     "    | .eddsa, .ed25519 .. => true\n    | _, _ => false",
+     "    | .eddsa, .ed25519 .. => true\n    | _, _ => true"),
     ("jose: the kid a token names is ignored", "Lanes/Web/Auth/Jose.lean",
      "keys.filter fun k => k.fits c.alg && (c.kid.isNone || k.kid == c.kid)",
      "keys.filter fun k => k.fits c.alg"),
@@ -410,12 +413,12 @@ MUTANTS = [
      "    .done (Sql.committed (a, version, spans) reply)",
      "    .done .unknown"),
     ("postgres store ids: the first id of a block is given to two calls",
-     "Lanes/Services/Postgres/IO/Core.lean",
-     "            | some first =>\n              core.supply.modify (·.refill core.policy.max first src.sequence.block 1)\n              let freshId := Int64.ofNat first\n              job.rstate.modify (CallFlow.recordId · freshId)\n              core.push",
-     "            | some first =>\n              core.supply.modify (·.refill core.policy.max first src.sequence.block 0)\n              let freshId := Int64.ofNat first\n              job.rstate.modify (CallFlow.recordId · freshId)\n              core.push", "postgres"),
+     "Lanes/Services/Postgres/CoreMachine.lean",
+     "  let supply' := st.supply.refill cfg.policy.max first block 1",
+     "  let supply' := st.supply.refill cfg.policy.max first block 0", "postgres"),
     ("postgres store ids: calls one after another take ids of one block",
-     "Lanes/Services/Postgres/IO/Core.lean",
-     "supply.modifyGet (·.take core.policy.max 1)", "supply.modifyGet (·.take 1 1)", "postgres"),
+     "Lanes/Services/Postgres/CoreMachine.lean",
+     "st.supply.take cfg.policy.max 1", "st.supply.take 1 1", "postgres"),
     ("postgres store ids: a sequence that differs from the one declared is taken",
      "Lanes/Services/Postgres/Script.lean",
      "  | some r => return Sql.sequencesDiff sequences r.rows", "  | some _ => return []", "postgres"),
@@ -423,10 +426,11 @@ MUTANTS = [
      "Lanes/Services/Postgres/CoreState.lean",
      "  | .read => .serializableReadOnly",
      "  | .read => .serializable", "postgres"),
-    ("postgres store: an attempt is not counted", "Lanes/Services/Postgres/IO/Core.lean",
-     "  core.count job.call (·.attempted attempt)\n", "", "postgres"),
-    ("postgres store: a call's end is not counted", "Lanes/Services/Postgres/IO/Core.lean",
-     "    core.count job.call (·.ended outcome)\n", "", "postgres"),
+    ("postgres store: an attempt is not counted", "Lanes/Services/Postgres/CoreMachine.lean",
+     "  let ctx := emit ctx (.count job.call (.attempted attempt))\n", "", "postgres"),
+    ("postgres store: a call's end is not counted", "Lanes/Services/Postgres/CoreMachine.lean",
+     "    let ctx := emit { ctx with st := { st with rstates } } (.count job.call (.ended outcome))\n",
+     "    let ctx := { ctx with st := { st with rstates } }\n", "postgres"),
     ("jobs worker: a round that claimed does not wake the ticker", "Lanes/Web/IO/Jobs.lean",
      "          if !followers.isEmpty || start matches .attempt _ then wake.give",
      "          if false then wake.give"),
@@ -627,13 +631,30 @@ def claimed_files():
     module_of = {}
     for gate in sorted(pathlib.Path("LanesTests/Axioms").glob("*.lean")):
         module = None
+        in_gate = False
         for lineno, text in enumerate(gate.read_text().splitlines(), 1):
             if m := re.match(r"-- ([A-Z][\w.]*)$", text):
                 module = m.group(1)
             elif re.match(r"-- Lanes\.", text):
                 raise ValueError(f"{gate}:{lineno}: malformed module header: {text!r}")
-            elif m := re.match(r"#guard_msgs in #print axioms (\S+)", text):
-                module_of[m.group(1)] = module
+            else:
+                code = text.split("--", 1)[0]
+                if not in_gate:
+                    if m := re.match(r"\s*lanes_gate\s*\[(.*)", code):
+                        in_gate = True
+                        code = m.group(1)
+                    else:
+                        continue
+                if in_gate:
+                    if "]" in code:
+                        body, _ = code.split("]", 1)
+                        in_gate = False
+                    else:
+                        body = code
+                    for part in body.split(","):
+                        name = part.strip()
+                        if name:
+                            module_of[name] = module
     trusted = trusted_entries(pathlib.Path("TRUST.md").read_text())
     files = {}
     for text in pathlib.Path("TRUST.md").read_text().splitlines():
@@ -714,13 +735,13 @@ def generated():
 
 def kind_at(path, number):
     """The kind of the declaration or command that holds line `number` (from 1) of `path`:
-    `theorem`, `def`, ..., or `#` for a command such as a gate's `#print axioms`."""
+    `theorem`, `def`, ..., or `#` for a command such as `lanes_gate`."""
     try:
         lines = pathlib.Path(path).read_text().splitlines()
     except OSError:
         return None
     for text in reversed(lines[:number]):
-        if text.startswith("#"):
+        if text.startswith("#") or text.startswith("lanes_gate"):
             return "#"
         if m := DECLARATION.match(text):
             return m.group(1)

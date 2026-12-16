@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Data.Time
 public import Lanes.Db.Query
 
 /-!
@@ -153,14 +154,72 @@ instance {α : Type} [Scalar α] {p : α → Prop} [DecidablePred p] : Scalar { 
         omega
       · cases h)
 
+instance : Scalar Instant :=
+  ofIso Instant.ms (fun i => some ⟨i⟩) (fun _ => rfl) (fun h => by cases h; rfl)
+
+instance : Scalar Duration :=
+  ofIso Duration.ms (fun i => some ⟨i⟩) (fun _ => rfl) (fun h => by cases h; rfl)
+
 @[simp, grind =] theorem toValue_int64 (i : Int64) : toValue i = .int i := rfl
 @[simp, grind =] theorem toValue_bytes (b : ByteArray) : toValue b = .bytes b := rfl
 @[simp, grind =] theorem toValue_string (s : String) : toValue s = .text s := rfl
 @[simp, grind =] theorem toValue_bool (b : Bool) : toValue b = .bool b := rfl
 @[simp, grind =] theorem toValue_subtype {α : Type} [Scalar α] {p : α → Prop} [DecidablePred p]
     (a : { x : α // p x }) : toValue a = toValue a.val := rfl
+@[simp, grind =] theorem toValue_instant (t : Instant) : toValue t = .int t.ms := rfl
+@[simp, grind =] theorem toValue_duration (d : Duration) : toValue d = .int d.ms := rfl
 
 end Scalar
+
+/-- A `Scalar` stored as a SQL `BIGINT` (`Sql.Value.int`), exposing its underlying `Int64` so
+order comparisons (`Column.lt`, `le`, `gt`, `ge`) and integer-window size bounds work uniformly on
+`Int64` and refined `Int64` types (subtypes, `ofIso` wrappers, `Fin`). -/
+class Int64Scalar (α : Type) [Scalar α] where
+  toInt64 : α → Int64
+  toValue_eq : ∀ a, Scalar.toValue a = .int (toInt64 a)
+
+namespace Int64Scalar
+
+theorem toInt64_inj {α : Type} [Scalar α] [Int64Scalar α] {a b : α}
+    (h : toInt64 a = toInt64 b) : a = b := by
+  have h1 := Scalar.ofValue_toValue a
+  have h2 := Scalar.ofValue_toValue b
+  rw [toValue_eq, h, ← toValue_eq] at h1
+  exact Option.some.inj (h1.symm.trans h2)
+
+instance : Int64Scalar Int64 where
+  toInt64 := id
+  toValue_eq _ := rfl
+
+instance : Int64Scalar Instant where
+  toInt64 := Instant.ms
+  toValue_eq _ := rfl
+
+instance : Int64Scalar Duration where
+  toInt64 := Duration.ms
+  toValue_eq _ := rfl
+
+instance {α : Type} [Scalar α] [Int64Scalar α] {p : α → Prop} [DecidablePred p] :
+    Int64Scalar { a : α // p a } where
+  toInt64 a := Int64Scalar.toInt64 a.val
+  toValue_eq a := Int64Scalar.toValue_eq a.val
+
+/-- Lift `Int64Scalar` across a wrapper `β` whose `Scalar` encodes through `to : β → α` (e.g.
+`Scalar.ofIso`). -/
+@[instance_reducible] def ofIso {α β : Type} [Scalar α] [Int64Scalar α] [Scalar β]
+    (to : β → α) (hto : ∀ b, Scalar.toValue b = Scalar.toValue (to b) := by intro _; rfl) :
+    Int64Scalar β where
+  toInt64 b := Int64Scalar.toInt64 (to b)
+  toValue_eq b := (hto b).trans (Int64Scalar.toValue_eq (to b))
+
+@[simp, grind =] theorem toInt64_int64 (i : Int64) : toInt64 i = i := rfl
+@[simp, grind =] theorem toInt64_subtype {α : Type} [Scalar α] [Int64Scalar α]
+    {p : α → Prop} [DecidablePred p] (a : { x : α // p x }) :
+    toInt64 a = toInt64 a.val := rfl
+@[simp, grind =] theorem toInt64_instant (t : Instant) : toInt64 t = t.ms := rfl
+@[simp, grind =] theorem toInt64_duration (d : Duration) : toInt64 d = d.ms := rfl
+
+end Int64Scalar
 
 /-- A type stored in one column: a `Scalar`, or `Option` of one, which is nullable. -/
 class ColumnValue (α : Type) where

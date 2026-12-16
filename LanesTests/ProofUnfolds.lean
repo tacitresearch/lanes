@@ -28,7 +28,7 @@ parentheses among them; and a rewrite rule of `rw`, `erw`, `rw_mod_cast` or conv
 or not. The first case is the whole finding. -/
 
 /--
-error: proof-unfolds-library: `unfold` opens the library definition `Lanes.Db.TableMap.size`, which an application's proof uses through its lemmas: use what the library proves of it instead, such as `Lanes.Db.TableMap.size_empty`, `Lanes.Db.TableMap.size_delete_lt`, `Lanes.Db.TableMap.size_upsert_le`, `Lanes.Db.TableMap.size_upsert_of_contains` (`db_wp` applies the weakest-precondition lemmas of a transaction). `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded.
+error: proof-unfolds-library: `unfold` opens the library definition `Lanes.Db.TableMap.size`, which an application's proof uses through its lemmas: use what the library proves of it instead, such as `Lanes.Db.TableMap.size_empty`, `Lanes.Db.TableMap.size_delete_lt`, `Lanes.Db.TableMap.size_le_of_int64_window`, `Lanes.Db.TableMap.size_le_of_key_window` (`db_wp` applies the weakest-precondition lemmas of a transaction). `Lanes.Proof.UnfoldsLibrary.unfoldExempt` lists the definitions meant to be unfolded.
 -/
 #guard_msgs in
 example (t : TableMap Nat Nat) : t.size = t.size := by

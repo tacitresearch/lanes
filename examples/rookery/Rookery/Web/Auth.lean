@@ -115,16 +115,14 @@ def liveSessionQuery (config : Config) (key : String) : QueryM RookeryDb Rookery
 whether it lets anyone in (`sessionUserQuery`), on every route, so that a session logged out is
 logged out everywhere. -/
 def browserAuth (s : Settings) :
-    AuthScheme RookeryDb BrowserUser RookeryError SessionCred where
-  verify now_s req :=
-    (s.session.read s.keys now_s req).map fun c =>
+    AuthScheme RookeryDb BrowserUser RookeryError SessionCred :=
+  Auth.cookieScheme s.session s.keys s.origin SessionClaim.key
+    (fun now_s c =>
       let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }
-      { cred := { user, at_s := Int64.ofNat now_s }, source := .cookie c.key }
-  resolve := .db fun c _ => sessionUserQuery s.config c
-  keys := some s.keys
-  origin := some s.origin
-  flash := some s.flash
-  onUnauthenticated req := sessionGone req s
+      { user, at_s := Int64.ofNat now_s })
+    (.db fun c _ => sessionUserQuery s.config c)
+    (flash := some s.flash)
+    (onUnauthenticated := fun req => sessionGone req s)
 
 /-- The member a token lets in: while it is the member's current token. A new token ends every
 earlier one, on every route of the API. -/
@@ -134,14 +132,11 @@ def botUserQuery (c : BotClaim) : QueryM RookeryDb Empty (Option BotUser) :=
 
 /-- The bots' tokens: a bearer token that opens names a member and a generation, and the member's
 row decides whether it is still their token (`botUserQuery`). -/
-def apiAuth (s : Settings) : AuthScheme RookeryDb BotUser RookeryError BotClaim where
-  verify now_s req :=
-    (req.bearer? >>= apiBox.unbox? s.keys now_s).map fun c => { cred := c, source := .header }
-  resolve := .db fun c _ => botUserQuery c
-  keys := some s.keys
-  origin := some s.origin
-  onUnauthenticated _ := Http.Response.jsonError "a token is missing, does not verify, or was replaced" 401
-  onForbidden _ := Http.Response.jsonError "forbidden" 403
+def apiAuth (s : Settings) : AuthScheme RookeryDb BotUser RookeryError BotClaim :=
+  Auth.bearerScheme apiBox s.keys (fun _ c => c) (.db fun c _ => botUserQuery c)
+    (origin := some s.origin)
+    (onUnauthenticated := fun _ => Http.Response.jsonError "a token is missing, does not verify, or was replaced" 401)
+    (onForbidden := fun _ => Http.Response.jsonError "forbidden" 403)
 
 /-- The password against the stored hash; right at another cost, it is hashed again at this one.
 A name with no account is refused without Argon2id work, so a log-in of it is quicker than one of

@@ -68,12 +68,18 @@ def token7520 : String :=
   NCrUCTJDt5aAE6x8wW1Kt9eRo4QPocSadnHXFxnt8Is9UzpERV0ePPQdLuW3IS_de3xyIrDaLGdjluPxUAhb6L2aXic1U1\
   2podGU0KLUQSE_oI-ZnmKJ3F4uOZDnd6QZWJushZ41Axf_fcIe8u9ipH84ogoree7vjbU5y18kDquDg"
 
-/-- RFC 7515 A.1 (HS256), A.5 (`none`) and RFC 8037 A.4 (EdDSA). -/
+/-- RFC 7515 A.1 (HS256), A.5 (`none`), unsupported RS384, and RFC 8037 A.2/A.4 (EdDSA). -/
 def tokenA1 : String :=
   "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9." ++ payloadA1
     ++ ".dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 
 def tokenA5 : String := "eyJhbGciOiJub25lIn0." ++ payloadA1 ++ "."
+
+def tokenRs384 : String := "eyJhbGciOiJSUzM4NCJ9." ++ payloadA1 ++ ".AA"
+
+/-- RFC 8037 Appendix A.2's Ed25519 public key. -/
+def key8037 : String :=
+  "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}"
 
 def token8037 : String :=
   "eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc.hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg\
@@ -108,8 +114,10 @@ def tests : List (String × Bool) :=
   let a2 := keys [keyA2]
   let a3 := keys [keyA3]
   let k7520 := keys [key7520]
+  let k8037 := keys [key8037]
   [ ("signature: RFC 7515 A.2, RS256, checks", (verify a2 tokenA2).toBool),
     ("signature: RFC 7515 A.3, ES256, checks", (verify a3 tokenA3).toBool),
+    ("signature: RFC 8037 A.4, EdDSA (Ed25519), checks", (verify k8037 token8037).toBool),
     ("signature: RFC 7520 §4.1, RS256 under the key its kid names, checks",
       match verify k7520 token7520 with
       | .ok c => c.kid == some "bilbo.baggins@hobbiton.example"
@@ -117,15 +125,17 @@ def tests : List (String × Bool) :=
     ("signature: a key of another type or kid does not check it",
       refusal (verify a3 tokenA2) == some .unknownKey
         && refusal (verify a2 tokenA3) == some .unknownKey
+        && refusal (verify (a2 ++ a3) token8037) == some .unknownKey
+        && refusal (verify k8037 tokenA2) == some .unknownKey
         && refusal (verify (keys [keyA2.replace "{" "{\"kid\":\"other\","]) token7520)
           == some .unknownKey),
     ("signature: another RSA key does not check it",
       refusal (verify (keys [key7520.replace "\"kid\":\"bilbo.baggins@hobbiton.example\"," ""])
         tokenA2) == some .signature),
-    ("signature: HS256, none and EdDSA are refused by name",
+    ("signature: HS256, none and RS384 are refused by name",
       refusal (verify (a2 ++ a3) tokenA1) == some (.alg "HS256")
         && refusal (verify (a2 ++ a3) tokenA5) == some (.alg "none")
-        && refusal (verify (a2 ++ a3) token8037) == some (.alg "EdDSA")),
+        && refusal (verify (a2 ++ a3) tokenRs384) == some (.alg "RS384")),
     ("signature: the binding and the Lean reference agree, on the vectors and changed in a byte",
       match a2, k7520 with
       | [a], [b] => agree a tokenA2 [1, 17, 100, 200, 255] && agree b token7520 [2, 50, 128, 254]
@@ -137,10 +147,23 @@ def tests : List (String × Bool) :=
           && !k.key.verifies c.signed (c.signature.push 0)
           && !k.key.verifies c.signed (c.signature.extract 0 63)
       | _, _ => false),
+    ("signature: an Ed25519 signature changed in a byte, or of the wrong size, does not check",
+      match k8037, Compact.read token8037 with
+      | [k], .ok c =>
+        [0, 31, 32, 63].all (fun i => !k.key.verifies c.signed (flip c.signature i))
+          && !k.key.verifies (c.signed.push 0) c.signature
+          && !k.key.verifies c.signed (c.signature.push 0)
+          && !k.key.verifies c.signed (c.signature.extract 0 63)
+          && !k.key.verifiesPss c.signed c.signature
+      | _, _ => false),
     ("signature: keys that are not for signing, too small or off P-256 are not read",
       (jwk (keyA2.replace "{" "{\"use\":\"enc\",")).isNone
         && (jwk (keyA2.replace "{" "{\"alg\":\"HS256\",")).isNone
         && (jwk (keyA2.replace "{" "{\"alg\":\"RS256\",")).isSome
+        && (jwk (keyA2.replace "{" "{\"alg\":\"PS256\",")).isSome
+        && (jwk (key8037.replace "{" "{\"alg\":\"EdDSA\",")).isSome
+        && (jwk (key8037.replace "Ed25519" "Ed448")).isNone
+        && (jwk (key8037.replace "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" "AAAA")).isNone
         && (jwk (keyA3.replace "P-256" "P-384")).isNone
         && (jwk "{\"kty\":\"oct\",\"k\":\"AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75\
           aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow\"}").isNone
@@ -248,8 +271,13 @@ def live : IO (List (String × Bool)) := do
         let sig ← run dir #["dgst", "-sha256", "-sign", "key.pem", "-out", "out", "msg"]
         checks := checks && key.verifies msg sig && Rsa.verifyReference n ⟨#[1, 0, 1]⟩ msg sig
           && !key.verifies (msg.push 1) sig && !Rsa.verifyReference n ⟨#[1, 0, 1]⟩ (msg.push 1) sig
+          && !key.verifiesPss msg sig
+        let pssSig ← run dir #["dgst", "-sha256", "-sigopt", "rsa_padding_mode:pss",
+          "-sigopt", "rsa_pss_saltlen:32", "-sign", "key.pem", "-out", "out", "msg"]
+        checks := checks && key.verifiesPss msg pssSig && !key.verifiesPss (msg.push 1) pssSig
+          && !key.verifiesPss msg (flip pssSig 5) && !key.verifies msg pssSig
       results := results ++ [(s!"signature: RSA of {bits} bits made by openssl: its DER is ours, \
-        and what it signs checks, by the binding and the reference", checks)]
+        and what it signs (PKCS1v1.5 and PS256) checks", checks)]
     LanesTests.Tls.run dir #["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", "ec.pem"]
     let spki ← run dir #["ec", "-in", "ec.pem", "-pubout", "-outform", "DER", "-out", "out"]
     let point := spki.extract (spki.size - 64) spki.size
@@ -261,8 +289,20 @@ def live : IO (List (String × Bool)) := do
       let der ← run dir #["dgst", "-sha256", "-sign", "ec.pem", "-out", "out", "msg"]
       checks := checks && (raw der).any fun sig =>
         key.verifies msg sig && !key.verifies (msg.push 1) sig && !key.verifies msg (flip sig 5)
-    return results ++ [("signature: P-256 made by openssl: its DER is ours, and what it signs checks",
+    results := results ++ [("signature: P-256 made by openssl: its DER is ours, and what it signs checks",
       checks)]
+    LanesTests.Tls.run dir #["genpkey", "-algorithm", "ED25519", "-out", "ed.pem"]
+    let edSpki ← run dir #["pkey", "-in", "ed.pem", "-pubout", "-outform", "DER", "-out", "out"]
+    let edKey := PublicKey.ed25519 (edSpki.extract (edSpki.size - 32) edSpki.size)
+    let mut edChecks := edKey.valid && edKey.spki == edSpki
+    for i in [0:20] do
+      let msg := s!"ed25519 message {i}".toUTF8 ++ (← randomBytes (i * 31).toUSize)
+      IO.FS.writeBinFile (dir / "msg") msg
+      let sig ← run dir #["pkeyutl", "-sign", "-inkey", "ed.pem", "-rawin", "-in", "msg", "-out", "out"]
+      edChecks := edChecks && edKey.verifies msg sig && !edKey.verifies (msg.push 1) sig
+        && !edKey.verifies msg (flip sig 5)
+    return results ++ [("signature: Ed25519 made by openssl: its DER is ours, and what it signs checks",
+      edChecks)]
   finally
     IO.FS.removeDirAll dir
 

@@ -46,7 +46,7 @@ structure Line where
   /-- What the socket has not taken, from `sent` on, and when it began to wait. -/
   out : ByteArray := .empty
   sent : Nat := 0
-  waiting_ms : Nat := 0
+  waiting_ms : Option Nat := none
   /-- The socket may have bytes: no read has yet found it empty. -/
   readable : Bool := true
   /-- The loop said the peer sends no more: the socket is read until a read finds the end. -/
@@ -73,7 +73,7 @@ structure WsLine where
   farewell : Bool := false
   out : ByteArray := .empty
   sent : Nat := 0
-  waiting_ms : Nat := 0
+  waiting_ms : Option Nat := none
   readable : Bool := true
   hungUp : Bool := false
   ended : Bool := false
@@ -158,6 +158,7 @@ structure Core where
   wake : UInt32
   waker : UInt32
   holders : IO.Ref Nat
+  net : Loop.Ops := .real
 
 export Lanes.Runtime.Socket (push flush)
 
@@ -266,18 +267,19 @@ private def releaseHeads (core : Core) (line : Line) : BaseIO Unit := do
 private def broke (core : Core) (line : Line) : BaseIO Line := do
   core.releaseHeads line
   if let some hid := line.streamId then core.closeStream hid
-  let ⟨conn, use, tls, farewell, _, _, _, _, hungUp, ended, _, _, _, _, peer⟩ := line
+  let ⟨conn, use, tls, _, _, _, _, _, hungUp, _, _, _, _, _, peer⟩ := line
   let (conn, _) := Conn.step core.conn (← core.now_ms.get) conn .broken
-  return { conn, use, tls, farewell, readable := hungUp && !ended, hungUp, ended,
+  return { conn, use, tls, farewell := true, readable := false, hungUp, ended := true,
            closing := true, streamId := none, peer }
 
 def probe (core : Core) : BaseIO Ops.Probe :=
   core.shared.probe
 
-def offload {β : Type} (core : Core) : IO β → (Offload.Outcome β → BaseIO Unit) → BaseIO Unit :=
+def offload {β : Type} (core : Core) (work : IO β) (tell : Offload.Outcome β → BaseIO Unit) :
+    BaseIO Unit :=
   offloadWith core.shared.phase core.shared.offloaded core.shared.jobs core.config.offload_max
     core.gate.requestTimeout_ms core.stopped core.now_ms core.calls core.callDeadlines core.landed
-    core.wake core.waker core.holders
+    core.wake core.waker core.holders work tell core.net
 
 /-- Offload `/metrics` rendering off the core event loop when `offload_max > 0`. -/
 private def offloadMetrics (core : Core) :
@@ -333,9 +335,9 @@ private def step (core : Core) (socket : UInt32) (line : Line) (event : Conn.Eve
     else match ← Channel.encrypt tls bytes with
       | none => core.broke { conn, use, tls, farewell, hungUp, ended, streamId, peer }
       | some sealed =>
-        match ← push socket out sent sealed with
+        match ← Socket.push socket out sent sealed core.net.write with
         | some (out, sent) =>
-          let waiting_ms := if out.size ≤ sent then 0 else if waiting_ms == 0 then now else waiting_ms
+          let waiting_ms := if out.size ≤ sent then none else waiting_ms <|> some now
           pure { conn, use, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended,
                  closing, lingerUntil_ms, heads, streamId, peer }
         | none => core.broke { conn, use, tls, farewell, hungUp, ended, streamId, peer }
@@ -354,10 +356,10 @@ private def emit (core : Core) (socket : UInt32) (line : Line) (bytes : ByteArra
   if bytes.isEmpty then return line
   let out := line.out
   let line := { line with out := .empty }
-  match ← push socket out line.sent bytes with
+  match ← Socket.push socket out line.sent bytes core.net.write with
   | some (out, sent) =>
     let now ← core.now_ms.get
-    let waiting_ms := if out.size ≤ sent then 0 else if line.waiting_ms == 0 then now else line.waiting_ms
+    let waiting_ms := if out.size ≤ sent then none else line.waiting_ms <|> some now
     return { line with out, sent, waiting_ms }
   | none => core.broke line
 
@@ -376,7 +378,7 @@ private def pump (core : Core) (socket : UInt32) (line : Line) : BaseIO Line := 
     rounds := rounds + 1
     let want := if line.lingerUntil_ms.isSome then 65536 else min room 65536
     let lingers := line.lingerUntil_ms.isSome
-    let got ← Channel.read socket (if lingers then none else line.tls) want.toUSize
+    let got ← Channel.read socket (if lingers then none else line.tls) want.toUSize core.net.read
     unless lingers do line ← core.emit socket line (← Channel.pending line.tls)
     match got with
     | .bytes b =>
@@ -399,7 +401,7 @@ def leave (core : Core) (socket : UInt32) (streamId : Option ReqId := none) : Ba
   core.active.modify (·.erase socket)
   core.closedBatch.modify (·.insert socket)
   if let some hid := streamId then core.closeStream hid
-  Loop.close socket
+  core.net.close socket
   core.held.modify (· - 1)
   core.left.modify (· + 1)
   if core.listener.isSome then
@@ -424,7 +426,7 @@ def settle (core : Core) (socket : UInt32) (line : Line) : BaseIO Unit := do
     core.releaseHeads line
     if let some hid := line.streamId then core.closeStream hid
     let line := { line with streamId := none }
-    Loop.shutdown socket
+    core.net.shutdown socket
     let until_ms := (← core.now_ms.get) + core.config.linger_ms
     let line ← core.pump socket { line with lingerUntil_ms := some until_ms }
     if line.ended then core.leave socket line.streamId else put core.slots socket (.http line)
@@ -434,9 +436,9 @@ private def httpReady (core : Core) (socket : UInt32) (line : Line) (flags : UIn
   if flags &&& 2 != 0 && line.sent < line.out.size then
     let out := line.out
     line := { line with out := .empty }
-    match ← flush socket out line.sent with
+    match ← Socket.flush socket out line.sent core.net.write with
     | some (out, sent) =>
-      line := { line with out, sent, waiting_ms := if out.size ≤ sent then 0 else line.waiting_ms }
+      line := { line with out, sent, waiting_ms := if out.size ≤ sent then none else line.waiting_ms }
     | none => line ← core.broke line
   if Streaming.sentDue line.conn.unsent line.out.size line.sent then
     line ← core.react socket line .sent
@@ -449,8 +451,8 @@ private def wsBroke (core : Core) (line : WsLine) : BaseIO WsLine := do
   let (session, actions) := WebSocket.Session.step line.cfg now line.session .broken
   for a in actions do
     if let .deliver index msg := a then core.served.wsDeliver line.id index msg
-  return { line with session, out := .empty, sent := 0, waiting_ms := 0, readable := false,
-                     ended := true, closing := true }
+  return { line with session, out := .empty, sent := 0, waiting_ms := none, readable := false,
+                     farewell := true, ended := true, closing := true }
 
 private def wsStep (core : Core) (socket : UInt32) (line : WsLine) (input : WebSocket.Session.Input) :
     BaseIO WsLine := do
@@ -469,9 +471,9 @@ private def wsStep (core : Core) (socket : UInt32) (line : WsLine) (input : WebS
   else match ← Channel.encrypt tls bytes with
     | none => core.wsBroke { id, cfg, session, use, tls, farewell, hungUp, ended }
     | some sealed =>
-      match ← push socket out sent sealed with
+      match ← Socket.push socket out sent sealed core.net.write with
       | some (out, sent) =>
-        let waiting_ms := if out.size ≤ sent then 0 else if waiting_ms == 0 then now else waiting_ms
+        let waiting_ms := if out.size ≤ sent then none else waiting_ms <|> some now
         return { id, cfg, session, use, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing }
       | none => core.wsBroke { id, cfg, session, use, tls, farewell, hungUp, ended }
 
@@ -488,10 +490,10 @@ private def wsEmit (core : Core) (socket : UInt32) (line : WsLine) (bytes : Byte
   if bytes.isEmpty then return line
   let out := line.out
   let line := { line with out := .empty }
-  match ← push socket out line.sent bytes with
+  match ← Socket.push socket out line.sent bytes core.net.write with
   | some (out, sent) =>
     let now ← core.now_ms.get
-    let waiting_ms := if out.size ≤ sent then 0 else if line.waiting_ms == 0 then now else line.waiting_ms
+    let waiting_ms := if out.size ≤ sent then none else line.waiting_ms <|> some now
     return { line with out, sent, waiting_ms }
   | none => core.wsBroke line
 
@@ -506,7 +508,7 @@ private def wsPump (core : Core) (socket : UInt32) (line : WsLine) : BaseIO WsLi
       break
     rounds := rounds + 1
     let want := min line.cfg.read_max 65536
-    let got ← Channel.read socket line.tls want.toUSize
+    let got ← Channel.read socket line.tls want.toUSize core.net.read
     line ← core.wsEmit socket line (← Channel.pending line.tls)
     match got with
     | .bytes b =>
@@ -540,9 +542,9 @@ private def wsReady (core : Core) (socket : UInt32) (line : WsLine) (flags : UIn
   if flags &&& 2 != 0 && line.sent < line.out.size then
     let out := line.out
     line := { line with out := .empty }
-    match ← flush socket out line.sent with
+    match ← Socket.flush socket out line.sent core.net.write with
     | some (out, sent) =>
-      line := { line with out, sent, waiting_ms := if out.size ≤ sent then 0 else line.waiting_ms }
+      line := { line with out, sent, waiting_ms := if out.size ≤ sent then none else line.waiting_ms }
     | none => line ← core.wsBroke line
   if line.session.writing && line.out.size ≤ line.sent then
     line ← core.wsReact socket line .sent
@@ -607,7 +609,7 @@ def answer (core : Core) (who : Who) (reply : who.kind.Answer) : BaseIO Unit := 
       let wsCfg ← core.wsConfigs.modifyGet fun m => (m[id]?.getD {}, m.erase id)
       let session := WebSocket.Session.start wsCfg now head response
       let wsLine : WsLine := {
-        id, session, use := line.use, tls := line.tls, farewell := line.farewell
+        id, cfg := wsCfg, session, use := line.use, tls := line.tls, farewell := line.farewell
         out := line.out, sent := line.sent, waiting_ms := line.waiting_ms
         readable := line.readable, hungUp := line.hungUp, ended := line.ended }
       core.wsConns.modify (·.insert id ⟨who.handle.socket, line.use⟩)
@@ -634,13 +636,13 @@ def answer (core : Core) (who : Who) (reply : who.kind.Answer) : BaseIO Unit := 
 /-- Register a freshly accepted socket on this core with a new monotonic generation handle. -/
 private def admitSocket (core : Core) (socket : UInt32) : BaseIO Unit := do
   core.held.modify (· + 1)
-  let added ← if ← core.stopped.get then pure false else Loop.add core.loop socket
+  let added ← if ← core.stopped.get then pure false else core.net.add core.loop socket
   if !added then
     core.leave socket
   else
     let use ← core.uses.modifyGet fun n => (n + 1, n + 1)
     core.active.modify (·.insert socket use)
-    let peer := peerOf (← Loop.peer socket)
+    let peer := peerOf (← core.net.peer socket)
     let line : Line :=
       { conn := { since_ms := ← core.now_ms.get }, use
         peer }
@@ -654,7 +656,7 @@ private def admitSocket (core : Core) (socket : UInt32) : BaseIO Unit := do
 /-- Take the connections the acceptor gave through `core.feed`. -/
 def fed (core : Core) : BaseIO Unit := do
   repeat
-    let socket ← Loop.receive core.feed
+    let socket ← core.net.receive core.feed
     if socket == Loop.ended then core.feedEnded.set true
     if socket == Loop.failed || socket == Loop.ended then break
     core.admitSocket socket
@@ -664,7 +666,7 @@ def fed (core : Core) : BaseIO Unit := do
 private def acceptDirect (core : Core) (listener : UInt32) : BaseIO Unit := do
   for _ in [0:core.config.accepts_max] do
     if ← core.stopped.get then break
-    let socket ← Loop.accept listener
+    let socket ← core.net.accept listener
     if socket == Loop.failed then break
     if socket == Loop.unaccepted then
       core.ops.unaccepted
@@ -675,7 +677,7 @@ private def acceptDirect (core : Core) (listener : UInt32) : BaseIO Unit := do
       core.admitSocket socket
     else
       core.ops.refused
-      Loop.close socket
+      core.net.close socket
 
 /-! ## Single gate, wake-pipe SSE pushes, and loop execution -/
 
@@ -765,7 +767,7 @@ def ready (core : Core) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   if core.listener == some socket then return ← core.acceptDirect socket
   if socket == core.wake then
     repeat
-      let got ← Loop.receive core.wake
+      let got ← core.net.receive core.wake
       if got == Loop.failed || got == Loop.ended then break
     return
   if (← core.closedBatch.get).contains socket then return
@@ -797,7 +799,7 @@ private def replayAgain (core : Core) (handle : ConnHandle) : BaseIO Unit := do
 private def halt (core : Core) : BaseIO Unit := do
   core.stopped.set true
   if let some l := core.listener then
-    Loop.close l
+    core.net.close l
     core.feedEnded.set true
   for (socket, gen) in (← core.active.get).toList do
     match ← take core.slots socket with
@@ -848,7 +850,7 @@ def tick (core : Core) : BaseIO Unit := do
       if line.use != gen then
         put core.slots socket (.http line)
       else if line.lingerUntil_ms.any (· ≤ now) then core.leave socket line.streamId
-      else if line.waiting_ms != 0 && line.waiting_ms + core.config.write_ms ≤ now then
+      else if line.waiting_ms.any (· + core.config.write_ms ≤ now) then
         core.settle socket (← core.broke line)
       else if (Conn.earlier (line.conn.deadline core.conn) (line.conn.wakeAt core.conn)).any (· ≤ now)
           && line.lingerUntil_ms.isNone then
@@ -858,7 +860,7 @@ def tick (core : Core) : BaseIO Unit := do
     | .ws line =>
       if line.use != gen then
         put core.slots socket (.ws line)
-      else if line.waiting_ms != 0 && line.waiting_ms + core.config.write_ms ≤ now then
+      else if line.waiting_ms.any (· + core.config.write_ms ≤ now) then
         core.wsSettle socket (← core.wsBroke line)
       else if (line.session.wakeAt line.cfg).any (· ≤ now) then
         let line ← core.wsReact socket line .tick
@@ -876,10 +878,10 @@ def tick (core : Core) : BaseIO Unit := do
   unless ← core.stopped.get do core.served.tick
 
 def clock (core : Core) : BaseIO Unit := do
-  let mono ← IO.monoMsNow
+  let mono ← core.net.monoMsNow
   let prevMono ← core.now_ms.get
   core.now_ms.set mono
-  let wall ← match ← Clock.wallMs.toBaseIO with
+  let wall ← match ← core.net.wallMs.toBaseIO with
     | .ok w => pure w
     | .error _ =>
       -- Never fall back to epoch 0; advance from the last valid reading using monotonic elapsed time.
@@ -889,38 +891,56 @@ def clock (core : Core) : BaseIO Unit := do
   if (← core.date.get).1 != wall / 1000 then
     core.date.set (wall / 1000, Conn.httpDate (wall / 1000 * 1000))
 
+/-- Outcome of one `Core.stepOnce` turn: either continue with the reusable event buffer and next
+scheduled tick timestamp (`tickAt`), or stop once halted, feed-ended, and holding zero sockets. -/
+inductive Turn where
+  | again (events : ByteArray) (tickAt : Nat)
+  | stop
+
+/-- One iteration of a core's event loop. -/
+def stepOnce (core : Core) (events : ByteArray) (tickAt : Nat) : BaseIO Turn := do
+  let again ← core.again.modifyGet fun a => (a, #[])
+  let now ← core.now_ms.get
+  let behindWake := (← core.served.wakeAt).getD tickAt
+  let timerWake := (← core.deadlines.get).nextDue?.getD tickAt
+  let wakeAt := min behindWake timerWake
+  let wait := if again.isEmpty then min (wakeAt - now) (tickAt - now) else 0
+  let events ← core.net.wait core.loop events (clampUInt32 wait)
+  core.clock
+  core.closedBatch.set ∅
+  for handle in again do
+    core.replayAgain handle
+    core.drain
+  for i in [0:events.size / 8] do
+    let event := core.net.event events i.toUSize
+    core.ready (event >>> 8).toUInt32 (event &&& 7)
+    core.drain
+  let now ← core.now_ms.get
+  let wakeAt ← core.served.wakeAt
+  let deadlines ← core.deadlines.get
+  let mut tickAt := tickAt
+  if tickAt ≤ now || wakeAt.any (· ≤ now) || deadlines.nextDue?.any (· ≤ now) then
+    core.tick
+    core.drain
+    tickAt := now + core.config.tick_ms
+  let stopped ← core.stopped.get
+  let feedEnded ← core.feedEnded.get
+  let held ← core.held.get
+  if stopped && feedEnded && held == 0 then
+    return .stop
+  else
+    return .again events tickAt
+
 /-- Wait for the core's sockets and drive readiness until stopped, feed ended, and all connections closed. -/
 def run (core : Core) : BaseIO Unit := do
   let mut events := ByteArray.emptyWithCapacity 2048
   let mut tickAt := 0
   repeat
-    let again ← core.again.modifyGet fun a => (a, #[])
-    let now ← core.now_ms.get
-    let behindWake := (← core.served.wakeAt).getD tickAt
-    let timerWake := (← core.deadlines.get).nextDue?.getD tickAt
-    let wakeAt := min behindWake timerWake
-    let wait := if again.isEmpty then min (wakeAt - now) (tickAt - now) else 0
-    events ← Loop.wait core.loop events (clampUInt32 wait)
-    core.clock
-    core.closedBatch.set ∅
-    for handle in again do
-      core.replayAgain handle
-      core.drain
-    for i in [0:events.size / 8] do
-      let event := Loop.event events i.toUSize
-      core.ready (event >>> 8).toUInt32 (event &&& 7)
-      core.drain
-    let now ← core.now_ms.get
-    let wakeAt ← core.served.wakeAt
-    let deadlines ← core.deadlines.get
-    if tickAt ≤ now || wakeAt.any (· ≤ now) || deadlines.nextDue?.any (· ≤ now) then
-      core.tick
-      core.drain
-      tickAt := now + core.config.tick_ms
-    let stopped ← core.stopped.get
-    let feedEnded ← core.feedEnded.get
-    let held ← core.held.get
-    if stopped && feedEnded && held == 0 then break
+    match ← core.stepOnce events tickAt with
+    | .again ev nextTick =>
+      events := ev
+      tickAt := nextTick
+    | .stop => break
 
 end Core
 
@@ -928,19 +948,19 @@ end Core
 def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Request)
     (make : Place → IO Served) (shared : Shared) (root : Ops)
     (feed : UInt32) (listener : Option UInt32) (dealt left : IO.Ref Nat)
-    (wake waker : UInt32) (holders : IO.Ref Nat) : IO Core := do
-  discard <| Loop.pin index.toUInt32
-  let loop ← Loop.new
+    (wake waker : UInt32) (holders : IO.Ref Nat) (net : Loop.Ops := .real) : IO Core := do
+  discard <| net.pin index.toUInt32
+  let loop ← net.new
   if loop == Loop.failed then throw (IO.userError s!"lanes: core {index} has no loop")
   try
-    unless ← Loop.add loop feed do throw (IO.userError s!"lanes: core {index} has no feed")
-    unless ← Loop.add loop wake do throw (IO.userError s!"lanes: core {index} has no wake pipe")
+    unless ← net.add loop feed do throw (IO.userError s!"lanes: core {index} has no feed")
+    unless ← net.add loop wake do throw (IO.userError s!"lanes: core {index} has no wake pipe")
     if let some l := listener then
-      unless ← Loop.add loop l do throw (IO.userError s!"lanes: core {index} has no listener")
+      unless ← net.add loop l do throw (IO.userError s!"lanes: core {index} has no listener")
     let slots ← IO.mkRef #[]
     let work ← IO.mkRef #[]
-    let now_ms ← IO.mkRef (← IO.monoMsNow)
-    let wall_ms ← IO.mkRef (← Clock.wallMs)
+    let now_ms ← IO.mkRef (← net.monoMsNow)
+    let wall_ms ← IO.mkRef (← net.wallMs)
     let stopped ← IO.mkRef false
     let calls ← IO.mkRef {}
     let callDeadlines ← IO.mkRef TimerQueue.empty
@@ -951,7 +971,7 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
     let place : Place := {
       index, cores
       watch := fun socket => do
-        if ← Loop.add loop socket then
+        if ← net.add loop socket then
           put slots socket .store
           return true
         else return false
@@ -960,16 +980,17 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
         -- As `Core.leave`: an event of this turn still to come for the socket's number is not
         -- the next socket's that takes the number.
         closedBatch.modify (·.insert socket)
-        Loop.close socket
+        net.close socket
       answer := fun a => work.modify (·.push (.gate a))
       wakeStream := shared.wakeStream
       wsConfigure := fun id cfg => wsConfigs.modify (·.insert id cfg)
       wsPush := fun id p => work.modify (·.push (.wsPush id p))
       wsAnswer := fun id idx v => work.modify (·.push (.wsAnswer id idx v))
       now_ms := now_ms.get, wall_ms := wall_ms.get
-      offloadCancellable := offloadCancellableWith shared.phase shared.offloaded shared.jobs
-        config.offload_max config.gate.requestTimeout_ms stopped now_ms calls callDeadlines landed
-        wake waker holders ops.offloadExpired }
+      offloadCancellable := fun work tell =>
+        offloadCancellableWith shared.phase shared.offloaded shared.jobs
+          config.offload_max config.gate.requestTimeout_ms stopped now_ms calls callDeadlines landed
+          wake waker holders ops.offloadExpired work tell net }
     let core : Core := {
       index, config, prepare, loop, feed, listener, shared, dealt, left, slots, work, now_ms, wall_ms
       active := ← IO.mkRef {}, streams := ← IO.mkRef {}, wsConns := ← IO.mkRef {}, wsConfigs
@@ -981,11 +1002,11 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
       deadlines := ← IO.mkRef TimerQueue.empty, deadlineAt := ← IO.mkRef {}
       held := ← IO.mkRef 0, feedEnded := ← IO.mkRef listener.isSome
       uses := ← IO.mkRef 0, again := ← IO.mkRef #[], date := ← IO.mkRef (0, none)
-      stopped, calls, callDeadlines, landed, wake, waker, holders }
+      stopped, calls, callDeadlines, landed, wake, waker, holders, net }
     core.clock
     return core
   catch e =>
-    Loop.close loop
+    net.close loop
     throw e
 
 /-- One core's whole life. `started` is told once the core waits for its feed, or why it does not. -/
@@ -998,7 +1019,7 @@ def thread (index cores : Nat) (config : ServerConfig) (prepare : Request → Re
   | .ok core =>
     started.resolve none
     core.run
-    Loop.close core.loop
+    core.net.close core.loop
   | .error e =>
     if let some l := listener then Loop.close l
     started.resolve (some e)

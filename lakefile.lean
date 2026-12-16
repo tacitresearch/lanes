@@ -4,7 +4,7 @@ open Lake DSL System
 /-! A Lake file in Lean rather than TOML because TOML cannot build C. -/
 
 package lanes where
-  version := v!"0.1.0"
+  version := v!"0.2.0"
   description := "Full-stack, formally verified web applications in Lean 4: pure SERIALIZABLE transactions, typed HTML, a model checker, proofs, and a per-core runtime"
   keywords := #["software-verification", "web", "database", "model-checking", "distributed-systems"]
   license := "Apache-2.0"
@@ -147,6 +147,7 @@ lean_lib LanesProofs where
     .one `Lanes.Check.ServiceSound,
     .one `Lanes.Check.ServiceStoreSound,
     .one `Lanes.Check.ServiceTasksSound,
+    .one `Lanes.Data.TimeSound,
     .one `Lanes.Db.AppWritesSound,
     .one `Lanes.Db.DbMSound,
     .one `Lanes.Db.DbMStoreSound,
@@ -184,6 +185,7 @@ lean_lib LanesProofs where
     .one `Lanes.Web.Http.GateSound,
     .one `Lanes.Web.Http.LiveWireSound,
     .one `Lanes.Web.LiveStateSound,
+    .one `Lanes.Web.MailSound,
     .one `Lanes.Web.ServerConfigSound,
     .one `Lanes.Web.Http.ClientSound,
     .one `Lanes.Web.Http.MediaTypeSound,
@@ -298,6 +300,10 @@ lean_exe lanesStopChild where
 /-- The page `scripts/live_browser_test.py` checks `live.js`'s fragments on in a real browser. -/
 lean_exe lanesLiveFixture where
   root := `LanesTests.LiveFixtureMain
+
+/-- WebSocket echo server for the Autobahn conformance suite (`scripts/autobahn.py`). -/
+lean_exe lanesAutobahnEcho where
+  root := `LanesTests.AutobahnEchoMain
 
 /-- A program served on SQLite as an application serves it, which `LanesTests/Sqlite/Store.lean` runs. -/
 lean_exe lanesSqliteChild where

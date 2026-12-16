@@ -17,7 +17,7 @@ written definition of the prefix that another definition of the prefix calls.
 `plan` reads `.lake/visibility/*.tsv` and writes `.lake/visibility/plan.json`:
 
 - A candidate is pinned, and stays public, when a module outside the prefix names it (an example,
-  the bench, `LanesTests`, the tools, another layer), when a `#print axioms` gate, a `*.md` file
+  the bench, `LanesTests`, the tools, another layer), when a `lanes_gate` gate, a `*.md` file
   or the template names it, when it is in the signature of a public type, of a definition that
   is no candidate, or of anything pinned, or when a public definition that importers specialise
   or inline (an instance, an `abbrev`, one with an instance or a function among its arguments)
@@ -187,7 +187,12 @@ def plan(prefix, candidates_path):
     tails = {".".join(w.split(".")[-2:]) for w in words if "." in w}
     gates = set()
     for path in glob.glob("LanesTests/Axioms/*.lean") + glob.glob("examples/*/Proofs/Axioms.lean"):
-        gates |= set(re.findall(r"#print axioms\s+(\S+)", open(path).read()))
+        content = open(path).read()
+        for m in re.finditer(r"\blanes_gate\s*\[([^\]]*)\]", content, re.DOTALL):
+            for part in m.group(1).split(","):
+                name = part.strip()
+                if name:
+                    gates.add(name)
     claims = set(re.findall(r"`([A-Za-z_][\w.'?!]*)`", open("TRUST.md").read()))
     candidates = [l.strip() for l in open(candidates_path) if l.strip() and not l.startswith("#")]
     unknown = [n for n in candidates if n not in decls]

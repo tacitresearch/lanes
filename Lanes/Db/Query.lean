@@ -150,6 +150,72 @@ def ofConds : List (Nat × Cond) → Where
 
 end Where
 
+/-- An uncorrelated subquery projecting one column from a table under a `Where` filter. -/
+structure Subquery where
+  table : Table
+  col : Nat
+  where_ : Where := .true_
+  deriving DecidableEq, Repr, Hashable
+
+/-- Composable outer-row filter supporting `Where` predicates and typed uncorrelated
+semi-join subqueries (`col IN (SELECT sub.col FROM sub.table WHERE sub.where_)`). -/
+inductive Filter where
+  | base (w : Where)
+  | inSubquery (col : Nat) (sub : Subquery)
+  | and (a b : Filter)
+  | or (a b : Filter)
+  | not (f : Filter)
+  deriving DecidableEq, Repr, Hashable
+
+namespace Filter
+
+/-- The most semi-join subqueries one `Filter` may contain. -/
+def subquery_max : Nat := 8
+
+def subqueryCount : Filter → Nat
+  | .base _ => 0
+  | .inSubquery _ _ => 1
+  | .and a b | .or a b => a.subqueryCount + b.subqueryCount
+  | .not f => f.subqueryCount
+
+def values : Filter → List Value
+  | .base w => w.values
+  | .inSubquery _ sub => sub.where_.values
+  | .and a b | .or a b => a.values ++ b.values
+  | .not f => f.values
+
+def subTables : Filter → List Table
+  | .base _ => []
+  | .inSubquery _ sub => [sub.table]
+  | .and a b | .or a b => a.subTables ++ b.subTables
+  | .not f => f.subTables
+
+def holds (db : State) : Filter → Row → Bool
+  | .base w, r => w.holds r
+  | .inSubquery col sub, r =>
+    let x := r.getD col .null
+    x != .null && (db.rows sub.table.name).any fun sr =>
+      sub.where_.holds sr && x.compare (sr.getD sub.col .null) == .eq
+  | .and a b, r => a.holds db r && b.holds db r
+  | .or a b, r => a.holds db r || b.holds db r
+  | .not f, r => !(f.holds db r)
+
+def validNode (outer : Table) : Filter → Bool
+  | .base w => w.valid outer
+  | .inSubquery col sub =>
+    col < outer.columns.length
+      && sub.table.valid
+      && sub.col < sub.table.columns.length
+      && (outer.columns[col]?.map (·.ty) == sub.table.columns[sub.col]?.map (·.ty))
+      && sub.where_.valid sub.table
+  | .and a b | .or a b => validNode outer a && validNode outer b
+  | .not f => validNode outer f
+
+def valid (outer : Table) (f : Filter) : Bool :=
+  f.subqueryCount ≤ Filter.subquery_max && f.validNode outer
+
+end Filter
+
 /-- Tuple keyset cursor bound: `(c1, c2, …) > ($1, $2, …)` (or `<`, `>=`, `<=`). -/
 structure KeysetBound where
   columns : List Nat
@@ -188,6 +254,9 @@ namespace Scan
 def «matches» (s : Scan) (r : Row) : Bool :=
   s.where_.holds r && s.keyset.all (·.holds r)
 
+def matchesFilter (s : Scan) (filter : Filter) (db : State) (r : Row) : Bool :=
+  s.matches r && filter.holds db r
+
 def compareBy (specs : List OrderSpec) (t : Table) (a b : Row) : Ordering :=
   let rec go : List OrderSpec → Ordering
     | [] => compareRows (t.keyOf a) (t.keyOf b)
@@ -205,6 +274,9 @@ def before (s : Scan) (a b : Row) : Bool :=
 def run (s : Scan) (rows : List Row) : List Row :=
   ((rows.filter s.matches).mergeSort s.before).take s.limit
 
+def runFilter (s : Scan) (filter : Filter) (db : State) (rows : List Row) : List Row :=
+  ((rows.filter (s.matchesFilter filter db)).mergeSort s.before).take s.limit
+
 def valid (s : Scan) : Bool :=
   s.table.valid && s.limit ≤ Scan.limit_max
     && s.orderBy.all (fun sp => sp.column < s.table.columns.length)
@@ -215,6 +287,12 @@ def valid (s : Scan) : Bool :=
     && s.where_.valid s.table
     && (s.where_.values.map Value.wireBytes).sum
         + (s.keyset.map fun kb => (kb.values.map Value.wireBytes).sum).getD 0 ≤ Table.rowBytes_max
+
+def validWithFilter (s : Scan) (filter : Filter) : Bool :=
+  s.valid && filter.valid s.table
+    && (s.where_.values.map Value.wireBytes).sum
+        + (s.keyset.map fun kb => (kb.values.map Value.wireBytes).sum).getD 0
+        + (filter.values.map Value.wireBytes).sum ≤ Table.rowBytes_max
 
 end Scan
 
@@ -233,6 +311,33 @@ inductive AggResult where
   | avg (v : Option (Int64 × Nat))
   deriving DecidableEq, Repr, Hashable
 
+/-- Deterministic ordering for `Op.countBy` (`GROUP BY` count) results.
+`countDesc` and `countAsc` tie-break by the group key ascending with `NULL`s first,
+matching `Value.compare` (where `.null` has rank 0). -/
+inductive GroupOrder where
+  | keyAsc
+  | keyDesc
+  | countDesc
+  | countAsc
+  deriving DecidableEq, Repr, Hashable
+
+namespace GroupOrder
+
+def compare (o : GroupOrder) (a b : Value × Nat) : Ordering :=
+  match o with
+  | .keyAsc => a.1.compare b.1
+  | .keyDesc => b.1.compare a.1
+  | .countDesc => (Ord.compare b.2 a.2).then (a.1.compare b.1)
+  | .countAsc => (Ord.compare a.2 b.2).then (a.1.compare b.1)
+
+def before (o : GroupOrder) (a b : Value × Nat) : Bool :=
+  o.compare a b != .gt
+
+def beforeOn {β : Type} (o : GroupOrder) (enc : β → Value) (a b : β × Nat) : Bool :=
+  o.before (enc a.1, a.2) (enc b.1, b.2)
+
+end GroupOrder
+
 /-- Untyped wire-level SQL response returned by PostgreSQL, SQLite, or the pure `Op.exec`
 evaluator, decoded by `ReadOp.decode` / `WriteOp.decode`. -/
 inductive Result where
@@ -241,17 +346,22 @@ inductive Result where
   | count (n : Nat)
   | bool (b : Bool)
   | agg (r : AggResult)
+  | groupCounts (gs : List (Value × Nat))
   deriving DecidableEq, Repr
 
 /-- SQL operation AST for direct compilation in PostgreSQL and SQLite,
-supporting `RETURNING`, `EXISTS`, aggregates, PK partial `patch`,
+supporting `RETURNING`, `EXISTS`, aggregates, `GROUP BY` counts, PK partial `patch`,
 and bulk `UPDATE`/`DELETE`. -/
 inductive Op where
   | get (table : Table) (key : Row)
   | scan (s : Scan)
   | count (s : Scan)
   | exists_ (s : Scan)
+  | scanFilter (s : Scan) (filter : Filter)
+  | countFilter (s : Scan) (filter : Filter)
+  | existsFilter (s : Scan) (filter : Filter)
   | aggregate (s : Scan) (fn : AggFn) (col : Nat)
+  | countBy (s : Scan) (col : Nat) (order : GroupOrder := .keyAsc)
   | insert (table : Table) (row : Row)
   | upsert (table : Table) (row : Row)
   | update (table : Table) (row : Row) (returning : Bool := false)
@@ -265,10 +375,11 @@ inductive Op where
 
 def Op.Ret : Op → Type
   | .get .. => Option Row
-  | .scan _ => List Row
-  | .count _ => Nat
-  | .exists_ _ => Bool
+  | .scan _ | .scanFilter _ _ => List Row
+  | .count _ | .countFilter _ _ => Nat
+  | .exists_ _ | .existsFilter _ _ => Bool
   | .aggregate .. => AggResult
+  | .countBy .. => List (Value × Nat)
   | .insert .. | .upsert .. => Bool
   | .update _ _ true | .patch _ _ _ true | .delete _ _ true => Option Row
   | .update _ _ false | .patch _ _ _ false | .delete _ _ false => Bool
@@ -278,10 +389,16 @@ def Op.Ret : Op → Type
 def Op.table : Op → Table
   | .get t _ | .insert t _ | .upsert t _ | .update t _ _
   | .patch t _ _ _ | .updateWhere t _ _ _ | .delete t _ _ | .deleteWhere t _ _ => t
-  | .scan s | .count s | .exists_ s | .aggregate s _ _ => s.table
+  | .scan s | .count s | .exists_ s | .scanFilter s _ | .countFilter s _ | .existsFilter s _
+  | .aggregate s _ _ | .countBy s _ _ => s.table
+
+def Op.extraTables : Op → List Table
+  | .scanFilter _ f | .countFilter _ f | .existsFilter _ f => f.subTables
+  | _ => []
 
 def Op.writes : Op → Bool
-  | .get .. | .scan _ | .count _ | .exists_ _ | .aggregate .. => false
+  | .get .. | .scan _ | .count _ | .exists_ _
+  | .scanFilter _ _ | .countFilter _ _ | .existsFilter _ _ | .aggregate .. | .countBy .. => false
   | _ => true
 
 def applySets (r : Row) (sets : List (Nat × Value)) : Row :=
@@ -290,7 +407,9 @@ def applySets (r : Row) (sets : List (Nat × Value)) : Row :=
 def Op.valid : Op → Bool
   | .get t k | .delete t k _ => t.valid && t.admitsKey k
   | .scan s | .count s | .exists_ s => s.valid
+  | .scanFilter s f | .countFilter s f | .existsFilter s f => s.validWithFilter f
   | .aggregate s _ col => s.valid && s.table.columns[col]?.any (·.ty == .int)
+  | .countBy s col _ => s.valid && s.keyset.isNone && col < s.table.columns.length
   | .insert t r | .upsert t r | .update t r _ => t.valid && t.admits r
   | .patch t k sets _ =>
     t.valid && t.admitsKey k && !sets.isEmpty
@@ -312,12 +431,16 @@ def Op.overflows : Op → List Row → Bool
     !fitsInt64 ((aggInts s col rows).foldl (fun acc x => acc + x.toInt) 0)
   | _, _ => false
 
-def Op.onRows : (o : Op) → List Row → o.Ret × List Row
-  | .get t k, rows => (rows.find? (t.hasKey k), rows)
-  | .scan s, rows => (s.run rows, rows)
-  | .count s, rows => ((rows.filter s.matches).length, rows)
-  | .exists_ s, rows => (rows.any s.matches, rows)
-  | .aggregate s fn col, rows =>
+def Op.onState : (o : Op) → State → o.Ret × List Row
+  | .get t k, db => let rows := db.rows t.name; (rows.find? (t.hasKey k), rows)
+  | .scan s, db => let rows := db.rows s.table.name; (s.run rows, rows)
+  | .count s, db => let rows := db.rows s.table.name; ((rows.filter s.matches).length, rows)
+  | .exists_ s, db => let rows := db.rows s.table.name; (rows.any s.matches, rows)
+  | .scanFilter s f, db => let rows := db.rows s.table.name; (s.runFilter f db rows, rows)
+  | .countFilter s f, db => let rows := db.rows s.table.name; ((rows.filter (s.matchesFilter f db)).length, rows)
+  | .existsFilter s f, db => let rows := db.rows s.table.name; (rows.any (s.matchesFilter f db), rows)
+  | .aggregate s fn col, db =>
+    let rows := db.rows s.table.name
     let vals := aggInts s col rows
     let res : AggResult := match fn with
       | .sum => .sum (vals.foldl (· + ·) 0)
@@ -327,19 +450,28 @@ def Op.onRows : (o : Op) → List Row → o.Ret × List Row
           match acc with | none => some x | some c => some (if c < x then x else c)) none)
       | .avg => .avg (if vals.isEmpty then none else some (vals.foldl (· + ·) 0, vals.length))
     (res, rows)
-  | .insert t r, rows =>
+  | .countBy s col order, db =>
+    let rows := db.rows s.table.name
+    let keys := (rows.filter s.matches).map (·.getD col .null)
+    (((TableMap.groupCountsOf Value.compare keys).mergeSort order.before).take s.limit, rows)
+  | .insert t r, db =>
+    let rows := db.rows t.name
     if rows.any (t.hasKey (t.keyOf r)) || t.clashes rows r then (false, rows)
     else (true, t.insertSorted r rows)
-  | .upsert t r, rows =>
+  | .upsert t r, db =>
+    let rows := db.rows t.name
     if t.clashes rows r then (false, rows)
     else (true, t.insertSorted r (t.without (t.keyOf r) rows))
-  | .update t r false, rows =>
+  | .update t r false, db =>
+    let rows := db.rows t.name
     if !rows.any (t.hasKey (t.keyOf r)) || t.clashes rows r then (false, rows)
     else (true, rows.map fun x => if t.hasKey (t.keyOf r) x then r else x)
-  | .update t r true, rows =>
+  | .update t r true, db =>
+    let rows := db.rows t.name
     if !rows.any (t.hasKey (t.keyOf r)) || t.clashes rows r then (none, rows)
     else (some r, rows.map fun x => if t.hasKey (t.keyOf r) x then r else x)
-  | .patch t k sets ret, rows =>
+  | .patch t k sets ret, db =>
+    let rows := db.rows t.name
     match rows.find? (t.hasKey k) with
     | none => match ret with | true => (none, rows) | false => (false, rows)
     | some old =>
@@ -349,7 +481,8 @@ def Op.onRows : (o : Op) → List Row → o.Ret × List Row
       else
         let rows' := rows.map fun x => if t.hasKey k x then r' else x
         match ret with | true => (some r', rows') | false => (true, rows')
-  | .updateWhere t sets ret where_, rows =>
+  | .updateWhere t sets ret where_, db =>
+    let rows := db.rows t.name
     let sc : Scan := { table := t, where_ }
     let nextRows := rows.map fun r => if sc.matches r then applySets r sets else r
     let updated := (rows.filter sc.matches).map (applySets · sets)
@@ -359,9 +492,10 @@ def Op.onRows : (o : Op) → List Row → o.Ret × List Row
     match ret with
     | true => (finalUpdated, finalRows)
     | false => (finalUpdated.length, finalRows)
-  | .delete t k false, rows => (rows.any (t.hasKey k), t.without k rows)
-  | .delete t k true, rows => (rows.find? (t.hasKey k), t.without k rows)
-  | .deleteWhere t ret where_, rows =>
+  | .delete t k false, db => let rows := db.rows t.name; (rows.any (t.hasKey k), t.without k rows)
+  | .delete t k true, db => let rows := db.rows t.name; (rows.find? (t.hasKey k), t.without k rows)
+  | .deleteWhere t ret where_, db =>
+    let rows := db.rows t.name
     let sc : Scan := { table := t, where_ }
     let removed := rows.filter sc.matches
     let kept := rows.filter (!sc.matches ·)
@@ -370,19 +504,20 @@ def Op.onRows : (o : Op) → List Row → o.Ret × List Row
     | false => (removed.length, kept)
 
 def Op.apply (o : Op) (db : State) : Except String (o.Ret × State) :=
-  if o.valid && db.holds o.table.name then
+  if o.valid && db.holds o.table.name && o.extraTables.all (fun t => db.holds t.name) then
     if o.overflows (db.rows o.table.name) then .error s!"integer overflow in an aggregate of {o.table.name}"
     else
-      let (ret, rows) := o.onRows (db.rows o.table.name)
+      let (ret, rows) := o.onState db
       .ok (ret, if o.writes then db.setRows o.table.name rows else db)
   else .error s!"a SQL operation on {o.table.name} that the schema does not admit"
 
 def Op.toResult : (o : Op) → o.Ret → Result
   | .get .., r => .row r
-  | .scan _, rs => .rows rs
-  | .count _, n => .count n
-  | .exists_ _, b => .bool b
+  | .scan _, rs | .scanFilter _ _, rs => .rows rs
+  | .count _, n | .countFilter _ _, n => .count n
+  | .exists_ _, b | .existsFilter _ _, b => .bool b
   | .aggregate .., a => .agg a
+  | .countBy .., gs => .groupCounts gs
   | .insert .., b | .upsert .., b => .bool b
   | .update _ _ true, r | .patch _ _ _ true, r | .delete _ _ true, r => .row r
   | .update _ _ false, b | .patch _ _ _ false, b | .delete _ _ false, b => .bool b

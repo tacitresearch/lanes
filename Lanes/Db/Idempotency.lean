@@ -128,6 +128,26 @@ structure IdempotencyKeys (Db A : Type) [DbState Db] where
   layout : IdempotencyKeys.Entry.Layout ref.codec := by
     first | exact Lanes.Db.IdempotencyKeys.Entry.tableCodec_layout _ | (constructor <;> first | decide | (intros; rfl))
 
+/-- An idempotency-keys table whose answers are encoded as JSON (`Jobs.Payload.json`). -/
+def IdempotencyKeys.json {Db A : Type} [DbState Db] [ToJson A] [FromJson A]
+    (ref : TableRef Db String IdempotencyKeys.Entry)
+    (layout : IdempotencyKeys.Entry.Layout ref.codec := by
+      first | exact Lanes.Db.IdempotencyKeys.Entry.tableCodec_layout _ | (constructor <;> first | decide | (intros; rfl))) :
+    IdempotencyKeys Db A where
+  ref := ref
+  payload := Jobs.Payload.json
+  layout := layout
+
+@[simp] theorem IdempotencyKeys.json_ref {Db A : Type} [DbState Db] [ToJson A] [FromJson A]
+    (ref : TableRef Db String IdempotencyKeys.Entry)
+    (layout : IdempotencyKeys.Entry.Layout ref.codec) :
+    (IdempotencyKeys.json (A := A) ref layout).ref = ref := rfl
+
+@[simp] theorem IdempotencyKeys.json_payload {Db A : Type} [DbState Db] [ToJson A] [FromJson A]
+    (ref : TableRef Db String IdempotencyKeys.Entry)
+    (layout : IdempotencyKeys.Entry.Layout ref.codec) :
+    (IdempotencyKeys.json (A := A) ref layout).payload = Jobs.Payload.json := rfl
+
 namespace IdempotencyKeys
 
 variable {Db A : Type} [DbState Db] (k : IdempotencyKeys Db A)

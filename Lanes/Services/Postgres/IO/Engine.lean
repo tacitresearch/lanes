@@ -145,24 +145,29 @@ namespace Wire
 
 abbrev Line := LineOf Tls.Session
 
+def defaultRandomBytes (n : Nat) : BaseIO (Except String ByteArray) := do
+  match ← (randomBytes n.toUSize).toBaseIO with
+  | .ok b => return .ok b
+  | .error e => return .error (toString e)
+
 /-- Start a non-blocking out-of-band `CancelRequest` connection on the loop. -/
 def startCancel (watch : UInt32 → BaseIO Bool) (addr : ByteArray) (port : UInt16)
-    (bytes : ByteArray) (now_ms : Nat) : BaseIO (Option Cancel) := do
-  let socket ← Loop.connect addr port
+    (bytes : ByteArray) (now_ms : Nat) (net : Loop.Ops := .real) : BaseIO (Option Cancel) := do
+  let socket ← net.connect addr port
   if socket == Loop.failed then return none
   if !(← watch socket) then
-    Loop.close socket
+    net.close socket
     return none
   return some { socket, bytes, since_ms := now_ms }
 
 /-- Advance a `CancelRequest` socket; returns `none` once written and closed. -/
-def Cancel.step (close : UInt32 → BaseIO Unit) (c : Cancel) (flags : UInt64) :
-    BaseIO (Option Cancel) := do
+def Cancel.step (close : UInt32 → BaseIO Unit) (c : Cancel) (flags : UInt64)
+    (net : Loop.Ops := .real) : BaseIO (Option Cancel) := do
   if flags &&& 4 != 0 then
     close c.socket
     return none
   if flags &&& 2 != 0 then
-    match ← Runtime.Socket.flush c.socket c.bytes c.sent with
+    match ← Runtime.Socket.flush c.socket c.bytes c.sent net.write with
     | some (out, sent) =>
       if sent ≥ out.size then
         close c.socket
@@ -178,23 +183,23 @@ def shutSocket (close : UInt32 → BaseIO Unit) (line : Line) : BaseIO Line := d
   close line.socket
   return markClosed line
 
-def writeRaw (line : Line) (bytes : ByteArray) : BaseIO (Option Line) := do
+private def writeRaw (line : Line) (bytes : ByteArray) (net : Loop.Ops := .real) : BaseIO (Option Line) := do
   if line.closed || bytes.isEmpty then return some line
   let out := line.out
   let line := { line with out := .empty }
   if !line.connected then return some { line with out := out ++ bytes }
-  match ← Runtime.Socket.push line.socket out line.sent bytes with
+  match ← Runtime.Socket.push line.socket out line.sent bytes net.write with
   | some (out, sent) => return some { line with out, sent }
   | none => return none
 
-def write (line : Line) (bytes : ByteArray) : BaseIO (Option Line) := do
+private def write (line : Line) (bytes : ByteArray) (net : Loop.Ops := .real) : BaseIO (Option Line) := do
   match line.phase with
   | .up =>
     let some sealed ← Channel.encrypt line.session bytes | return none
-    writeRaw line sealed
-  | .clear | .shaking | .failed => writeRaw line bytes
+    writeRaw line sealed net
+  | .clear | .shaking | .failed => writeRaw line bytes net
 
-def startTlsSession (clientCfg : Client.Config) (trusted : Option Tls.Trusted) (targetHost : String) :
+private def startTlsSession (clientCfg : Client.Config) (trusted : Option Tls.Trusted) (targetHost : String) :
     BaseIO (Except String Tls.Session) := do
   let some trust := trusted | return .error "no certificates to trust were read"
   let name := clientCfg.serverName.getD targetHost
@@ -205,9 +210,10 @@ def startTlsSession (clientCfg : Client.Config) (trusted : Option Tls.Trusted) (
   | .ok s => return .ok s
   | .error e => return .error (toString e)
 
-def shake (line : Line) (session : Tls.Session) : BaseIO (Line × Option Conn.Event) := do
+private def shake (line : Line) (session : Tls.Session) (net : Loop.Ops := .real) :
+    BaseIO (Line × Option Conn.Event) := do
   let step ← session.handshake.toBaseIO
-  let some line ← writeRaw line (← Channel.pending (some session))
+  let some line ← writeRaw line (← Channel.pending (some session)) net
     | return ({ line with phase := .failed }, some (.insecure "the server closed the connection"))
   let phase := Dial.shaken (Dial.Shake.of step)
   match phase with
@@ -222,7 +228,8 @@ def shake (line : Line) (session : Tls.Session) : BaseIO (Line × Option Conn.Ev
 /-- Begin dialing the first reachable target in `plan`; returns `none` if no target can start. -/
 def dialPlan (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now_ms : Nat)
     (clientCfg : Client.Config) (hosts : HostBook) (plan : List (TargetSessionAttrs × Target))
-    (lastClosing : Option Closing := none) :
+    (lastClosing : Option Closing := none) (net : Loop.Ops := .real)
+    (randomBytesFn : Nat → BaseIO (Except String ByteArray) := defaultRandomBytes) :
     BaseIO (Option (Line × List Conn.Action)) := do
   let mut rest := plan
   repeat
@@ -231,12 +238,12 @@ def dialPlan (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (
     | (want, target) :: tail =>
       rest := tail
       let some addr ← hosts.resolve target.host | continue
-      let socket ← Loop.connect addr target.port
+      let socket ← net.connect addr target.port
       if socket == Loop.failed then continue
       if !(← watch socket) then
-        Loop.close socket
+        net.close socket
         continue
-      let .ok nonceBytes ← (randomBytes 18).toBaseIO
+      let .ok nonceBytes ← randomBytesFn 18
         | do close socket; continue
       let nonce := Base64.encode .std nonceBytes
       return some (startLine socket addr target want tail clientCfg nonce now_ms lastClosing)
@@ -245,7 +252,9 @@ def dialPlan (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (
 /-- Execute `actions` on `line`, delegating HA probe, failover, and close decisions to `EngineState`. -/
 def run (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now_ms : BaseIO Nat)
     (clientCfg : Client.Config) (trusted : Option Tls.Trusted) (hosts : HostBook)
-    (line : Line) (actions : List Conn.Action) : BaseIO (Line × Array Signal) := do
+    (line : Line) (actions : List Conn.Action) (net : Loop.Ops := .real)
+    (randomBytesFn : Nat → BaseIO (Except String ByteArray) := defaultRandomBytes) :
+    BaseIO (Line × Array Signal) := do
   let mut line := line
   let mut todo := actions
   let mut signals : Array Signal := #[]
@@ -256,7 +265,7 @@ def run (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now_m
       todo := rest
       match action with
       | .send bytes | .query _ bytes =>
-        match ← write line bytes with
+        match ← write line bytes net with
         | some l => line := l
         | none =>
           let (l, more) := stepConn line .broken
@@ -279,9 +288,9 @@ def run (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now_m
           let oldSock := l.socket
           line := l
           for b in stopSends do
-            if let some l' ← write line b then line := l'
+            if let some l' ← write line b net then line := l'
           line ← shutSocket close line
-          match ← dialPlan watch close (← now_ms) clientCfg hosts line.dialRest none with
+          match ← dialPlan watch close (← now_ms) clientCfg hosts line.dialRest none net randomBytesFn with
           | some (nextLine, nextActs) =>
             signals := signals.push (.redialed oldSock nextLine.socket)
             line := nextLine
@@ -294,7 +303,7 @@ def run (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now_m
         line := { line with phase := Dial.begin made.toOption.isSome, session := made.toOption }
         let told ← match made with
           | .ok session =>
-            let (l, t) ← shake line session
+            let (l, t) ← shake line session net
             line := l
             pure t
           | .error why => pure (some (.insecure why))
@@ -310,7 +319,7 @@ def run (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now_m
         | .closed w => signals := signals.push (.closed w)
         | .failed w => signals := signals.push (.failed (some w))
         | .redial dialRest w =>
-          match ← dialPlan watch close (← now_ms) clientCfg hosts dialRest (some w) with
+          match ← dialPlan watch close (← now_ms) clientCfg hosts dialRest (some w) net randomBytesFn with
           | some (nextLine, nextActs) =>
             signals := signals.push (.redialed oldSock nextLine.socket)
             line := nextLine
@@ -321,31 +330,37 @@ def run (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now_m
 
 def tell (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now_ms : BaseIO Nat)
     (clientCfg : Client.Config) (trusted : Option Tls.Trusted) (hosts : HostBook)
-    (line : Line) (event : Conn.Event) : BaseIO (Line × Array Signal) := do
+    (line : Line) (event : Conn.Event) (net : Loop.Ops := .real)
+    (randomBytesFn : Nat → BaseIO (Except String ByteArray) := defaultRandomBytes) :
+    BaseIO (Line × Array Signal) := do
   let (line, actions) := stepConn line event
-  run watch close now_ms clientCfg trusted hosts line actions
+  run watch close now_ms clientCfg trusted hosts line actions net randomBytesFn
 
 def submit (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now_ms : BaseIO Nat)
     (clientCfg : Client.Config) (trusted : Option Tls.Trusted) (hosts : HostBook)
-    (line : Line) (request : Request) : BaseIO (Line × Nat × Array Signal) := do
+    (line : Line) (request : Request) (net : Loop.Ops := .real)
+    (randomBytesFn : Nat → BaseIO (Except String ByteArray) := defaultRandomBytes) :
+    BaseIO (Line × Nat × Array Signal) := do
   let (line, number, actions) := submitStep line request (← now_ms)
-  let (line, sigs) ← run watch close now_ms clientCfg trusted hosts line actions
+  let (line, sigs) ← run watch close now_ms clientCfg trusted hosts line actions net randomBytesFn
   return (line, number, sigs)
 
 /-- Process socket readiness on `line` with a `readRoundsMax` (16-round) cap matching `Cores.pump`.
 Returns `(line, signals, hitCap)` where `hitCap = true` means more bytes may remain unread. -/
 def ready (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now_ms : BaseIO Nat)
     (clientCfg : Client.Config) (trusted : Option Tls.Trusted) (hosts : HostBook)
-    (line : Line) (flags : UInt64) : BaseIO (Line × Array Signal × Bool) := do
+    (line : Line) (flags : UInt64) (net : Loop.Ops := .real)
+    (randomBytesFn : Nat → BaseIO (Except String ByteArray) := defaultRandomBytes) :
+    BaseIO (Line × Array Signal × Bool) := do
   let mut line := line
   let mut signals : Array Signal := #[]
   let mut hitCap := false
   let stepEvent := fun (l : Line) (ev : Conn.Event) =>
-    tell watch close now_ms clientCfg trusted hosts l ev
+    tell watch close now_ms clientCfg trusted hosts l ev net randomBytesFn
   if flags &&& 2 != 0 && !line.closed then
     let out := line.out
     line := { line with connected := true, out := .empty }
-    match ← Runtime.Socket.flush line.socket out line.sent with
+    match ← Runtime.Socket.flush line.socket out line.sent net.write with
     | some (out, sent) => line := { line with out, sent }
     | none =>
       let (l, sigs) ← stepEvent line .broken
@@ -358,11 +373,11 @@ def ready (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now
       rounds := rounds + 1
       match Dial.route line.phase, line.session with
       | .handshake, some session =>
-        match ← Loop.read line.socket 65536 with
+        match ← net.read line.socket 65536 with
         | .bytes raw =>
           match ← (session.feed raw).toBaseIO with
           | .ok () =>
-            let (l, told) ← shake line session
+            let (l, told) ← shake line session net
             line := l
             if let some event := told then
               let (l2, sigs) ← stepEvent line event
@@ -376,8 +391,8 @@ def ready (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now
       | .conn, _ | .session, _ =>
         let tls := if Dial.route line.phase == .session then line.session else none
         let want := min (line.conn.room line.cfg) 65536
-        let got ← Channel.read line.socket tls want.toUSize
-        match ← writeRaw line (← Channel.pending tls) with
+        let got ← Channel.read line.socket tls want.toUSize net.read
+        match ← writeRaw line (← Channel.pending tls) net with
         | some l => line := l
         | none =>
           let (l, sigs) ← stepEvent line .broken

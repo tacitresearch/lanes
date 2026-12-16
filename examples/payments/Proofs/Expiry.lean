@@ -6,7 +6,7 @@ import Shop.Model.Expiry
 
 namespace Shop.Expiry
 
-open Lanes Lanes.Db Lanes.Db.Jobs Lanes.Check
+open Lanes Lanes.Db Lanes.Db.Jobs Lanes.Check Lanes.Outside.Idempotent
 
 /-! ## What the worker decides -/
 
@@ -39,56 +39,14 @@ theorem send_past (config : Config) (call : Lease.Call Charge) {now_ms : Nat}
 
 /-! ## At most one payment for each order -/
 
-/-- No two charges placed are of one order, and no stamp is more than `skew` past Stripe's
-clock. -/
-def Placed (skew : Nat) (s : World) : Prop :=
-  (∀ c ∈ s.placed, ∀ c' ∈ s.placed, c.order = c'.order → c = c') ∧
-    ∀ c ∈ s.placed, c.placed_ms.toNatClampNeg ≤ s.now_ms + skew
-
-/-- The key is the one the worker sends for a charge placed; Stripe took it no more than `skew`
-before the charge's stamp; and Stripe has forgotten it only after keeping it its lifetime. -/
-def Taken (config : Config) (skew : Nat) (s : World) (k : Key) : Prop :=
-  (k.work ∈ s.placed ∧ k.key = (call k.work).run.key config.name.toKeyName) ∧
-    k.work.placed_ms.toNatClampNeg ≤ k.at_ms + skew ∧
-    (k.kept = false → k.at_ms + Stripe.keyLifetime_ms ≤ s.now_ms)
+/-- The idempotency key `config` assigns to a charge. -/
+abbrev keyOf (config : Config) (c : Charge) : String :=
+  (call c).run.key config.name.toKeyName
 
 /-- What every step keeps: the charges placed, each key Stripe took, and one key at most for
 each order, kept or forgotten. -/
-structure Inv (config : Config) (skew : Nat) (s : World) : Prop where
-  placed : Placed skew s
-  taken : ∀ k ∈ s.keys, Taken config skew s k
-  once : (s.keys.map (·.work.order)).Nodup
-
-theorem inv_init (config : Config) (skew : Nat) : Inv config skew {} :=
-  ⟨by simp [Placed], by simp, by simp⟩
-
-theorem inv_tick {config : Config} {skew : Nat} {s : World} {now_ms : Nat}
-    (h : Inv config skew s) (hlater : s.now_ms < now_ms) : Inv config skew { s with now_ms } where
-  placed := ⟨h.placed.1, fun c hc => Nat.le_trans (h.placed.2 c hc) (by simp only; omega)⟩
-  taken k hk :=
-    have ⟨hof, hstamp, hkept⟩ := h.taken k hk
-    ⟨hof, hstamp, fun hf => Nat.le_trans (hkept hf) (Nat.le_of_lt hlater)⟩
-  once := h.once
-
-theorem inv_place {config : Config} {skew : Nat} {s : World} {c : Charge}
-    (h : Inv config skew s) (hnear : near skew c.placed_ms.toNatClampNeg s.now_ms = true)
-    (hnew : ∀ p ∈ s.placed, p.order ≠ c.order) :
-    Inv config skew { s with placed := c :: s.placed } where
-  placed := by
-    simp only [near, Bool.and_eq_true, decide_eq_true_eq] at hnear
-    refine ⟨fun a ha b hb hab => ?_, fun a ha => ?_⟩
-    · rcases List.mem_cons.mp ha with ha' | ha' <;> rcases List.mem_cons.mp hb with hb' | hb'
-      · rw [ha', hb']
-      · exact absurd (ha' ▸ hab).symm (hnew b hb')
-      · exact absurd (hb' ▸ hab) (hnew a ha')
-      · exact h.placed.1 a ha' b hb' hab
-    · rcases List.mem_cons.mp ha with ha' | ha'
-      · exact ha' ▸ hnear.1
-      · exact h.placed.2 a ha'
-  taken k hk :=
-    have ⟨⟨hmem, hkey⟩, hrest⟩ := h.taken k hk
-    ⟨⟨List.mem_cons_of_mem _ hmem, hkey⟩, hrest⟩
-  once := h.once
+abbrev Inv (config : Config) (skew : Nat) (s : World) : Prop :=
+  Timed.Inv (params skew) (keyOf config) s
 
 /-- A key Stripe has for the order of a charge sent within its key's time is one it still
 keeps: the request arrives before the key's lifetime is over. -/
@@ -97,93 +55,8 @@ theorem kept_of_sent {config : Config} {skew : Nat} {s : World} {c : Charge} {re
     (h : Inv config skew s) (hk : k ∈ s.keys) (hc : c ∈ s.placed) (horder : k.work.order = c.order)
     (hnear : near skew read_ms s.now_ms = true)
     (hread : read_ms < c.placed_ms.toNatClampNeg + config.key_ms) :
-    k.kept = true ∧ k.key = (call c).run.key config.name.toKeyName := by
-  obtain ⟨⟨hmem, hkey⟩, hstamp, hkept⟩ := h.taken k hk
-  obtain rfl := h.placed.1 _ hmem _ hc horder
-  simp only [near, Bool.and_eq_true, decide_eq_true_eq] at hnear
-  refine ⟨?_, hkey⟩
-  cases hkk : k.kept with
-  | true => rfl
-  | false => have := hkept hkk; omega
-
-theorem inv_attempt {config : Config} {skew : Nat} {s : World} {c : Charge} {read_ms : Nat}
-    (hskew : config.key_ms + 2 * skew ≤ Stripe.keyLifetime_ms) (h : Inv config skew s)
-    (hc : c ∈ s.placed) (hnear : near skew read_ms s.now_ms = true)
-    (hread : read_ms < c.placed_ms.toNatClampNeg + config.key_ms)
-    (hnone : (s.keys.any fun k => k.kept && k.key == (call c).run.key config.name.toKeyName) = false) :
-    Inv config skew
-      { s with keys := ⟨(call c).run.key config.name.toKeyName, c, s.now_ms, true⟩ :: s.keys } where
-  placed := h.placed
-  taken k hk := by
-    rcases List.mem_cons.mp hk with rfl | hk
-    · exact ⟨⟨hc, rfl⟩, h.placed.2 c hc, fun hf => by simp at hf⟩
-    · exact h.taken k hk
-  once := by
-    refine List.nodup_cons.mpr ⟨fun hmem => ?_, h.once⟩
-    obtain ⟨k, hk, horder⟩ := List.mem_map.mp hmem
-    obtain ⟨hkept, hkey⟩ := kept_of_sent hskew h hk hc horder hnear hread
-    have := List.any_eq_false.mp hnone k hk
-    simp [hkept, hkey] at this
-
-theorem inv_forget {config : Config} {skew : Nat} {s : World} (key : String)
-    (h : Inv config skew s) : Inv config skew { s with keys := s.keys.map (forget key s.now_ms) } where
-  placed := h.placed
-  taken k hk := by
-    obtain ⟨k₀, hk₀, rfl⟩ := List.mem_map.mp hk
-    obtain ⟨hof, hstamp, hkept⟩ := h.taken k₀ hk₀
-    unfold forget
-    split
-    · next hold => exact ⟨hof, hstamp, fun _ => hold.2⟩
-    · exact ⟨hof, hstamp, hkept⟩
-  once := by
-    have hsame : (s.keys.map (forget key s.now_ms)).map (·.work.order) = s.keys.map (·.work.order) := by
-      rw [List.map_map]
-      refine List.map_congr_left fun k _ => ?_
-      simp only [Function.comp, forget]
-      split <;> rfl
-    simpa [hsame] using h.once
-
-/-- An attempt keeps `Inv`: deduplicated, sent as a first request, or given up. -/
-theorem inv_step_attempt {config : Config} {skew : Nat} {s s' : World} {c : Charge}
-    {read_ms : Nat} (hskew : config.key_ms + 2 * skew ≤ Stripe.keyLifetime_ms)
-    (h : Inv config skew s) (hstep : step config.send skew s (.attempt c read_ms) = some s') :
-    Inv config skew s' := by
-  simp only [step] at hstep
-  split at hstep
-  · next hok =>
-    split at hstep
-    · next key create hsend =>
-      obtain ⟨hread, rfl, -⟩ := (send_eq_send ..).mp hsend
-      split at hstep
-      · obtain rfl := Option.some.inj hstep; exact h
-      · next hnone =>
-        obtain rfl := Option.some.inj hstep
-        exact inv_attempt hskew h hok.1 hok.2 hread (by simpa using hnone)
-    · obtain rfl := Option.some.inj hstep
-      exact ⟨h.placed, h.taken, h.once⟩
-  · cases hstep
-
-/-- Every step keeps `Inv` while `key_ms` and twice the skew are within the key's lifetime. -/
-theorem inv_step {config : Config} {skew : Nat} {s s' : World} {l : Step}
-    (hskew : config.key_ms + 2 * skew ≤ Stripe.keyLifetime_ms) (h : Inv config skew s)
-    (hstep : step config.send skew s l = some s') : Inv config skew s' := by
-  cases l with
-  | tick now_ms =>
-    simp only [step] at hstep
-    split at hstep
-    · next hlater => obtain rfl := Option.some.inj hstep; exact inv_tick h hlater
-    · cases hstep
-  | place c =>
-    simp only [step] at hstep
-    split at hstep
-    · next hok => obtain rfl := Option.some.inj hstep; exact inv_place h hok.1 hok.2
-    · cases hstep
-  | attempt c read_ms => exact inv_step_attempt hskew h hstep
-  | forget key =>
-    simp only [step] at hstep
-    split at hstep
-    · obtain rfl := Option.some.inj hstep; exact inv_forget key h
-    · cases hstep
+    k.kept = true ∧ k.key = (call c).run.key config.name.toKeyName :=
+  Timed.kept_of_sent hskew h hk hc horder hnear hread
 
 /-- **An order is charged at most once beside a Stripe whose keys expire.** While `key_ms` and
 twice the skew of the clocks are within the lifetime of Stripe's keys, in every state the
@@ -193,17 +66,17 @@ of it, and whichever keys it forgets after their lifetime. -/
 theorem charged_at_most_once (config : Config) (skew : Nat)
     (hskew : config.key_ms + 2 * skew ≤ Stripe.keyLifetime_ms) (offer : World → List Step) :
     (machine config.send skew offer).toSpec.Invariant fun s =>
-      ∀ order, (payments s order).length ≤ 1 := by
-  have hinv : (machine config.send skew offer).toSpec.Invariant (Inv config skew) := by
-    refine Model.Spec.Invariant.of_inductive (fun s hs => ?_) fun s l s' h htr => ?_
-    · obtain rfl : s = {} := by simpa [machine] using hs
-      exact inv_init config skew
-    · obtain ⟨l', -, hl'⟩ := List.mem_filterMap.mp htr
-      obtain ⟨s'', hstep, heq⟩ := Option.map_eq_some_iff.mp hl'
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
-      exact inv_step hskew h hstep
-  exact hinv.mono fun s h order =>
-    length_filter_le_one (fun k : Key => k.work.order) order s.keys h.once
+      ∀ order, (payments s order).length ≤ 1 :=
+  Timed.at_most_once (params skew) (keyOf config) config.key_ms (sendFn config.send)
+    (fun c read_ms key h => by
+      unfold sendFn at h
+      split at h
+      · next k create hsend =>
+        obtain rfl := Option.some.inj h
+        obtain ⟨hread, rfl, -⟩ := (send_eq_send ..).mp hsend
+        exact ⟨hread, rfl⟩
+      · cases h)
+    hskew offer
 
 /-- **An attempt within its key's time makes the payment.** For a charge placed that Stripe has
 no key of, an attempt decided within `skew` of Stripe's clock and within `key_ms` of the
@@ -213,10 +86,8 @@ theorem attempt_charges (config : Config) (skew : Nat) {s : World} {c : Charge} 
     (hread : read_ms < c.placed_ms.toNatClampNeg + config.key_ms)
     (hnone : ∀ k ∈ s.keys, k.key ≠ (call c).run.key config.name.toKeyName) :
     step config.send skew s (.attempt c read_ms) =
-      some { s with keys := ⟨(call c).run.key config.name.toKeyName, c, s.now_ms, true⟩ :: s.keys } := by
-  have hany : (s.keys.any fun k => k.kept && k.key == (call c).run.key config.name.toKeyName) = false :=
-    List.any_eq_false.mpr fun k hk => by simp [hnone k hk]
-  simp only [step, hc, hnear, and_self, ↓reduceIte, send_within config (call c) hread, hany,
-    Bool.false_eq_true]
+      some { s with keys := ⟨(call c).run.key config.name.toKeyName, c, s.now_ms, true⟩ :: s.keys } :=
+  Timed.attempt_executes (params skew) (sendFn config.send) hc hnear
+    (by simp [sendFn, send_within config (call c) hread]) hnone
 
 end Shop.Expiry

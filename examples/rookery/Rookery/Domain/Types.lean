@@ -12,10 +12,9 @@ open Lanes Lanes.Db Lanes.Db.DbM
 def keyOf (n : Name) (seq : Seq) : String :=
   n.val ++ "/" ++ toString seq.val.toInt
 
-/-- The most accounts one follows. A timeline reads its author and theirs in one
-`Column.anyOf`, which takes at most `Sql.Scan.in_max` (512) values: this leaves one for the
-author. -/
-def maxFollowed : Nat := Sql.Scan.in_max - 1
+/-- The most accounts one follows (domain policy limit, decoupled from `Sql.Scan.in_max` since
+`timelineQuery` uses a typed SQL semi-join). -/
+def maxFollowed : Nat := 1000
 
 /-! ## What a command answers -/
 
@@ -24,8 +23,8 @@ pass, as the hash or the id it met may have moved on. -/
 inductive Retry where
   /-- A log-in's stored hash changed after its password was checked against it (`logInTxn`). -/
   | staleHash
-  /-- A drawn id is held already (`DbM.freshId`): the store's sequence is not proved to draw
-  only free ones (`TRUST.md`). -/
+  /-- A drawn id was rejected as already held (`TableRef.insertFresh` / `Sessions.createFresh`
+  returned `none`); the transaction aborts fail-closed without mutating state. -/
   | idCollision
   deriving DecidableEq, Repr, Hashable
 
@@ -155,23 +154,6 @@ def Action.text : Action → String
   | .follow whom => "follow " ++ whom.val
   | .unfollow whom => "unfollow " ++ whom.val
 
-/-- What an action answers. -/
-lanes_data inductive ActReply where
-  | posted (post : Int64)
-  /-- The account's window holds `Config.maxPerWindow` posts already. -/
-  | rateLimited
-  | deleted
-  /-- The account has no post with that number. -/
-  | notYours
-  | followed
-  /-- The account follows `maxFollowed` accounts already. -/
-  | followLimit
-  /-- An account follows itself already: its timeline holds its own posts. -/
-  | ownAccount
-  | unfollowed
-  | noSuchAccount
-  deriving DecidableEq, Repr, Hashable, ToJson, FromJson
-
 /-- What an API change answers: the action's reply, or why the bot's call is not acted on. -/
 inductive ApiReply where
   | replied (reply : ActReply)
@@ -180,14 +162,6 @@ inductive ApiReply where
   /-- A change with a later `seq` was acted on already. -/
   | staleSeq
   deriving DecidableEq, Repr
-
-/-- The API's idempotency keys, each holding the reply it was first answered with. -/
-def apiKeysCodec : IdempotencyKeys RookeryDb ActReply :=
-  { ref := RookeryDb.apiKeysRef
-    payload := Jobs.Payload.json }
-
-/-- The API's idempotency keys are the `api_keys` table. -/
-@[simp] theorem apiKeysCodec_ref : apiKeysCodec.ref = RookeryDb.apiKeysRef := rfl
 
 /-! ## The rate limit -/
 

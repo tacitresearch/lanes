@@ -95,7 +95,7 @@ def count (s part : String) : Nat := (s.splitOn part).length - 1
 /-- What the server sends until `enough` holds of it, or it sends nothing more. -/
 def Peer.until (p : Peer) (enough : String → Bool) : Async String := do
   let mut got := ""
-  for _ in [0:256] do
+  for _ in [0:4096] do
     if enough got then break
     match ← p.recv with
     | some bytes => got := got ++ text bytes

@@ -17,8 +17,9 @@ The HTTP edge of the shelf. Its routes:
   session's cookie for a member (`admits`) and for no one else.
 - `GET /style.css` and `GET /upload.js`: the stylesheet and the script that posts the upload form.
 
-A session's cookie seals the member (`sessionBox`); the router checks it, and the CSRF token of
-every form, on every route of the shelf's own (`shelfAuth`).
+A session's cookie seals the session id and member (`sessionBox`); the router checks the cookie
+and that the session row is open and live in `ShelfDb.sessions` (`sessionUserQuery`), and checks
+the CSRF token of every form, on every route of the shelf's own (`shelfAuth`).
 -/
 
 namespace Shelf.Web
@@ -74,19 +75,30 @@ end Routes
 /-- The member an identity the sign-in verified is: its issuer and its subject. -/
 def memberOf (who : OAuth.Identity) : Member := ⟨who.issuer, who.subject⟩
 
-/-- A session's cookie: the member, sealed (encrypted and authenticated) under `Settings.keys`,
-so a cookie neither shows nor names a member it was not made for. -/
-def sessionBox : Auth.Box Member := ⟨{ name := "shelf-session" }⟩
+/-- A member signed in by a session cookie, and the session's id in `ShelfDb.sessions`. -/
+structure SessionUser where
+  member : Member
+  session : SessionId
+  deriving DecidableEq, Repr, Hashable
+
+/-- What a session cookie carries, sealed: the session's id and the member it was opened for. -/
+lanes_data structure SessionClaim where
+  session : SessionId
+  member : Member
+  deriving DecidableEq, Repr, ToJson, FromJson
+
+/-- The key a session's CSRF form tokens are bound to (`Auth.formToken`): its claim as JSON text. -/
+def SessionClaim.key (c : SessionClaim) : String := Json.text c
+
+/-- A session's cookie: the session id and member, sealed (encrypted and authenticated) under
+`Settings.keys`, so a cookie neither shows nor names a session it was not made for. -/
+def sessionBox : Auth.Box SessionClaim := ⟨{ name := "shelf-session" }⟩
 
 /-- The session's cookie: `__Host-` over HTTPS, so no subdomain sets it, sent on the shelf's own
 navigations (`SameSite=Lax`), and kept until the browser closes, so closing it on a shared
 computer signs out. -/
-def Settings.session (s : Settings) : Http.SealedCookie Member :=
+def Settings.session (s : Settings) : Http.SealedCookie SessionClaim :=
   { box := sessionBox, name := "shelf-session", secure := s.secure, lifetime := .browserSession }
-
-/-- The member a request's session cookie seals, if it is good at `now_s`. -/
-def Settings.session? (s : Settings) (now_s : Nat) (req : Http.Request) : Option Member :=
-  s.session.read s.keys now_s req
 
 /-! ## The store -/
 
@@ -149,8 +161,8 @@ def SignedOut (s : Settings) : Html :=
 and its size, or, the member's own pending, that it is not uploaded yet; a Delete button on the
 member's own; a button that begins an upload; and one that signs out. Each form carries the
 session's CSRF token. -/
-def ShelfPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : AuthenticatedAs Member)
-    (files : List Upload) (at_s : Nat) : Html :=
+def ShelfPage (config : Config) (s : Settings) (names : Http.CsrfNames)
+    (me : AuthenticatedAs SessionUser) (files : List Upload) (at_s : Nat) : Html :=
   Layout [
     <ul class="files">
       {files.map fun u =>
@@ -164,7 +176,7 @@ def ShelfPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : Au
                 <span>{s!"File {u.id.val}"}</span>
                 <span class="size">"not uploaded yet"</span>
               </>}
-          {if u.owner == me.user then
+          {if u.owner == me.user.member then
             <Form route={Routes.delete} path={u.id} csrf={.token me.csrfToken names}>
               <button type="submit">"Delete"</button>
             </Form>
@@ -189,8 +201,8 @@ def uploadedId : Html.Id := .lit "uploaded"
 /-- The page that uploads `file`, begun at `begun_s`: the form that posts it straight to the
 store, good for `upload_s` from when the upload was begun however late the page is shown, and the
 form that then asks the shelf to list it. -/
-def UploadPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : AuthenticatedAs Member)
-    (file : FileId) (begun_s : Nat) : Html :=
+def UploadPage (config : Config) (s : Settings) (names : Http.CsrfNames)
+    (me : AuthenticatedAs SessionUser) (file : FileId) (begun_s : Nat) : Html :=
   let form := uploadForm config s file begun_s
   Layout [
     <form id={uploadId} method="post" action={form.url} enctype="multipart/form-data"
@@ -224,15 +236,32 @@ def Refusal.page (r : Refusal) : Http.Response := Web.page (Message r.title r.te
 
 /-! ## The session's check -/
 
-/-- The member of a request's session (`Settings.session?`). A request without one is signed out:
-a write is sent home (`onUnauthenticated`). The router checks each write's CSRF token against the
-member's session (`keys`) and its origin against the shelf's (`origin`). -/
-def shelfAuth (s : Settings) : AuthScheme ShelfDb Member ShelfError where
-  verify now_s req := (s.session? now_s req).map fun who => { cred := who, source := .cookie who.key }
-  keys := some s.keys
-  origin := some s.origin
-  onUnauthenticated _ := .redirect (Routes.home.link ())
-  onForbidden _ := page (Message "Refused" "This form is stale or from another site: reload the shelf.") 403
+/-- What a session cookie carries once it opens: the member and the session it names, and when
+the request arrived, which the session's row is read at. -/
+structure SessionCred where
+  user : SessionUser
+  at_s : Int64
+  deriving DecidableEq, Repr
+
+/-- The member a session cookie lets in: the session it names, while its row is open and live at
+`at_s` and holds the member (`Auth.Rows.Sessions.holder`). A session signed out or expired lets
+no one in. -/
+def sessionUserQuery (config : Config) (c : SessionCred) :
+    QueryM ShelfDb Empty (Option SessionUser) :=
+  (fun holder => if holder == some c.user.member.key then some c.user else none) <$>
+    Auth.Rows.Sessions.holder config.sessions ShelfDb.sessionsRef c.user.session.val c.at_s
+
+/-- The member and session of a request (`Settings.session`, resolved against `ShelfDb.sessions`
+via `sessionUserQuery`). A request without an open, live session is signed out: a write is sent
+home (`onUnauthenticated`), clearing any stale cookie. The router checks each write's CSRF token
+against the session (`keys`) and its origin against the shelf's (`origin`). -/
+def shelfAuth (config : Config) (s : Settings) :
+    AuthScheme ShelfDb SessionUser ShelfError SessionCred :=
+  Auth.cookieScheme s.session s.keys s.origin SessionClaim.key
+    (fun now_s c => { user := { member := c.member, session := c.session }, at_s := Int64.ofNat now_s })
+    (.db fun c _ => sessionUserQuery config c)
+    (onUnauthenticated := fun _ => (Http.Response.redirect (Routes.home.link ())).setCookie s.session.clear)
+    (onForbidden := fun _ => page (Message "Refused" "This form is stale or from another site: reload the shelf.") 403)
 
 /-! ## What the routes answer -/
 
@@ -263,11 +292,14 @@ inductive Said where
 
 namespace Said
 
-/-- What beginning an upload answers: its page, or `409` on a full shelf, which stays so until a
-file is deleted or a pending upload pruned. -/
+/-- What beginning an upload answers: its page, `409` on a full shelf, which stays so until a
+file is deleted or a pending upload pruned, or `429` when the member already has as many pending
+uploads as they may (`Config.pendingMax`). -/
 def begun : Begun → Said
   | .form file => .toUpload file
   | .full => .refused ⟨409, "Full", "The shelf holds as many files as it may."⟩
+  | .tooManyPending =>
+    .refused ⟨429, "Too many pending uploads", "Finish or delete a pending upload before beginning another."⟩
 
 /-- What saying a file arrived answers: the shelf, or `409` when the store does not hold the file
 or the member began no such upload. -/
@@ -284,6 +316,7 @@ def deleted : Deleted → Said
 /-- A domain abort: an id drawn twice is `503`, since the next try draws another and succeeds. -/
 def error : ShelfError → Refusal
   | .idTaken => ⟨503, "Not now", "No file was begun; try again."⟩
+  | .jobTooLarge => ⟨503, "Not now", "Could not queue file deletion; try again."⟩
 
 /-- A command's answer, said by `say`, or its domain abort. A store fault never reaches it: the
 endpoint answers `503` or `504` with `faultPage`. -/
@@ -310,20 +343,21 @@ def faultPage (req : Http.Request) (status : Nat) (msg : String) : Http.Response
 /-- The shelf's page for `me` at `at_s`: signed in, every file the store holds and the member's
 own pending (`listed`), kept by no cache, since its forms carry the session's token and its links
 are signed; signed out, the sign-in's links. -/
-def home (config : Config) (s : Settings) (names : Http.CsrfNames) (me : Option (AuthenticatedAs Member))
-    (at_s : Nat) : Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Http.Response :=
+def home (config : Config) (s : Settings) (names : Http.CsrfNames)
+    (me : Option (AuthenticatedAs SessionUser)) (at_s : Nat) :
+    Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Http.Response :=
   match me with
   | some who =>
-    return (page (ShelfPage config s names who (← Http.HandlerM.total (listed who.user)) at_s)).noStore
+    return (page (ShelfPage config s names who (← Http.HandlerM.total (listed who.user.member)) at_s)).noStore
   | none => return page (SignedOut s)
 
 /-- The page of `me`'s pending upload `file` at `at_s`, kept by no cache: its form, signed for
 when the upload was begun. Once that form has expired (`Config.upload_s`) it is `410`, saying to
 begin again; any other id, a stored upload's or another member's included, is `404`. -/
-def uploadPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : AuthenticatedAs Member)
-    (file : FileId) (at_s : Nat) :
+def uploadPage (config : Config) (s : Settings) (names : Http.CsrfNames)
+    (me : AuthenticatedAs SessionUser) (file : FileId) (at_s : Nat) :
     Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Http.Response := do
-  match ← Http.HandlerM.total (ShelfDb.uploadsRef.get (me.user, file)) with
+  match ← Http.HandlerM.total (ShelfDb.uploadsRef.get (me.user.member, file)) with
   | some { state := .pending, begun_ms, .. } =>
     let begun_s := begun_ms.toNatClampNeg / 1000
     if begun_s + config.upload_s.val ≤ at_s then
@@ -335,40 +369,53 @@ def uploadPage (config : Config) (s : Settings) (names : Http.CsrfNames) (me : A
 def notMember : Http.Response :=
   page (Message "Not a member" "This shelf is its team's: ask whoever runs it to add your email address.") 403
 
-/-- What signing in as `who` at `arrived_s` answers: for a member (`admits`), the shelf, with a
-session's cookie that seals it for `Config.session_s`; for anyone else, `notMember`. -/
-def signedIn (config : Config) (s : Settings) (who : OAuth.Identity) (arrived_s : Nat) : Http.Response :=
+/-- What signing in as `who` at `arrived_s` answers: for a member (`admits`), opens a revocable
+session row in `ShelfDb.sessions` (`ShelfCmd.openSession`), seals its id and member in the
+session's cookie for `Config.session_s`, and sends them to the shelf; for anyone else, `notMember`
+with no database write and no cookie. -/
+def signedIn (config : Config) (s : Settings) (who : OAuth.Identity) (arrived_s : Nat) :
+    Http.HandlerM ShelfDb ShelfError ShelfCmd Http.Response := do
   if admits config.members who then
-    match s.session.make s.keys arrived_s config.session_s.val (memberOf who) with
-    | some cookie => (Http.Response.redirect (Routes.home.link ())).setCookie cookie
-    | none => page (Message "Not signed in" "This identity is too long for a session.") 422
-  else notMember
+    let member := memberOf who
+    match ← Http.HandlerM.cmd (.openSession member (Int64.ofNat arrived_s)) with
+    | .error e => return (Said.error e).page
+    | .ok sid =>
+      match s.session.make s.keys arrived_s config.session_s.val { session := sid, member } with
+      | some cookie => return (Http.Response.redirect (Routes.home.link ())).setCookie cookie
+      | none => return page (Message "Not signed in" "This identity is too long for a session.") 422
+  else return notMember
+
+/-- Sign out: delete the caller's session row in `ShelfDb.sessions` so any copied cookie is
+immediately rejected, then clear the browser cookie and redirect home. -/
+def signOut (s : Settings) (req : Http.Request) (me : AuthenticatedAs SessionUser) :
+    Http.HandlerM.Of ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply Http.Response := do
+  let _ ← Http.HandlerM.cmd (.closeSession me.user.session)
+  return (Http.Response.redirectFor req Routes.home ()).setCookie s.session.clear
 
 /-- The shelf's own routes: its page, its uploads, signing out and its assets. -/
 def shelfSub (config : Config) (s : Settings) :
-    Http.SubRouter ShelfDb ShelfError ShelfCmd Member Unit ShelfCall ShelfReply := {
+    Http.SubRouter ShelfDb ShelfError ShelfCmd SessionUser Unit ShelfCall ShelfReply SessionCred := {
     name := "shelf"
-    auth := shelfAuth s
+    auth := shelfAuth config s
     formatError := faultPage
     endpoints := [
       .read "home" Routes.home .optional fun r => home config s r.csrf r.me r.arrived_s,
       .read "upload" Routes.upload .required fun r => uploadPage config s r.csrf r.me r.captures r.arrived_s,
       .write "begin" Routes.begin .required fun r => do
-        return (Said.outcome .begun (← Http.HandlerM.cmd (.begin r.me.user))).response r.request,
+        return (Said.outcome .begun (← Http.HandlerM.cmd (.begin r.me.user.member))).response r.request,
       .write "uploaded" Routes.uploaded .required fun r => do
-        -- No `HEAD` for an id the member has no upload under: `seen` would refuse it anyway.
-        let some _ ← Http.HandlerM.total (ShelfDb.uploadsRef.get (r.me.user, r.captures))
+        -- No `HEAD` for an id the member has no pending upload under: `seen` would refuse it anyway.
+        let some { state := .pending, .. } ← Http.HandlerM.total (ShelfDb.uploadsRef.get (r.me.user.member, r.captures))
           | return (Said.seen .notSeen).response r.request
         -- The store's answer decides; with none, whether it holds the file is not known (`504`).
         let .answer (.head head) ← Http.HandlerM.call (.head r.captures) config.head_ms.val
           | Http.HandlerM.fail .unknown
-        return (Said.outcome .seen (← Http.HandlerM.cmd (.seen r.me.user r.captures head))).response
+        return (Said.outcome .seen (← Http.HandlerM.cmd (.seen r.me.user.member r.captures head))).response
           r.request,
       .write "delete" Routes.delete .required fun r => do
-        return (Said.outcome .deleted (← Http.HandlerM.cmd (.delete r.me.user r.captures))).response
+        return (Said.outcome .deleted (← Http.HandlerM.cmd (.delete r.me.user.member r.captures))).response
           r.request,
-      .write "signOut" Routes.signOut .required fun r =>
-        return (Http.Response.redirectFor r.request Routes.home ()).setCookie s.session.clear,
+      .write "signOut" Routes.signOut .required fun r => signOut s r.request r.me,
       .static "assets" [stylesheet, uploadScript]
     ]
   }
@@ -383,7 +430,7 @@ def signInSub (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config) :
     (onAbort := fun e => (Said.error e).page)
     (onRefused := fun _ why _ =>
       page (Message "Not signed in" s!"The sign-in was refused: {why.describe}.") 403)
-    (onSignedIn := fun _ who ctx => return signedIn config s who ctx.arrived_s)).mapCall
+    (onSignedIn := fun _ who ctx => signedIn config s who ctx.arrived_s)).mapCall
     (A' := ShelfReply) ShelfCall.oauth
     fun
       | .answer (.oauth r) => .answer r

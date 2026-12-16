@@ -27,32 +27,40 @@ structure Exchange where
   form : List (String × String)
 
 inductive Ask where
-  | keys (issuers : List String) (jwks : String) (token : Jose.Compact)
+  | keys (issuers : List String) (jwks : String) (token : Jose.Compact) (access : Secret)
   | users (urls : List String) (read : List Json → Except String Identity) (access : Secret)
 
-def exchanged (source : Source) (answered : Except Client.Failure Response) : Except Refusal Ask :=
+def exchangedTokens (source : Source) (answered : Except Client.Failure Response) :
+    Except Refusal (Ask × Tokens) :=
   match tokenAnswer answered with
   | .error why => .error why
   | .ok tokens =>
     match source with
-    | .userApi urls read => .ok (.users urls read tokens.access)
+    | .userApi urls read => .ok (.users urls read tokens.access, tokens)
     | .idToken issuers jwks =>
       match tokens.idToken with
       | none => .error (.idToken (.jose .malformed))
       | some token =>
         match Jose.Compact.read token.reveal with
         | .error why => .error (.idToken (.jose why))
-        | .ok c => .ok (.keys issuers jwks c)
+        | .ok c => .ok (.keys issuers jwks c tokens.access, tokens)
+
+def exchanged (source : Source) (answered : Except Client.Failure Response) : Except Refusal Ask :=
+  (exchangedTokens source answered).map (·.1)
 
 def expect (settings : Settings) (client : Client) (key : Hmac.Key) (t : Ticket) (now_ms : Nat)
-    (issuers : List String) : IdToken.Expect :=
+    (issuers : List String) (access : Option Secret := none)
+    (maxAge_s : Option Nat := none) (allowedAcrs : List String := []) : IdToken.Expect :=
   { issuers, clientId := client.id, nonce := (t.grant key).nonce, now_s := now_ms / 1000,
-    skew_s := settings.skew_s }
+    skew_s := settings.skew_s, maxAge_s, allowedAcrs,
+    atHash := match access with | some a => .ifPresent a | none => .ignore }
 
 def known (settings : Settings) (client : Client) (key : Hmac.Key) (t : Ticket) (now_ms : Nat)
-    (issuers : List String) (keys : List Jose.Jwk) (token : Jose.Compact) :
+    (issuers : List String) (keys : List Jose.Jwk) (token : Jose.Compact)
+    (access : Option Secret := none) (maxAge_s : Option Nat := none)
+    (allowedAcrs : List String := []) :
     Except Refusal Identity :=
-  match IdToken.accept keys (expect settings client key t now_ms issuers) token with
+  match IdToken.accept keys (expect settings client key t now_ms issuers access maxAge_s allowedAcrs) token with
   | .error why => .error (.idToken why)
   | .ok id => .ok (id.under issuers)
 
@@ -73,23 +81,31 @@ def told (read : List Json → Except String Identity)
     | .error why => .error (.userApi why)
     | .ok id => .ok id
 
-/-- Validate the callback query and browser-binding cookie purely before claiming its state in
-the database and exchanging the authorization code with the provider. -/
+/-- Validate the callback query (including RFC 9207 `iss` per `issuerCheck`) and browser-binding
+cookie purely before claiming its state in the database and exchanging the authorization code with
+the provider. -/
 def validate (key : Hmac.Key) (provider : String) (client : Client)
-    (now_ms : Nat) (cookie : Option String) (query : List (String × String)) :
+    (now_ms : Nat) (cookie : Option String) (query : List (String × String))
+    (issuerCheck : IssuerCheck := .ignore) :
     Except Refusal Exchange :=
   match Answer.read query with
   | .malformed => .error .malformed
-  | .error _ none => .error .malformed
-  | .error e (some state) =>
+  | .error _ none _ => .error .malformed
+  | .error e (some state) iss =>
     match check key now_ms provider cookie state with
     | .error why => .error why
-    | .ok _ => .error (.denied e)
-  | .code code state =>
+    | .ok _ =>
+      match checkIssuer issuerCheck iss with
+      | .error why => .error why
+      | .ok () => .error (.denied e)
+  | .code code state iss =>
     match check key now_ms provider cookie state with
     | .error why => .error why
     | .ok t =>
-      .ok { ticket := t, form := tokenForm client code (t.grant key).verifier }
+      match checkIssuer issuerCheck iss with
+      | .error why => .error why
+      | .ok () =>
+        .ok { ticket := t, form := tokenForm client code (t.grant key).verifier }
 
 /-- Confirm that a pre-claimed ticket has not expired while exchanging the code and verifying the
 identity. -/
@@ -103,51 +119,77 @@ private theorem check_denied {key : Hmac.Key} {now_ms : Nat} {provider : String}
   repeat' split
   all_goals simp
 
-/-- A provider's error is told only to the browser whose ticket its state is. -/
+private theorem checkIssuer_denied {policy : IssuerCheck} {iss : Option String} {e : String} :
+    checkIssuer policy iss ≠ .error (.denied e) := by
+  cases policy with
+  | ignore => simp [checkIssuer]
+  | ifPresent issuers =>
+    cases iss with
+    | none => simp [checkIssuer]
+    | some i => by_cases h : i ∈ issuers <;> simp [checkIssuer, h]
+  | required issuers =>
+    cases iss with
+    | none => simp [checkIssuer]
+    | some i => by_cases h : i ∈ issuers <;> simp [checkIssuer, h]
+
+/-- A provider's error is told only to the browser whose ticket its state is, and only when the
+callback's `iss` parameter satisfies `issuerCheck`. -/
 theorem validate_denied {key : Hmac.Key} {provider : String} {client : Client}
     {now_ms : Nat} {cookie : Option String} {query : List (String × String)}
-    {e : String} :
-    validate key provider client now_ms cookie query = .error (.denied e) ↔
-      ∃ state t, Answer.read query = .error e (some state)
-        ∧ check key now_ms provider cookie state = .ok t := by
-  refine ⟨fun h => ?_, fun ⟨state, t, hq, hc⟩ => by simp [validate, hq, hc]⟩
+    {issuerCheck : IssuerCheck} {e : String} :
+    validate key provider client now_ms cookie query issuerCheck = .error (.denied e) ↔
+      ∃ state iss t, Answer.read query = .error e (some state) iss
+        ∧ check key now_ms provider cookie state = .ok t
+        ∧ IssuerAccepted issuerCheck iss := by
+  refine ⟨fun h => ?_, fun ⟨state, iss, t, hq, hc, hi⟩ => by
+    simp [validate, hq, hc, checkIssuer_ok_iff.mpr hi]⟩
   unfold validate at h
   split at h
   · cases h
   · cases h
-  · rename_i e' state hq
+  · rename_i e' state iss hq
     split at h
     · rename_i why hc
       cases h
       exact absurd hc check_denied
     · rename_i t hc
-      cases h
-      exact ⟨state, t, hq, hc⟩
+      split at h
+      · rename_i why hi
+        cases h
+        exact absurd hi checkIssuer_denied
+      · rename_i hi
+        cases h
+        exact ⟨state, iss, t, hq, hc, checkIssuer_ok_iff.mp hi⟩
   · split at h
     · rename_i why hc
       cases h
       exact absurd hc check_denied
-    · cases h
+    · split at h
+      · rename_i why hi
+        cases h
+        exact absurd hi checkIssuer_denied
+      · cases h
 
 theorem known_ok_iff {settings : Settings} {client : Client} {key : Hmac.Key} {t : Ticket}
     {now_ms : Nat} {issuers : List String} {keys : List Jose.Jwk} {token : Jose.Compact}
+    {access : Option Secret} {maxAge_s : Option Nat} {allowedAcrs : List String}
     {id : Identity} :
-    known settings client key t now_ms issuers keys token = .ok id ↔
+    known settings client key t now_ms issuers keys token access maxAge_s allowedAcrs = .ok id ↔
       ∃ verified,
         IdToken.accept keys
-            { issuers, clientId := client.id, nonce := (t.grant key).nonce, now_s := now_ms / 1000,
-              skew_s := settings.skew_s } token
+            (expect settings client key t now_ms issuers access maxAge_s allowedAcrs) token
           = .ok verified
           ∧ id = verified.under issuers := by
   unfold known
-  split <;> rename_i h <;> simp only [expect] at h <;> simp [h, eq_comm]
+  split <;> rename_i h <;> simp [h, eq_comm]
 
 theorem validate_ok_iff {key : Hmac.Key} {provider : String} {client : Client}
     {now_ms : Nat} {cookie : Option String} {query : List (String × String)}
-    {x : Exchange} :
-    validate key provider client now_ms cookie query = .ok x ↔
-      ∃ code state, Answer.read query = .code code state
+    {issuerCheck : IssuerCheck} {x : Exchange} :
+    validate key provider client now_ms cookie query issuerCheck = .ok x ↔
+      ∃ code state iss, Answer.read query = .code code state iss
         ∧ check key now_ms provider cookie state = .ok x.ticket
+        ∧ IssuerAccepted issuerCheck iss
         ∧ x.form = tokenForm client code (x.ticket.grant key).verifier := by
   unfold validate
   constructor
@@ -155,37 +197,45 @@ theorem validate_ok_iff {key : Hmac.Key} {provider : String} {client : Client}
     split at h
     · cases h
     · cases h
-    · split at h <;> cases h
-    · rename_i code state hq
+    · split at h
+      · cases h
+      · split at h <;> cases h
+    · rename_i code state iss hq
       split at h
       · cases h
       · rename_i t hc
-        cases h
-        exact ⟨code, state, hq, hc, rfl⟩
-  · rintro ⟨code, state, hq, hc, hf⟩
+        split at h
+        · cases h
+        · rename_i hi
+          cases h
+          exact ⟨code, state, iss, hq, hc, checkIssuer_ok_iff.mp hi, rfl⟩
+  · rintro ⟨code, state, iss, hq, hc, hi, hf⟩
     obtain ⟨t, form⟩ := x
-    simp_all
+    simp_all [checkIssuer_ok_iff.mpr hi]
 
 /-- A validated callback whose code exchange and ID token verification succeed before `later_ms`
 is accepted only with the ticket of its browser's cookie, for the callback's state and provider,
-before it expires at `later_ms`, and with a verified ID token matching the ticket's nonce. -/
+with an `iss` parameter satisfying `issuerCheck` (RFC 9207), before it expires at `later_ms`, and
+with a verified ID token matching the ticket's nonce, access-token hash, `max_age`, and `acr`. -/
 theorem accepted_of_validate {key : Hmac.Key} {provider : String} {client : Client}
     {now_ms later_ms : Nat} {cookie : Option String}
-    {query : List (String × String)} {x : Exchange} {settings : Settings} {issuers : List String}
-    {keys : List Jose.Jwk} {token : Jose.Compact} {id signedIn : Identity}
-    (h1 : validate key provider client now_ms cookie query = .ok x)
-    (h2 : known settings client key x.ticket now_ms issuers keys token = .ok id)
+    {query : List (String × String)} {issuerCheck : IssuerCheck} {x : Exchange}
+    {settings : Settings} {issuers : List String} {keys : List Jose.Jwk} {token : Jose.Compact}
+    {access : Option Secret} {maxAge_s : Option Nat} {allowedAcrs : List String}
+    {id signedIn : Identity}
+    (h1 : validate key provider client now_ms cookie query issuerCheck = .ok x)
+    (h2 : known settings client key x.ticket now_ms issuers keys token access maxAge_s allowedAcrs = .ok id)
     (h3 : finish later_ms x.ticket id = .ok signedIn) :
     (∃ c, cookie = some c ∧ Ticket.ofCookie key now_ms c = some x.ticket)
       ∧ (Answer.read query).state = some x.ticket.state ∧ x.ticket.provider = provider
+      ∧ IssuerAccepted issuerCheck (Answer.read query).iss
       ∧ later_ms < x.ticket.expires_ms ∧ token.verify keys = .ok ()
       ∧ ∃ claims, IdToken.Claims.read token.payload = some claims
         ∧ IdToken.Accepted
-            { issuers, clientId := client.id, nonce := (x.ticket.grant key).nonce, now_s := now_ms / 1000,
-              skew_s := settings.skew_s }
-            claims
+            (expect settings client key x.ticket now_ms issuers access maxAge_s allowedAcrs)
+            claims token.alg
         ∧ signedIn = claims.identity.under issuers := by
-  obtain ⟨code, state, hq, hc, -⟩ := validate_ok_iff.mp h1
+  obtain ⟨code, state, iss, hq, hc, hiss, -⟩ := validate_ok_iff.mp h1
   obtain ⟨hcookie, hstate, hprovider, -⟩ := check_ok hc
   obtain ⟨verified, hv, rfl⟩ := known_ok_iff.mp h2
   obtain ⟨hsigned, claims, hread, hclaims, rfl⟩ := IdToken.accept_ok_iff.mp hv
@@ -193,7 +243,8 @@ theorem accepted_of_validate {key : Hmac.Key} {provider : String} {client : Clie
   split at h3
   · rename_i hlt
     cases h3
-    exact ⟨hcookie, by simp [hq, Answer.state, hstate], hprovider, hlt, hsigned,
+    exact ⟨hcookie, by simp [hq, Answer.state, hstate], hprovider,
+      by simp [hq, Answer.iss, hiss], hlt, hsigned,
       claims, hread, hclaims, rfl⟩
   · cases h3
 
@@ -322,7 +373,7 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
           | some (p, c) =>
             let cookie := r.request.cookie? cfg.binding.cookieName
             let now_ms := r.request.arrived_ms
-            match Callback.validate cfg.key p.name c now_ms cookie r.request.query with
+            match Callback.validate cfg.key p.name c now_ms cookie r.request.query p.effectiveIssuerCheck with
             | .error why => return clear (onRefused p.name why r)
             | .ok x =>
               let claim : Http.RouteM.Of S E Cmd Call CallReply (Db.Outcome E Bool) :=
@@ -369,6 +420,134 @@ variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} (cfg : SignIn.Confi
 @[simp] theorem subRouter_cors :
     (subRouter cfg prefixSegs prefixClean name claimState onAbort onSignedIn onRefused
       formatError).cors = none := rfl
+
+/-- Every command anywhere in a `RouteM` tree (across all outcomes and replies) satisfies `Allowed`. -/
+def AllCmds {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A α : Type}
+    (Allowed : ∀ {β : Type}, Cmd β → Prop) : Http.RouteM.Of S E Cmd C A α → Prop
+  | .done _ => True
+  | .query _ k => ∀ o, AllCmds Allowed (k o)
+  | .watch _ k => ∀ o, AllCmds Allowed (k o)
+  | .txn c k => Allowed c ∧ ∀ o, AllCmds Allowed (k o)
+  | .call _ _ k => ∀ r, AllCmds Allowed (k r)
+  | .offload _ k => ∀ x, AllCmds Allowed (k x)
+
+/-- Every endpoint of `subRouter` issues only `claimState` and whatever commands `onSignedIn`
+issues, and ends only in `.done (.response _)` (never streams or WebSockets). -/
+theorem subRouter_holds (Allowed : ∀ {β : Type}, Cmd β → Prop)
+    (hclaim : ∀ s e, Allowed (claimState s e))
+    (honSignedIn : ∀ p id ctx, AllCmds Allowed (Http.HandlerM.run (onSignedIn p id ctx)))
+    (P : Http.RouteM.Of S E Cmd Call CallReply (Http.RouteResult S E Cmd Call CallReply) → Prop)
+    (hd : ∀ resp, P (.done (.response resp)))
+    (hquery : ∀ {β} (q : Db.QueryM S E β) k, (∀ o, P (k o)) → P (.query q k))
+    (hwatch : ∀ {β} (q : Db.QueryM S E β) k, (∀ o, P (k o)) → P (.watch q k))
+    (htxn : ∀ {β} (c : Cmd β) k, Allowed c → (∀ o, P (k o)) → P (.txn c k))
+    (hcall : ∀ req dl k, (∀ r, P (k r)) → P (.call req dl k))
+    (hoff : ∀ {β} (op : Http.OffloadOp β) k, (∀ x, P (k x)) → P (.offload op k)) :
+    ∀ e ∈ (subRouter cfg prefixSegs prefixClean name claimState onAbort onSignedIn onRefused
+      formatError).endpoints, ∀ r fn ctx auth, e.match? r = some fn →
+      P (fn formatError ctx auth) := by
+  have allBind : ∀ {α β : Type} {C A : Type}
+      (p : Http.RouteM.Of S E Cmd C A α) (k : α → Http.RouteM.Of S E Cmd C A β),
+      AllCmds Allowed p → (∀ a, AllCmds Allowed (k a)) → AllCmds Allowed (p.bind k) := by
+    intro α β C A p k hp hk
+    induction p with
+    | done a => exact hk a
+    | query _ _ ih => exact fun o => ih o (hp o)
+    | watch _ _ ih => exact fun o => ih o (hp o)
+    | txn _ _ ih => exact ⟨hp.1, fun o => ih o (hp.2 o)⟩
+    | call _ _ _ ih => exact fun r => ih r (hp r)
+    | offload _ _ ih => exact fun x => ih x (hp x)
+  have hbind : ∀ {α β : Type}
+      (m : Http.HandlerM.Of S E Cmd Call CallReply α)
+      (f : α → Http.HandlerM.Of S E Cmd Call CallReply β),
+      AllCmds Allowed (Http.HandlerM.run m) →
+      (∀ a, AllCmds Allowed (Http.HandlerM.run (f a))) →
+      AllCmds Allowed (Http.HandlerM.run (m >>= f)) := by
+    intro α β m f hm hf
+    rw [Http.HandlerM.run_bind]
+    exact allBind _ _ hm fun r => by cases r with | error _ => trivial | ok a => exact hf a
+  have liftRead : ∀ (fmt : Http.Request → Nat → String → Http.Response) (req : Http.Request)
+      (m : Http.ReadHandlerM.Of S E Call CallReply Http.Response),
+      P ((Http.HandlerM.answer (Cmd := Cmd) fmt req m).mapCmd (fun c => nomatch c)) := by
+    intro fmt req m
+    rw [Http.HandlerM.answer_eq]
+    suffices ∀ (e : Http.Effects)
+        (p : Http.RouteM.Of S E Db.NoCmd Call CallReply (Except Http.StoreFault Http.Response)),
+        P ((Http.HandlerM.bindFrom e p fun e' r => .done (Http.HandlerM.answered fmt req e' r)).mapCmd
+          (fun c => nomatch c)) from this .clean (Http.HandlerM.run m)
+    intro e p
+    induction p generalizing e with
+    | done a => cases a <;> exact hd _
+    | query _ _ ih => exact hquery _ _ fun o => ih o e
+    | watch _ _ ih => exact hwatch _ _ fun o => ih o e
+    | txn c _ => exact nomatch c
+    | call _ _ _ ih => exact hcall _ _ _ fun r => ih r _
+    | offload _ _ ih => exact hoff _ _ fun x => ih x e
+  have liftWrite : ∀ (fmt : Http.Request → Nat → String → Http.Response) (req : Http.Request)
+      (m : Http.HandlerM.Of S E Cmd Call CallReply Http.Response),
+      AllCmds Allowed (Http.HandlerM.run m) →
+      P (Http.HandlerM.answer fmt req m) := by
+    intro fmt req m hm'
+    rw [Http.HandlerM.answer_eq]
+    suffices ∀ (e : Http.Effects)
+        (p : Http.RouteM.Of S E Cmd Call CallReply (Except Http.StoreFault Http.Response)),
+        AllCmds Allowed p →
+        P (Http.HandlerM.bindFrom e p fun e' r => .done (Http.HandlerM.answered fmt req e' r)) from
+      this .clean (Http.HandlerM.run m) hm'
+    intro e p hp
+    induction p generalizing e with
+    | done a => cases a <;> exact hd _
+    | query _ _ ih => exact hquery _ _ fun o => ih o e (hp o)
+    | watch _ _ ih => exact hwatch _ _ fun o => ih o e (hp o)
+    | txn c _ ih => exact htxn c _ hp.1 fun o => ih o _ (hp.2 o)
+    | call _ _ _ ih => exact hcall _ _ _ fun r => ih r _ (hp r)
+    | offload _ _ ih => exact hoff _ _ fun x => ih x e (hp x)
+  have hmapCall : ∀ {α : Type} (p : Http.RouteM.Of S E Cmd Empty Empty α),
+      AllCmds Allowed p →
+      AllCmds Allowed (p.mapCall (Empty.elim (C := Call)) (fun (_ : Rpc.Reply CallReply) => .unknown)) := by
+    intro α p hp
+    induction p with
+    | done _ => trivial
+    | query _ _ ih => exact fun o => ih o (hp o)
+    | watch _ _ ih => exact fun o => ih o (hp o)
+    | txn _ _ ih => exact ⟨hp.1, fun o => ih o (hp.2 o)⟩
+    | call c _ _ => exact Empty.elim c
+    | offload _ _ ih => exact fun x => ih x (hp x)
+  intro e he r fn ctx auth hm
+  simp only [subRouter, List.mem_cons, List.not_mem_nil, or_false] at he
+  rcases he with rfl | rfl
+  · exact Http.Endpoint.read_holds _ _ _ _ _ _ P hd hm _ ctx auth fun _ _ _ _ => liftRead _ _ _
+  · exact Http.Endpoint.writeGet_holds _ _ _ _ _ _ P hd hm _ ctx auth fun _ _ _ _ =>
+      liftWrite _ _ _ (by
+        dsimp only
+        split
+        · exact trivial
+        · split
+          · exact trivial
+          · refine hbind _ _ (by
+              simp only [Http.HandlerM.run_monadLift, Http.RouteM.runCmd, Db.Workflow.Of.map_eq_bind]
+              exact ⟨hclaim _ _, fun _ => trivial⟩) fun o => ?_
+            cases o with
+            | aborted _ => exact trivial
+            | failed _ => exact trivial
+            | unknown _ => exact trivial
+            | ok b =>
+              cases b with
+              | false => exact trivial
+              | true =>
+                refine hbind _ _ (by simp [Http.HandlerM.run_call, AllCmds]) fun r => ?_
+                cases r with
+                | unknown => exact trivial
+                | answer res =>
+                  cases res with
+                  | error _ => exact trivial
+                  | ok id =>
+                    refine hbind _ _ (by
+                      rw [Http.HandlerM.run_monadLift, Db.Workflow.Of.map_eq_bind]
+                      exact allBind _ _ (hmapCall _ (honSignedIn _ id _)) fun _ => trivial) fun r' => ?_
+                    cases r' with
+                    | ok _ => exact trivial
+                    | error f => cases f <;> exact trivial)
 
 end SubRouterFields
 

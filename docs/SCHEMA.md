@@ -36,7 +36,7 @@ lanes_data schema CounterDb where
   counts
 ```
 
-Each field `<f>` (shorthand for `<f> : <f>`) or `<f> : <codec>` stores a `TableMap (TableCodec.KeyType <codec>) (TableCodec.RowType <codec>)` (the typed table contents for `<codec>`). The Day-1 migration is pinned with `Db.Migration.ofOps` and literal tables (`examples/counter/Counter/Migrations.lean`):
+Each field `<f>` (shorthand for `<f> : <f>`), `<f> : <codec>`, `<f> : Queue <W>` (optional custom SQL table name `<f> : Queue <W> "<sql>"`), or `<f> : IdempotencyKeys <R>` (optional custom SQL table name `<f> : IdempotencyKeys <R> "<sql>"`) stores a `TableMap (TableCodec.KeyType <codec>) (TableCodec.RowType <codec>)` (the typed table contents for `<codec>`). `Queue <W>` and `IdempotencyKeys <R>` expand to `Lanes.Db.Jobs.JobRow.tableCodec` and `Lanes.Db.IdempotencyKeys.Entry.tableCodec` (defaulting the SQL table name to `snake_case` of `<f>`) and also generate the JSON-encoded wrapper (`<S>.<f>Queue` / `<S>.<f>Keys`), its `_ref` and `_payload` `@[simp]` lemmas, and a `Lanes.Db.Jobs.Payload.Lawful` forwarding instance resolved automatically when `Lanes.Proofs` is imported, provided the payload type has `LawfulJson` and `PlainJson` instances (as derived by `lanes_data structure` / `lanes_data inductive` with `ToJson, FromJson`, or an explicitly supplied `Lanes.Db.Jobs.Payload.Lawful` instance for `Lanes.Db.Jobs.Payload.json`). The Day-1 migration is pinned with `Db.Migration.ofOps` and literal tables (`examples/counter/Counter/Migrations.lean`):
 
 ```lean
 def migrations : List Migration :=
@@ -62,6 +62,8 @@ migrations make `<S>.schema` (`Testing.migrationsDeclare`).
 | `<S>.<f>Ref_codec` | `@[simp]` theorem (`db_wp` unfolds `(<S>.<f>Ref).codec` in a row's key unasked) | `(<S>.<f>Ref).codec = <S>.<f>Codec` |
 | `<S>.<f>Ref_getMap` | `@[simp]` theorem (`db_wp` does this rewrite unasked) | `(<S>.<f>Ref).getMap db = db.<f>` |
 | `<S>.<f>Ref_setMap` | `@[simp]` theorem (`db_wp` does this rewrite unasked) | `(<S>.<f>Ref).setMap db m = { db with <f> := m }` |
+| `<S>.<f>Queue` | `Jobs.Queue <S> W` | For `<f> : Queue W`: JSON-encoded jobs queue (`Jobs.Queue.json <S>.<f>Ref`), with `@[simp]` `<S>.<f>Queue_ref`, `<S>.<f>Queue_payload`, and `Payload.Lawful` instance |
+| `<S>.<f>Keys` | `IdempotencyKeys <S> R` | For `<f> : IdempotencyKeys R`: JSON-encoded idempotency-keys table (`IdempotencyKeys.json <S>.<f>Ref`), with `@[simp]` `<S>.<f>Keys_ref`, `<S>.<f>Keys_payload`, and `Payload.Lawful` instance |
 | `<S>.empty` | `<S>` | Empty database snapshot (`∅`) |
 | `<S>.Stores` | `Db.Sql.State → <S> → Prop` | Representation relation tying a raw SQL `Db.Sql.State` to typed `<S>` (backs `instance : DbState <S>`) |
 | `<S>.stores_empty` | theorem | `<S>.Stores (Db.Sql.State.empty <S>.schema) <S>.empty` |

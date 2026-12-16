@@ -288,6 +288,15 @@ def refuses (α : Type) [FromJson α] (text : String) : Bool :=
 def alice : Account :=
   { email := "alice@example.com", id := 7, createdAt := -1, avatar := some "x".toUTF8 }
 
+lanes_data structure BlobRow where
+  id : Int64
+  payload : ByteArray
+  deriving DecidableEq, Repr, Hashable
+  table blobRows key id
+
+lanes_data schema BlobDb where
+  blobRows
+
 def tests : List (String × Bool) :=
   [ ("json: a structure and an inductive type read back from their text",
       shapes.all roundTrips && roundTrips (Slot.held (3 : Nat) 1) && roundTrips (Slot.empty : Slot Nat)),
@@ -395,7 +404,23 @@ def tests : List (String × Bool) :=
         && s1.presence == ∅
         && h0 != h1
         && decide (s0.cache.Every fun r => r.score > 0)
-        && !decide (s0.cache.Every fun r => r.score > 10)) ]
+        && !decide (s0.cache.Every fun r => r.score > 10)),
+    ("hashable: ByteArray hashes deterministically and lanes_data BLOB rows/schemas derive Hashable",
+      let a1 := "hello".toUTF8
+      let a2 := "hello".toUTF8
+      let b := "world".toUTF8
+      let r1 : BlobRow := { id := 1, payload := a1 }
+      let r2 : BlobRow := { id := 1, payload := a2 }
+      let r3 : BlobRow := { id := 1, payload := b }
+      let db1 : BlobDb := { blobRows := (∅ : Db.TableMap Int64 BlobRow).upsert 1 r1 }
+      let db2 : BlobDb := { blobRows := (∅ : Db.TableMap Int64 BlobRow).upsert 1 r2 }
+      let db3 : BlobDb := { blobRows := (∅ : Db.TableMap Int64 BlobRow).upsert 1 r3 }
+      hash a1 == hash a2
+        && hash a1 != hash b
+        && hash r1 == hash r2
+        && hash r1 != hash r3
+        && hash db1 == hash db2
+        && hash db1 != hash db3) ]
 
 namespace ShadowCheck.Lanes
 

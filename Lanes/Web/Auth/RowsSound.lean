@@ -61,75 +61,74 @@ theorem auto_unlock_after_window (r : AttemptsRow) (now_s : Int64)
 def Bounded {S : Type} [DbState S] (cfg : Config) (ref : TableRef S String AttemptsRow) (db : S) : Prop :=
   ∀ u r, (ref.getMap db).get u = some r → Auth.Attempts.Bounded cfg.limit.toInt.toNat r.attempts
 
-theorem wp_readRow {S E : Type} [DbState S] {eff : Effect} (ref : TableRef S String AttemptsRow)
-    (user : String) (post : AttemptsRow → S → Prop) (m : Moment) (db : S) :
-    (readRow (E := E) (eff := eff) ref user).wp post m db ↔
-      post ((((ref.getMap db).get user).map fun r => { r with user }).getD (AttemptsRow.of user {})) db := by
+theorem wpGen_readRow {S E : Type} [DbState S] {eff : Effect} (fresh : Int64 → S → Prop)
+    (ref : TableRef S String AttemptsRow) (user : String)
+    (postOk : AttemptsRow → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (readRow (E := E) (eff := eff) ref user).wpGen fresh postOk postErr m db ↔
+      postOk ((((ref.getMap db).get user).map fun r => { r with user }).getD (AttemptsRow.of user {})) db := by
   unfold readRow
   db_wp
 
-theorem wp_locked {S E : Type} [DbState S] {eff : Effect} (cfg : Config)
-    (ref : TableRef S String AttemptsRow) (user : String) (now_s : Int64)
-    (post : Bool → S → Prop) (m : Moment) (db : S) :
-    (locked (E := E) (eff := eff) cfg ref user now_s).wp post m db ↔
-      post (isLocked cfg ((((ref.getMap db).get user).map fun r => { r with user }).getD
+theorem wpGen_locked {S E : Type} [DbState S] {eff : Effect} (fresh : Int64 → S → Prop)
+    (cfg : Config) (ref : TableRef S String AttemptsRow) (user : String) (now_s : Int64)
+    (postOk : Bool → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (locked (E := E) (eff := eff) cfg ref user now_s).wpGen fresh postOk postErr m db ↔
+      postOk (isLocked cfg ((((ref.getMap db).get user).map fun r => { r with user }).getD
         (AttemptsRow.of user {})) now_s) db := by
   unfold locked
-  rw [DbM.bind_eq, DbM.wp_bind, wp_readRow]
+  rw [DbM.bind_eq, DbM.wpGen_bind, wpGen_readRow]
   rfl
 
-theorem wp_failed {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S String AttemptsRow)
-    (user : String) (now_s : Int64) (post : Attempts → S → Prop) (m : Moment) (db : S) :
-    (failed (E := E) cfg ref user now_s).wp post m db ↔
+theorem wpGen_failed {S E : Type} [DbState S] (fresh : Int64 → S → Prop) (cfg : Config)
+    (ref : TableRef S String AttemptsRow) (user : String) (now_s : Int64)
+    (postOk : Attempts → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (failed (E := E) cfg ref user now_s).wpGen fresh postOk postErr m db ↔
       let cur := (((ref.getMap db).get user).map fun r => { r with user }).getD (AttemptsRow.of user {})
       let next := failRow cfg user cur now_s
-      if ref.clashes (ref.getMap db) next then post next.attempts db
-      else post next.attempts (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next)) := by
+      if ref.clashes (ref.getMap db) next then postOk next.attempts db
+      else postOk next.attempts (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next)) := by
   unfold failed
-  rw [DbM.bind_eq, DbM.wp_bind, wp_readRow]
+  rw [DbM.bind_eq, DbM.wpGen_bind, wpGen_readRow]
   db_wp
 
-theorem wp_succeeded {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S String AttemptsRow)
-    (user : String) (now_s : Int64) (post : Unit → S → Prop) (m : Moment) (db : S) :
-    (succeeded (E := E) cfg ref user now_s).wp post m db ↔
+theorem wpGen_succeeded {S E : Type} [DbState S] (fresh : Int64 → S → Prop) (cfg : Config)
+    (ref : TableRef S String AttemptsRow) (user : String) (now_s : Int64)
+    (postOk : Unit → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (succeeded (E := E) cfg ref user now_s).wpGen fresh postOk postErr m db ↔
       let cur := (((ref.getMap db).get user).map fun r => { r with user }).getD (AttemptsRow.of user {})
       let next := succeedRow cfg user cur now_s
       if cur != next then
-        if ref.clashes (ref.getMap db) next then post () db
-        else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next))
-      else post () db := by
+        if ref.clashes (ref.getMap db) next then postOk () db
+        else postOk () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next))
+      else postOk () db := by
   unfold succeeded
-  rw [DbM.bind_eq, DbM.wp_bind, wp_readRow]
+  rw [DbM.bind_eq, DbM.wpGen_bind, wpGen_readRow]
   dsimp only
   split <;> db_wp
 
-theorem wp_unlock {S E : Type} [DbState S] (ref : TableRef S String AttemptsRow) (user : String)
-    (post : Unit → S → Prop) (m : Moment) (db : S) :
-    (unlock (E := E) ref user).wp post m db ↔
+theorem wpGen_unlock {S E : Type} [DbState S] (fresh : Int64 → S → Prop)
+    (ref : TableRef S String AttemptsRow) (user : String)
+    (postOk : Unit → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (unlock (E := E) ref user).wpGen fresh postOk postErr m db ↔
       let next := AttemptsRow.of user Auth.Attempts.unlock
-      if ref.clashes (ref.getMap db) next then post () db
-      else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next)) := by
+      if ref.clashes (ref.getMap db) next then postOk () db
+      else postOk () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next)) := by
   unfold unlock
   db_wp
-
-/-! ### `wpTotal` twins: reading, a lock, a failure and a success commit -/
 
 theorem wpTotal_readRow {S E : Type} [DbState S] {eff : Effect} (ref : TableRef S String AttemptsRow)
     (user : String) (post : AttemptsRow → S → Prop) (m : Moment) (db : S) :
     (readRow (E := E) (eff := eff) ref user).wpTotal post m db ↔
-      post ((((ref.getMap db).get user).map fun r => { r with user }).getD (AttemptsRow.of user {})) db := by
-  unfold readRow
-  db_wp
+      post ((((ref.getMap db).get user).map fun r => { r with user }).getD (AttemptsRow.of user {})) db :=
+  wpGen_readRow _ ref user post _ m db
 
 theorem wpTotal_locked {S E : Type} [DbState S] {eff : Effect} (cfg : Config)
     (ref : TableRef S String AttemptsRow) (user : String) (now_s : Int64)
     (post : Bool → S → Prop) (m : Moment) (db : S) :
     (locked (E := E) (eff := eff) cfg ref user now_s).wpTotal post m db ↔
       post (isLocked cfg ((((ref.getMap db).get user).map fun r => { r with user }).getD
-        (AttemptsRow.of user {})) now_s) db := by
-  unfold locked
-  rw [DbM.bind_eq, DbM.wpTotal_bind, wpTotal_readRow]
-  rfl
+        (AttemptsRow.of user {})) now_s) db :=
+  wpGen_locked _ cfg ref user now_s post _ m db
 
 theorem wpTotal_failed {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S String AttemptsRow)
     (user : String) (now_s : Int64) (post : Attempts → S → Prop) (m : Moment) (db : S) :
@@ -137,10 +136,8 @@ theorem wpTotal_failed {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S
       let cur := (((ref.getMap db).get user).map fun r => { r with user }).getD (AttemptsRow.of user {})
       let next := failRow cfg user cur now_s
       if ref.clashes (ref.getMap db) next then post next.attempts db
-      else post next.attempts (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next)) := by
-  unfold failed
-  rw [DbM.bind_eq, DbM.wpTotal_bind, wpTotal_readRow]
-  db_wp
+      else post next.attempts (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next)) :=
+  wpGen_failed _ cfg ref user now_s post _ m db
 
 theorem wpTotal_succeeded {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S String AttemptsRow)
     (user : String) (now_s : Int64) (post : Unit → S → Prop) (m : Moment) (db : S) :
@@ -150,20 +147,16 @@ theorem wpTotal_succeeded {S E : Type} [DbState S] (cfg : Config) (ref : TableRe
       if cur != next then
         if ref.clashes (ref.getMap db) next then post () db
         else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next))
-      else post () db := by
-  unfold succeeded
-  rw [DbM.bind_eq, DbM.wpTotal_bind, wpTotal_readRow]
-  dsimp only
-  split <;> db_wp
+      else post () db :=
+  wpGen_succeeded _ cfg ref user now_s post _ m db
 
 theorem wpTotal_unlock {S E : Type} [DbState S] (ref : TableRef S String AttemptsRow) (user : String)
     (post : Unit → S → Prop) (m : Moment) (db : S) :
     (unlock (E := E) ref user).wpTotal post m db ↔
       let next := AttemptsRow.of user Auth.Attempts.unlock
       if ref.clashes (ref.getMap db) next then post () db
-      else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next)) := by
-  unfold unlock
-  db_wp
+      else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf next) next)) :=
+  wpGen_unlock _ ref user post _ m db
 
 private theorem run_discard_upsert {S E α : Type} [DbState S] (ref : TableRef S String AttemptsRow) (r : AttemptsRow)
     (k : Unit → TxnM S E α) (m : Moment) (ids : Nat → Int64) (i : Nat) (db : S) :
@@ -209,26 +202,80 @@ end Failures
 
 namespace Sessions
 
-theorem wp_create {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow)
-    (id : Int64) (user : String) (now_s : Int64)
-    (post : Bool → S → Prop) (m : Moment) (db : S) :
-    (create (E := E) ref id user now_s).wp post m db ↔
+theorem wpGen_create {S E : Type} [DbState S] (fresh : Int64 → S → Prop)
+    (ref : TableRef S Int64 SessionRow) (id : Int64) (user : String) (now_s : Int64)
+    (postOk : Bool → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (create (E := E) ref id user now_s).wpGen fresh postOk postErr m db ↔
       let row : SessionRow := { id, user, started_s := now_s, used_s := now_s }
-      if ref.clashes (ref.getMap db) row then post false db
-      else post ((ref.getMap db).insert (ref.codec.keyOf row) row).1
+      if ref.clashes (ref.getMap db) row then postOk false db
+      else postOk ((ref.getMap db).insert (ref.codec.keyOf row) row).1
         (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
-  TableRef.wp_insert _ _ _ _ _
+  TableRef.wpGen_insert _ _ _ _ _ _ _
 
-theorem wp_close {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow) (id : Int64)
-    (post : Unit → S → Prop) (m : Moment) (db : S) :
-    (close (E := E) ref id).wp post m db ↔
-      post () (ref.setMap db ((ref.getMap db).deleteReturning id).2) := by
+theorem wpGen_createFresh {S E : Type} [DbState S] (fresh : Int64 → S → Prop)
+    (ref : TableRef S Int64 SessionRow) (user : String) (now_s : Int64)
+    (postOk : Option Int64 → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (createFresh (E := E) ref user now_s).wpGen fresh postOk postErr m db ↔
+      ∀ id : Int64, fresh id db →
+        let row : SessionRow := { id, user, started_s := now_s, used_s := now_s }
+        if ref.clashes (ref.getMap db) row then postOk none db
+        else
+          let ins := (ref.getMap db).insert (ref.codec.keyOf row) row
+          postOk (if ins.1 then some id else none) (ref.setMap db ins.2) :=
+  TableRef.wpGen_insertFresh _ _ _ _ _ _ _
+
+theorem wpGen_close {S E : Type} [DbState S] (fresh : Int64 → S → Prop)
+    (ref : TableRef S Int64 SessionRow) (id : Int64)
+    (postOk : Unit → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (close (E := E) ref id).wpGen fresh postOk postErr m db ↔
+      postOk () (ref.setMap db ((ref.getMap db).deleteReturning id).2) := by
   unfold close
   db_wp
 
 /-- Composable weakest precondition for `Sessions.accepts`: every path either leaves `db`
 unchanged, updates only the session table via `ref.setMap`, or closes the expired session via
 `ref.setMap`. -/
+theorem wpGen_accepts {S E : Type} [DbState S] (fresh : Int64 → S → Prop)
+    (cfg : Config) (ref : TableRef S Int64 SessionRow)
+    (id now_s : Int64) (postOk : Option String → S → Prop) (postErr : E → Prop) (m : Moment) (db : S)
+    (hnone : (ref.getMap db).get id = none → postOk none db)
+    (hlive : ∀ r, (ref.getMap db).get id = some r →
+      SessionRow.live cfg r (max now_s r.used_s) = true →
+      postOk (some r.user) db ∧
+      (let r' := { r with used_s := max now_s r.used_s }
+       ref.clashes (ref.getMap db) r' = false →
+       postOk (some r.user) (ref.setMap db ((ref.getMap db).update (ref.codec.keyOf r') (fun _ => r')).2)))
+    (hexpired : ∀ r, (ref.getMap db).get id = some r →
+      SessionRow.live cfg r (max now_s r.used_s) = false →
+      postOk none (ref.setMap db ((ref.getMap db).deleteReturning id).2)) :
+    (accepts (E := E) cfg ref id now_s).wpGen fresh postOk postErr m db := by
+  unfold accepts
+  rw [DbM.bind_eq, DbM.wpGen_bind, TableRef.wpGen_get]
+  cases hget : (ref.getMap db).get id with
+  | none => exact hnone hget
+  | some r =>
+    dsimp only
+    cases hlv : SessionRow.live cfg r (max now_s r.used_s) with
+    | true =>
+      simp only [↓reduceIte]
+      split
+      · rw [DbM.bind_eq, DbM.wpGen_bind, DbM.wpGen_discard, TableRef.wpGen_replace]
+        split
+        · exact (hlive r hget hlv).1
+        · next hcl =>
+          exact (hlive r hget hlv).2 (Bool.eq_false_iff.mpr hcl)
+      · exact (hlive r hget hlv).1
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, DbM.bind_eq, DbM.wpGen_bind, wpGen_close,
+        DbM.pure_eq, DbM.wpGen_pure]
+      exact hexpired r hget hlv
+
+theorem wp_close {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow) (id : Int64)
+    (post : Unit → S → Prop) (m : Moment) (db : S) :
+    (close (E := E) ref id).wp post m db ↔
+      post () (ref.setMap db ((ref.getMap db).deleteReturning id).2) :=
+  wpGen_close _ ref id post _ m db
+
 theorem wp_accepts {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S Int64 SessionRow)
     (id now_s : Int64) (post : Option String → S → Prop) (m : Moment) (db : S)
     (hnone : (ref.getMap db).get id = none → post none db)
@@ -241,29 +288,8 @@ theorem wp_accepts {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S Int
     (hexpired : ∀ r, (ref.getMap db).get id = some r →
       SessionRow.live cfg r (max now_s r.used_s) = false →
       post none (ref.setMap db ((ref.getMap db).deleteReturning id).2)) :
-    (accepts (E := E) cfg ref id now_s).wp post m db := by
-  unfold accepts
-  rw [DbM.bind_eq, DbM.wp_bind, TableRef.wp_get]
-  cases hget : (ref.getMap db).get id with
-  | none => exact hnone hget
-  | some r =>
-    dsimp only
-    cases hlv : SessionRow.live cfg r (max now_s r.used_s) with
-    | true =>
-      simp only [↓reduceIte]
-      split
-      · rw [DbM.bind_eq, DbM.wp_bind, DbM.wp_discard, TableRef.wp_replace]
-        split
-        · exact (hlive r hget hlv).1
-        · next hcl =>
-          exact (hlive r hget hlv).2 (Bool.eq_false_iff.mpr hcl)
-      · exact (hlive r hget hlv).1
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte, DbM.bind_eq, DbM.wp_bind, wp_close,
-        DbM.pure_eq, DbM.wp_pure]
-      exact hexpired r hget hlv
-
-/-! ### `wpTotal` twins: opening, closing and accepting a session commit -/
+    (accepts (E := E) cfg ref id now_s).wp post m db :=
+  wpGen_accepts _ cfg ref id now_s post _ m db hnone hlive hexpired
 
 theorem wpTotal_create {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow)
     (id : Int64) (user : String) (now_s : Int64)
@@ -273,17 +299,26 @@ theorem wpTotal_create {S E : Type} [DbState S] (ref : TableRef S Int64 SessionR
       if ref.clashes (ref.getMap db) row then post false db
       else post ((ref.getMap db).insert (ref.codec.keyOf row) row).1
         (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
-  TableRef.wpTotal_insert _ _ _ _ _
+  wpGen_create _ ref id user now_s post _ m db
+
+theorem wpTotalFresh_createFresh {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow)
+    (user : String) (now_s : Int64) (fresh : Int64 → S → Prop)
+    (post : Option Int64 → S → Prop) (m : Moment) (db : S) :
+    (createFresh (E := E) ref user now_s).wpTotalFresh fresh post m db ↔
+      ∀ id : Int64, fresh id db →
+        let row : SessionRow := { id, user, started_s := now_s, used_s := now_s }
+        if ref.clashes (ref.getMap db) row then post none db
+        else
+          let ins := (ref.getMap db).insert (ref.codec.keyOf row) row
+          post (if ins.1 then some id else none) (ref.setMap db ins.2) :=
+  wpGen_createFresh fresh ref user now_s post _ m db
 
 theorem wpTotal_close {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow) (id : Int64)
     (post : Unit → S → Prop) (m : Moment) (db : S) :
     (close (E := E) ref id).wpTotal post m db ↔
-      post () (ref.setMap db ((ref.getMap db).deleteReturning id).2) := by
-  unfold close
-  db_wp
+      post () (ref.setMap db ((ref.getMap db).deleteReturning id).2) :=
+  wpGen_close _ ref id post _ m db
 
-/-- **Accepting a session commits**: `wp_accepts` for `wpTotal`, since no step of `accepts`
-aborts. -/
 theorem wpTotal_accepts {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S Int64 SessionRow)
     (id now_s : Int64) (post : Option String → S → Prop) (m : Moment) (db : S)
     (hnone : (ref.getMap db).get id = none → post none db)
@@ -296,27 +331,8 @@ theorem wpTotal_accepts {S E : Type} [DbState S] (cfg : Config) (ref : TableRef 
     (hexpired : ∀ r, (ref.getMap db).get id = some r →
       SessionRow.live cfg r (max now_s r.used_s) = false →
       post none (ref.setMap db ((ref.getMap db).deleteReturning id).2)) :
-    (accepts (E := E) cfg ref id now_s).wpTotal post m db := by
-  unfold accepts
-  rw [DbM.bind_eq, DbM.wpTotal_bind, TableRef.wpTotal_get]
-  cases hget : (ref.getMap db).get id with
-  | none => exact hnone hget
-  | some r =>
-    dsimp only
-    cases hlv : SessionRow.live cfg r (max now_s r.used_s) with
-    | true =>
-      simp only [↓reduceIte]
-      split
-      · rw [DbM.bind_eq, DbM.wpTotal_bind, DbM.wpTotal_discard, TableRef.wpTotal_replace]
-        split
-        · exact (hlive r hget hlv).1
-        · next hcl =>
-          exact (hlive r hget hlv).2 (Bool.eq_false_iff.mpr hcl)
-      · exact (hlive r hget hlv).1
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte, DbM.bind_eq, DbM.wpTotal_bind, wpTotal_close,
-        DbM.pure_eq, DbM.wpTotal_pure]
-      exact hexpired r hget hlv
+    (accepts (E := E) cfg ref id now_s).wpTotal post m db :=
+  wpGen_accepts _ cfg ref id now_s post _ m db hnone hlive hexpired
 
 theorem wp_holder {S E : Type} [DbState S] {eff : Effect} (cfg : Config)
     (ref : TableRef S Int64 SessionRow) (id now_s : Int64)
@@ -388,38 +404,28 @@ end Sessions
 
 namespace OAuthStates
 
-theorem wp_claim {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
-    (state : String) (expires_ms : Int64)
-    (post : Bool → S → Prop) (m : Moment) (db : S) :
-    (claim (E := E) ref state expires_ms).wp post m db ↔
+theorem wpGen_claim {S E : Type} [DbState S] (fresh : Int64 → S → Prop)
+    (ref : TableRef S String OAuthStateRow) (state : String) (expires_ms : Int64)
+    (postOk : Bool → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (claim (E := E) ref state expires_ms).wpGen fresh postOk postErr m db ↔
       let row : OAuthStateRow := { state, expires_ms }
-      if ref.clashes (ref.getMap db) row then post false db
-      else post ((ref.getMap db).insert (ref.codec.keyOf row) row).1
+      if ref.clashes (ref.getMap db) row then postOk false db
+      else postOk ((ref.getMap db).insert (ref.codec.keyOf row) row).1
         (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
-  TableRef.wp_insert _ _ _ _ _
+  TableRef.wpGen_insert _ _ _ _ _ _ _
 
-theorem wpTotal_claim {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
-    (state : String) (expires_ms : Int64)
-    (post : Bool → S → Prop) (m : Moment) (db : S) :
-    (claim (E := E) ref state expires_ms).wpTotal post m db ↔
-      let row : OAuthStateRow := { state, expires_ms }
-      if ref.clashes (ref.getMap db) row then post false db
-      else post ((ref.getMap db).insert (ref.codec.keyOf row) row).1
-        (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
-  TableRef.wpTotal_insert _ _ _ _ _
-
-theorem wp_pruneBefore {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
-    (cutoff_ms : Int64)
+theorem wpGen_pruneBefore {S E : Type} [DbState S] (fresh : Int64 → S → Prop)
+    (ref : TableRef S String OAuthStateRow) (cutoff_ms : Int64)
     (hget : ∀ r, (ref.codec.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
     (hset : ∀ r ms, (ref.codec.toRow r).set 1 (.int ms) =
       ref.codec.toRow { r with expires_ms := ms } := by intro r ms; rfl)
     (hvalid : 1 < ref.table.columns.length := by decide)
-    (post : Nat → S → Prop) (m : Moment) (db : S) :
-    (pruneBefore (E := E) ref cutoff_ms hget hset hvalid).wp post m db ↔
-      post ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).1.length
+    (postOk : Nat → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (pruneBefore (E := E) ref cutoff_ms hget hset hvalid).wpGen fresh postOk postErr m db ↔
+      postOk ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).1.length
         (ref.setMap db
           ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).2) :=
-  TableRef.wp_deleteWhereCount _ _ _ _ _
+  TableRef.wpGen_deleteWhereCount _ _ _ _ _ _ _
 
 theorem wpTotal_pruneBefore {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
     (cutoff_ms : Int64)
@@ -432,7 +438,7 @@ theorem wpTotal_pruneBefore {S E : Type} [DbState S] (ref : TableRef S String OA
       post ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).1.length
         (ref.setMap db
           ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_ms).eval).2) :=
-  TableRef.wpTotal_deleteWhereCount _ _ _ _ _
+  wpGen_pruneBefore _ ref cutoff_ms hget hset hvalid post _ m db
 
 /-- A row of failed log-ins is stored under its user. -/
 @[simp, db_wp_simps] theorem Failures.keyOf_tableCodec (cfg : Failures.Config) (r : AttemptsRow) :
@@ -455,45 +461,12 @@ theorem wpTotal_pruneBefore {S E : Type} [DbState S] (ref : TableRef S String OA
 @[simp, db_wp_simps] theorem OAuthStates.keyOf_tableCodec (cfg : OAuthStates.Config)
     (r : OAuthStateRow) : (OAuthStates.tableCodec cfg).keyOf r = r.state := rfl
 
-/-! ### No row operation draws an id (`DbM.NoDraw`): under `wpTotalFresh`, `db_wp` reads each
-with its `wpTotal` twin -/
-
-instance {S E : Type} [DbState S] {eff : Effect} (ref : TableRef S String AttemptsRow) (user : String) :
-    DbM.NoDraw (Failures.readRow (E := E) (eff := eff) ref user) :=
-  ⟨fun _ _ _ _ => by unfold Failures.readRow; db_wp⟩
-
-instance {S E : Type} [DbState S] {eff : Effect} (cfg : Failures.Config)
-    (ref : TableRef S String AttemptsRow) (user : String) (now_s : Int64) :
-    DbM.NoDraw (Failures.locked (E := E) (eff := eff) cfg ref user now_s) :=
-  ⟨fun _ _ _ _ => by unfold Failures.locked Failures.readRow; db_wp⟩
-
-instance {S E : Type} [DbState S] (cfg : Failures.Config) (ref : TableRef S String AttemptsRow)
-    (user : String) (now_s : Int64) : DbM.NoDraw (Failures.failed (E := E) cfg ref user now_s) :=
-  ⟨fun _ _ _ _ => by unfold Failures.failed Failures.readRow; db_wp⟩
-
-instance {S E : Type} [DbState S] (cfg : Failures.Config) (ref : TableRef S String AttemptsRow)
-    (user : String) (now_s : Int64) : DbM.NoDraw (Failures.succeeded (E := E) cfg ref user now_s) :=
-  ⟨fun _ _ _ _ => by unfold Failures.succeeded Failures.readRow; db_wp⟩
-
-instance {S E : Type} [DbState S] (ref : TableRef S String AttemptsRow) (user : String) :
-    DbM.NoDraw (Failures.unlock (E := E) ref user) :=
-  ⟨fun _ _ _ _ => by unfold Failures.unlock; db_wp⟩
-
-instance {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow) (id : Int64) (user : String)
-    (now_s : Int64) : DbM.NoDraw (Sessions.create (E := E) ref id user now_s) :=
-  ⟨fun _ _ _ _ => by unfold Sessions.create; db_wp⟩
-
-instance {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow) (id : Int64) :
-    DbM.NoDraw (Sessions.close (E := E) ref id) :=
-  ⟨fun _ _ _ _ => by unfold Sessions.close; db_wp⟩
-
 attribute [db_wp_simps]
-  Failures.wp_readRow Failures.wp_locked Failures.wp_failed Failures.wp_succeeded Failures.wp_unlock
-  Sessions.wp_create Sessions.wp_close Sessions.wp_holder Sessions.wp_ofUser
-  Failures.wpTotal_readRow Failures.wpTotal_locked Failures.wpTotal_failed Failures.wpTotal_succeeded
-  Failures.wpTotal_unlock Sessions.wpTotal_create Sessions.wpTotal_close
-  OAuthStates.wp_claim OAuthStates.wpTotal_claim OAuthStates.wp_pruneBefore
-  OAuthStates.wpTotal_pruneBefore
+  Failures.wpGen_readRow Failures.wpGen_locked Failures.wpGen_failed Failures.wpGen_succeeded
+  Failures.wpGen_unlock
+  Sessions.wpGen_create Sessions.wpGen_createFresh Sessions.wpGen_close
+  Sessions.wp_holder Sessions.wp_ofUser
+  OAuthStates.wpGen_claim OAuthStates.wpGen_pruneBefore
 
 /-- Any `claim` for a `state` already present in `ref.getMap db` returns `false` and leaves `db`
 unchanged. -/
@@ -566,6 +539,637 @@ theorem pruneBefore_preserves_unexpired {S E : Type} [DbState S]
   have hnotlt : ¬ (row.expires_ms < cutoff_ms) := Int64.not_lt.mpr hfresh
   simp [Column.lt, colExpires, Column.of, hnotlt]
 
+/-- `OAuthStates.claim` writes only through `ref`, so it leaves every disjoint table unchanged
+(`DbM.wp_preserves_disjoint_one`). -/
+theorem claim_writesOnly {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
+    (state : String) (expires_ms : Int64) :
+    (claim (E := E) ref state expires_ms).WritesOnly [⟨ref⟩] :=
+  TableRef.writesOnly_insert ref { state, expires_ms }
+
+/-- `OAuthStates.pruneBefore` writes only through `ref`, so it leaves every disjoint table unchanged
+(`DbM.wp_preserves_disjoint_one`). -/
+theorem pruneBefore_writesOnly {S E : Type} [DbState S] (ref : TableRef S String OAuthStateRow)
+    (cutoff_ms : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 1 .null = .int r.expires_ms := by intro r; rfl)
+    (hset : ∀ r ms, (ref.codec.toRow r).set 1 (.int ms) =
+      ref.codec.toRow { r with expires_ms := ms } := by intro r ms; rfl)
+    (hvalid : 1 < ref.table.columns.length := by decide) :
+    (pruneBefore (E := E) ref cutoff_ms hget hset hvalid).WritesOnly [⟨ref⟩] :=
+  TableRef.writesOnly_deleteWhereCount ref _
+
 end OAuthStates
+
+namespace SingleUseTokens
+
+/-- A single-use token row is stored under its `tokenHash`. -/
+@[simp, db_wp_simps] theorem keyOf_tableCodec (cfg : Config) (r : SingleUseTokenRow) :
+    (tableCodec cfg).keyOf r = r.tokenHash := rfl
+
+theorem wpGen_issue {S E : Type} [DbState S] (fresh : Int64 → S → Prop)
+    (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : Option String := none)
+    (postOk : Bool → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (issue (E := E) ref tokenHash purpose subject expiresAt_s payload).wpGen fresh postOk postErr m db ↔
+      let row : SingleUseTokenRow := { tokenHash, purpose, subject, payload, expiresAt_s }
+      if ref.clashes (ref.getMap db) row then postOk false db
+      else postOk ((ref.getMap db).insert (ref.codec.keyOf row) row).1
+        (ref.setMap db ((ref.getMap db).insert (ref.codec.keyOf row) row).2) :=
+  TableRef.wpGen_insert _ _ _ _ _ _ _
+
+theorem wpGen_claim {S E : Type} [DbState S] (fresh : Int64 → S → Prop)
+    (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose : String) (now_s : Int64)
+    (postOk : Option SingleUseTokenRow → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (claim (E := E) ref tokenHash purpose now_s).wpGen fresh postOk postErr m db ↔
+      match (ref.getMap db).get tokenHash with
+      | none => postOk none db
+      | some r =>
+        if r.purpose != purpose then postOk none db
+        else if now_s < r.expiresAt_s then
+          postOk (some r) (ref.setMap db ((ref.getMap db).deleteReturning tokenHash).2)
+        else
+          postOk none (ref.setMap db ((ref.getMap db).deleteReturning tokenHash).2) := by
+  unfold claim
+  rw [DbM.bind_eq, DbM.wpGen_bind, TableRef.wpGen_get]
+  cases (ref.getMap db).get tokenHash with
+  | none => rfl
+  | some r =>
+    dsimp only
+    split
+    · rfl
+    · split <;> db_wp
+
+theorem wpGen_pruneBefore {S E : Type} [DbState S] (fresh : Int64 → S → Prop)
+    (ref : TableRef S String SingleUseTokenRow) (cutoff_s : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 4 .null = .int r.expiresAt_s := by intro r; rfl)
+    (hset : ∀ r s, (ref.codec.toRow r).set 4 (.int s) =
+      ref.codec.toRow { r with expiresAt_s := s } := by intro r s; rfl)
+    (hvalid : 4 < ref.table.columns.length := by decide)
+    (postOk : Nat → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (pruneBefore (E := E) ref cutoff_s hget hset hvalid).wpGen fresh postOk postErr m db ↔
+      postOk ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_s).eval).1.length
+        (ref.setMap db
+          ((ref.getMap db).deleteWhere ((colExpires hget hset hvalid).lt cutoff_s).eval).2) :=
+  TableRef.wpGen_deleteWhereCount _ _ _ _ _ _ _
+
+attribute [db_wp_simps]
+  wpGen_issue wpGen_claim wpGen_pruneBefore
+
+/-- **Atomic single-use claim (`DbM`).** When `claim ref tokenHash purpose now_s` commits with
+`some r`, the row was present with matching `purpose` and `now_s < r.expiresAt_s`, the row is
+deleted in `db'`, and any subsequent `claim` for `tokenHash` (for any purpose and at any time)
+returns `none` without mutating `db'`. -/
+theorem claim_once {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose purpose' : String) (now_s now_s' : Int64)
+    (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : S} {r : SingleUseTokenRow}
+    (hclaim : (claim (E := E) ref tokenHash purpose now_s).run m ids i db = .ok (some r, db', i')) :
+    (ref.getMap db).get tokenHash = some r ∧
+    r.purpose = purpose ∧
+    now_s < r.expiresAt_s ∧
+    (ref.getMap db').get tokenHash = none ∧
+    (claim (E := E) ref tokenHash purpose' now_s').run m' ids' i₂ db' = .ok (none, db', i₂) := by
+  unfold claim at hclaim
+  rw [DbM.bind_eq, DbM.run_bind] at hclaim
+  simp only [TableRef.get, TableRef.getOp, DbM.run] at hclaim
+  cases hget : (ref.getMap db).get tokenHash with
+  | none =>
+    simp [hget, DbM.pure_eq, DbM.run] at hclaim
+  | some row =>
+    rw [hget] at hclaim
+    dsimp only at hclaim
+    by_cases hpurp : row.purpose = purpose
+    · simp only [hpurp, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hclaim
+      by_cases hlt : now_s < row.expiresAt_s
+      · simp only [hlt, ↓reduceIte] at hclaim
+        change (((ref.delete tokenHash).bind fun _ => DbM.pure ()).bind
+          fun _ => DbM.pure (some row)).run m ids i db = _ at hclaim
+        rw [DbM.run_bind, DbM.run_bind] at hclaim
+        simp only [TableRef.delete, TableRef.deleteOp, DbM.run, Except.ok.injEq,
+          Prod.mk.injEq, Option.some.injEq] at hclaim
+        obtain ⟨rfl, rfl, -⟩ := hclaim
+        have hgone :
+            (ref.getMap (ref.setMap db ((ref.getMap db).deleteReturning tokenHash).2)).get tokenHash =
+              none := by
+          simp [TableRef.get_set]
+        refine ⟨rfl, hpurp, hlt, hgone, ?_⟩
+        unfold claim
+        rw [DbM.bind_eq, DbM.run_bind]
+        simp [TableRef.get, TableRef.getOp, TableRef.get_set, DbM.pure_eq, DbM.run]
+      · simp only [hlt, ↓reduceIte] at hclaim
+        change (((ref.delete tokenHash).bind fun _ => DbM.pure ()).bind
+          fun _ => DbM.pure none).run m ids i db = _ at hclaim
+        rw [DbM.run_bind, DbM.run_bind] at hclaim
+        simp [TableRef.delete, TableRef.deleteOp, DbM.run] at hclaim
+    · simp [bne_iff_ne, hpurp, DbM.pure_eq, DbM.run] at hclaim
+
+/-- **Expired single-use tokens cannot be claimed (`DbM`).** When `tokenHash` is stored with
+`r.expiresAt_s ≤ now_s`, `claim` commits with `none`. -/
+theorem claim_expired {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose : String) (now_s : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db : S} {r : SingleUseTokenRow}
+    (hrow : (ref.getMap db).get tokenHash = some r)
+    (hexp : r.expiresAt_s ≤ now_s) :
+    ∃ db', (claim (E := E) ref tokenHash purpose now_s).run m ids i db = .ok (none, db', i) := by
+  unfold claim
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp only [TableRef.get, TableRef.getOp, DbM.run, hrow]
+  have hnotlt : ¬ (now_s < r.expiresAt_s) := Int64.not_lt.mpr hexp
+  by_cases hpurp : (r.purpose != purpose) = true
+  · refine ⟨db, ?_⟩
+    simp [hpurp, DbM.pure_eq, DbM.run]
+  · refine ⟨ref.setMap db ((ref.getMap db).deleteReturning tokenHash).2, ?_⟩
+    simp only [hpurp, hnotlt, ↓reduceIte]
+    change (((ref.delete tokenHash).bind fun _ => DbM.pure ()).bind
+      fun _ => DbM.pure none).run m ids i db = _
+    rw [DbM.run_bind, DbM.run_bind]
+    simp [TableRef.delete, TableRef.deleteOp, DbM.run]
+
+/-- **Unexpired single-use tokens survive pruning (`DbM`).** `pruneBefore ref cutoff_s` preserves
+every row with `cutoff_s ≤ row.expiresAt_s`. -/
+theorem pruneBefore_preserves_unexpired {S E : Type} [DbState S]
+    (ref : TableRef S String SingleUseTokenRow) (cutoff_s : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 4 .null = .int r.expiresAt_s := by intro r; rfl)
+    (hset : ∀ r s, (ref.codec.toRow r).set 4 (.int s) =
+      ref.codec.toRow { r with expiresAt_s := s } := by intro r s; rfl)
+    (hvalid : 4 < ref.table.columns.length := by decide)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S} {n : Nat} {i' : Nat}
+    {tokenHash : String} {row : SingleUseTokenRow}
+    (hrow : (ref.getMap db).get tokenHash = some row)
+    (hfresh : cutoff_s ≤ row.expiresAt_s)
+    (hrun : (pruneBefore (E := E) ref cutoff_s hget hset hvalid).run m ids i db =
+      .ok (n, db', i')) :
+    (ref.getMap db').get tokenHash = some row := by
+  simp only [pruneBefore, TableRef.deleteWhereCount, TableRef.deleteWhereCountOp,
+    DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+  obtain ⟨-, rfl, -⟩ := hrun
+  rw [TableRef.get_set, TableMap.get_deleteWhere_snd, hrow]
+  have hnotlt : ¬ (row.expiresAt_s < cutoff_s) := Int64.not_lt.mpr hfresh
+  simp [Column.lt, colExpires, Column.of, hnotlt]
+
+/-- `SingleUseTokens.issue` writes only through `ref`, leaving every disjoint table unchanged. -/
+theorem issue_writesOnly {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose subject : String) (expiresAt_s : Int64) (payload : Option String := none) :
+    (issue (E := E) ref tokenHash purpose subject expiresAt_s payload).WritesOnly [⟨ref⟩] :=
+  TableRef.writesOnly_insert ref { tokenHash, purpose, subject, payload, expiresAt_s }
+
+/-- `SingleUseTokens.claim` writes only through `ref`, leaving every disjoint table unchanged. -/
+theorem claim_writesOnly {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (tokenHash purpose : String) (now_s : Int64) :
+    (claim (E := E) ref tokenHash purpose now_s).WritesOnly [⟨ref⟩] := by
+  unfold claim
+  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  intro r
+  cases r with
+  | none => exact DbM.writesOnly_pure _ _
+  | some row =>
+    dsimp only
+    split
+    · exact DbM.writesOnly_pure _ _
+    · split
+      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
+        exact DbM.writesOnly_bind (TableRef.writesOnly_delete ref tokenHash) (fun _ => DbM.writesOnly_pure _ _)
+      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
+        exact DbM.writesOnly_bind (TableRef.writesOnly_delete ref tokenHash) (fun _ => DbM.writesOnly_pure _ _)
+
+/-- `SingleUseTokens.pruneBefore` writes only through `ref`, leaving every disjoint table unchanged. -/
+theorem pruneBefore_writesOnly {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
+    (cutoff_s : Int64)
+    (hget : ∀ r, (ref.codec.toRow r).getD 4 .null = .int r.expiresAt_s := by intro r; rfl)
+    (hset : ∀ r s, (ref.codec.toRow r).set 4 (.int s) =
+      ref.codec.toRow { r with expiresAt_s := s } := by intro r s; rfl)
+    (hvalid : 4 < ref.table.columns.length := by decide) :
+    (pruneBefore (E := E) ref cutoff_s hget hset hvalid).WritesOnly [⟨ref⟩] :=
+  TableRef.writesOnly_deleteWhereCount ref _
+
+end SingleUseTokens
+
+/-! ## Encrypted OAuth grants (`OAuthTokens`) -/
+
+namespace OAuthTokens
+
+theorem wp_store {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject refreshTokenEnc : String)
+    (accessTokenEnc : Option String) (expiresAt_s : Int64)
+    (scope : Option String) (now_s : Int64)
+    (post : Unit → S → Prop) (m : Moment) (db : S) :
+    (store (E := E) ref provider subject refreshTokenEnc accessTokenEnc expiresAt_s scope now_s).wp
+      post m db ↔
+      let nextVersion := match (ref.getMap db).get (provider, subject) with
+        | some prev => prev.version + 1
+        | none => 0
+      let row : OAuthTokenRow := {
+        provider, subject, refreshTokenEnc, accessTokenEnc, expiresAt_s, scope,
+        state := .active, updatedAt_s := now_s, version := nextVersion,
+        refreshLeaseUntil_s := 0
+      }
+      if ref.clashes (ref.getMap db) row then post () db
+      else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf row) row)) := by
+  unfold store
+  db_wp
+  cases (ref.getMap db).get (provider, subject) <;> db_wp
+
+theorem wpTotal_store {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject refreshTokenEnc : String)
+    (accessTokenEnc : Option String) (expiresAt_s : Int64)
+    (scope : Option String) (now_s : Int64)
+    (post : Unit → S → Prop) (m : Moment) (db : S) :
+    (store (E := E) ref provider subject refreshTokenEnc accessTokenEnc expiresAt_s scope now_s).wpTotal
+      post m db ↔
+      let nextVersion := match (ref.getMap db).get (provider, subject) with
+        | some prev => prev.version + 1
+        | none => 0
+      let row : OAuthTokenRow := {
+        provider, subject, refreshTokenEnc, accessTokenEnc, expiresAt_s, scope,
+        state := .active, updatedAt_s := now_s, version := nextVersion,
+        refreshLeaseUntil_s := 0
+      }
+      if ref.clashes (ref.getMap db) row then post () db
+      else post () (ref.setMap db ((ref.getMap db).upsert (ref.codec.keyOf row) row)) := by
+  unfold store
+  db_wp
+  cases (ref.getMap db).get (provider, subject) <;> db_wp
+
+theorem wp_get {S E : Type} [DbState S] {eff : Effect}
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (post : Option OAuthTokenRow → S → Prop) (m : Moment) (db : S) :
+    (get (E := E) (eff := eff) ref provider subject).wp post m db ↔
+      post ((ref.getMap db).get (provider, subject)) db := by
+  unfold get
+  db_wp
+
+theorem wp_getActive {S E : Type} [DbState S] {eff : Effect}
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (post : Option OAuthTokenRow → S → Prop) (m : Moment) (db : S) :
+    (getActive (E := E) (eff := eff) ref provider subject).wp post m db ↔
+      match (ref.getMap db).get (provider, subject) with
+      | some r => post (if r.state == .active then some r else none) db
+      | none => post none db := by
+  unfold getActive
+  db_wp
+  cases h : (ref.getMap db).get (provider, subject) <;> db_wp
+
+theorem wp_claimRefresh {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (now_s lease_s : Int64)
+    (post : ClaimRefreshResult → S → Prop) (m : Moment) (db : S) :
+    (claimRefresh (E := E) ref provider subject now_s lease_s).wp post m db ↔
+      match (ref.getMap db).get (provider, subject) with
+      | none => post .absent db
+      | some r =>
+        if r.state != .active then post .revoked db
+        else if now_s < r.refreshLeaseUntil_s then post (.inFlight r.refreshLeaseUntil_s) db
+        else
+          let next : OAuthTokenRow := {
+            r with
+            refreshLeaseUntil_s := now_s + lease_s
+            version := r.version + 1
+          }
+          if ref.clashes (ref.getMap db) next then post (.claimed next) db
+          else post (.claimed next)
+            (ref.setMap db ((ref.getMap db).update (ref.codec.keyOf next) (fun _ => next)).2) := by
+  unfold claimRefresh
+  db_wp
+  cases h : (ref.getMap db).get (provider, subject) with
+  | none => db_wp
+  | some r =>
+    dsimp only
+    split
+    · db_wp
+    · split <;> db_wp
+
+theorem wp_releaseRefreshLease {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64)
+    (post : CasResult → S → Prop) (m : Moment) (db : S) :
+    (releaseRefreshLease (E := E) ref provider subject expectedVersion).wp post m db ↔
+      match (ref.getMap db).get (provider, subject) with
+      | none => post .absent db
+      | some r =>
+        if r.state != .active then post .revoked db
+        else if r.version != expectedVersion then post .stale db
+        else
+          let next : OAuthTokenRow := {
+            r with
+            refreshLeaseUntil_s := 0
+            version := r.version + 1
+          }
+          if ref.clashes (ref.getMap db) next then post .applied db
+          else post .applied
+            (ref.setMap db ((ref.getMap db).update (ref.codec.keyOf next) (fun _ => next)).2) := by
+  unfold releaseRefreshLease
+  db_wp
+  cases h : (ref.getMap db).get (provider, subject) with
+  | none => db_wp
+  | some r =>
+    dsimp only
+    split
+    · db_wp
+    · split <;> db_wp
+
+theorem wp_rotate {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64)
+    (newAccessTokenEnc : String) (newExpiresAt_s : Int64)
+    (rotatedRefreshTokenEnc : Option String) (newScope : Option String) (now_s : Int64)
+    (post : CasResult → S → Prop) (m : Moment) (db : S) :
+    (rotate (E := E) ref provider subject expectedVersion newAccessTokenEnc newExpiresAt_s
+      rotatedRefreshTokenEnc newScope now_s).wp post m db ↔
+      match (ref.getMap db).get (provider, subject) with
+      | none => post .absent db
+      | some r =>
+        if r.state != .active then post .revoked db
+        else if r.version != expectedVersion then post .stale db
+        else
+          let next : OAuthTokenRow := {
+            r with
+            refreshTokenEnc := rotatedRefreshTokenEnc.getD r.refreshTokenEnc
+            accessTokenEnc := some newAccessTokenEnc
+            expiresAt_s := newExpiresAt_s
+            scope := newScope.orElse (fun _ => r.scope)
+            updatedAt_s := now_s
+            version := r.version + 1
+            refreshLeaseUntil_s := 0
+          }
+          if ref.clashes (ref.getMap db) next then post .applied db
+          else post .applied (ref.setMap db ((ref.getMap db).update (ref.codec.keyOf next) (fun _ => next)).2) := by
+  unfold rotate
+  db_wp
+  cases h : (ref.getMap db).get (provider, subject) with
+  | none => db_wp
+  | some r =>
+    dsimp only
+    split
+    · db_wp
+    · split <;> db_wp
+
+theorem wp_revoke {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64) (now_s : Int64)
+    (post : CasResult → S → Prop) (m : Moment) (db : S) :
+    (revoke (E := E) ref provider subject expectedVersion now_s).wp post m db ↔
+      match (ref.getMap db).get (provider, subject) with
+      | none => post .absent db
+      | some r =>
+        if r.state != .active then post .revoked db
+        else if r.version != expectedVersion then post .stale db
+        else
+          let next : OAuthTokenRow := {
+            r with
+            refreshTokenEnc := ""
+            accessTokenEnc := none
+            expiresAt_s := 0
+            state := .revoked
+            updatedAt_s := now_s
+            version := r.version + 1
+            refreshLeaseUntil_s := 0
+          }
+          if ref.clashes (ref.getMap db) next then post .applied db
+          else post .applied (ref.setMap db ((ref.getMap db).update (ref.codec.keyOf next) (fun _ => next)).2) := by
+  unfold revoke
+  db_wp
+  cases h : (ref.getMap db).get (provider, subject) with
+  | none => db_wp
+  | some r =>
+    dsimp only
+    split
+    · db_wp
+    · split <;> db_wp
+
+theorem wp_delete {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (post : Bool → S → Prop) (m : Moment) (db : S) :
+    (delete (E := E) ref provider subject).wp post m db ↔
+      let res := (ref.getMap db).deleteReturning (provider, subject)
+      post res.1.isSome (ref.setMap db res.2) := by
+  unfold delete
+  db_wp
+
+/-- **An active refresh lease blocks concurrent claims without mutating the row:** when
+`r.state = .active` and `now_s < r.refreshLeaseUntil_s`, `OAuthTokens.claimRefresh` returns
+`.inFlight r.refreshLeaseUntil_s` and leaves `db` untouched. -/
+theorem claimRefresh_inFlight_preserves {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (now_s lease_s : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db : S} {r : OAuthTokenRow}
+    (hrow : (ref.getMap db).get (provider, subject) = some r)
+    (hact : r.state = .active)
+    (hlease : now_s < r.refreshLeaseUntil_s) :
+    (claimRefresh (E := E) ref provider subject now_s lease_s).run m ids i db =
+      .ok (.inFlight r.refreshLeaseUntil_s, db, i) := by
+  unfold claimRefresh
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp [TableRef.get, TableRef.getOp, DbM.run, DbM.pure_eq, hrow, hact, hlease]
+
+/-- **Claiming a refresh lease on a revoked grant returns `.revoked` without modifying `db`.** -/
+theorem claimRefresh_preserves_revoked {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (now_s lease_s : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db : S} {r : OAuthTokenRow}
+    (hrow : (ref.getMap db).get (provider, subject) = some r)
+    (hrev : r.state = .revoked) :
+    (claimRefresh (E := E) ref provider subject now_s lease_s).run m ids i db =
+      .ok (.revoked, db, i) := by
+  unfold claimRefresh
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp [TableRef.get, TableRef.getOp, DbM.run, DbM.pure_eq, hrow, hrev]
+
+/-- **A stale `releaseRefreshLease` leaves a concurrently updated grant untouched:** when
+`r.state = .active` and `r.version ≠ expectedVersion`, `OAuthTokens.releaseRefreshLease` returns
+`.stale` without modifying `db`. -/
+theorem releaseRefreshLease_stale_preserves {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db : S} {r : OAuthTokenRow}
+    (hrow : (ref.getMap db).get (provider, subject) = some r)
+    (hact : r.state = .active)
+    (hstale : r.version ≠ expectedVersion) :
+    (releaseRefreshLease (E := E) ref provider subject expectedVersion).run m ids i db =
+      .ok (.stale, db, i) := by
+  unfold releaseRefreshLease
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp [TableRef.get, TableRef.getOp, DbM.run, DbM.pure_eq, hrow, hact, hstale]
+
+/-- **Rotating a revoked grant never resurrects it:** if the stored grant for `(provider, subject)`
+has `state = .revoked`, `OAuthTokens.rotate` returns `.revoked` and leaves the database unchanged. -/
+theorem rotate_preserves_revoked {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64)
+    (newAccessTokenEnc : String) (newExpiresAt_s : Int64)
+    (rotatedRefreshTokenEnc : Option String) (newScope : Option String) (now_s : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db : S} {r : OAuthTokenRow}
+    (hrow : (ref.getMap db).get (provider, subject) = some r)
+    (hrev : r.state = .revoked) :
+    (rotate (E := E) ref provider subject expectedVersion newAccessTokenEnc newExpiresAt_s
+      rotatedRefreshTokenEnc newScope now_s).run m ids i db = .ok (.revoked, db, i) := by
+  unfold rotate
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp [TableRef.get, TableRef.getOp, DbM.run, DbM.pure_eq, hrow, hrev]
+
+/-- **A stale `rotate` leaves a concurrently updated grant untouched:** when `r.state = .active`
+and `r.version ≠ expectedVersion`, `OAuthTokens.rotate` returns `.stale` without modifying `db`. -/
+theorem rotate_stale_preserves {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64)
+    (newAccessTokenEnc : String) (newExpiresAt_s : Int64)
+    (rotatedRefreshTokenEnc : Option String) (newScope : Option String) (now_s : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db : S} {r : OAuthTokenRow}
+    (hrow : (ref.getMap db).get (provider, subject) = some r)
+    (hact : r.state = .active)
+    (hstale : r.version ≠ expectedVersion) :
+    (rotate (E := E) ref provider subject expectedVersion newAccessTokenEnc newExpiresAt_s
+      rotatedRefreshTokenEnc newScope now_s).run m ids i db = .ok (.stale, db, i) := by
+  unfold rotate
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp [TableRef.get, TableRef.getOp, DbM.run, DbM.pure_eq, hrow, hact, hstale]
+
+/-- **A stale `revoke` never revokes a concurrently rotated grant:** when `r.state = .active` and
+`r.version ≠ expectedVersion`, `OAuthTokens.revoke` returns `.stale` without modifying `db`. -/
+theorem revoke_stale_preserves {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64) (now_s : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db : S} {r : OAuthTokenRow}
+    (hrow : (ref.getMap db).get (provider, subject) = some r)
+    (hact : r.state = .active)
+    (hstale : r.version ≠ expectedVersion) :
+    (revoke (E := E) ref provider subject expectedVersion now_s).run m ids i db = .ok (.stale, db, i) := by
+  unfold revoke
+  rw [DbM.bind_eq, DbM.run_bind]
+  simp [TableRef.get, TableRef.getOp, DbM.run, DbM.pure_eq, hrow, hact, hstale]
+
+def revokedRow (r : OAuthTokenRow) (now_s : Int64) : OAuthTokenRow :=
+  { r with
+    refreshTokenEnc := ""
+    accessTokenEnc := none
+    expiresAt_s := 0
+    state := .revoked
+    updatedAt_s := now_s
+    version := r.version + 1
+    refreshLeaseUntil_s := 0 }
+
+/-- **Revoking a matching active grant clears its tokens and marks it `.revoked`:** when the row is
+`.active`, matches `expectedVersion`, its key matches `(provider, subject)`, and there is no
+secondary unique clash, `revoke` returns `.applied` and transitions the row to `state = .revoked`,
+`refreshTokenEnc = ""`, `accessTokenEnc = none`, `expiresAt_s = 0`, `version = r.version + 1`. -/
+theorem revoke_clears_tokens {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64) (now_s : Int64)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S} {res : CasResult} {i' : Nat}
+    {r : OAuthTokenRow}
+    (hrow : (ref.getMap db).get (provider, subject) = some r)
+    (hact : r.state = .active)
+    (hver : r.version = expectedVersion)
+    (hkey : ref.codec.keyOf (revokedRow r now_s) = (provider, subject))
+    (hnoClash : ref.clashes (ref.getMap db) (revokedRow r now_s) = false)
+    (hrun : (revoke (E := E) ref provider subject expectedVersion now_s).run m ids i db =
+      .ok (res, db', i')) :
+    res = .applied ∧
+      ∃ r', (ref.getMap db').get (provider, subject) = some r' ∧
+        r'.state = .revoked ∧ r'.refreshTokenEnc = "" ∧ r'.accessTokenEnc = none ∧
+        r'.version = r.version + 1 := by
+  subst hver
+  have hwp := (wp_revoke (E := E) ref provider subject r.version now_s
+    (fun out s => out = .applied ∧ ∃ r', (ref.getMap s).get (provider, subject) = some r' ∧
+      r'.state = .revoked ∧ r'.refreshTokenEnc = "" ∧ r'.accessTokenEnc = none ∧
+      r'.version = r.version + 1) m db).mpr
+    (by
+      rw [hrow]
+      dsimp only
+      simp only [hact, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+      change (if ref.clashes (ref.getMap db) (revokedRow r now_s) then _ else _)
+      rw [hnoClash]
+      simp only [Bool.false_eq_true, ↓reduceIte, true_and]
+      refine ⟨revokedRow r now_s, ?_, rfl, rfl, rfl, rfl⟩
+      rw [TableRef.get_set]
+      change ((ref.getMap db).update (ref.codec.keyOf (revokedRow r now_s))
+        (fun _ => revokedRow r now_s)).2.get (provider, subject) = some (revokedRow r now_s)
+      rw [hkey, TableMap.get_update_snd, hrow]
+      simp)
+  exact DbM.wp_sound _ _ m db hwp ids i res db' i' hrun
+
+theorem store_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject refreshTokenEnc : String)
+    (accessTokenEnc : Option String) (expiresAt_s : Int64)
+    (scope : Option String) (now_s : Int64) :
+    (store (E := E) ref provider subject refreshTokenEnc accessTokenEnc expiresAt_s scope now_s).WritesOnly [⟨ref⟩] := by
+  unfold store
+  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  intro prev
+  exact DbM.writesOnly_bind (TableRef.writesOnly_upsert ref _) (fun _ => DbM.writesOnly_pure _ _)
+
+theorem claimRefresh_writesOnly {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (now_s lease_s : Int64) :
+    (claimRefresh (E := E) ref provider subject now_s lease_s).WritesOnly [⟨ref⟩] := by
+  unfold claimRefresh
+  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  intro r
+  cases r with
+  | none => exact DbM.writesOnly_pure _ _
+  | some row =>
+    dsimp only
+    split
+    · exact DbM.writesOnly_pure _ _
+    · split
+      · exact DbM.writesOnly_pure _ _
+      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
+        exact DbM.writesOnly_bind (TableRef.writesOnly_replace ref _) (fun _ => DbM.writesOnly_pure _ _)
+
+theorem releaseRefreshLease_writesOnly {S E : Type} [DbState S]
+    (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64) :
+    (releaseRefreshLease (E := E) ref provider subject expectedVersion).WritesOnly [⟨ref⟩] := by
+  unfold releaseRefreshLease
+  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  intro r
+  cases r with
+  | none => exact DbM.writesOnly_pure _ _
+  | some row =>
+    dsimp only
+    split
+    · exact DbM.writesOnly_pure _ _
+    · split
+      · exact DbM.writesOnly_pure _ _
+      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
+        exact DbM.writesOnly_bind (TableRef.writesOnly_replace ref _) (fun _ => DbM.writesOnly_pure _ _)
+
+theorem rotate_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64)
+    (newAccessTokenEnc : String) (newExpiresAt_s : Int64)
+    (rotatedRefreshTokenEnc : Option String) (newScope : Option String) (now_s : Int64) :
+    (rotate (E := E) ref provider subject expectedVersion newAccessTokenEnc newExpiresAt_s
+      rotatedRefreshTokenEnc newScope now_s).WritesOnly [⟨ref⟩] := by
+  unfold rotate
+  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  intro r
+  cases r with
+  | none => exact DbM.writesOnly_pure _ _
+  | some row =>
+    dsimp only
+    split
+    · exact DbM.writesOnly_pure _ _
+    · split
+      · exact DbM.writesOnly_pure _ _
+      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
+        exact DbM.writesOnly_bind (TableRef.writesOnly_replace ref _) (fun _ => DbM.writesOnly_pure _ _)
+
+theorem revoke_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) (expectedVersion : Int64) (now_s : Int64) :
+    (revoke (E := E) ref provider subject expectedVersion now_s).WritesOnly [⟨ref⟩] := by
+  unfold revoke
+  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  intro r
+  cases r with
+  | none => exact DbM.writesOnly_pure _ _
+  | some row =>
+    dsimp only
+    split
+    · exact DbM.writesOnly_pure _ _
+    · split
+      · exact DbM.writesOnly_pure _ _
+      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
+        exact DbM.writesOnly_bind (TableRef.writesOnly_replace ref _) (fun _ => DbM.writesOnly_pure _ _)
+
+theorem delete_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
+    (provider subject : String) :
+    (delete (E := E) ref provider subject).WritesOnly [⟨ref⟩] :=
+  TableRef.writesOnly_delete ref (provider, subject)
+
+end OAuthTokens
 
 end Lanes.Auth.Rows

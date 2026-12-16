@@ -6,7 +6,7 @@ module
 
 public import Lanes.Services.Postgres.Conn
 public import Lanes.Lib.Crypto.Hmac
-public import Lanes.Lib.Crypto.Digest
+public import Lanes.Lib.Crypto.Native
 public import Lanes.Db.Migration
 public import Lanes.Db.Query
 public import Lanes.Lib.Encoding.Digits
@@ -583,6 +583,18 @@ private def sqlWhereSql (t : Table) (pre : String := "") : Sql.Where → Build S
   -- Wrap in COALESCE(..., FALSE) so SQL three-valued NOT matches 2-valued `Sql.Where.holds` on NULLs.
   | .not w => do return s!"NOT COALESCE(({← sqlWhereSql t pre w}), FALSE)"
 
+/-- Lower `Sql.Filter` to two-valued PostgreSQL boolean SQL. -/
+private def sqlFilterSql (t : Table) : Sql.Filter → Build String
+  | .base w => sqlWhereSql t "" w
+  | .inSubquery col sub => do
+    let innerWhere ← match sub.where_ with
+      | .true_ => pure ""
+      | w => do pure s!" WHERE {← sqlWhereSql sub.table "" w}"
+    return s!"COALESCE({colName t col} IN (SELECT {colName sub.table sub.col} FROM {quote sub.table.name}{innerWhere}), FALSE)"
+  | .and a b => do return s!"({← sqlFilterSql t a} AND {← sqlFilterSql t b})"
+  | .or a b => do return s!"({← sqlFilterSql t a} OR {← sqlFilterSql t b})"
+  | .not f => do return s!"NOT COALESCE(({← sqlFilterSql t f}), FALSE)"
+
 private def keysetSql (t : Table) (pre : String) (kb : KeysetBound) : Build String := do
   let lhs := ", ".intercalate (kb.columns.map fun n => s!"{pre}{colName t n}")
   let rhs ← (kb.columns.zip kb.values).mapM fun (n, v) => arg (colTy t n) v
@@ -602,6 +614,13 @@ private def richWhereParts (t : Table) (where_ : Sql.Where)
     | none => pure []
     | some kb => do pure [← keysetSql t pre kb]
   return extra ++ ks
+
+private def richFilterParts (t : Table) (where_ : Sql.Where) (keyset : Option KeysetBound)
+    (filter : Sql.Filter) : Build (List String) := do
+  let base ← richWhereParts t where_ keyset
+  match filter with
+  | .base .true_ => pure base
+  | f => do pure (base ++ [← sqlFilterSql t f])
 
 private def richOrderLimitSql (s : Sql.Scan) : Build String := do
   let explicit := s.orderBy.map fun sp =>
@@ -629,7 +648,7 @@ private def patchUniqueGuards (t : Table) (setsWithArgs : List (Nat × String)) 
     s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o WHERE NOT ({sameKey}) AND ({sameIdx}))"
 
 /-- Guard bulk `UPDATE ... WHERE` against unique secondary-index collisions (both against unchanged
-rows and between two updated rows), matching `Sql.Op.onRows` and SQLite's `noClashUpdateWhere`. -/
+rows and between two updated rows), matching `Sql.Op.onState` and SQLite's `noClashUpdateWhere`. -/
 private def noClashUpdateWhere (t : Table) (where_ : Sql.Where)
     (eff : List (Nat × Value)) : Build (List String) :=
   let touched := t.indexes.filter fun i => i.unique && i.columns.any fun n => eff.any (·.1 == n)
@@ -659,6 +678,15 @@ private def sqlOpSql : Sql.Op → Build String
   | .exists_ s => do
     let parts ← richWhereParts s.table s.where_ s.keyset
     return s!"SELECT 1 FROM {quote s.table.name}{whereClause parts} LIMIT 1"
+  | .scanFilter s f => do
+    let parts ← richFilterParts s.table s.where_ s.keyset f
+    return selectSql s.table parts (← richOrderLimitSql s)
+  | .countFilter s f => do
+    let parts ← richFilterParts s.table s.where_ s.keyset f
+    return s!"SELECT COUNT(*)::text FROM {quote s.table.name}{whereClause parts}"
+  | .existsFilter s f => do
+    let parts ← richFilterParts s.table s.where_ s.keyset f
+    return s!"SELECT 1 FROM {quote s.table.name}{whereClause parts} LIMIT 1"
   | .aggregate s fn col => do
     let parts ← richWhereParts s.table s.where_ s.keyset
     let c := colName s.table col
@@ -668,6 +696,17 @@ private def sqlOpSql : Sql.Op → Build String
       | .max => s!"MAX({c})::text"
       | .avg => s!"SUM({c})::bigint::text, COUNT({c})::text"
     return s!"SELECT {proj} FROM {quote s.table.name}{whereClause parts}"
+  | .countBy s col order => do
+    let parts ← richWhereParts s.table s.where_ s.keyset
+    let tbl := quote s.table.name
+    let c := s!"{tbl}.{colName s.table col}"
+    let ord := match order with
+      | .keyAsc => s!"{c} ASC NULLS FIRST"
+      | .keyDesc => s!"{c} DESC NULLS LAST"
+      | .countDesc => s!"COUNT(*) DESC, {c} ASC NULLS FIRST"
+      | .countAsc => s!"COUNT(*) ASC, {c} ASC NULLS FIRST"
+    let lim ← argNat s.limit
+    return s!"SELECT {c}, COUNT(*)::text FROM {tbl}{whereClause parts} GROUP BY {c} ORDER BY {ord} LIMIT {lim}"
   | .insert t r => do
     let vals ← values t r
     let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"
@@ -723,13 +762,13 @@ def sqlOpAnswer : Sql.Op → Rows → Option Sql.Result
     | [] => some (.row none)
     | [row] => (decodeRow t row).map (fun d => .row (some d))
     | _ :: _ :: _ => none
-  | .scan s, r =>
+  | .scan s, r | .scanFilter s _, r =>
     if r.rows.length ≤ s.limit then (r.rows.mapM (decodeRow s.table)).map .rows else none
-  | .count _, r =>
+  | .count _, r | .countFilter _ _, r =>
     match r.rows with
     | [[some n]] => n.toNat?.map .count
     | [] | [[]] | [[none]] | [_ :: _ :: _] | _ :: _ :: _ => none
-  | .exists_ _, r =>
+  | .exists_ _, r | .existsFilter _ _, r =>
     match r.rows with
     | [] => some (.bool false)
     | [_] => some (.bool true)
@@ -745,6 +784,19 @@ def sqlOpAnswer : Sql.Op → Rows → Option Sql.Result
       | some cnt => sumOpt.bind fun s => (decodeInt s).map fun i => .agg (.avg (some (i, cnt)))
       | none => none
     | _, _ => none
+  | .countBy s col _, r =>
+    if r.rows.length ≤ s.limit then
+      match s.table.columns[col]? with
+      | none => none
+      | some c =>
+        (r.rows.mapM fun row =>
+          match row with
+          | [vOpt, some nStr] => do
+            let v ← decode c vOpt
+            let n ← nStr.toNat?
+            some (v, n)
+          | _ => none).map .groupCounts
+    else none
   | .insert .., r | .upsert .., r
   | .update _ _ false, r | .patch _ _ _ false, r | .delete _ _ false, r =>
     match r.rows with
@@ -825,5 +877,112 @@ theorem decodeRow_param (t : Table) (r : Row) (h : t.admits r = true) :
     decodeRow t (r.map param) = some r := by
   simp only [Table.admits, Bool.and_eq_true, beq_iff_eq] at h
   simp [decodeRow, h.1.1, mapM_decode t.columns r h.1.1 h.1.2]
+
+/-! ## Jobs `FOR UPDATE SKIP LOCKED` claim statement -/
+
+/-- PostgreSQL `READ COMMITTED` single-statement `FOR UPDATE SKIP LOCKED` hot-path claim:
+locks up to `min limit Scan.limit_max` pending due rows (skipping any row locked by another
+concurrent claimer), atomically increments `attempts` and `lease` and advances `due_ms` to
+`nextDue` on unspent rows with `lease < Int64.maxValue` (`0 <= attempts < maxAttempts`), and
+returns each leased row tagged `'leased'` plus each spent or max-lease due row's id tagged
+`'spent'` (left untouched so the caller runs `SERIALIZABLE` `Lease.claimEach` with Lean's exact
+`Int64` semantics and `onEnd` hook). -/
+def claimSkipLockedStmt (tableName : String) (now_ms maxAttempts nextDue : Int64)
+    (limit : Nat) : Statement :=
+  let t := quote tableName
+  let effLimit := min limit Db.Sql.Scan.limit_max
+  let sql :=
+    s!"WITH picked AS (" ++
+    s!"SELECT \"id\", \"attempts\", \"lease\" FROM {t} " ++
+    s!"WHERE \"status\" = 0 AND \"due_ms\" <= $1::bigint " ++
+    s!"ORDER BY \"due_ms\" ASC NULLS FIRST, \"id\" ASC NULLS FIRST " ++
+    s!"LIMIT $3::bigint " ++
+    s!"FOR UPDATE SKIP LOCKED), " ++
+    s!"leased AS (" ++
+    s!"UPDATE {t} AS j " ++
+    s!"SET \"attempts\" = j.\"attempts\" + 1, " ++
+    s!"\"lease\" = j.\"lease\" + 1, " ++
+    s!"\"due_ms\" = $4::bigint " ++
+    s!"FROM picked " ++
+    s!"WHERE j.\"id\" = picked.\"id\" AND picked.\"attempts\" >= 0 AND picked.\"attempts\" < $2::bigint " ++
+    s!"AND picked.\"lease\" < 9223372036854775807 " ++
+    s!"RETURNING j.\"id\", j.\"key\", j.\"work\", j.\"due_ms\", j.\"status\", j.\"attempts\", " ++
+    s!"j.\"lease\", j.\"every_ms\", j.\"note\", j.\"created_at_ms\", j.\"runs\") " ++
+    s!"SELECT \"id\", \"key\", \"work\", \"due_ms\", \"status\", \"attempts\", \"lease\", " ++
+    s!"\"every_ms\", \"note\", \"created_at_ms\", \"runs\", 'leased'::text FROM leased " ++
+    s!"UNION ALL " ++
+    s!"SELECT p.\"id\", NULL::text, NULL::text, NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint, " ++
+    s!"NULL::bigint, NULL::text, NULL::bigint, NULL::bigint, 'spent'::text " ++
+    s!"FROM picked AS p " ++
+    s!"WHERE p.\"attempts\" < 0 OR p.\"attempts\" >= $2::bigint OR p.\"lease\" >= 9223372036854775807"
+  { sql
+    params := [param (.int now_ms), param (.int maxAttempts), some (toString effLimit), param (.int nextDue)]
+    prepare := true }
+
+/-- Decode the tagged rows returned by `claimSkipLockedStmt` into `(leasedRows, spentIds)`.
+Returns `none` if any row has an unexpected column count, tag, or value encoding. -/
+def decodeClaimSkipLockedRows (table : Table) (rows : Rows) :
+    Option (List Row × List Int64) :=
+  rows.rows.foldlM (init := ([], [])) fun (leased, spent) row =>
+    match row with
+    | [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, some "leased"] => do
+      let decoded ← decodeRow table [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10]
+      some (leased ++ [decoded], spent)
+    | [some idStr, _, _, _, _, _, _, _, _, _, _, some "spent"] => do
+      let id ← decodeInt idStr
+      some (leased, spent ++ [id])
+    | _ => none
+
+theorem claimSkipLockedStmt_prepare (tableName : String) (now_ms maxAttempts nextDue : Int64)
+    (limit : Nat) :
+    (claimSkipLockedStmt tableName now_ms maxAttempts nextDue limit).prepare = true := rfl
+
+theorem decodeClaimSkipLockedRows_empty (table : Table) (cols : List String) :
+    decodeClaimSkipLockedRows table { columns := cols, rows := [] } = some ([], []) := rfl
+
+/-- Classify the reply to an autocommit `claimSkipLockedStmt`: unlike `classify` (which assumes
+an open transaction that rolls back on disconnect), an autocommit `UPDATE ... RETURNING` may have
+committed before the reply was lost, so `.unknown` and `unavailable` SQLSTATEs map to `.unknown`
+(never retried). Only failures known to precede commit (`.refused .notReady`, `.refused .busy`,
+`.stale _`, or a retryable SQLSTATE) are retried. -/
+def claimSkipLockedAttempt {E : Type} (table : Table) :
+    Reply → Attempt E (List Row × List Int64)
+  | .rows r =>
+    match decodeClaimSkipLockedRows table r with
+    | some res => .committed res
+    | none => .unknown
+  | .error fields =>
+    if retryable (sqlstate fields) then .conflict
+    else if unavailable (sqlstate fields) then .unknown
+    else .error (sqlstate fields)
+  | .refused .notReady | .refused .busy | .stale _ => .dropped
+  | .refused .invalid => .error "54000"
+  | .tooLarge | .unknown => .unknown
+  | .batchRows _ | .committed | .rolledBack => .error ""
+
+/-- **An autocommit `claimSkipLockedStmt` is never retried after a possible commit**: `Retry.next`
+retries only on failures known to precede commit (`.refused .notReady`, `.refused .busy`, `.stale`,
+or a retryable SQLSTATE), never on `.unknown` or an `unavailable` SQLSTATE. -/
+theorem claimSkipLockedAttempt_retried {E : Type} {table : Table} {r : Reply} {attempts_max n : Nat}
+    (h : Retry.next attempts_max n (claimSkipLockedAttempt (E := E) table r) = none) :
+    r = .refused .notReady ∨ r = .refused .busy ∨ (∃ s, r = .stale s) ∨
+      ∃ fields, r = .error fields ∧ retryable (sqlstate fields) = true := by
+  cases r with
+  | refused why =>
+    cases why with
+    | notReady => exact .inl rfl
+    | busy => exact .inr (.inl rfl)
+    | invalid => simp [claimSkipLockedAttempt, Retry.next] at h
+  | stale s => exact .inr (.inr (.inl ⟨s, rfl⟩))
+  | error fields =>
+    refine .inr (.inr (.inr ⟨fields, rfl, ?_⟩))
+    simp only [claimSkipLockedAttempt] at h
+    split at h
+    · assumption
+    · split at h <;> simp [Retry.next] at h
+  | rows r =>
+    simp only [claimSkipLockedAttempt] at h
+    split at h <;> simp [Retry.next] at h
+  | _ => simp [claimSkipLockedAttempt, Retry.next] at h
 
 end Lanes.Postgres.Sql

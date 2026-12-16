@@ -39,7 +39,7 @@ scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proo
 
 1. **Create a GitHub issue *first*:** Line 1 of every PR description must start with `Closes #n`,
    `Fixes #n`, or `Part of #n` (multiple as `Fixes #1, Fixes #2`).
-2. **Declare renamed or replaced axiom gates:** List any renamed or replaced `#print axioms` gate
+2. **Declare renamed or replaced axiom gates:** List any renamed or replaced `lanes_gate` axiom gate
    from `main` under a `## Gates replaced` heading in the PR description.
 3. **Sync docs in the same commit:** Update `TRUST.md`, `known-limit` issues, `README.md`,
    and affected `docs/*.md` (checking code snippets, types, and argument orders; current state only).

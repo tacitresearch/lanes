@@ -21,22 +21,34 @@ libsodium made.
 
 namespace Lanes
 
+/-- Abort the process fail-closed when OpenSSL fails unexpectedly in a total cryptographic
+primitive, rather than silently falling back to a timing-unsafe pure-Lean reference. -/
+@[extern "lanes_crypto_fatal"]
+opaque cryptoFatal (msg : @& String) : ByteArray
+
 @[extern "lanes_sha256"]
 private opaque sha256Native (msg : @& ByteArray) : Option ByteArray
 
 private def sha256Impl (msg : ByteArray) : ByteArray :=
-  (sha256Native msg).getD (Sha256.reference msg)
+  match sha256Native msg with
+  | some out => out
+  | none => cryptoFatal "Lanes.Sha256.hash: OpenSSL SHA256 failed"
 
 @[implemented_by sha256Impl]
 def Sha256.hash (msg : ByteArray) : ByteArray := Sha256.reference msg
 
 theorem Sha256.size_hash (msg : ByteArray) : (hash msg).size = 32 := size_reference msg
 
+/-- The SHA-256 of `text` in lowercase hex (used for migration digests in `Db.Migration.plan`). -/
+def Sha256.hexOf (text : String) : String := Bytes.hex (Sha256.hash text.toUTF8)
+
 @[extern "lanes_hmac_sha256"]
 private opaque hmacNative (key msg : @& ByteArray) : Option ByteArray
 
 private def hmacImpl (key msg : ByteArray) : ByteArray :=
-  (hmacNative key msg).getD (Hmac.reference key msg)
+  match hmacNative key msg with
+  | some out => out
+  | none => cryptoFatal "Lanes.hmac: OpenSSL HMAC-SHA256 failed"
 
 @[implemented_by hmacImpl]
 def hmac (key msg : ByteArray) : ByteArray := Hmac.reference key msg

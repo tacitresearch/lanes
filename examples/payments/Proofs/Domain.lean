@@ -79,7 +79,7 @@ theorem placeOrder_idempotent (key : IdempotencyKeys.Key) (order : OrderId) (amo
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : ShopDb} {r : Placed}
     (h : (placeOrder key order amount).run m ids i db = .ok (r, db', i')) :
     (placeOrder key order amount).run m' ids' i₂ db' = .ok (r, db', i₂) :=
-  placed.once_replay _ _ _ _ _ _ m m' ids ids' i i' i₂ h
+  ShopDb.placedKeys.once_replay _ _ _ _ _ _ m m' ids ids' i i' i₂ h
 
 /-- Reusing an `Idempotency-Key` with a different `(order', amount')` whose `placeHash` differs
 aborts with `ShopError.keyPayloadMismatch key`. -/
@@ -88,22 +88,22 @@ theorem placeOrder_payload_mismatch (key : IdempotencyKeys.Key) (order order' : 
     (m m' : Moment) (ids ids' : Nat → Int64) (i i' i₂ : Nat) {db db' : ShopDb} {r : Placed}
     (h : (placeOrder key order amount).run m ids i db = .ok (r, db', i')) :
     (placeOrder key order' amount').run m' ids' i₂ db' = .error (.keyPayloadMismatch key) :=
-  placed.once_mismatch _ _ _ hne _ _ _ _ m m' ids ids' i i' i₂ h
+  ShopDb.placedKeys.once_mismatch _ _ _ hne _ _ _ _ m m' ids ids' i i' i₂ h
 
-/-- Lease-fencing of `onChargeAnswered`: when `charges.finishWith` returns `false` (for example on
+/-- Lease-fencing of `onChargeAnswered`: when `Queue.finishWith` on `ShopDb.chargesQueue` returns `false` (for example on
 a stale lease), `Lease.finish` with `onChargeAnswered` commits `(false, db₁, i₁)` without modifying
 `orders` (`db₁.orders = db.orders`). -/
 theorem onChargeAnswered_fenced (config : Config) (job : Job Charge) (verdict : Verdict)
     (intent : Stripe.IntentId) (st : Stripe.Status)
     {m : Moment} {ids : Nat → Int64} {i i₁ : Nat} {db db₁ : ShopDb}
-    (hfalse : (charges.finishWith config.jobs (chargeWorker config).onEnd job.id job.lease
+    (hfalse : (ShopDb.chargesQueue.finishWith config.jobs (chargeWorker config).onEnd job.id job.lease
       (Int64.ofNat m.now_ms) verdict).run m ids i db = .ok (false, db₁, i₁)) :
-    (Lease.finish charges config.jobs (chargeWorker config).onEnd job verdict
+    (Lease.finish ShopDb.chargesQueue config.jobs (chargeWorker config).onEnd job verdict
       (some (.made intent st)) onChargeAnswered).run m ids i db = .ok (false, db₁, i₁) ∧
       db₁.orders = db.orders := by
-  refine ⟨Lease.finish_uncounted charges config.jobs (chargeWorker config).onEnd job verdict
+  refine ⟨Lease.finish_uncounted ShopDb.chargesQueue config.jobs (chargeWorker config).onEnd job verdict
     (some (.made intent st)) onChargeAnswered hfalse, ?_⟩
-  rcases charges.finishWith_run hfalse with ⟨-, rfl, -⟩ | ⟨_, _, _, _, _, _, _, _, _, htrue⟩
+  rcases ShopDb.chargesQueue.finishWith_run hfalse with ⟨-, rfl, -⟩ | ⟨_, _, _, _, _, _, _, _, _, htrue⟩
   · rfl
   · cases htrue
 
@@ -187,50 +187,76 @@ def placedEntry (key : IdempotencyKeys.Key) (order : OrderId) (amount : Amount) 
     IdempotencyKeys.Entry where
   key := key.val
   requestHash := placeHash order amount
-  answer := placed.payload.encode .placed
+  answer := ShopDb.placedKeys.payload.encode .placed
   created_at_ms := now_ms
 
-/-- **An order placed is stored with its charge and its key.** Under a key not used yet, for an
-order not placed yet whose charge the outbox can take (no row at its id or under its key, and
-the row fits), `placeOrder` commits, answers `placed`, and stores the order, its pending charge
-and the key's entry, leaving every other row of the three tables as it was.
+/-- Every order's charge row fits well below the outbox's headroom (`Queue.fitsHeadroom`), since
+its key is `"charge-"` plus an `Int64` (at most 27 bytes) and its JSON payload has three `Int64`
+fields (at most 194 bytes). -/
+theorem placedCharge_fitsHeadroom (now_ms : Int64) (order : OrderId) (amount : Amount) :
+    ShopDb.chargesQueue.fitsHeadroom (placedCharge now_ms order amount) = true := by
+  apply ShopDb.chargesQueue.fitsHeadroom_of_bounds (kMax := 27) (wMax := 194)
+  · simp only [placedCharge, chargeKey, String.utf8ByteSize_append, toString]
+    have hpre : "charge-".utf8ByteSize = 7 := by decide
+    have hi := Json.utf8ByteSize_toString_int64 order.val
+    rw [Int.toString_eq_repr] at hi
+    omega
+  · change (Json.compress (toJson ({ order, amount, placed_ms := now_ms } : Charge))).utf8ByteSize ≤ 194
+    have hobj : toJson ({ order, amount, placed_ms := now_ms } : Charge) =
+        Json.mkObj ([("order", Json.num order.val.toInt), ("amount", Json.num amount.val.toInt),
+          ("placed_ms", Json.num now_ms.toInt)].filter (·.2 != .null)) := rfl
+    rw [hobj]
+    have hbound := Json.utf8ByteSize_compress_mkObj_filter (·.2 != .null)
+      [("order", Json.num order.val.toInt), ("amount", Json.num amount.val.toInt),
+       ("placed_ms", Json.num now_ms.toInt)]
+    simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil] at hbound
+    have h1 := Json.utf8ByteSize_compress_num_int64 order.val
+    have h2 := Json.utf8ByteSize_compress_num_int64 amount.val
+    have h3 := Json.utf8ByteSize_compress_num_int64 now_ms
+    have hk1 : "order".utf8ByteSize = 5 := by decide
+    have hk2 : "amount".utf8ByteSize = 6 := by decide
+    have hk3 : "placed_ms".utf8ByteSize = 9 := by decide
+    omega
 
-The outbox's two conditions are those of `Queue.wpTotal_enqueueWithId`, and no invariant gives
-them: `enqueueWithId` checks the encoded row's bytes against a fixed bound below the table's row
-limit (`fitsHeadroom`, `Queue.fitsHeadroom_iff`), and no lemma yet bounds the bytes of the
-charge's row (known-limit #1138); `ShopInv` keys every readable charge row by its order but says
-nothing of the key of a row that does not decode. -/
+/-- **An order placed is stored with its charge and its key.** Under a key not used yet, for an
+order not placed yet whose charge the outbox can take (no row at its id or under its key),
+`placeOrder` commits, answers `placed`, and stores the order, its pending charge and the key's
+entry, leaving every other row of the three tables as it was.
+
+The outbox's clash condition is that of `Queue.wpTotal_enqueueWithId`, and `ShopInv` does not give
+it: `ShopInv` keys every readable charge row by its order but says nothing of the key of a row that
+does not decode. -/
 theorem placeOrder_places (key : IdempotencyKeys.Key) (order : OrderId) (amount : Amount) {m : Moment}
     {db : ShopDb} (hkey : db.placed.get key.val = none) (horder : db.orders.get order = none)
     (hcharge : db.charges.get order.val = none)
-    (hfit : charges.fitsHeadroom (placedCharge (Int64.ofNat m.now_ms) order amount) = true)
     (hclash : ShopDb.chargesRef.clashes db.charges
-      (charges.encodeJobRow (placedCharge (Int64.ofNat m.now_ms) order amount)) = false) :
+      (ShopDb.chargesQueue.encodeJobRow (placedCharge (Int64.ofNat m.now_ms) order amount)) = false) :
     (placeOrder key order amount).wpTotal (fun r db' =>
       r = .placed ∧
       db'.orders.get order = some { id := order, amount, status := .placed } ∧
       (∀ k, k ≠ order → db'.orders.get k = db.orders.get k) ∧
       db'.charges.get order.val =
-        some (charges.encodeJobRow (placedCharge (Int64.ofNat m.now_ms) order amount)) ∧
+        some (ShopDb.chargesQueue.encodeJobRow (placedCharge (Int64.ofNat m.now_ms) order amount)) ∧
       (∀ k, k ≠ order.val → db'.charges.get k = db.charges.get k) ∧
       db'.placed.get key.val = some (placedEntry key order amount (Int64.ofNat m.now_ms)) ∧
       (∀ k, k ≠ key.val → db'.placed.get k = db.placed.get k)) m db := by
   unfold placeOrder
   db_wp
-  refine placed.wpTotal_once _ _ _ _ _ m db hkey ?_
+  refine ShopDb.placedKeys.wpTotal_once _ _ _ _ _ m db hkey ?_
   unfold addOrder
   db_wp
   simp only [TableMap.insert_of_get_none horder,
     true_implies, not_true_eq_false, false_implies, and_true]
-  refine charges.wpTotal_enqueueWithId _ _ _ m _ hfit hclash hcharge ?_
-  db_wp [placed_ref]
+  refine ShopDb.chargesQueue.wpTotal_enqueueWithId _ _ _ m _
+    (placedCharge_fitsHeadroom (Int64.ofNat m.now_ms) order amount) hclash hcharge ?_
+  db_wp [ShopDb.placedKeys_ref]
   simp +contextual [hkey, placedCharge, placedEntry, EnqueueSpec.job_eq]
   all_goals intro _ _ hne heq; exact absurd (Subtype.ext heq) hne
 
 /-- The entry `placeOrder` records under a key whose order was placed already. -/
 def refusedEntry (key : IdempotencyKeys.Key) (order : OrderId) (amount : Amount) (now_ms : Int64) :
     IdempotencyKeys.Entry :=
-  { placedEntry key order amount now_ms with answer := placed.payload.encode .refused }
+  { placedEntry key order amount now_ms with answer := ShopDb.placedKeys.payload.encode .refused }
 
 /-- **An order placed already is refused under a new key.** Under a key not used yet, for an
 order that is stored, `placeOrder` commits, answers `refused`, and records the key with that
@@ -244,12 +270,12 @@ theorem placeOrder_refuses (key : IdempotencyKeys.Key) (order : OrderId) (amount
       (∀ k, k ≠ key.val → db'.placed.get k = db.placed.get k)) m db := by
   unfold placeOrder
   db_wp
-  refine placed.wpTotal_once _ _ _ _ _ m db hkey ?_
+  refine ShopDb.placedKeys.wpTotal_once _ _ _ _ _ m db hkey ?_
   unfold addOrder
   db_wp
   simp only [TableMap.insert_of_get_some horder, Bool.false_eq_true, false_implies,
     not_false_eq_true, true_implies, true_and]
-  db_wp [placed_ref]
+  db_wp [ShopDb.placedKeys_ref]
   simp +contextual [hkey, refusedEntry, placedEntry]
 
 end Shop

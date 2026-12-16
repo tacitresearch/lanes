@@ -92,7 +92,7 @@ theorem records_receive (inner : Model.Rpc.Server D Q A OE) (refusal : A → Boo
     rcases List.mem_cons.mp hr with rfl | hr
     · omega
     · have := hbelow r hr; omega
-  simp only [Outside.Idempotent.server]
+  simp only [Outside.Idempotent.server, Outside.Idempotent.serverWithPolicy]
   split
   · next slotAt hholder =>
     simp only [Outside.Idempotent.holder, Option.bind_some] at hholder
@@ -141,36 +141,20 @@ theorem records_answer (inner : Model.Rpc.Server D Q A OE) (refusal : A → Bool
     (hanswer : (Outside.Idempotent.server inner refusal).answer d id a = some d') :
     (∀ n, Below d n → Below d' n) ∧ (∀ id' k, Routed d id' k → Routed d' id' k) ∧
     (∀ k, Answered d k → Answered d' k) ∧ ∀ k, Routed d id k → ok a = true → Answered d' k := by
-  simp only [Outside.Idempotent.server] at hanswer
-  split at hanswer
-  · simp at hanswer
-  · next r hroute =>
-    split at hanswer
-    · next hrefused =>
-      obtain rfl := Option.some.inj hanswer
-      refine ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun _ _ hpicked => ?_⟩
-      simp only [Bool.and_eq_true] at hrefused
-      rw [hok a hrefused.2] at hpicked
-      cases hpicked
-    · split at hanswer
-      · simp at hanswer
-      · split at hanswer
-        · simp at hanswer
-        · next slot hslot =>
-          have hmine : ∀ k, Routed d id k → slot.key = some k := fun _ => Routed.key hroute hslot
-          split at hanswer
-          · next first hfirst =>
-            split at hanswer
-            · obtain rfl := Option.some.inj hanswer
-              exact ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun k hrouted _ =>
-                ⟨slot, List.mem_of_getElem? hslot, hmine k hrouted, by simp [hfirst]⟩⟩
-            · simp at hanswer
-          · next hnone =>
-            obtain ⟨s, -, rfl⟩ := Option.map_eq_some_iff.mp hanswer
-            obtain ⟨hrouted, hanswered, hnew⟩ := records_set
-              (d' := { d with slots := d.slots.set r.slot { slot with result := some a }, inner := s })
-              hslot hnone rfl rfl
-            exact ⟨fun _ h => h, hrouted, hanswered, fun k hk _ => hnew k (hmine k hk)⟩
+  rcases Outside.Idempotent.answer_cases hanswer with
+    ⟨rfl, r, hroute, ⟨-, -, href⟩ | ⟨-, -, href⟩ | ⟨-, slot, hslot, hres⟩⟩ |
+    ⟨r, slot, s, hroute, -, hslot, hnone, -, rfl⟩
+  · refine ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun _ _ hpicked => ?_⟩
+    rw [hok a href] at hpicked; cases hpicked
+  · refine ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun _ _ hpicked => ?_⟩
+    rw [hok a href] at hpicked; cases hpicked
+  · exact ⟨fun _ h => h, fun _ _ h => h, fun _ h => h, fun k hrouted _ =>
+      ⟨slot, List.mem_of_getElem? hslot, Routed.key hroute hslot hrouted, by simp [hres]⟩⟩
+  · simp only [Outside.Idempotent.Policy.ofRefusal, Bool.false_eq_true, ↓reduceIte]
+    obtain ⟨hrouted, hanswered, hnew⟩ := records_set
+      (d' := { d with slots := d.slots.set r.slot { slot with result := some a }, inner := s })
+      hslot hnone rfl rfl
+    exact ⟨fun _ h => h, hrouted, hanswered, fun k hk _ => hnew k (Routed.key hroute hslot hk)⟩
 
 /-- **`Outside.Idempotent.server` records the answers that are not refusals.** -/
 theorem records (inner : Model.Rpc.Server D Q A OE) (refusal : A → Bool) (ok : A → Bool)

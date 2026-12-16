@@ -18,7 +18,7 @@ that `lanes_data schema` generates for it (`<S>.<f>Ref`, `docs/SCHEMA.md`):
   (any function of the row), `delete`, and their `_` forms that drop the answer and `Returning`
   forms that give the row;
 - by a filter (`WhereClause`, from `Column.eq`, `Column.lt` and the rest): `scanWhere` with an
-  `OrderBy` and a limit, `scanKeyset` for the page after a `KeysetCursor`, `countWhere`,
+  `OrderBy` and a limit, `scanKeyset` for the page after a typed cursor in a `KeysetOrder`, `countWhere`,
   `existsWhere`, `sumWhere`, `minWhere`, `maxWhere`, `avgWhere`, `updateWhere`, `deleteWhere`.
 
 Use them instead of SQL text or a scan filtered in Lean: each compiles to SQL whose answer is
@@ -63,10 +63,30 @@ def scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t
     DbM eff Db E (List V) :=
   .read ⟨t.scanWhereOp w order limit, .of_table t (t.scanWhere_sql_sound w order limit)⟩ .pure
 
-def scanKeyset {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat) :
+def scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : KeysetOrder t.codec C) (page : KeysetPage C := .first)
+    (limit : Nat := Sql.Scan.limit_max) : DbM eff Db E (List V) :=
+  .read ⟨t.scanKeysetOp w order page limit,
+    .of_table t (t.scanKeyset_sql_sound w order page limit)⟩ .pure
+
+def countFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t) :
+    DbM eff Db E Nat :=
+  .read ⟨t.countFilterOp f, .of_stores (t.countFilter_sql_sound f)⟩ .pure
+
+def existsFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t) :
+    DbM eff Db E Bool :=
+  .read ⟨t.existsFilterOp f, .of_stores (t.existsFilter_sql_sound f)⟩ .pure
+
+def scanFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (order : OrderBy t.codec := .pk) (limit : Nat := Sql.Scan.limit_max) :
     DbM eff Db E (List V) :=
-  .read ⟨t.scanKeysetOp w order after? limit, .of_table t (t.scanKeyset_sql_sound w order after? limit)⟩ .pure
+  .read ⟨t.scanFilterOp f order limit, .of_stores (t.scanFilter_sql_sound f order limit)⟩ .pure
+
+def scanKeysetFilter {eff : Effect} {E C : Type} (t : TableRef Db K V) (f : QueryFilter t)
+    (order : KeysetOrder t.codec C) (page : KeysetPage C := .first)
+    (limit : Nat := Sql.Scan.limit_max) : DbM eff Db E (List V) :=
+  .read ⟨t.scanKeysetFilterOp f order page limit,
+    .of_stores (t.scanKeysetFilter_sql_sound f order page limit)⟩ .pure
 
 def sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64)
@@ -88,12 +108,36 @@ def avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.
     (henc : col.encode = ColumnValue.toValue := by rfl) : DbM eff Db E (Option (Int64 × Nat)) :=
   .read ⟨t.avgWhereOp w col, .of_table_fails t fun hv => t.avgWhere_sql_sound w col hv henc⟩ .pure
 
+/-- `SELECT col, COUNT(*) FROM t WHERE w GROUP BY col ORDER BY order LIMIT limit`. -/
+def countBy {eff : Effect} {E β : Type} [ColumnValue β] [BEq β] [LawfulBEq β]
+    (t : TableRef Db K V) (col : Column t.codec β)
+    (w : WhereClause t.codec := .true_)
+    (order : Sql.GroupOrder := .keyAsc)
+    (limit : Nat := Sql.Scan.limit_max)
+    (henc : col.encode = ColumnValue.toValue := by rfl) : DbM eff Db E (List (β × Nat)) :=
+  .read ⟨t.countByOp col w order limit, .of_table t fun hv => t.countBy_sql_sound col w order limit hv henc⟩ .pure
+
 def insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Bool :=
   .write rfl ⟨t.insertOp v, .of_table t (t.insert_sql_sound v)⟩ .pure
 
 /-- Insert `v` and discard the `Bool` result. -/
 def insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Unit :=
   .write rfl ⟨t.insertOp v, .of_table t (t.insert_sql_sound v)⟩ fun _ => .pure ()
+
+/-- Draw a fresh `Int64` identifier (`DbM.freshId`) and insert `mkRow id` into `t`, returning
+`some id` if the row was inserted and `none` (leaving `t` unchanged) if the primary key is already
+present or a declared `UNIQUE` secondary index clashes.
+
+When `t` has no `UNIQUE` secondary indexes, every stored key of `t` lies in `issued`
+(`TableRef.KeysIn` / `TableRef.KeysBelow`), `keyId (t.codec.keyOf (mkRow id)) = id`, and the drawn
+`id` is outside `issued`, the insert never collides and always returns `some id`
+(`TableRef.insertFresh_never_collides`, `TableRef.insertFresh_never_collides_sql`,
+`TableRef.wpTotalFresh_insertFresh_of_free`). -/
+def insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (mkRow : Int64 → V) :
+    TxnM Db E (Option Int64) :=
+  .freshIdK rfl fun id =>
+    .write rfl ⟨t.insertOp (mkRow id), .of_table t (t.insert_sql_sound (mkRow id))⟩ fun ok =>
+      .pure (if ok then some id else none)
 
 /-- Insert or replace row by PK; returns `false` (no-op) if a declared `UNIQUE` secondary index
 would collide with another key. -/

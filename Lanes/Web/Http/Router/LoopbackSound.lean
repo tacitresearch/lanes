@@ -6,8 +6,9 @@ module
 
 public import Lanes.Web.Http.Router.Loopback
 public import Lanes.Web.Http.RouterSound
+public import Lanes.Db.DbMSound
 
-/-! A route program in `Loopback`, one step at a time, a send without rate limits as the run of the router's handler (`Loopback.send_eq_execProgram`), and per-route read confidentiality (`Loopback.runProgram_read_congr`, `Loopback.live_congr`). -/
+/-! A route program in `Loopback`, one step at a time, a send without rate limits as the run of the router's handler (`Loopback.send_eq_execProgram`), per-route read confidentiality (`Loopback.runProgram_read_congr`, `Loopback.live_congr`, `Loopback.read_confidential`, `Loopback.liveRead_confidential`), and the SQL-level read confidentiality bridge (`Loopback.runProgram_read_sql_congr`, `Loopback.read_confidential_sql`). -/
 
 @[expose] public section
 
@@ -374,6 +375,37 @@ theorem ReadQueriesAgree.handlerLift {S E C A : Type} [Db.DbState S] {α : Type 
     dsimp only
     cases q₁ { now_ms, seed := UInt64.ofNat rng } (q.mapError nofun) <;> trivial⟩
 
+@[simp] theorem ReadQueriesAgree.handlerLive {S E C A β : Type} [Db.DbState S]
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} (request : Request) (q : Db.QueryM S E β)
+    (k : Except E (β × LiveToken) → ReadHandlerM.Of S E C A Response)
+    (hq : q₁ { now_ms, seed := UInt64.ofNat rng } q = q₂ { now_ms, seed := UInt64.ofNat rng } q)
+    (hk : ∀ r, ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (k r))) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.live request q k)) := by
+  refine ⟨hq, fun v spans => ?_⟩
+  dsimp only
+  cases q₁ { now_ms, seed := UInt64.ofNat rng } q with
+  | ok a => exact fun tok => ReadQueriesAgree.map _ (hk (.ok (a, tok)))
+  | aborted e => exact hk (.error e)
+  | failed _ => trivial
+  | unknown _ => trivial
+
+@[simp] theorem ReadQueriesAgree.handlerLiveTotal {S E C A β : Type} [Db.DbState S]
+    {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
+    {rng : Nat} (request : Request) (q : Db.QueryM S Empty β)
+    (k : β → LiveToken → ReadHandlerM.Of S E C A Response)
+    (hq : q₁ { now_ms, seed := UInt64.ofNat rng } (q.mapError nofun) =
+      q₂ { now_ms, seed := UInt64.ofNat rng } (q.mapError nofun))
+    (hk : ∀ a tok, ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (k a tok))) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.liveTotal request q k)) := by
+  refine ⟨hq, fun v spans => ?_⟩
+  dsimp only
+  cases q₁ { now_ms, seed := UInt64.ofNat rng } (q.mapError nofun) with
+  | ok a => exact fun tok => ReadQueriesAgree.map _ (hk a tok)
+  | aborted _ => trivial
+  | failed _ => trivial
+  | unknown _ => trivial
+
 /-- The endpoint's program for a read handler asks no live query when the handler asks none. -/
 theorem NoWatch.handlerAnswer {S E C A : Type} [Db.DbState S] {Cmd : Type → Type v}
     {R : Type r} [RouteEnd S E Cmd C A R]
@@ -390,6 +422,68 @@ theorem ReadQueriesAgree.handlerAnswer {S E C A : Type} [Db.DbState S] {Cmd : Ty
     {m : ReadHandlerM.Of S E C A R} (h : ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run m)) :
     ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.answer (Cmd := Cmd) formatError request m) :=
   ReadQueriesAgree.bindFrom h fun _ _ _ => trivial
+
+private theorem runProgram_read_congr_aux {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
+    {C A : Type} {α : Type w} (lb₁ lb₂ : Loopback S E Cmd C A)
+    (hnow : lb₁.now_ms = lb₂.now_ms)
+    (hrng : lb₁.rngCounter = lb₂.rngCounter)
+    (hcall : lb₁.nextCall = lb₂.nextCall)
+    (hrunCall : lb₁.runCall = lb₂.runCall)
+    (hmint : lb₁.mint = lb₂.mint)
+    (p : ReadRouteM.Of S E C A α)
+    (hwatch : NoWatch p ∨ lb₁.commits = lb₂.commits)
+    (hagree : ReadQueriesAgree lb₁.now_ms
+      (fun m q => lb₁.runQuery m lb₁.db q)
+      (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter p) :
+    (lb₁.runProgram (p.mapCmd fun c => nomatch c)).2 =
+      (lb₂.runProgram (p.mapCmd fun c => nomatch c)).2 := by
+  induction p generalizing lb₁ lb₂ with
+  | done _ => rfl
+  | txn c _ => exact nomatch c
+  | watch q k ih =>
+    rcases hwatch with hnowatch | hcommits
+    · exact False.elim hnowatch
+    · obtain ⟨hq, hk⟩ := hagree
+      have hq' : lb₁.runQuery lb₁.moment lb₁.db q = lb₂.runQuery lb₂.moment lb₂.db q := by
+        simpa [moment, hnow, hrng] using hq
+      simp only [Db.Workflow.Of.mapCmd, runProgram_watch, answer_watch]
+      rw [← hq', ← hcommits]
+      exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint (.inr hcommits)
+        (by simpa [moment] using hk (Db.Version.ofCount lb₁.commits) [])
+  | query q k ih =>
+    obtain ⟨hq, hk⟩ := hagree
+    have hq' : lb₁.runQuery lb₁.moment lb₁.db q = lb₂.runQuery lb₂.moment lb₂.db q := by
+      simpa [moment, hnow, hrng] using hq
+    dsimp only [Db.Workflow.Of.mapCmd, runProgram_query]
+    rw [← hq']
+    exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint (hwatch.imp_left (· _))
+      (by simpa [moment] using hk)
+  | call req deadline_ms k ih =>
+    dsimp only [Db.Workflow.Of.mapCmd, runProgram_call, answer]
+    have hreply : lb₁.runCall lb₁.nextCall req deadline_ms = lb₂.runCall lb₂.nextCall req deadline_ms := by
+      rw [hrunCall, hcall]
+    rw [← hreply]
+    exact ih _ { lb₁ with nextCall := lb₁.nextCall + 1 } { lb₂ with nextCall := lb₂.nextCall + 1 }
+      hnow hrng (congrArg (· + 1) hcall) hrunCall hmint (hwatch.imp_left (· _)) (hagree _)
+  | offload op k ih =>
+    dsimp only [Db.Workflow.Of.mapCmd, runProgram_offload]
+    cases op with
+    | liveToken route v spans =>
+      dsimp only [evalOffload]
+      rw [← hmint]
+      exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint (hwatch.imp_left (· _)) (hagree _)
+    | randomBytes n =>
+      dsimp only [evalOffload]
+      have hdraw : OffloadOp.seededBytes lb₁.rngCounter n = OffloadOp.seededBytes lb₂.rngCounter n := by
+        rw [hrng]
+      rw [← hdraw]
+      exact ih _ { lb₁ with rngCounter := lb₁.rngCounter + 1 }
+        { lb₂ with rngCounter := lb₂.rngCounter + 1 }
+        hnow (congrArg (· + 1) hrng) hcall hrunCall hmint (hwatch.imp_left (· _))
+        (hagree (OffloadOp.seededBytes lb₁.rngCounter n))
+    | compute f =>
+      dsimp only [evalOffload]
+      exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint (hwatch.imp_left (· _)) hagree
 
 /-- **Per-route read confidentiality (`Loopback.runProgram_read_congr`).**
 For any non-live `ReadRouteM.Of` (`NoWatch p`), if `lb₁` and `lb₂` share the same request time
@@ -411,44 +505,29 @@ theorem runProgram_read_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v
       (fun m q => lb₁.runQuery m lb₁.db q)
       (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter p) :
     (lb₁.runProgram (p.mapCmd fun c => nomatch c)).2 =
-      (lb₂.runProgram (p.mapCmd fun c => nomatch c)).2 := by
-  induction p generalizing lb₁ lb₂ with
-  | done _ => rfl
-  | txn c _ => exact nomatch c
-  | watch _ _ => exact False.elim hnowatch
-  | query q k ih =>
-    obtain ⟨hq, hk⟩ := hagree
-    have hq' : lb₁.runQuery lb₁.moment lb₁.db q = lb₂.runQuery lb₂.moment lb₂.db q := by
-      simpa [moment, hnow, hrng] using hq
-    dsimp only [Db.Workflow.Of.mapCmd, runProgram_query]
-    rw [← hq']
-    exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint (hnowatch _) (by simpa [moment] using hk)
-  | call req deadline_ms k ih =>
-    dsimp only [Db.Workflow.Of.mapCmd, runProgram_call, answer]
-    have hreply : lb₁.runCall lb₁.nextCall req deadline_ms = lb₂.runCall lb₂.nextCall req deadline_ms := by
-      rw [hrunCall, hcall]
-    rw [← hreply]
-    exact ih _ { lb₁ with nextCall := lb₁.nextCall + 1 } { lb₂ with nextCall := lb₂.nextCall + 1 }
-      hnow hrng (congrArg (· + 1) hcall) hrunCall hmint (hnowatch _) (hagree _)
-  | offload op k ih =>
-    dsimp only [Db.Workflow.Of.mapCmd, runProgram_offload]
-    cases op with
-    | liveToken route v spans =>
-      dsimp only [evalOffload]
-      rw [← hmint]
-      exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint (hnowatch _) (hagree _)
-    | randomBytes n =>
-      dsimp only [evalOffload]
-      have hdraw : OffloadOp.seededBytes lb₁.rngCounter n = OffloadOp.seededBytes lb₂.rngCounter n := by
-        rw [hrng]
-      rw [← hdraw]
-      exact ih _ { lb₁ with rngCounter := lb₁.rngCounter + 1 }
-        { lb₂ with rngCounter := lb₂.rngCounter + 1 }
-        hnow (congrArg (· + 1) hrng) hcall hrunCall hmint (hnowatch _)
-        (hagree (OffloadOp.seededBytes lb₁.rngCounter n))
-    | compute f =>
-      dsimp only [evalOffload]
-      exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint (hnowatch _) hagree
+      (lb₂.runProgram (p.mapCmd fun c => nomatch c)).2 :=
+  runProgram_read_congr_aux lb₁ lb₂ hnow hrng hcall hrunCall hmint p (.inl hnowatch) hagree
+
+/-- **Per-route live read confidentiality (`Loopback.runProgram_liveRead_congr`).**
+As `runProgram_read_congr`, for any `ReadRouteM.Of` including live `.watch` queries: when `lb₁` and
+`lb₂` also share the same commit count (`lb₁.commits = lb₂.commits`, so every `.watch` sees the same
+`Db.Version` and mints the same `LiveToken`) and every `.query` and `.watch` asked by `p` agrees
+between `lb₁.db` and `lb₂.db`, `runProgram` returns the **exact same value**. -/
+theorem runProgram_liveRead_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
+    {α : Type w} (lb₁ lb₂ : Loopback S E Cmd C A)
+    (hnow : lb₁.now_ms = lb₂.now_ms)
+    (hrng : lb₁.rngCounter = lb₂.rngCounter)
+    (hcall : lb₁.nextCall = lb₂.nextCall)
+    (hrunCall : lb₁.runCall = lb₂.runCall)
+    (hmint : lb₁.mint = lb₂.mint)
+    (hcommits : lb₁.commits = lb₂.commits)
+    (p : ReadRouteM.Of S E C A α)
+    (hagree : ReadQueriesAgree lb₁.now_ms
+      (fun m q => lb₁.runQuery m lb₁.db q)
+      (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter p) :
+    (lb₁.runProgram (p.mapCmd fun c => nomatch c)).2 =
+      (lb₂.runProgram (p.mapCmd fun c => nomatch c)).2 :=
+  runProgram_read_congr_aux lb₁ lb₂ hnow hrng hcall hrunCall hmint p (.inr hcommits) hagree
 
 /-- **Live-query response congruence (`Loopback.live_congr`).**
 When a live route's watched query `q` evaluates identically on `lb₁` and `lb₂` and `lb₁.commits =
@@ -788,16 +867,7 @@ private theorem execProgram_query {β : Type} (lb : Loopback S E Cmd C A) (q : D
     lb.execProgram (Db.Workflow.Of.query q k) = lb.execProgram (k (lb.runQuery lb.moment lb.db q)) :=
   rfl
 
-/-- **Read confidentiality of a route (`Loopback.read_confidential`).** Two `Loopback` states
-serving `router` alike (`Alike`) answer a `GET` of a non-live `Endpoint.read` route of it alike,
-whatever else differs between their databases and their stores, failing or not, when the
-sub-router's scheme, if it resolves the request's credential against the database, has its query
-answered alike by both stores, and, for whoever the request is let in as
-(`AuthScheme.admittedBy`, by the first store's answers), the route's handler asks no live
-query and each query it asks has the same outcome on both stores. The router is one a server
-starts on (`routesDisjoint`), with no rate limit; the defaults prove these of a router that has
-them, and the scheme's hypothesis of a scheme that resolves without the database. -/
-theorem read_confidential {U Env Cred α β : Type}
+private theorem read_confidential_aux {U Env Cred α β : Type}
     {router : Router S E Cmd C A} {lb₁ lb₂ : Loopback S E Cmd C A} (alike : Alike router lb₁ lb₂)
     {sub : SubRouter S E Cmd U Env C A Cred} {name : String} {route : Route α β}
     {access : Access U} {handle : In U Env α β access → ReadHandlerM.Of S E C A Response}
@@ -809,22 +879,22 @@ theorem read_confidential {U Env Cred α β : Type}
       (∀ u, auth = some u → sub.auth.admittedBy (fun q => lb₁.runQuery lb₁.moment lb₁.db q)
         (arriving lb₁.now_ms req) = some u) →
       access.resolve auth = .ok cap →
-      NoWatch (HandlerM.run (handle
+      (NoWatch (HandlerM.run (handle
         { sub.auth.context router.proxy (arriving lb₁.now_ms req) sub.env with
-          captures := a, params := b, me := cap })) ∧
+          captures := a, params := b, me := cap })) ∨ lb₁.commits = lb₂.commits) ∧
       ReadQueriesAgree lb₁.now_ms (fun m q => lb₁.runQuery m lb₁.db q)
         (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter
         (HandlerM.run (handle
           { sub.auth.context router.proxy (arriving lb₁.now_ms req) sub.env with
             captures := a, params := b, me := cap })))
-    (hget : route.method = .get := by rfl)
+    (hget : route.method = .get)
     (hscheme : ∀ q raw, access.readMode ≠ .anon → sub.auth.resolve = .db q →
       sub.auth.extract (arriving lb₁.now_ms req) = some raw →
       lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source) =
-        lb₂.runQuery lb₁.moment lb₂.db (q raw.user raw.source) := by intro _ _ _ h; cases h)
-    (hdisj : router.routesDisjoint = true := by rfl)
-    (hrate : router.rateLimit = none := by rfl)
-    (hsubRate : (router.endpoints.all (·.rateLimit.isNone)) = true := by rfl) :
+        lb₂.runQuery lb₁.moment lb₂.db (q raw.user raw.source))
+    (hdisj : router.routesDisjoint = true)
+    (hrate : router.rateLimit = none)
+    (hsubRate : (router.endpoints.all (·.rateLimit.isNone)) = true) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
   have hsend : ∀ lb : Loopback S E Cmd C A, lb.router = router → lb.now_ms = lb₁.now_ms →
       (lb.send req).2 = (lb.execProgram (router.decide (arriving lb₁.now_ms req))).2 := by
@@ -873,9 +943,9 @@ theorem read_confidential {U Env Cred α β : Type}
         · dsimp only [RouteM.Of.mapResponse, execProgram]
           repeat rw [mapResponse_mapCmd_response]
           rw [mapCmd_response_bind_answer, mapCmd_response_bind_answer]
-          exact runProgram_read_congr lb₁ lb₂ alike.now_ms alike.rngCounter alike.nextCall
+          exact runProgram_read_congr_aux lb₁ lb₂ alike.now_ms alike.rngCounter alike.nextCall
             alike.runCall alike.mint _
-            (NoWatch.map _ (NoWatch.bindFrom hnw fun _ _ => trivial))
+            (hnw.imp_left fun h => NoWatch.map _ (NoWatch.bindFrom h fun _ _ => trivial))
             (ReadQueriesAgree.map _ (ReadQueriesAgree.bindFrom hag fun _ _ _ => trivial))
   · -- The scheme's query, answered alike by both stores; then the guard as it answers.
     have hsame : lb₂.runQuery lb₂.moment lb₂.db (q raw.user raw.source) =
@@ -907,12 +977,331 @@ theorem read_confidential {U Env Cred α β : Type}
             dsimp only [RouteM.Of.mapResponse, execProgram]
             repeat rw [mapResponse_mapCmd_response]
             rw [mapCmd_response_bind_answer, mapCmd_response_bind_answer]
-            exact runProgram_read_congr lb₁ lb₂ alike.now_ms alike.rngCounter alike.nextCall
+            exact runProgram_read_congr_aux lb₁ lb₂ alike.now_ms alike.rngCounter alike.nextCall
               alike.runCall alike.mint _
-              (NoWatch.map _ (NoWatch.bindFrom hnw fun _ _ => trivial))
+              (hnw.imp_left fun h => NoWatch.map _ (NoWatch.bindFrom h fun _ _ => trivial))
               (ReadQueriesAgree.map _ (ReadQueriesAgree.bindFrom hag fun _ _ _ => trivial))
 
+/-- **Read confidentiality of a route (`Loopback.read_confidential`).** Two `Loopback` states
+serving `router` alike (`Alike`) answer a `GET` of a non-live `Endpoint.read` route of it alike,
+whatever else differs between their databases and their stores, failing or not, when the
+sub-router's scheme, if it resolves the request's credential against the database, has its query
+answered alike by both stores, and, for whoever the request is let in as
+(`AuthScheme.admittedBy`, by the first store's answers), the route's handler asks no live
+query and each query it asks has the same outcome on both stores. The router is one a server
+starts on (`routesDisjoint`), with no rate limit; the defaults prove these of a router that has
+them, and the scheme's hypothesis of a scheme that resolves without the database. -/
+theorem read_confidential {U Env Cred α β : Type}
+    {router : Router S E Cmd C A} {lb₁ lb₂ : Loopback S E Cmd C A} (alike : Alike router lb₁ lb₂)
+    {sub : SubRouter S E Cmd U Env C A Cred} {name : String} {route : Route α β}
+    {access : Access U} {handle : In U Env α β access → ReadHandlerM.Of S E C A Response}
+    {policy : Option RoutePolicy} {hmethodOk : route.method = .get ∨ route.method = .head}
+    (hmem : sub.mountEndpoint (.read name route access handle policy hmethodOk) ∈ router.endpoints)
+    (a : α) (req : Request) (hmethod : req.method = route.method)
+    (hpath : req.path = (sub.under route).path.print a)
+    (hhandle : ∀ (auth : Option (AuthenticatedAs U)) (b : β) (cap : access.Cap),
+      (∀ u, auth = some u → sub.auth.admittedBy (fun q => lb₁.runQuery lb₁.moment lb₁.db q)
+        (arriving lb₁.now_ms req) = some u) →
+      access.resolve auth = .ok cap →
+      NoWatch (HandlerM.run (handle
+        { sub.auth.context router.proxy (arriving lb₁.now_ms req) sub.env with
+          captures := a, params := b, me := cap })) ∧
+      ReadQueriesAgree lb₁.now_ms (fun m q => lb₁.runQuery m lb₁.db q)
+        (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter
+        (HandlerM.run (handle
+          { sub.auth.context router.proxy (arriving lb₁.now_ms req) sub.env with
+            captures := a, params := b, me := cap })))
+    (hget : route.method = .get := by rfl)
+    (hscheme : ∀ q raw, access.readMode ≠ .anon → sub.auth.resolve = .db q →
+      sub.auth.extract (arriving lb₁.now_ms req) = some raw →
+      lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source) =
+        lb₂.runQuery lb₁.moment lb₂.db (q raw.user raw.source) := by intro _ _ _ h; cases h)
+    (hdisj : router.routesDisjoint = true := by rfl)
+    (hrate : router.rateLimit = none := by rfl)
+    (hsubRate : (router.endpoints.all (·.rateLimit.isNone)) = true := by rfl) :
+    (lb₁.send req).2 = (lb₂.send req).2 :=
+  read_confidential_aux alike hmem a req hmethod hpath
+    (fun auth b cap hauth hres =>
+      let ⟨hnw, hag⟩ := hhandle auth b cap hauth hres
+      ⟨.inl hnw, hag⟩)
+    hget hscheme hdisj hrate hsubRate
+
+/-- **Read confidentiality of a live route (`Loopback.liveRead_confidential`).** As
+`read_confidential`, for an `Endpoint.read` route whose handler may ask live `.watch` queries
+(`HandlerM.live`, `HandlerM.liveTotal`): when `lb₁` and `lb₂` serve `router` alike (`Alike`) and
+share the same commit count (`lb₁.commits = lb₂.commits`, so their minted `LiveToken`s match),
+and every query or watched query the route asks has the same outcome on both stores, `Loopback.send`
+produces the exact same `Http.Response`. -/
+theorem liveRead_confidential {U Env Cred α β : Type}
+    {router : Router S E Cmd C A} {lb₁ lb₂ : Loopback S E Cmd C A} (alike : Alike router lb₁ lb₂)
+    (hcommits : lb₁.commits = lb₂.commits)
+    {sub : SubRouter S E Cmd U Env C A Cred} {name : String} {route : Route α β}
+    {access : Access U} {handle : In U Env α β access → ReadHandlerM.Of S E C A Response}
+    {policy : Option RoutePolicy} {hmethodOk : route.method = .get ∨ route.method = .head}
+    (hmem : sub.mountEndpoint (.read name route access handle policy hmethodOk) ∈ router.endpoints)
+    (a : α) (req : Request) (hmethod : req.method = route.method)
+    (hpath : req.path = (sub.under route).path.print a)
+    (hhandle : ∀ (auth : Option (AuthenticatedAs U)) (b : β) (cap : access.Cap),
+      (∀ u, auth = some u → sub.auth.admittedBy (fun q => lb₁.runQuery lb₁.moment lb₁.db q)
+        (arriving lb₁.now_ms req) = some u) →
+      access.resolve auth = .ok cap →
+      ReadQueriesAgree lb₁.now_ms (fun m q => lb₁.runQuery m lb₁.db q)
+        (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter
+        (HandlerM.run (handle
+          { sub.auth.context router.proxy (arriving lb₁.now_ms req) sub.env with
+            captures := a, params := b, me := cap })))
+    (hget : route.method = .get := by rfl)
+    (hscheme : ∀ q raw, access.readMode ≠ .anon → sub.auth.resolve = .db q →
+      sub.auth.extract (arriving lb₁.now_ms req) = some raw →
+      lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source) =
+        lb₂.runQuery lb₁.moment lb₂.db (q raw.user raw.source) := by intro _ _ _ h; cases h)
+    (hdisj : router.routesDisjoint = true := by rfl)
+    (hrate : router.rateLimit = none := by rfl)
+    (hsubRate : (router.endpoints.all (·.rateLimit.isNone)) = true := by rfl) :
+    (lb₁.send req).2 = (lb₂.send req).2 :=
+  read_confidential_aux alike hmem a req hmethod hpath
+    (fun auth b cap hauth hres => ⟨.inr hcommits, hhandle auth b cap hauth hres⟩)
+    hget hscheme hdisj hrate hsubRate
+
 end ReadConfidential
+
+/-! ## SQL-level read confidentiality bridge (`Loopback.runProgram_read_sql_congr`, `Loopback.read_confidential_sql`)
+
+Composes `DbM.runQueryViaSql_eq_runQuery` with `Loopback.runProgram_read_congr` and
+`Loopback.read_confidential`, giving applications a single `DbState.Stores raw db` theorem:
+running a read route's SQL queries on two represented SQL databases whose typed views agree on
+the route's read set produces the exact same `Http.Response`. -/
+
+section SqlBridge
+
+/-- Execute a `QueryM` against a raw `Sql.State` via `DbM.runQueryViaSql`, translating its result
+into a `Db.Outcome` (`.ok`, `.aborted`, or `.failed (.refused msg)` on SQL refusal). -/
+def runQuerySql {S E : Type} [Db.DbState S] (raw : Db.Sql.State) :
+    ∀ {β : Type}, Moment → S → Db.QueryM S E β → Db.Outcome E β :=
+  fun m _ q =>
+    match q.runQueryViaSql m raw with
+    | .ok a => .ok a
+    | .error (.aborted e) => .aborted e
+    | .error (.sql msg) => .failed (.refused msg)
+
+/-- A `Loopback` whose `runQuery` executes every query as SQL against `raw : Db.Sql.State` via
+`DbM.runQueryViaSql`. -/
+def RunsQueryViaSql {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
+    (raw : Db.Sql.State) (lb : Loopback S E Cmd C A) : Prop :=
+  ∀ {β : Type} (m : Moment) (q : Db.QueryM S E β),
+    lb.runQuery m lb.db q = runQuerySql raw m lb.db q
+
+/-- On a raw SQL database storing `db`, any unrefused `QueryM` run via `runQuerySql` gives the
+exact same `Db.Outcome` as its typed `DbM.runQuery` semantics (`DbM.runQueryViaSql_eq_runQuery`). -/
+theorem runQuerySql_eq_runQuery {S E β : Type} [Db.DbState S]
+    {raw : Db.Sql.State} {db : S} (hr : Db.DbState.Stores raw db)
+    (m : Moment) (q : Db.QueryM S E β)
+    (href : q.refused m (fun _ => 0) 0 db = false) :
+    runQuerySql raw m db q = ReadFault.answer none (q.runQuery m db) := by
+  have h := Db.DbM.runQueryViaSql_eq_runQuery q m db raw hr
+  simp only [href, Bool.false_eq_true, ↓reduceIte] at h
+  unfold runQuerySql ReadFault.answer
+  rw [h]
+  cases q.runQuery m db <;> rfl
+
+/-- Every `.query` (or `.watch`) asked by `p` at `now_ms` and `rng` is unrefused by SQL execution
+(`DbM.refused = false`) on `db`. -/
+def ReadQueriesUnrefused {S E C A : Type} [Db.DbState S] {α : Type w}
+    (now_ms : Nat) (db : S) : Nat → ReadRouteM.Of S E C A α → Prop
+  | _, .done _ => True
+  | rng, .query q k =>
+    let m : Moment := { now_ms, seed := UInt64.ofNat rng }
+    q.refused m (fun _ => 0) 0 db = false ∧
+      ReadQueriesUnrefused now_ms db rng (k (ReadFault.answer none (q.runQuery m db)))
+  | rng, .watch q k =>
+    let m : Moment := { now_ms, seed := UInt64.ofNat rng }
+    q.refused m (fun _ => 0) 0 db = false ∧
+      ∀ v spans, ReadQueriesUnrefused now_ms db rng (k (match ReadFault.answer none (q.runQuery m db) with
+        | .ok a => .ok (a, v, spans)
+        | .aborted e => .aborted e
+        | .failed why => .failed why
+        | .unknown why => .unknown why))
+  | _, .txn c _ => nomatch c
+  | rng, .call _ _ k => ∀ r, ReadQueriesUnrefused now_ms db rng (k r)
+  | rng, .offload (.randomBytes n) k =>
+    ∀ (b : { b : ByteArray // b.size = n }), ReadQueriesUnrefused now_ms db (rng + 1) (k b)
+  | rng, .offload (.liveToken ..) k => ∀ tok, ReadQueriesUnrefused now_ms db rng (k tok)
+  | rng, .offload (.compute f) k => ReadQueriesUnrefused now_ms db rng (k (f ()))
+
+/-- Lifting typed `ReadQueriesAgree` over `DbM.runQuery` to SQL execution (`runQuerySql`) on any
+two represented SQL databases (`DbState.Stores`) when every query asked by `p` is unrefused on
+both typed views. -/
+theorem ReadQueriesAgree.of_sql {S E C A : Type} [Db.DbState S] {α : Type w}
+    {now_ms : Nat} {raw₁ raw₂ : Db.Sql.State} {db₁ db₂ : S}
+    (hr₁ : Db.DbState.Stores raw₁ db₁) (hr₂ : Db.DbState.Stores raw₂ db₂)
+    {rng : Nat} {p : ReadRouteM.Of S E C A α}
+    (href₁ : ReadQueriesUnrefused now_ms db₁ rng p)
+    (href₂ : ReadQueriesUnrefused now_ms db₂ rng p)
+    (hagree : ReadQueriesAgree now_ms
+      (fun m q => ReadFault.answer none (q.runQuery m db₁))
+      (fun m q => ReadFault.answer none (q.runQuery m db₂)) rng p) :
+    ReadQueriesAgree now_ms (fun m q => runQuerySql raw₁ m db₁ q)
+      (fun m q => runQuerySql raw₂ m db₂ q) rng p := by
+  induction p generalizing rng with
+  | done _ => trivial
+  | txn c _ => exact nomatch c
+  | query q k ih =>
+    obtain ⟨hrq₁, hk₁⟩ := href₁
+    obtain ⟨hrq₂, hk₂⟩ := href₂
+    obtain ⟨hag, hkg⟩ := hagree
+    have h₁ := runQuerySql_eq_runQuery hr₁ { now_ms, seed := UInt64.ofNat rng } q hrq₁
+    have h₂ := runQuerySql_eq_runQuery hr₂ { now_ms, seed := UInt64.ofNat rng } q hrq₂
+    refine ⟨by dsimp only; rw [h₁, h₂]; exact hag, ?_⟩
+    dsimp only at hag hkg ⊢
+    rw [h₁]
+    exact ih _ hk₁ (hag ▸ hk₂) hkg
+  | watch q k ih =>
+    obtain ⟨hrq₁, hk₁⟩ := href₁
+    obtain ⟨hrq₂, hk₂⟩ := href₂
+    obtain ⟨hag, hkg⟩ := hagree
+    have h₁ := runQuerySql_eq_runQuery hr₁ { now_ms, seed := UInt64.ofNat rng } q hrq₁
+    have h₂ := runQuerySql_eq_runQuery hr₂ { now_ms, seed := UInt64.ofNat rng } q hrq₂
+    refine ⟨by dsimp only; rw [h₁, h₂]; exact hag, fun v spans => ?_⟩
+    dsimp only at hag hkg ⊢
+    rw [h₁]
+    exact ih _ (hk₁ v spans) (hag ▸ hk₂ v spans) (hkg v spans)
+  | call _ _ _ ih => exact fun r => ih r (href₁ r) (href₂ r) (hagree r)
+  | offload op _ ih =>
+    cases op with
+    | randomBytes _ => exact fun b => ih b (href₁ b) (href₂ b) (hagree b)
+    | liveToken _ _ _ => exact fun tok => ih tok (href₁ tok) (href₂ tok) (hagree tok)
+    | compute _ => exact ih _ href₁ href₂ hagree
+
+/-- **SQL-level per-program read confidentiality (`Loopback.runProgram_read_sql_congr`).**
+Composes `DbM.runQueryViaSql_eq_runQuery` with `Loopback.runProgram_read_congr`: when `lb₁` and
+`lb₂` execute queries as SQL against `raw₁` and `raw₂` storing `lb₁.db` and `lb₂.db`
+(`DbState.Stores`), and every unrefused query asked by non-live read program `p` agrees on the
+typed views `lb₁.db` and `lb₂.db`, `runProgram` returns the exact same value. -/
+theorem runProgram_read_sql_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
+    {α : Type w} (lb₁ lb₂ : Loopback S E Cmd C A)
+    {raw₁ raw₂ : Db.Sql.State}
+    (hr₁ : Db.DbState.Stores raw₁ lb₁.db) (hr₂ : Db.DbState.Stores raw₂ lb₂.db)
+    (hsql₁ : lb₁.RunsQueryViaSql raw₁) (hsql₂ : lb₂.RunsQueryViaSql raw₂)
+    (hnow : lb₁.now_ms = lb₂.now_ms)
+    (hrng : lb₁.rngCounter = lb₂.rngCounter)
+    (hcall : lb₁.nextCall = lb₂.nextCall)
+    (hrunCall : lb₁.runCall = lb₂.runCall)
+    (hmint : lb₁.mint = lb₂.mint)
+    (p : ReadRouteM.Of S E C A α)
+    (hnowatch : NoWatch p)
+    (href₁ : ReadQueriesUnrefused lb₁.now_ms lb₁.db lb₁.rngCounter p)
+    (href₂ : ReadQueriesUnrefused lb₁.now_ms lb₂.db lb₁.rngCounter p)
+    (hagree : ReadQueriesAgree lb₁.now_ms
+      (fun m q => ReadFault.answer none (q.runQuery m lb₁.db))
+      (fun m q => ReadFault.answer none (q.runQuery m lb₂.db)) lb₁.rngCounter p) :
+    (lb₁.runProgram (p.mapCmd fun c => nomatch c)).2 =
+      (lb₂.runProgram (p.mapCmd fun c => nomatch c)).2 := by
+  have hq₁ : (fun {β} m (q : Db.QueryM S E β) => lb₁.runQuery m lb₁.db q) =
+      (fun {β} m (q : Db.QueryM S E β) => runQuerySql raw₁ m lb₁.db q) := by
+    funext β m q; exact hsql₁ m q
+  have hq₂ : (fun {β} m (q : Db.QueryM S E β) => lb₂.runQuery m lb₂.db q) =
+      (fun {β} m (q : Db.QueryM S E β) => runQuerySql raw₂ m lb₂.db q) := by
+    funext β m q; exact hsql₂ m q
+  refine runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint p hnowatch ?_
+  rw [hq₁, hq₂]
+  exact ReadQueriesAgree.of_sql hr₁ hr₂ href₁ href₂ hagree
+
+/-- **SQL-level route read confidentiality (`Loopback.read_confidential_sql`).**
+Composes `DbM.runQueryViaSql_eq_runQuery` with `Loopback.read_confidential`: given two `Alike`
+`Loopback` states executing queries as SQL against raw SQL databases `raw₁` and `raw₂` storing
+typed views `lb₁.db` and `lb₂.db` (`DbState.Stores`), if the route's scheme query (if any) and
+handler queries are unrefused and agree on the typed views `lb₁.db` and `lb₂.db`, then
+`Loopback.send` produces the **exact same `Http.Response`**. -/
+theorem read_confidential_sql {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
+    {U Env Cred α β : Type}
+    {router : Router S E Cmd C A} {lb₁ lb₂ : Loopback S E Cmd C A} (alike : Alike router lb₁ lb₂)
+    {raw₁ raw₂ : Db.Sql.State}
+    (hr₁ : Db.DbState.Stores raw₁ lb₁.db) (hr₂ : Db.DbState.Stores raw₂ lb₂.db)
+    (hsql₁ : lb₁.RunsQueryViaSql raw₁) (hsql₂ : lb₂.RunsQueryViaSql raw₂)
+    {sub : SubRouter S E Cmd U Env C A Cred} {name : String} {route : Route α β}
+    {access : Access U} {handle : In U Env α β access → ReadHandlerM.Of S E C A Response}
+    {policy : Option RoutePolicy} {hmethodOk : route.method = .get ∨ route.method = .head}
+    (hmem : sub.mountEndpoint (.read name route access handle policy hmethodOk) ∈ router.endpoints)
+    (a : α) (req : Request) (hmethod : req.method = route.method)
+    (hpath : req.path = (sub.under route).path.print a)
+    (hhandle : ∀ (auth : Option (AuthenticatedAs U)) (b : β) (cap : access.Cap),
+      (∀ u, auth = some u →
+        sub.auth.admittedBy (fun q => ReadFault.answer none (q.runQuery lb₁.moment lb₁.db))
+          (arriving lb₁.now_ms req) = some u) →
+      access.resolve auth = .ok cap →
+      NoWatch (HandlerM.run (handle
+        { sub.auth.context router.proxy (arriving lb₁.now_ms req) sub.env with
+          captures := a, params := b, me := cap })) ∧
+      ReadQueriesUnrefused lb₁.now_ms lb₁.db lb₁.rngCounter (HandlerM.run (handle
+        { sub.auth.context router.proxy (arriving lb₁.now_ms req) sub.env with
+          captures := a, params := b, me := cap })) ∧
+      ReadQueriesUnrefused lb₁.now_ms lb₂.db lb₁.rngCounter (HandlerM.run (handle
+        { sub.auth.context router.proxy (arriving lb₁.now_ms req) sub.env with
+          captures := a, params := b, me := cap })) ∧
+      ReadQueriesAgree lb₁.now_ms
+        (fun m q => ReadFault.answer none (q.runQuery m lb₁.db))
+        (fun m q => ReadFault.answer none (q.runQuery m lb₂.db)) lb₁.rngCounter
+        (HandlerM.run (handle
+          { sub.auth.context router.proxy (arriving lb₁.now_ms req) sub.env with
+            captures := a, params := b, me := cap })))
+    (hget : route.method = .get := by rfl)
+    (hscheme : ∀ q raw, access.readMode ≠ .anon → sub.auth.resolve = .db q →
+      sub.auth.extract (arriving lb₁.now_ms req) = some raw →
+      (q raw.user raw.source).refused lb₁.moment (fun _ => 0) 0 lb₁.db = false ∧
+      (q raw.user raw.source).refused lb₁.moment (fun _ => 0) 0 lb₂.db = false ∧
+      (q raw.user raw.source).runQuery lb₁.moment lb₁.db =
+        (q raw.user raw.source).runQuery lb₁.moment lb₂.db := by intro _ _ _ h; cases h)
+    (hdisj : router.routesDisjoint = true := by rfl)
+    (hrate : router.rateLimit = none := by rfl)
+    (hsubRate : (router.endpoints.all (·.rateLimit.isNone)) = true := by rfl) :
+    (lb₁.send req).2 = (lb₂.send req).2 := by
+  have hq₁ : (fun {γ} m (q : Db.QueryM S E γ) => lb₁.runQuery m lb₁.db q) =
+      (fun {γ} m (q : Db.QueryM S E γ) => runQuerySql raw₁ m lb₁.db q) := by
+    funext γ m q; exact hsql₁ m q
+  have hq₂ : (fun {γ} m (q : Db.QueryM S E γ) => lb₂.runQuery m lb₂.db q) =
+      (fun {γ} m (q : Db.QueryM S E γ) => runQuerySql raw₂ m lb₂.db q) := by
+    funext γ m q; exact hsql₂ m q
+  have hschemeSql : ∀ q raw, access.readMode ≠ .anon → sub.auth.resolve = .db q →
+      sub.auth.extract (arriving lb₁.now_ms req) = some raw →
+      lb₁.runQuery lb₁.moment lb₁.db (q raw.user raw.source) =
+        lb₂.runQuery lb₁.moment lb₂.db (q raw.user raw.source) := by
+    intro q raw hanon hdb hraw
+    obtain ⟨href₁, href₂, hqeq⟩ := hscheme q raw hanon hdb hraw
+    rw [hsql₁, hsql₂, runQuerySql_eq_runQuery hr₁ _ _ href₁,
+      runQuerySql_eq_runQuery hr₂ _ _ href₂, hqeq]
+  refine read_confidential alike hmem a req hmethod hpath (fun auth b cap hauth hres => ?_)
+    hget hschemeSql hdisj hrate hsubRate
+  by_cases hanon : access.readMode = .anon
+  · have hnone : access.resolve none = .ok cap := by
+      cases access with
+      | anon => cases cap; rfl
+      | optional | required | role _ => simp [Access.readMode, Access.authMode] at hanon
+    obtain ⟨hnw, href₁, href₂, hag⟩ := hhandle none b cap (fun _ h => nomatch h) hnone
+    refine ⟨hnw, ?_⟩
+    rw [hq₁, hq₂]
+    exact ReadQueriesAgree.of_sql hr₁ hr₂ href₁ href₂ hag
+  · have hauthTyped : ∀ u, auth = some u →
+        sub.auth.admittedBy (fun q => ReadFault.answer none (q.runQuery lb₁.moment lb₁.db))
+          (arriving lb₁.now_ms req) = some u := by
+      intro u hu
+      have hadm := hauth u hu
+      cases hdb : sub.auth.resolve with
+      | pure toUser =>
+        unfold AuthScheme.admittedBy AuthScheme.authenticate AuthScheme.resolvePure at hadm ⊢
+        simpa [hdb] using hadm
+      | db q =>
+        rw [AuthScheme.admittedBy_db hdb] at hadm ⊢
+        obtain ⟨raw, hraw, hres'⟩ := Option.bind_eq_some_iff.mp hadm
+        rw [hraw, Option.bind_some]
+        obtain ⟨href₁, _, _⟩ := hscheme q raw hanon hdb hraw
+        rw [hsql₁, runQuerySql_eq_runQuery hr₁ _ _ href₁] at hres'
+        exact hres'
+    obtain ⟨hnw, href₁, href₂, hag⟩ := hhandle auth b cap hauthTyped hres
+    refine ⟨hnw, ?_⟩
+    rw [hq₁, hq₂]
+    exact ReadQueriesAgree.of_sql hr₁ hr₂ href₁ href₂ hag
+
+end SqlBridge
 
 end Loopback
 

@@ -97,6 +97,10 @@ import LanesTests.Dst
 import LanesTests.Adversarial
 import LanesTests.StoreParity
 import LanesTests.TimerQueue
+import LanesTests.Sim.Serve
+import LanesTests.Mail
+import LanesTests.Sim.Postgres
+import LanesTests.Time
 
 /-!
 The test driver behind `lake test`: the pure tests and the live runtime tests (`AGENTS.md`,
@@ -211,7 +215,7 @@ def pure (_ : Unit) : List (String × Bool) :=
       ++ LanesTests.Ops.tests ++ LanesTests.SigV4.tests ++ LanesTests.S3.tests ++ LanesTests.MultipartModel.tests
       ++ LanesTests.S3Upload.tests ++ LanesTests.Testing.tests ++ LanesTests.AppRun.tests
       ++ Checks.Imds.unitTests ++ Checks.Imds.chainTests ++ Checks.Google.tests ++ Checks.GitHub.tests
-      ++ LanesTests.Dev.tests
+      ++ LanesTests.Dev.tests ++ LanesTests.Mail.tests ++ LanesTests.Time.tests
   unit
     ++ LanesTests.OAuth.reportModelChecks oauthTasks.1.get oauthTasks.2.get
     ++ LanesTests.LiveWatch.report "" (liveWatchTasks.map fun (name, t) => (name, t.get))
@@ -227,6 +231,7 @@ def main (args : List String) : IO UInt32 := do
       ++ (← LanesTests.New.tests) ++ (← LanesTests.Dev.walkTests) ++ (← LanesTests.Oracle.replayAll) ++ (← LanesTests.Oracle.Der.limitTests) ++ (← LanesTests.Oracle.Service.replayAll)
       ++ (← LanesTests.Json.suite) ++ (← LanesTests.HttpConn.checks) ++ (← LanesTests.Streaming.checks) ++ (← LanesTests.Postgres.psqlTests) ++ (← LanesTests.PostgresConn.checks) ++ (← LanesTests.PostgresPool.checks) ++ (← LanesTests.Deadline.checks)
       ++ (← LanesTests.MultipartModel.checks) ++ (← LanesTests.Testing.runnerTests) ++ (← LanesTests.Live.boundedTests) ++ (← LanesTests.Contention.small)
+      ++ (← LanesTests.Sim.Serve.tests) ++ (← LanesTests.Mail.fakeTests) ++ (← LanesTests.Sim.Postgres.tests)
   let impure := LanesTests.Live.bounded "impure tests" impure
   match args.filter (· != "--json") with
   | [] =>

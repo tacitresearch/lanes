@@ -67,15 +67,15 @@ MUTANTS = [
      "ChatDb.linesRef.scanWhere .true_ lines.col.id.desc 1",
      "ChatDb.linesRef.scanWhere .true_ lines.col.id.asc 1"),
     ("chat say: a full room keeps one line more", "examples/chat/Chat/Domain.lean",
-     "  if config.kept ≤ (← ChatDb.linesRef.countWhere .true_) then",
-     "  if config.kept < (← ChatDb.linesRef.countWhere .true_) then"),
+     "  discard <| ChatDb.linesRef.deleteWhereCount (lines.col.id.le cutoff)",
+     "  discard <| ChatDb.linesRef.deleteWhereCount (lines.col.id.lt cutoff)"),
     ("chat say: a room with no id left wraps around to the first id", "examples/chat/Chat/Domain.lean",
      "    else none", "    else some ⟨1, by decide⟩"),
     ("chat say: a full room does not delete its oldest line", "examples/chat/Chat/Domain.lean",
-     "      ChatDb.linesRef.delete_ oldest.id", "      ChatDb.linesRef.delete_ id"),
+     "  discard <| ChatDb.linesRef.deleteWhereCount (lines.col.id.le cutoff)\n", ""),
     ("chat say: the delete takes the newest line, not the oldest", "examples/chat/Chat/Domain.lean",
-     "    if let oldest :: _ ← ChatDb.linesRef.scanWhere .true_ lines.col.id.asc 1 then",
-     "    if let oldest :: _ ← ChatDb.linesRef.scanWhere .true_ lines.col.id.desc 1 then"),
+     "  discard <| ChatDb.linesRef.deleteWhereCount (lines.col.id.le cutoff)",
+     "  discard <| ChatDb.linesRef.deleteWhereCount (lines.col.id.ge cutoff)"),
     ("chat line: an empty line is a line", "examples/chat/Chat/Schema.lean",
      'def ValidText (s : String) : Prop :=\n  s ≠ "" ∧ s.utf8ByteSize ≤ line_max ∧ s.contains \'\\n\' = false ∧ s.contains \'\\x00\' = false\n  deriving Decidable\n\n/-- A line\'s text, valid by its type: what the form\'s field parses to and the command says. -/\nabbrev Line := { s : String // ValidText s }\n\n/-- Why a text is not a line. -/\ninductive LineError where\n  | empty\n  | tooLong\n  | twoLines\n  | nul\n  deriving DecidableEq, Repr\n\n/-- The text as a line, or the first reason it is not one. -/\ndef Line.parse (text : String) : Except LineError Line :=\n  if hempty : text = "" then .error .empty\n  else if hlen : text.utf8ByteSize ≤ line_max then\n    if hnl : text.contains \'\\n\' = false then\n      if hnul : text.contains \'\\x00\' = false then .ok ⟨text, hempty, hlen, hnl, hnul⟩\n      else .error .nul\n    else .error .twoLines\n  else .error .tooLong',
      "def ValidText (s : String) : Prop :=\n  s.utf8ByteSize ≤ line_max ∧ s.contains '\\n' = false ∧ s.contains '\\x00' = false\n  deriving Decidable\n\n/-- A line's text, valid by its type: what the form's field parses to and the command says. -/\nabbrev Line := { s : String // ValidText s }\n\n/-- Why a text is not a line. -/\ninductive LineError where\n  | empty\n  | tooLong\n  | twoLines\n  | nul\n  deriving DecidableEq, Repr\n\n/-- The text as a line, or the first reason it is not one. -/\ndef Line.parse (text : String) : Except LineError Line :=\n  if hlen : text.utf8ByteSize ≤ line_max then\n    if hnl : text.contains '\\n' = false then\n      if hnul : text.contains '\\x00' = false then .ok ⟨text, hlen, hnl, hnul⟩\n      else .error .nul\n    else .error .twoLines\n  else .error .tooLong"),
@@ -157,6 +157,8 @@ MUTANTS = [
     # `listed`, the routes' members, the session, the CSRF check, the page and the routes.
     ("shelf begin: a full shelf takes another upload", "examples/shelf/Shelf/Domain.lean",
      "  if maxFiles ≤ (← count) then return .full\n", ""),
+    ("shelf begin: a member past pendingMax begins another upload", "examples/shelf/Shelf/Domain.lean",
+     "  if pendingMax ≤ (← pendingCount who) then return .tooManyPending\n", ""),
     ("shelf begin: the upload is stored under another member", "examples/shelf/Shelf/Domain.lean",
      "  ShelfDb.uploadsRef.upsert_ { owner := who, id, state := .pending, begun_ms := ← DbM.nowMs }",
      "  ShelfDb.uploadsRef.upsert_ { owner := ⟨\"\", \"\"⟩, id, state := .pending, begun_ms := ← DbM.nowMs }"),
@@ -180,25 +182,45 @@ MUTANTS = [
      "  if ← ShelfDb.uploadsRef.existsWhere (uploads.col.id.eq id) then DbM.abort .idTaken\n", ""),
     ("shelf seen: the size stored is not the one the store gave",
      "examples/shelf/Shelf/Domain.lean",
-     "({ · with state := .stored bytes })", "({ · with state := .stored 0 })"),
+     "          ShelfDb.uploadsRef.upsert_ { u with state := .stored bytes }",
+     "          ShelfDb.uploadsRef.upsert_ { u with state := .stored 0 }"),
     ("shelf seen: an upload never begun is listed", "examples/shelf/Shelf/Domain.lean",
-     "    if ← ShelfDb.uploadsRef.modify (who, file) ({ · with state := .stored bytes }) then",
-     "    if (← ShelfDb.uploadsRef.upsert { owner := who, id := file, state := .stored bytes, begun_ms := 0 }) || true then"),
+     "    | none => return .notSeen",
+     "    | none => do ShelfDb.uploadsRef.upsert_ { owner := who, id := file, state := .stored bytes, begun_ms := 0 }; return .listed"),
+    ("shelf seen: an upload already stored is overwritten", "examples/shelf/Shelf/Domain.lean",
+     "      | .stored _ => return .notSeen",
+     "      | .stored _ => do ShelfDb.uploadsRef.upsert_ { u with state := .stored bytes }; return .listed"),
     ("shelf seen: an upload that is not the member's is answered listed",
      "examples/shelf/Shelf/Domain.lean",
-     "    else return .notSeen\n", "    else return .listed\n"),
+     "    | none => return .notSeen\n", "    | none => return .listed\n"),
     ("shelf seen: a file the store does not hold is answered listed",
      "examples/shelf/Shelf/Domain.lean",
      "  | .missing => return .notSeen", "  | .missing => return .listed"),
     ("shelf delete: a member takes another's upload off", "examples/shelf/Shelf/Domain.lean",
-     "  if ← ShelfDb.uploadsRef.delete (who, file) then return .deleted",
-     "  if (← ShelfDb.uploadsRef.deleteWhereCount (uploads.col.id.eq file)) > 0 then return .deleted"),
+     "  match ← ShelfDb.uploadsRef.deleteReturning (who, file) with\n  | some u =>",
+     "  match ← (do let n ← ShelfDb.uploadsRef.deleteWhereCount (uploads.col.id.eq file); pure (if n > 0 then some { owner := who, id := file, state := .pending, begun_ms := 0 } else none)) with\n  | some u =>"),
     ("shelf delete: the upload stays on the shelf", "examples/shelf/Shelf/Domain.lean",
-     "  if ← ShelfDb.uploadsRef.delete (who, file) then return .deleted",
-     "  if ← ShelfDb.uploadsRef.contains (who, file) then return .deleted"),
+     "  match ← ShelfDb.uploadsRef.deleteReturning (who, file) with",
+     "  match ← ShelfDb.uploadsRef.get (who, file) with"),
+    ("shelf delete: deleting a file does not enqueue its S3 delete job",
+     "examples/shelf/Shelf/Domain.lean",
+     "    let now_ms ← DbM.nowMs\n"
+     "    let _ ← ShelfDb.deletesQueue.enqueueWithId\n"
+     "      { id := file.val, key := deleteKey file, work := { file }\n"
+     "        due_ms := deleteDueMs config u.begun_ms now_ms, created_at_ms := now_ms }\n"
+     "      deleteJobError\n",
+     ""),
+    ("shelf delete: deleting a file enqueues the wrong object key",
+     "examples/shelf/Shelf/Domain.lean",
+     "      { id := file.val, key := deleteKey file, work := { file }",
+     "      { id := file.val, key := \"\", work := { file }"),
+    ("shelf delete: deleting a file schedules S3 delete immediately before form expiry",
+     "examples/shelf/Shelf/Domain.lean",
+     "        due_ms := deleteDueMs config u.begun_ms now_ms, created_at_ms := now_ms }",
+     "        due_ms := now_ms, created_at_ms := now_ms }"),
     ("shelf delete: an upload that is not the member's is answered deleted",
      "examples/shelf/Shelf/Domain.lean",
-     "  else return .refused", "  else return .deleted"),
+     "  | none => return .refused", "  | none => return .deleted"),
     ("shelf members: an address the provider did not verify is a member", "examples/shelf/Shelf/Domain.lean",
      "  who.emailVerified && match who.email with", "  true && match who.email with"),
     ("shelf members: no entry admits everyone", "examples/shelf/Shelf/Domain.lean",
@@ -213,12 +235,19 @@ MUTANTS = [
     ("shelf writes: pending uploads whose form has expired are never pruned",
      "examples/shelf/Shelf/Domain.lean",
      "  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,\n"
-     "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending }]",
-     "  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef]"),
+     "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending },\n"
+     "    { name := \"prune.sessions\", retention_ms := config.session_s.val * 1000, run := pruneSessions }]",
+     "  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,\n"
+     "    { name := \"prune.sessions\", retention_ms := config.session_s.val * 1000, run := pruneSessions }]"),
+    ("shelf writes: expired sessions are never pruned",
+     "examples/shelf/Shelf/Domain.lean",
+     "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending },\n"
+     "    { name := \"prune.sessions\", retention_ms := config.session_s.val * 1000, run := pruneSessions }]",
+     "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending }]"),
     ("shelf writes: a pending upload is pruned as soon as it is begun",
      "examples/shelf/Shelf/Domain.lean",
-     "retention_ms := pendingRetention_ms config, run := prunePending }]",
-     "retention_ms := 0, run := prunePending }]"),
+     "retention_ms := pendingRetention_ms config, run := prunePending },",
+     "retention_ms := 0, run := prunePending },"),
     ("shelf writes: a pending upload is pruned when its form expires, with no grace",
      "examples/shelf/Shelf/Domain.lean",
      "  (config.upload_s.val + config.prune_grace_s.val) * 1000",
@@ -227,13 +256,17 @@ MUTANTS = [
      "examples/shelf/Shelf/Domain.lean",
      "      Auth.Rows.OAuthStates.claim ShelfDb.oauthStatesRef state expires_ms",
      "      Pure.pure true"),
+    ("shelf session: closeSession leaves the session row in the database",
+     "examples/shelf/Shelf/Domain.lean",
+     "  Auth.Rows.Sessions.close ShelfDb.sessionsRef sid.val",
+     "  return ()"),
     ("shelf route begin: an upload is begun as another member", "examples/shelf/Shelf/Web.lean",
-     "Http.HandlerM.cmd (.begin r.me.user)", "Http.HandlerM.cmd (.begin ⟨\"\", \"\"⟩)"),
+     "Http.HandlerM.cmd (.begin r.me.user.member)", "Http.HandlerM.cmd (.begin ⟨\"\", \"\"⟩)"),
     ("shelf route uploaded: an upload is listed as another member", "examples/shelf/Shelf/Web.lean",
-     "Http.HandlerM.cmd (.seen r.me.user r.captures head)",
+     "Http.HandlerM.cmd (.seen r.me.user.member r.captures head)",
      "Http.HandlerM.cmd (.seen ⟨\"\", \"\"⟩ r.captures head)"),
     ("shelf route delete: a file is deleted as another member", "examples/shelf/Shelf/Web.lean",
-     "Http.HandlerM.cmd (.delete r.me.user r.captures)",
+     "Http.HandlerM.cmd (.delete r.me.user.member r.captures)",
      "Http.HandlerM.cmd (.delete ⟨\"\", \"\"⟩ r.captures)"),
     ("shelf route uploaded: a store that gave no answer is said not to hold the file",
      "examples/shelf/Shelf/Web.lean",
@@ -243,13 +276,39 @@ MUTANTS = [
      "    formatError := faultPage\n    endpoints := [",
      "    formatError := faultPage\n    defaultPolicy := some { csrf := false }\n    endpoints := ["),
     ("shelf session: a request without a session is someone's", "examples/shelf/Shelf/Web.lean",
-     "  verify now_s req := (s.session? now_s req).map fun who =>",
-     "  verify now_s req := (some ((s.session? now_s req).getD ⟨\"\", \"\"⟩)).map fun who =>"),
+     "  Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "    (fun now_s c => { user := { member := c.member, session := c.session }, at_s := Int64.ofNat now_s })\n"
+     "    (.db fun c _ => sessionUserQuery config c)\n"
+     "    (onUnauthenticated := fun _ => (Http.Response.redirect (Routes.home.link ())).setCookie s.session.clear)\n"
+     "    (onForbidden := fun _ => page (Message \"Refused\" \"This form is stale or from another site: reload the shelf.\") 403)",
+     "  { (Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "      (fun now_s c => { user := { member := c.member, session := c.session }, at_s := Int64.ofNat now_s })\n"
+     "      (.db fun c _ => sessionUserQuery config c)\n"
+     "      (onUnauthenticated := fun _ => (Http.Response.redirect (Routes.home.link ())).setCookie s.session.clear)\n"
+     "      (onForbidden := fun _ => page (Message \"Refused\" \"This form is stale or from another site: reload the shelf.\") 403) :\n"
+     "      AuthScheme ShelfDb SessionUser ShelfError SessionCred)\n"
+     "    with verify := fun now_s _ => some { cred := { user := { member := ⟨\"\", \"\"⟩, session := ⟨0⟩ }, at_s := Int64.ofNat now_s }, source := .cookie \"\" } }"),
     ("shelf session: a form token is checked against no key", "examples/shelf/Shelf/Web.lean",
-     "  keys := some s.keys\n", "  keys := none\n"),
+     "  Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "    (fun now_s c => { user := { member := c.member, session := c.session }, at_s := Int64.ofNat now_s })\n"
+     "    (.db fun c _ => sessionUserQuery config c)\n"
+     "    (onUnauthenticated := fun _ => (Http.Response.redirect (Routes.home.link ())).setCookie s.session.clear)\n"
+     "    (onForbidden := fun _ => page (Message \"Refused\" \"This form is stale or from another site: reload the shelf.\") 403)",
+     "  { (Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "      (fun now_s c => { user := { member := c.member, session := c.session }, at_s := Int64.ofNat now_s })\n"
+     "      (.db fun c _ => sessionUserQuery config c)\n"
+     "      (onUnauthenticated := fun _ => (Http.Response.redirect (Routes.home.link ())).setCookie s.session.clear)\n"
+     "      (onForbidden := fun _ => page (Message \"Refused\" \"This form is stale or from another site: reload the shelf.\") 403) :\n"
+     "      AuthScheme ShelfDb SessionUser ShelfError SessionCred)\n"
+     "    with keys := none }"),
+    ("shelf session: a revoked session cookie is still accepted", "examples/shelf/Shelf/Web.lean",
+     "    (.db fun c _ => sessionUserQuery config c)",
+     "    (.pure fun c => some c.user)"),
+    ("shelf session: sign-out does not close the session in the database", "examples/shelf/Shelf/Web.lean",
+     "  let _ ← Http.HandlerM.cmd (.closeSession me.user.session)\n", ""),
     ("shelf session: signing out keeps the session's cookie", "examples/shelf/Shelf/Web.lean",
-     "        return (Http.Response.redirectFor r.request Routes.home ()).setCookie s.session.clear,",
-     "        return Http.Response.redirectFor r.request Routes.home (),"),
+     "  return (Http.Response.redirectFor req Routes.home ()).setCookie s.session.clear",
+     "  return Http.Response.redirectFor req Routes.home ()"),
     ("shelf member: two providers' members of one subject are one", "examples/shelf/Shelf/Web.lean",
      "def memberOf (who : OAuth.Identity) : Member := ⟨who.issuer, who.subject⟩",
      "def memberOf (who : OAuth.Identity) : Member := ⟨\"\", who.subject⟩"),
@@ -257,14 +316,14 @@ MUTANTS = [
      "  if admits config.members who then", "  if true then"),
     ("shelf route uploaded: the store is asked about an id the member has no upload under",
      "examples/shelf/Shelf/Web.lean",
-     "        let some _ ← Http.HandlerM.total (ShelfDb.uploadsRef.get (r.me.user, r.captures))\n"
+     "        let some { state := .pending, .. } ← Http.HandlerM.total (ShelfDb.uploadsRef.get (r.me.user.member, r.captures))\n"
      "          | return (Said.seen .notSeen).response r.request\n", ""),
     ("shelf route upload: an expired form is shown", "examples/shelf/Shelf/Web.lean",
      "    if begun_s + config.upload_s.val ≤ at_s then", "    if false then"),
     ("shelf route upload: a stored upload's form is shown again", "examples/shelf/Shelf/Web.lean",
      "  | some { state := .pending, begun_ms, .. } =>", "  | some { begun_ms, .. } =>"),
     ("shelf page: a member's page lists others' uploads the store does not hold", "examples/shelf/Shelf/Web.lean",
-     "(← Http.HandlerM.total (listed who.user))", "(← Http.HandlerM.total onShelf)"),
+     "(← Http.HandlerM.total (listed who.user.member))", "(← Http.HandlerM.total onShelf)"),
     ("shelf routes: delete is served where the listing is", "examples/shelf/Shelf/Web.lean",
      "def delete : Route FileId := .post (\"files\" /> file </ \"delete\")",
      "def delete : Route FileId := .post (\"files\" /> file </ \"uploaded\")"),
@@ -300,7 +359,7 @@ MUTANTS = [
      "examples/payments/Shop/Domain.lean",
      "  s!\"{order.val.toInt}:{amount.val.toInt}\"", "  s!\"{order.val.toInt}:{(amount.val - amount.val).toInt}\""),
     ("payments place: the key is not recorded", "examples/payments/Shop/Domain.lean",
-     "  placed.once key.val (placeHash order amount)\n"
+     "  ShopDb.placedKeys.once key.val (placeHash order amount)\n"
      "    (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)\n"
      "    (.keyPayloadMismatch key)",
      "  (do let now_ms ← DbM.nowMs; addOrder now_ms order amount)"),
@@ -448,8 +507,8 @@ MUTANTS = [
     ("rookery logIn: the new hash is not stored", "examples/rookery/Rookery/Domain/Txns.lean",
      "      RookeryDb.membersRef.replace_ { m with hash }", "      Pure.pure ()"),
     ("rookery logIn: the session is opened for another account", "examples/rookery/Rookery/Domain/Txns.lean",
-     "Auth.Rows.Sessions.create RookeryDb.sessionsRef id n.val at_s",
-     "Auth.Rows.Sessions.create RookeryDb.sessionsRef id \"root\" at_s"),
+     "Auth.Rows.Sessions.createFresh RookeryDb.sessionsRef n.val at_s",
+     "Auth.Rows.Sessions.createFresh RookeryDb.sessionsRef \"root\" at_s"),
     ("rookery logIn: sessions past maxSessions stay open", "examples/rookery/Rookery/Domain/Txns.lean",
      "(oldest.take (open_.length - config.maxSessions))", "(oldest.take 0)"),
     ("rookery logIn: the newest session is closed, not the oldest", "examples/rookery/Rookery/Domain/Txns.lean",
@@ -480,7 +539,7 @@ MUTANTS = [
     ("rookery post: the post stored has another text", "examples/rookery/Rookery/Domain/Txns.lean",
      "{ author := n, id, body, posted_s := at_s }", "{ author := n, id, body := ⟨\"x\", rfl⟩, posted_s := at_s }"),
     ("rookery post: the answer names another post", "examples/rookery/Rookery/Domain/Txns.lean",
-     "      return .posted id", "      return .posted (id + 1)"),
+     "    return .posted id", "    return .posted (id + 1)"),
     ("rookery post: an account that is not there posts", "examples/rookery/Rookery/Domain/Txns.lean",
      "  if member?.isNone then return .noSuchAccount\n", ""),
     ("rookery delete: an account deletes another's post", "examples/rookery/Rookery/Domain/Txns.lean",
@@ -496,8 +555,8 @@ MUTANTS = [
     ("rookery follow: an account that is not there is followed", "examples/rookery/Rookery/Domain/Txns.lean",
      "  if me?.isNone || target?.isNone then return .noSuchAccount\n", ""),
     ("rookery follow: a follow past the limit is taken", "examples/rookery/Rookery/Domain/Txns.lean",
-     "  if current.length ≥ maxFollowed then return .followLimit",
-     "  if current.length > maxFollowed then return .followLimit"),
+     "  if current ≥ maxFollowed then return .followLimit",
+     "  if current > maxFollowed then return .followLimit"),
     ("rookery follow: the follow is stored the other way round", "examples/rookery/Rookery/Domain/Txns.lean",
      "{ follower := n, followee := whom }", "{ follower := whom, followee := n }"),
     ("rookery follow: nothing is stored", "examples/rookery/Rookery/Domain/Txns.lean",
@@ -517,18 +576,31 @@ MUTANTS = [
     ("rookery api: the number of the last change is not stored", "examples/rookery/Rookery/Domain/Txns.lean",
      "      RookeryDb.membersRef.replace_ { m with lastSeq := seq }\n", ""),
     ("rookery api: another action under a number used is answered as the first", "examples/rookery/Rookery/Domain/Txns.lean",
-     "  apiKeysCodec.once (keyOf n seq) op.text (do", "  apiKeysCodec.once (keyOf n seq) \"\" (do"),
+     "  RookeryDb.apiKeysKeys.once (keyOf n seq) op.text (do", "  RookeryDb.apiKeysKeys.once (keyOf n seq) \"\" (do"),
     ("rookery browser: no session cookie lets anyone in", "examples/rookery/Rookery/Web/Auth.lean",
-     "    (s.session.read s.keys now_s req).map fun c =>",
-     "    ((none : Option SessionClaim)).map fun c =>"),
+     "  Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "    (fun now_s c =>\n"
+     "      let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }\n"
+     "      { user, at_s := Int64.ofNat now_s })\n"
+     "    (.db fun c _ => sessionUserQuery s.config c)\n"
+     "    (flash := some s.flash)\n"
+     "    (onUnauthenticated := fun req => sessionGone req s)",
+     "  { Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "      (fun now_s c =>\n"
+     "        let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }\n"
+     "        { user, at_s := Int64.ofNat now_s })\n"
+     "      (.db fun c _ => sessionUserQuery s.config c)\n"
+     "      (flash := some s.flash)\n"
+     "      (onUnauthenticated := fun req => sessionGone req s)\n"
+     "    with verify := fun _ _ => none }"),
     ("rookery browser: a session logged out still lets its cookie in",
      "examples/rookery/Rookery/Web/Auth.lean",
      "  (fun holder => if holder == some c.user.name.val then some c.user else none) <$>",
      "  (fun _ => some c.user) <$>"),
     ("rookery browser: a cookie is let in without its session's row",
      "examples/rookery/Rookery/Web/Auth.lean",
-     "  resolve := .db fun c _ => sessionUserQuery s.config c",
-     "  resolve := .db fun c _ => pure (some c.user)"),
+     "    (.db fun c _ => sessionUserQuery s.config c)",
+     "    (.db fun c _ => pure (some c.user))"),
     ("rookery browser: a session is read at another time than the request's",
      "examples/rookery/Rookery/Web/Auth.lean",
      "at_s := Int64.ofNat now_s }", "at_s := 0 }"),
@@ -548,12 +620,25 @@ MUTANTS = [
      "  DbM.both ((·.any (·.token.isSome)) <$> RookeryDb.membersRef.get n) (postsOf config n cursor?)"),
     ("rookery api: a change is recorded under another account's key",
      "examples/rookery/Rookery/Domain/Txns.lean",
-     "  apiKeysCodec.once (keyOf n seq) op.text (do", "  apiKeysCodec.once (keyOf ⟨\"root\", rfl⟩ seq) op.text (do"),
+     "  RookeryDb.apiKeysKeys.once (keyOf n seq) op.text (do", "  RookeryDb.apiKeysKeys.once (keyOf ⟨\"root\", rfl⟩ seq) op.text (do"),
 
     ("rookery csrf: the browser's forms are let through whatever their origin and token",
      "examples/rookery/Rookery/Web/Auth.lean",
-     "  flash := some s.flash\n",
-     "  flash := some s.flash\n  customCheckCsrf := some fun _ _ => true\n"),
+     "  Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "    (fun now_s c =>\n"
+     "      let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }\n"
+     "      { user, at_s := Int64.ofNat now_s })\n"
+     "    (.db fun c _ => sessionUserQuery s.config c)\n"
+     "    (flash := some s.flash)\n"
+     "    (onUnauthenticated := fun req => sessionGone req s)",
+     "  { Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "      (fun now_s c =>\n"
+     "        let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }\n"
+     "        { user, at_s := Int64.ofNat now_s })\n"
+     "      (.db fun c _ => sessionUserQuery s.config c)\n"
+     "      (flash := some s.flash)\n"
+     "      (onUnauthenticated := fun req => sessionGone req s)\n"
+     "    with customCheckCsrf := some fun _ _ => true }"),
     ("rookery csrf: the browser's forms are not checked", "examples/rookery/Rookery/Web/Router.lean",
      "    defaultPolicy := some { body_max := some s.config.maxBody_bytes }",
      "    defaultPolicy := some { body_max := some s.config.maxBody_bytes, csrf := false }"),
@@ -592,8 +677,8 @@ MUTANTS = [
      "    check r.env salt.val salt.property password none"),
     ("rookery timeline: a timeline shows every account's posts",
      "examples/rookery/Rookery/Domain/Queries.lean",
-     "  RookeryDb.postsRef.scanKeyset (posts.col.author.anyOf authors) postOrder (cursor?.map (·.keyset))",
-     "  RookeryDb.postsRef.scanKeyset .true_ postOrder (cursor?.map (·.keyset))"),
+     "  RookeryDb.postsRef.scanKeysetFilter\n    ((QueryFilter.ofWhere (posts.col.author.eq n)).or\n      (QueryFilter.inSubquery posts.col.author RookeryDb.followsRef follows.col.followee\n        (follows.col.follower.eq n)))",
+     "  RookeryDb.postsRef.scanKeysetFilter (QueryFilter.ofWhere .true_)"),
     ("rookery api timeline: a bot reads another account's timeline",
      "examples/rookery/Rookery/Web/Router.lean",
      "    (← HandlerM.total (timelineQuery r.env.config r.me.user.name r.params))",
@@ -612,6 +697,10 @@ MUTANTS = [
      "examples/rookery/Rookery/Domain/Queries.lean",
      "  if (← Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef sid.val at_s) == some n.val then",
      "  if (fun _ => true) (← Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef sid.val at_s) then"),
+    ("rookery home: a member reads another account's timeline",
+     "examples/rookery/Rookery/Web/Router.lean",
+     "      (watchTimelineQuery r.env.config r.now_s me.user.name me.user.session r.params) fun",
+     "      (watchTimelineQuery r.env.config r.now_s ⟨\"ann\", rfl⟩ me.user.session r.params) fun"),
 
     # examples/site has no store and no command; its one write is the theme's cookie.
     ("site theme: the theme is not switched", "examples/site/Site/Web.lean",
@@ -669,12 +758,6 @@ TESTED = {
     "shelf route uploaded: a store that gave no answer is said not to hold the file":
         "what a route answers each outcome with is a page and a status, checked by the Loopback "
         "tests; the theorems are of what the commands store and whom they are made as",
-    "shelf session: signing out keeps the session's cookie":
-        "a session is a sealed cookie, not a row: clearing it is a header of the answer, which the "
-        "Loopback test reads",
-    "shelf route uploaded: the store is asked about an id the member has no upload under":
-        "a call made in vain changes no state and no theorem states which calls a route makes: the "
-        "Loopback test asks for `409` with no store to answer, which a `HEAD` would make `504`",
     "shelf route upload: a stored upload's form is shown again":
         "which page a read shows is markup, which no theorem states: the Loopback test asks for "
         "`404` on a stored upload's page",
@@ -695,10 +778,6 @@ TESTED = {
         "the session theorems are of safety, whom a cookie may let in, which letting no one in "
         "keeps: that a live session's cookie opens until its expiry is a run, which the expiry "
         "test makes",
-    "rookery home: the live timeline is read whether or not its session is open":
-        "the live page is not proved confidential at the route (#1219): `timeline_confidential` "
-        "takes the session row as given, and the router's own session check runs before it; the "
-        "test asks the query of a session logged out",
     "rookery visitor: an IPv4-mapped address is another visitor than its IPv4 address":
         "which address a visitor is, is text the key prints; no theorem is about `Ip.print`, so "
         "the test compares the keys of a mapped address and its IPv4 address",
@@ -727,10 +806,17 @@ def app_of(path):
 
 def declaration(lines, number):
     """The declaration or command that holds line `number` (from 1) of `lines`: `theorem
-    say_visible`, or `gate Chat.say_visible` for a `#print axioms` of the axiom gate."""
+    say_visible`, or `gate Chat.say_visible` for a `lanes_gate` of the axiom gate."""
+    cur = lines[number - 1] if 1 <= number <= len(lines) else ""
     for text in reversed(lines[:number]):
-        if m := re.search(r"#print axioms (\S+)", text):
-            return f"gate {m.group(1)}"
+        if m := re.search(r"\blanes_gate\s*\[(.*)", text):
+            # If the error is on a theorem line inside a multi-line `lanes_gate [...]`, name it.
+            if text != cur:
+                if item := re.match(r"\s*([^\s,\[\]]+)", cur.split("--", 1)[0]):
+                    return f"gate {item.group(1)}"
+            body = m.group(1).split("]", 1)[0]
+            first = next((p.strip() for p in body.split(",") if p.strip()), "")
+            return f"gate {first}" if first else "gate"
         if m := mutants.DECLARATION.match(text):
             name = re.match(r"\s*([^\s:({\[]+)", text[m.end():])
             return f"{m.group(1)} {name.group(1)}" if name else m.group(1)
