@@ -857,7 +857,7 @@ the store `main` chooses.
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 438 lines
+`Lanes/Services/S3/IO/Client.lean`, 445 lines
 
 - **Does:** Runs signed S3 calls and multipart uploads over `Http.Client.Pool` (caching each
   multipart part's slice and SHA-256 across retries).

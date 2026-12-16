@@ -703,6 +703,18 @@ def parallelAndStreamTests : Async (List (String × Bool)) := do
     let extra206Bucket ← serveRawOnce
       "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/100\r\nTransfer-Encoding: chunked\r\n\r\n12\r\n0123456789abcdef!!\r\n0\r\n\r\n"
     let extra206Outcome ← S3.downloadToFile extra206Bucket creds (key "extra-206") existingPath reqRange smallCfg
+    let extra206StreamBucket ← serveRawOnce
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/100\r\nTransfer-Encoding: chunked\r\n\r\n12\r\n0123456789abcdef!!\r\n0\r\n\r\n"
+    let extra206StreamBytesRef ← IO.mkRef 0
+    let extra206StreamOutcome ← S3.downloadStream extra206StreamBucket creds (key "extra-206-stream")
+      (fun c => extra206StreamBytesRef.modify (· + c.size)) reqRange smallCfg
+    let extra206StreamBytes ← extra206StreamBytesRef.get
+    let extra206SplitBucket ← serveRawOnce
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/100\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n0123456789abcdef\r\n2\r\n!!\r\n0\r\n\r\n"
+    let extra206SplitBytesRef ← IO.mkRef 0
+    let extra206SplitOutcome ← S3.downloadStream extra206SplitBucket creds (key "extra-206-split")
+      (fun c => extra206SplitBytesRef.modify (· + c.size)) reqRange smallCfg
+    let extra206SplitBytes ← extra206SplitBytesRef.get
     let dupCr206Bucket ← serveRawOnce
       "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/100\r\nContent-Range: bytes 0-15/100\r\nContent-Length: 16\r\n\r\n0123456789abcdef"
     let dupCrChunksRef ← IO.mkRef 0
@@ -826,6 +838,8 @@ def parallelAndStreamTests : Async (List (String × Bool)) := do
           && trunc206Outcome == .answered .unreadable
           && badCl206Outcome == .answered .unreadable && badClChunks == 0
           && extra206Outcome == .answered .unreadable
+          && extra206StreamOutcome == .answered .unreadable && extra206StreamBytes == 0
+          && extra206SplitOutcome == .answered .unreadable && extra206SplitBytes == 16
           && dupCr206Outcome == .answered .unreadable && dupCrChunks == 0
           && unknownSuffixOutcome == .answered .unreadable && unknownSuffixChunks == 0
           && unknownStartOutcome == .answered .unreadable && unknownStartChunks == 0

@@ -306,8 +306,15 @@ def downloadStream (b : Bucket) (creds : SigV4.Source) (key : Key)
       return checked.isSome
     let countChunk (chunk : ByteArray) : Async Unit := do
       unless chunk.isEmpty do
-        written.modify (· + chunk.size)
-        onChunk chunk
+        let prev ← written.get
+        let next := prev + chunk.size
+        written.set next
+        let overflow : Bool := match ← headCheck.get with
+          | some (some expected) => decide (next > expected)
+          | some none => false
+          | none => true
+        unless overflow do
+          onChunk chunk
     let resp ← observing (Client.exchangeStream call config maxBytes onHead countChunk)
     let headResult ← headCheck.get
     let total ← written.get
