@@ -47,6 +47,42 @@ private theorem checkedInt64_eq_some_iff {n : Int} {x : Int64} :
     · intro hx; cases hx
     · intro ⟨hlo, hhi, _⟩; exact absurd ⟨hlo, hhi⟩ h
 
+private theorem checkedInt64_isSome_iff {n : Int} :
+    (checkedInt64 n).isSome = true ↔
+      Int64.minValue.toInt ≤ n ∧ n ≤ Int64.maxValue.toInt := by
+  unfold checkedInt64
+  split <;> simp_all
+
+private theorem map_checkedInt64_isSome_iff {α : Type} (mk : Int64 → α) {n : Int} :
+    (mk <$> checkedInt64 n).isSome = true ↔
+      Int64.minValue.toInt ≤ n ∧ n ≤ Int64.maxValue.toInt := by
+  change (Option.map mk (checkedInt64 n)).isSome = true ↔ _
+  rw [Option.isSome_map]
+  exact checkedInt64_isSome_iff
+
+private theorem map_checkedInt64_eq_some_iff {α : Type} (mk : Int64 → α) (ms : α → Int64)
+    (hmk : ∀ x, ms (mk x) = x) (hms : ∀ a, mk (ms a) = a) {n : Int} {r : α} :
+    (mk <$> checkedInt64 n) = some r ↔
+      Int64.minValue.toInt ≤ n ∧ n ≤ Int64.maxValue.toInt ∧ (ms r).toInt = n := by
+  change Option.map mk (checkedInt64 n) = some r ↔ _
+  cases hc : checkedInt64 n with
+  | none =>
+    simp only [Option.map_none, reduceCtorEq, false_iff, not_and]
+    intro hlo hhi hms_eq
+    have hsome : checkedInt64 n = some (ms r) := checkedInt64_eq_some_iff.mpr ⟨hlo, hhi, hms_eq⟩
+    rw [hc] at hsome
+    cases hsome
+  | some x =>
+    simp only [Option.map_some, Option.some.injEq]
+    have ⟨hlo, hhi, hx⟩ := checkedInt64_eq_some_iff.mp hc
+    constructor
+    · intro h
+      subst h
+      exact ⟨hlo, hhi, by rw [hmk, hx]⟩
+    · intro ⟨_, _, hr⟩
+      have hx' : x = ms r := Int64.toInt_inj.mp (hx.trans hr.symm)
+      rw [hx', hms]
+
 private theorem clampInt64_toInt_eq_of_bounds {n : Int}
     (hlo : Int64.minValue.toInt ≤ n) (hhi : n ≤ Int64.maxValue.toInt) :
     (clampInt64 n).toInt = n := by
@@ -190,17 +226,27 @@ theorem instant_lt_add_of_pos {t : Instant} {d : Duration}
   rw [Instant.lt_iff, Int64.lt_iff_toInt_lt, instant_add_toInt hlo hhi]
   omega
 
-/-- `Instant.checkedAdd` succeeds with exact `Int` sum iff the sum fits in `Int64`. -/
+/-- `Instant.checkedAdd` succeeds with `r` iff the mathematical sum lies in `Int64` bounds and
+equals `r.ms.toInt`. -/
+theorem instant_checkedAdd_eq_some_iff {t : Instant} {d : Duration} {r : Instant} :
+    t.checkedAdd d = some r ↔
+      Int64.minValue.toInt ≤ t.ms.toInt + d.ms.toInt ∧
+      t.ms.toInt + d.ms.toInt ≤ Int64.maxValue.toInt ∧
+      r.ms.toInt = t.ms.toInt + d.ms.toInt :=
+  map_checkedInt64_eq_some_iff Instant.mk Instant.ms (fun _ => rfl) (fun _ => rfl)
+
+/-- `Instant.checkedAdd` returns `some _` iff the mathematical sum lies within both `Int64` bounds. -/
+theorem instant_checkedAdd_isSome_iff {t : Instant} {d : Duration} :
+    (t.checkedAdd d).isSome = true ↔
+      Int64.minValue.toInt ≤ t.ms.toInt + d.ms.toInt ∧
+      t.ms.toInt + d.ms.toInt ≤ Int64.maxValue.toInt :=
+  map_checkedInt64_isSome_iff Instant.mk
+
+/-- `Instant.checkedAdd` returns the exact integer sum when it succeeds. -/
 theorem instant_checkedAdd_toInt {t : Instant} {d : Duration} {r : Instant}
     (h : t.checkedAdd d = some r) :
-    r.ms.toInt = t.ms.toInt + d.ms.toInt := by
-  unfold Instant.checkedAdd at h
-  cases hc : checkedInt64 (t.ms.toInt + d.ms.toInt) with
-  | none => simp [hc] at h
-  | some x =>
-    simp [hc] at h
-    cases h
-    exact (checkedInt64_eq_some_iff.mp hc).2.2
+    r.ms.toInt = t.ms.toInt + d.ms.toInt :=
+  (instant_checkedAdd_eq_some_iff.mp h).2.2
 
 /-- `Instant.checkedAdd` returns `none` when the sum overflows `Int64`. -/
 theorem instant_checkedAdd_none_of_overflow {t : Instant} {d : Duration}
@@ -210,65 +256,142 @@ theorem instant_checkedAdd_none_of_overflow {t : Instant} {d : Duration}
   rw [ite_eq_right (by omega)]
   rfl
 
+/-- `Instant.checkedSub` succeeds with `r` iff the mathematical difference lies in `Int64` bounds
+and equals `r.ms.toInt`. -/
+theorem instant_checkedSub_eq_some_iff {t : Instant} {d : Duration} {r : Instant} :
+    t.checkedSub d = some r ↔
+      Int64.minValue.toInt ≤ t.ms.toInt - d.ms.toInt ∧
+      t.ms.toInt - d.ms.toInt ≤ Int64.maxValue.toInt ∧
+      r.ms.toInt = t.ms.toInt - d.ms.toInt :=
+  map_checkedInt64_eq_some_iff Instant.mk Instant.ms (fun _ => rfl) (fun _ => rfl)
+
+/-- `Instant.checkedSub` returns `some _` iff the mathematical difference lies within both `Int64`
+bounds. -/
+theorem instant_checkedSub_isSome_iff {t : Instant} {d : Duration} :
+    (t.checkedSub d).isSome = true ↔
+      Int64.minValue.toInt ≤ t.ms.toInt - d.ms.toInt ∧
+      t.ms.toInt - d.ms.toInt ≤ Int64.maxValue.toInt :=
+  map_checkedInt64_isSome_iff Instant.mk
+
 /-- `Instant.checkedSub` returns the exact integer difference when it succeeds. -/
 theorem instant_checkedSub_toInt {t : Instant} {d : Duration} {r : Instant}
     (h : t.checkedSub d = some r) :
-    r.ms.toInt = t.ms.toInt - d.ms.toInt := by
-  unfold Instant.checkedSub at h
-  cases hc : checkedInt64 (t.ms.toInt - d.ms.toInt) with
-  | none => simp [hc] at h
-  | some x =>
-    simp [hc] at h
-    cases h
-    exact (checkedInt64_eq_some_iff.mp hc).2.2
+    r.ms.toInt = t.ms.toInt - d.ms.toInt :=
+  (instant_checkedSub_eq_some_iff.mp h).2.2
+
+/-- `Instant.checkedDiff` succeeds with `r` iff the mathematical difference lies in `Int64` bounds
+and equals `r.ms.toInt`. -/
+theorem instant_checkedDiff_eq_some_iff {a b : Instant} {r : Duration} :
+    a.checkedDiff b = some r ↔
+      Int64.minValue.toInt ≤ a.ms.toInt - b.ms.toInt ∧
+      a.ms.toInt - b.ms.toInt ≤ Int64.maxValue.toInt ∧
+      r.ms.toInt = a.ms.toInt - b.ms.toInt :=
+  map_checkedInt64_eq_some_iff Duration.mk Duration.ms (fun _ => rfl) (fun _ => rfl)
+
+/-- `Instant.checkedDiff` returns `some _` iff the mathematical difference lies within both `Int64`
+bounds. -/
+theorem instant_checkedDiff_isSome_iff {a b : Instant} :
+    (a.checkedDiff b).isSome = true ↔
+      Int64.minValue.toInt ≤ a.ms.toInt - b.ms.toInt ∧
+      a.ms.toInt - b.ms.toInt ≤ Int64.maxValue.toInt :=
+  map_checkedInt64_isSome_iff Duration.mk
 
 /-- `Instant.checkedDiff` returns the exact integer difference when it succeeds. -/
 theorem instant_checkedDiff_toInt {a b : Instant} {r : Duration}
     (h : a.checkedDiff b = some r) :
-    r.ms.toInt = a.ms.toInt - b.ms.toInt := by
-  unfold Instant.checkedDiff at h
-  cases hc : checkedInt64 (a.ms.toInt - b.ms.toInt) with
-  | none => simp [hc] at h
-  | some x =>
-    simp [hc] at h
-    cases h
-    exact (checkedInt64_eq_some_iff.mp hc).2.2
+    r.ms.toInt = a.ms.toInt - b.ms.toInt :=
+  (instant_checkedDiff_eq_some_iff.mp h).2.2
+
+/-- `Duration.checkedAdd` succeeds with `r` iff the mathematical sum lies in `Int64` bounds and
+equals `r.ms.toInt`. -/
+theorem duration_checkedAdd_eq_some_iff {a b r : Duration} :
+    a.checkedAdd b = some r ↔
+      Int64.minValue.toInt ≤ a.ms.toInt + b.ms.toInt ∧
+      a.ms.toInt + b.ms.toInt ≤ Int64.maxValue.toInt ∧
+      r.ms.toInt = a.ms.toInt + b.ms.toInt :=
+  map_checkedInt64_eq_some_iff Duration.mk Duration.ms (fun _ => rfl) (fun _ => rfl)
+
+/-- `Duration.checkedAdd` returns `some _` iff the mathematical sum lies within both `Int64`
+bounds. -/
+theorem duration_checkedAdd_isSome_iff {a b : Duration} :
+    (a.checkedAdd b).isSome = true ↔
+      Int64.minValue.toInt ≤ a.ms.toInt + b.ms.toInt ∧
+      a.ms.toInt + b.ms.toInt ≤ Int64.maxValue.toInt :=
+  map_checkedInt64_isSome_iff Duration.mk
 
 /-- `Duration.checkedAdd` returns the exact integer sum when it succeeds. -/
 theorem duration_checkedAdd_toInt {a b r : Duration}
     (h : a.checkedAdd b = some r) :
-    r.ms.toInt = a.ms.toInt + b.ms.toInt := by
-  unfold Duration.checkedAdd at h
-  cases hc : checkedInt64 (a.ms.toInt + b.ms.toInt) with
-  | none => simp [hc] at h
-  | some x =>
-    simp [hc] at h
-    cases h
-    exact (checkedInt64_eq_some_iff.mp hc).2.2
+    r.ms.toInt = a.ms.toInt + b.ms.toInt :=
+  (duration_checkedAdd_eq_some_iff.mp h).2.2
+
+/-- `Duration.checkedSub` succeeds with `r` iff the mathematical difference lies in `Int64` bounds
+and equals `r.ms.toInt`. -/
+theorem duration_checkedSub_eq_some_iff {a b r : Duration} :
+    a.checkedSub b = some r ↔
+      Int64.minValue.toInt ≤ a.ms.toInt - b.ms.toInt ∧
+      a.ms.toInt - b.ms.toInt ≤ Int64.maxValue.toInt ∧
+      r.ms.toInt = a.ms.toInt - b.ms.toInt :=
+  map_checkedInt64_eq_some_iff Duration.mk Duration.ms (fun _ => rfl) (fun _ => rfl)
+
+/-- `Duration.checkedSub` returns `some _` iff the mathematical difference lies within both `Int64`
+bounds. -/
+theorem duration_checkedSub_isSome_iff {a b : Duration} :
+    (a.checkedSub b).isSome = true ↔
+      Int64.minValue.toInt ≤ a.ms.toInt - b.ms.toInt ∧
+      a.ms.toInt - b.ms.toInt ≤ Int64.maxValue.toInt :=
+  map_checkedInt64_isSome_iff Duration.mk
 
 /-- `Duration.checkedSub` returns the exact integer difference when it succeeds. -/
 theorem duration_checkedSub_toInt {a b r : Duration}
     (h : a.checkedSub b = some r) :
-    r.ms.toInt = a.ms.toInt - b.ms.toInt := by
-  unfold Duration.checkedSub at h
-  cases hc : checkedInt64 (a.ms.toInt - b.ms.toInt) with
-  | none => simp [hc] at h
-  | some x =>
-    simp [hc] at h
-    cases h
-    exact (checkedInt64_eq_some_iff.mp hc).2.2
+    r.ms.toInt = a.ms.toInt - b.ms.toInt :=
+  (duration_checkedSub_eq_some_iff.mp h).2.2
+
+/-- `Duration.checkedScale` succeeds with `r` iff the mathematical product lies in `Int64` bounds
+and equals `r.ms.toInt`. -/
+theorem duration_checkedScale_eq_some_iff {n : Nat} {d r : Duration} :
+    d.checkedScale n = some r ↔
+      Int64.minValue.toInt ≤ (n : Int) * d.ms.toInt ∧
+      (n : Int) * d.ms.toInt ≤ Int64.maxValue.toInt ∧
+      r.ms.toInt = (n : Int) * d.ms.toInt :=
+  map_checkedInt64_eq_some_iff Duration.mk Duration.ms (fun _ => rfl) (fun _ => rfl)
+
+/-- `Duration.checkedScale` returns `some _` iff the mathematical product lies within both `Int64`
+bounds. -/
+theorem duration_checkedScale_isSome_iff {n : Nat} {d : Duration} :
+    (d.checkedScale n).isSome = true ↔
+      Int64.minValue.toInt ≤ (n : Int) * d.ms.toInt ∧
+      (n : Int) * d.ms.toInt ≤ Int64.maxValue.toInt :=
+  map_checkedInt64_isSome_iff Duration.mk
 
 /-- `Duration.checkedScale` returns the exact integer product when it succeeds. -/
 theorem duration_checkedScale_toInt {n : Nat} {d r : Duration}
     (h : d.checkedScale n = some r) :
-    r.ms.toInt = (n : Int) * d.ms.toInt := by
-  unfold Duration.checkedScale at h
-  cases hc : checkedInt64 ((n : Int) * d.ms.toInt) with
-  | none => simp [hc] at h
-  | some x =>
-    simp [hc] at h
-    cases h
-    exact (checkedInt64_eq_some_iff.mp hc).2.2
+    r.ms.toInt = (n : Int) * d.ms.toInt :=
+  (duration_checkedScale_eq_some_iff.mp h).2.2
+
+/-- `Duration.checkedNeg` succeeds with `r` iff `-d.ms.toInt` lies in `Int64` bounds and equals
+`r.ms.toInt`. -/
+theorem duration_checkedNeg_eq_some_iff {d r : Duration} :
+    d.checkedNeg = some r ↔
+      Int64.minValue.toInt ≤ -d.ms.toInt ∧
+      -d.ms.toInt ≤ Int64.maxValue.toInt ∧
+      r.ms.toInt = -d.ms.toInt :=
+  map_checkedInt64_eq_some_iff Duration.mk Duration.ms (fun _ => rfl) (fun _ => rfl)
+
+/-- `Duration.checkedNeg` returns `some _` iff `-d.ms.toInt` lies within both `Int64` bounds. -/
+theorem duration_checkedNeg_isSome_iff {d : Duration} :
+    d.checkedNeg.isSome = true ↔
+      Int64.minValue.toInt ≤ -d.ms.toInt ∧
+      -d.ms.toInt ≤ Int64.maxValue.toInt :=
+  map_checkedInt64_isSome_iff Duration.mk
+
+/-- `Duration.checkedNeg` returns the exact negated integer when it succeeds. -/
+theorem duration_checkedNeg_toInt {d r : Duration}
+    (h : d.checkedNeg = some r) :
+    r.ms.toInt = -d.ms.toInt :=
+  (duration_checkedNeg_eq_some_iff.mp h).2.2
 
 /-- Within `Int64` bounds, `Instant.saturatingAdd` agrees with `t + d`. -/
 theorem instant_saturatingAdd_eq_add_of_bounds {t : Instant} {d : Duration}
