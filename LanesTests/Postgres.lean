@@ -786,7 +786,35 @@ def psqlTests : IO (List (String × Bool)) := do
     let cfgPast := { fuelCfg with announced_max := 5 }
     pruned && Live.pruneEvery cfgAt.announced_max > 0
       && Live.pruneExcess cfgAt.announced_max != Live.pruneExcess cfgPast.announced_max
+  let cancelIdsReplyOk : Bool :=
+    let nextStep : Int64 → Core.StepOf String := fun _ =>
+      .send .commit (fun _ => .done (.committed ()) (some "committed")) true
+    let job : Core.JobOf String Unit := {
+      id := 99, reqId := 42, call := .uncounted, startStep := .needId 0 nextStep false, onFail := () }
+    let w : Wire.Line := wire true
+    let line : Core.LineOf Tls.Session String Unit := {
+      wire := w, use := .ids job 0 nextStep 1 }
+    let (pool1, _) := Lanes.Pool.step fuelCfg.policy {} (.checkout 0)
+    let (pool2, _) := Lanes.Pool.step fuelCfg.policy pool1 (.opened 1)
+    let st0 : Core.State Tls.Session String Unit := {
+      pool := pool2
+      lines := Std.HashMap.emptyWithCapacity.insert 1 line
+      rstates := Std.HashMap.emptyWithCapacity.insert 99 { started_ms := 0 } }
+    let (st1, _) := Core.turn fuelCfg st0 (.cancel 42 100)
+    let line1 := st1.lines[1]?.getD line
+    let st1' := { st1 with lines := st1.lines.erase 1 }
+    let seqReply : Reply := .rows { columns := ["nextval"], rows := [[text "100"]], tag := "SELECT 1" }
+    let (st2, acts2) := Core.turn fuelCfg st1' (.wireDone 1 line1 w #[.reply 1 seqReply] false 0 105)
+    let failedUnavail := acts2.any fun
+      | .fail _ (.failed .unavailable) => true
+      | _ => false
+    let noSubmit := !(acts2.any fun | .runWire .. => true | _ => false)
+    let noDeliver := !(acts2.any fun | .deliver .. => true | _ => false)
+    failedUnavail && noSubmit && noDeliver
+      && st2.rstates.isEmpty && st2.clients.isEmpty && st2.retries.isEmpty
   return results ++ [
+    ("postgres: Core.turn terminates a cancelled job as unavailable on a successful sequence ID reply without submitting",
+      cancelIdsReplyOk),
     ("postgres: Core.turn preserves pending work across drainLoop fuel boundaries (254/255/256/260 local draws)",
       drainFuelOk),
     ("postgres: Core.advanceOnLine resumes across 63/64/65 consecutive local freshId draws without dropping",

@@ -479,8 +479,13 @@ def handleSignal (cfg : Config) (now : Nat) (id : Nat) (line : LineOf S D F)
         | some seq, some r =>
           match Sql.Sequence.fetched r with
           | some first =>
-            let (freshId, st') := recordFetchedId cfg ctx.st job.id first seq.block
-            (line, false, pushTodo { ctx with st := st' } (.step job (onId freshId)))
+            if isCancelled ctx.st job.id then
+              let supply' := ctx.st.supply.refill cfg.policy.max first seq.block 0
+              (line, false, pushTodo { ctx with st := { ctx.st with supply := supply' } }
+                (.ended job .dropped none))
+            else
+              let (freshId, st') := recordFetchedId cfg ctx.st job.id first seq.block
+              (line, false, pushTodo { ctx with st := st' } (.step job (onId freshId)))
           | none => (line, false, pushTodo ctx (.ended job .dropped none))
         | none, _ | some _, none => (line, false, pushTodo ctx (.ended job .dropped none))
       else (line, false, ctx)
@@ -491,8 +496,14 @@ def handleSignal (cfg : Config) (now : Nat) (id : Nat) (line : LineOf S D F)
         | some seq, some r =>
           match Sql.Sequence.fetched r with
           | some first =>
-            let (freshId, st') := recordFetchedId cfg ctx.st job.id first seq.block
-            advanceOnLine cfg now id job 64 idleLine (onId freshId) { ctx with st := st' }
+            if isCancelled ctx.st job.id then
+              let supply' := ctx.st.supply.refill cfg.policy.max first seq.block 0
+              let (line', ctx') := giveUpOnLine { ctx with st := { ctx.st with supply := supply' } }
+                id idleLine job
+              (line', false, ctx')
+            else
+              let (freshId, st') := recordFetchedId cfg ctx.st job.id first seq.block
+              advanceOnLine cfg now id job 64 idleLine (onId freshId) { ctx with st := st' }
           | none =>
             advanceOnLine cfg now id job 64 idleLine
               (.send .rollback (fun _ => .done .dropped none) false) ctx
@@ -605,15 +616,19 @@ def stepJob (cfg : Config) (now : Nat) (job : JobOf D F) (s : StepOf D)
     (ctx : TurnCtx S D F) : TurnCtx S D F :=
   match s with
   | .done attempt deliver => pushTodo ctx (.ended job attempt deliver)
-  | .send req onReply isCommit => checkout cfg now (.attempt job req onReply isCommit) ctx
+  | .send req onReply isCommit =>
+    if isCancelled ctx.st job.id then pushTodo ctx (.ended job .dropped none)
+    else checkout cfg now (.attempt job req onReply isCommit) ctx
   | .needId slot onId _ =>
-    let (res, st') := tryDrawLocalId cfg ctx.st job.id slot
-    let ctx := { ctx with st := st' }
-    match res with
-    | .ok freshId => pushTodo ctx (.step job (onId freshId))
-    | .error (some _) => checkout cfg now (.ids job slot onId) ctx
-    | .error none =>
-      pushTodo ctx (.ended job (.error "freshId requires a configured Postgres.Source") none)
+    if isCancelled ctx.st job.id then pushTodo ctx (.ended job .dropped none)
+    else
+      let (res, st') := tryDrawLocalId cfg ctx.st job.id slot
+      let ctx := { ctx with st := st' }
+      match res with
+      | .ok freshId => pushTodo ctx (.step job (onId freshId))
+      | .error (some _) => checkout cfg now (.ids job slot onId) ctx
+      | .error none =>
+        pushTodo ctx (.ended job (.error "freshId requires a configured Postgres.Source") none)
 
 def applyDecision (now : Nat) (job : JobOf D F) (deliver : Option D)
     (decision : CallFlow.Decision Unit Unit) (ctx : TurnCtx S D F) : TurnCtx S D F :=
