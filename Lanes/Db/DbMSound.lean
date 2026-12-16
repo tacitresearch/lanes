@@ -718,6 +718,10 @@ theorem wp_nowMs {eff : Effect} {Db E : Type} [DbState Db] (post : Int64 → Db 
     (m : Moment) (db : Db) :
     (nowMs (eff := eff) (Db := Db) (E := E)).wp post m db ↔ post (Int64.ofNat m.now_ms) db := .rfl
 
+theorem wp_now {eff : Effect} {Db E : Type} [DbState Db] (post : Instant → Db → Prop)
+    (m : Moment) (db : Db) :
+    (now (eff := eff) (Db := Db) (E := E)).wp post m db ↔ post m.instant db := .rfl
+
 theorem wp_freshId {Db E : Type} [DbState Db] (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
     (freshId (Db := Db) (E := E)).wp post m db ↔ ∀ id : Int64, post id db := .rfl
 
@@ -865,6 +869,10 @@ theorem wpTotal_getMoment {eff : Effect} {Db E : Type} [DbState Db] (post : Mome
 theorem wpTotal_nowMs {eff : Effect} {Db E : Type} [DbState Db] (post : Int64 → Db → Prop)
     (m : Moment) (db : Db) :
     (nowMs (eff := eff) (Db := Db) (E := E)).wpTotal post m db ↔ post (Int64.ofNat m.now_ms) db := .rfl
+
+theorem wpTotal_now {eff : Effect} {Db E : Type} [DbState Db] (post : Instant → Db → Prop)
+    (m : Moment) (db : Db) :
+    (now (eff := eff) (Db := Db) (E := E)).wpTotal post m db ↔ post m.instant db := .rfl
 
 theorem wpTotal_freshId {Db E : Type} [DbState Db] (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
     (freshId (Db := Db) (E := E)).wpTotal post m db ↔ ∀ id : Int64, post id db := .rfl
@@ -1027,6 +1035,11 @@ theorem wpTotalFresh_nowMs {eff : Effect} {Db E : Type} [DbState Db] (fresh : In
     (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
     (nowMs (eff := eff) (Db := Db) (E := E)).wpTotalFresh fresh post m db ↔
       post (Int64.ofNat m.now_ms) db := .rfl
+
+theorem wpTotalFresh_now {eff : Effect} {Db E : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (post : Instant → Db → Prop) (m : Moment) (db : Db) :
+    (now (eff := eff) (Db := Db) (E := E)).wpTotalFresh fresh post m db ↔
+      post m.instant db := .rfl
 
 /-- The drawn id is one the assumption admits at the database of the draw. -/
 theorem wpTotalFresh_freshId {Db E : Type} [DbState Db] (fresh : Int64 → Db → Prop)
@@ -1193,6 +1206,11 @@ theorem wpResult_nowMs {eff : Effect} {Db E : Type} [DbState Db] (postOk : Int64
     (postErr : E → Prop) (m : Moment) (db : Db) :
     (nowMs (eff := eff) (Db := Db) (E := E)).wpResult postOk postErr m db ↔
       postOk (Int64.ofNat m.now_ms) db := .rfl
+
+theorem wpResult_now {eff : Effect} {Db E : Type} [DbState Db] (postOk : Instant → Db → Prop)
+    (postErr : E → Prop) (m : Moment) (db : Db) :
+    (now (eff := eff) (Db := Db) (E := E)).wpResult postOk postErr m db ↔
+      postOk m.instant db := .rfl
 
 theorem wpResult_freshId {Db E : Type} [DbState Db] (postOk : Int64 → Db → Prop) (postErr : E → Prop)
     (m : Moment) (db : Db) :
@@ -1383,6 +1401,9 @@ theorem query_run_i_eq {Db E α : Type} [DbState Db] (q : QueryM Db E α) (m : M
 
 @[simp] theorem runQuery_nowMs {Db E : Type} [DbState Db] (m : Moment) (db : Db) :
     (nowMs : QueryM Db E Int64).runQuery m db = .ok (Int64.ofNat m.now_ms) := rfl
+
+@[simp] theorem runQuery_now {Db E : Type} [DbState Db] (m : Moment) (db : Db) :
+    (now : QueryM Db E Instant).runQuery m db = .ok m.instant := rfl
 
 /-- Mapping the abort maps the run's error and changes no step. -/
 theorem run_mapError {eff : Effect} {Db E E' α : Type} [DbState Db] (f : E → E')
@@ -2867,6 +2888,10 @@ theorem writesOnly_nowMs {eff : Effect} {Db E : Type} [DbState Db]
     (ws : List (TableHandle Db)) : (DbM.nowMs : DbM eff Db E Int64).WritesOnly ws :=
   fun _ => trivial
 
+theorem writesOnly_now {eff : Effect} {Db E : Type} [DbState Db]
+    (ws : List (TableHandle Db)) : (DbM.now : DbM eff Db E Instant).WritesOnly ws :=
+  fun _ => trivial
+
 theorem writesOnly_freshId {Db E : Type} [DbState Db]
     (ws : List (TableHandle Db)) : (DbM.freshId : TxnM Db E Int64).WritesOnly ws :=
   fun _ => trivial
@@ -3110,24 +3135,24 @@ attribute [db_wp_simps]
   DbM.commits DbM.bind_eq DbM.pure_eq
   DbM.wp_pure DbM.wp_abort DbM.wp_moment DbM.wp_freshIdK DbM.wp_read
   DbM.wp_write DbM.wp_bothK DbM.wp_bind DbM.wp_map DbM.wp_seq DbM.wp_seqLeft
-  DbM.wp_discard DbM.wp_ite DbM.wp_mapError DbM.wp_liftQuery DbM.wp_getMoment DbM.wp_nowMs
+  DbM.wp_discard DbM.wp_ite DbM.wp_mapError DbM.wp_liftQuery DbM.wp_getMoment DbM.wp_nowMs DbM.wp_now
   DbM.wp_freshId DbM.wp_both DbM.wp_both3 DbM.wp_both4
   DbM.wpTotal_pure DbM.wpTotal_abort DbM.wpTotal_moment DbM.wpTotal_freshIdK
   DbM.wpTotal_read DbM.wpTotal_write DbM.wpTotal_bothK
   DbM.wpTotal_bind DbM.wpTotal_map DbM.wpTotal_seq DbM.wpTotal_seqLeft
   DbM.wpTotal_discard DbM.wpTotal_ite
-  DbM.wpTotal_mapError DbM.wpTotal_liftQuery DbM.wpTotal_getMoment DbM.wpTotal_nowMs
+  DbM.wpTotal_mapError DbM.wpTotal_liftQuery DbM.wpTotal_getMoment DbM.wpTotal_nowMs DbM.wpTotal_now
   DbM.wpTotal_freshId DbM.wpTotal_both DbM.wpTotal_both3 DbM.wpTotal_both4
   DbM.wpTotalFresh_pure DbM.wpTotalFresh_abort DbM.wpTotalFresh_moment DbM.wpTotalFresh_freshIdK
   DbM.wpTotalFresh_read DbM.wpTotalFresh_write DbM.wpTotalFresh_bothK
   DbM.wpTotalFresh_bind DbM.wpTotalFresh_map DbM.wpTotalFresh_seq DbM.wpTotalFresh_seqLeft
   DbM.wpTotalFresh_discard DbM.wpTotalFresh_ite
   DbM.wpTotalFresh_mapError DbM.wpTotalFresh_liftQuery DbM.wpTotalFresh_getMoment
-  DbM.wpTotalFresh_nowMs DbM.wpTotalFresh_freshId DbM.wpTotalFresh_noDraw
+  DbM.wpTotalFresh_nowMs DbM.wpTotalFresh_now DbM.wpTotalFresh_freshId DbM.wpTotalFresh_noDraw
   DbM.wpResult_pure DbM.wpResult_abort DbM.wpResult_moment DbM.wpResult_freshIdK
   DbM.wpResult_read DbM.wpResult_write DbM.wpResult_bothK
   DbM.wpResult_bind DbM.wpResult_ite DbM.wpResult_mapError DbM.wpResult_liftQuery
-  DbM.wpResult_getMoment DbM.wpResult_nowMs DbM.wpResult_freshId DbM.wpResult_both
+  DbM.wpResult_getMoment DbM.wpResult_nowMs DbM.wpResult_now DbM.wpResult_freshId DbM.wpResult_both
   DbM.wp_liftTotal DbM.wpTotal_liftTotal DbM.wpResult_liftTotal
   DbM.wp_ofTotal DbM.wpTotal_ofTotal DbM.wpTotalFresh_ofTotal DbM.wpResult_ofTotal
   TableRef.wp_get TableRef.wp_contains TableRef.wp_getMany TableRef.wp_countWhere

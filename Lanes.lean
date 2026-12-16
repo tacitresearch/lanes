@@ -5,6 +5,7 @@ public import Lanes.Data.Enum
 public import Lanes.Data.Rpc
 public import Lanes.Data.Sample
 public import Lanes.Data.Secret
+public import Lanes.Data.Time
 public import Lanes.Db.AppWrites
 public import Lanes.Db.Basic
 public import Lanes.Db.CallFlow
