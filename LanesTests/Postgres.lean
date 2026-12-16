@@ -812,7 +812,36 @@ def psqlTests : IO (List (String × Bool)) := do
     let noDeliver := !(acts2.any fun | .deliver .. => true | _ => false)
     failedUnavail && noSubmit && noDeliver
       && st2.rstates.isEmpty && st2.clients.isEmpty && st2.retries.isEmpty
+  let cancelPendingCheckoutOk : Bool :=
+    -- With 1 idle line in st0.lines, drain fuel is 1*4 + 256 = 260:
+    -- 1 (.start) + 258 (.needId) + 1 (.send -> checkout) = 260, leaving .pool (.checkout _) in pending.
+    let w : Wire.Line := wire true
+    let line : Core.LineOf Tls.Session String Unit := { wire := w, use := .idle }
+    let (pool1, _) := Lanes.Pool.step fuelCfg.policy {} (.checkout 0)
+    let (pool2, _) := Lanes.Pool.step fuelCfg.policy pool1 (.opened 2)
+    let (pool3, _) := Lanes.Pool.step fuelCfg.policy pool2 (.checkin 2 true)
+    let st0 : Core.State Tls.Session String Unit := {
+      pool := pool3
+      lines := Std.HashMap.emptyWithCapacity.insert 2 line
+      supply := fuelSupply }
+    let sendStep : Core.StepOf String :=
+      .send .commit (fun _ => .done (.committed ()) (some "committed")) true
+    let step := mkNeedIdChain 259 0 false sendStep
+    let (st1, acts1) := Core.turn fuelCfg st0 (.start 77 .uncounted step () 100)
+    let checkoutPending := !st1.pending.isEmpty && !st1.clients.isEmpty
+      && !(acts1.any fun | .runWire .. => true | _ => false)
+    let (st2, acts2) := Core.turn fuelCfg st1 (.cancel 77 105)
+    let failedUnavail := acts2.any fun
+      | .fail _ (.failed .unavailable) => true
+      | _ => false
+    let noSubmit := !(acts2.any fun | .runWire .. => true | _ => false)
+    let noDeliver := !(acts2.any fun | .deliver .. => true | _ => false)
+    let connReturnedIdle := st2.pool.idle.contains 2 && st2.lines.contains 2
+    checkoutPending && failedUnavail && noSubmit && noDeliver && connReturnedIdle
+      && st2.clients.isEmpty && st2.rstates.isEmpty && st2.retries.isEmpty && st2.pending.isEmpty
   return results ++ [
+    ("postgres: Core.turn does not dispatch a cancelled pending checkout when an idle connection is available",
+      cancelPendingCheckoutOk),
     ("postgres: Core.turn terminates a cancelled job as unavailable on a successful sequence ID reply without submitting",
       cancelIdsReplyOk),
     ("postgres: Core.turn preserves pending work across drainLoop fuel boundaries (254/255/256/260 local draws)",

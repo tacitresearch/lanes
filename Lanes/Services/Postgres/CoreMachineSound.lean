@@ -171,9 +171,12 @@ private theorem pooled_preserves_cleared (cfg : Config) (now : Nat) (ev : Lanes.
           | some (want, _) =>
             let clients := clients.erase client
             let ctx := { ctx with st := { st with clients } }
-            let (sent, ctx) := submitOnLine cfg now conn want ctx
-            if sent then ctx
-            else refused want (pushTodo ctx (.pool (.checkin conn false)))
+            if want.job?.any (fun job => isCancelled ctx.st job.id) then
+              refused want (pushTodo ctx (.pool (.checkin conn true)))
+            else
+              let (sent, ctx) := submitOnLine cfg now conn want ctx
+              if sent then ctx
+              else refused want (pushTodo ctx (.pool (.checkin conn false)))
           | none =>
             pushTodo { ctx with st := { st with clients } } (.pool (.checkin conn true))
         | .refuse client _ =>
