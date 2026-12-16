@@ -103,7 +103,10 @@ def innerServer (M : Type) [DecidableEq M] :
     Rpc.Server (InnerState M) M Answer (Event M) where
   init := ⟨[], [], []⟩
   receive d call :=
-    { d with slots := d.slots ++ [(call.request, .pending)] }
+    if call.id == d.slots.length then
+      { d with slots := d.slots ++ [(call.request, .pending)] }
+    else
+      d
   answer d slot a :=
     match d.slots[slot]? with
     | none => none
@@ -203,15 +206,17 @@ private theorem slot_ne_of_delivered_pending {d : InnerState M} (h : InnerSound 
 private theorem inner_sound_receive {d : InnerState M} {call : Rpc.Call M} (h : InnerSound d) :
     InnerSound ((innerServer M).receive d call) := by
   simp only [innerServer]
-  refine ⟨h.1, ?_, ?_⟩
-  · intro slot msg hq
-    have hs := h.2.1 slot msg hq
-    rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hs).1]
-    exact hs
-  · intro slot msg hd
-    have hs := h.2.2 slot msg hd
-    rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hs).1]
-    exact hs
+  split
+  · refine ⟨h.1, ?_, ?_⟩
+    · intro slot msg hq
+      have hs := h.2.1 slot msg hq
+      rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hs).1]
+      exact hs
+    · intro slot msg hd
+      have hs := h.2.2 slot msg hd
+      rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hs).1]
+      exact hs
+  · exact h
 
 omit [DecidableEq M] in
 private theorem inner_sound_set_pending {d : InnerState M} (h : InnerSound d) {slot : Nat}
@@ -291,7 +296,9 @@ theorem sound_receive {d : State K M} {call : Rpc.Call (Idempotent.Keyed K M)}
     · exact inner_sound_receive h.2.1
   · simp only [server, Idempotent.serverWithPolicy]; split
     · exact h.2.2
-    · simp [innerServer, h.2.2]
+    · have hlen : d.slots.length = d.inner.slots.length := by
+        simpa using (congrArg List.length h.2.2).symm
+      simp [innerServer, hlen, h.2.2]
 
 theorem sound_answer {d d' : State K M} {call : Nat} {a : Answer}
     (h : Sound d) (ha : (server K M).answer d call a = some d') : Sound d' := by
