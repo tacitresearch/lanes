@@ -125,7 +125,7 @@ private theorem addOrder_preserves_all (now_ms : Int64) (order : OrderId) (amoun
   | none =>
     simp only [TableMap.insert_of_get_none hget, true_implies, not_true_eq_false, false_implies,
       and_true]
-    refine ShopDb.chargesQueue.wp_enqueueWithId _ _ _ m _ ?_ (fun _ _ => by simp [DbM.wp_abort])
+    refine ShopDb.chargesQueue.wp_enqueueWithId _ _ _ m _ ?_ (fun _ _ => by simp)
     intro jNew rNew _ hcon
     db_wp [ShopDb.chargesQueue_ref]
     rw [TableMap.insert_of_get_none (by simpa [TableMap.contains_eq_isSome] using hcon)]

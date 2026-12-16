@@ -40,7 +40,7 @@ private theorem sessionTxn_open (at_s : Int64) (n : Name) (sid : SessionId) (m :
       m db := by
   unfold sessionTxn
   db_wp [hget, huser]
-  refine ⟨fun _ => Auth.Rows.Sessions.wpTotal_accepts _ _ _ _ _ _ _ (by simp [hget])
+  refine ⟨Auth.Rows.Sessions.wpTotal_accepts _ _ _ _ _ _ _ (by simp [hget])
     (fun r' hr' _ => ?_) (fun r' hr' hl => ?_), nofun⟩ <;>
     simp only [RookeryDb.sessionsRef_getMap, hget, Option.some.injEq] at hr' <;> subst hr'
   · simp [huser, hid]

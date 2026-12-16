@@ -908,6 +908,32 @@ private theorem map_replace_hasKey_perm [BEq K] [LawfulBEq K] {t : TableRef S K 
   simp only [List.map_cons, hhead, htail] at hp2
   simpa [TableMap.upsert] using hp2
 
+private theorem filter_perm_pred {t : TableRef S K V} {s : S} {raw : Sql.State}
+    (hr : t.Represents s raw) (rowPred : Sql.Row → Bool) (vPred : V → Bool)
+    (hmatch : ∀ v, rowPred (t.codec.toRow v) = vPred v) :
+    (raw.rows t.name |>.filter rowPred).Perm (((t.getMap s).filter vPred).map t.codec.toRow) := by
+  have h1 := hr.rowsPerm.filter rowPred
+  have h2 : (((t.getMap s).entries.map fun kv => t.codec.toRow kv.2).filter rowPred) =
+      (((t.getMap s).filter vPred).map t.codec.toRow) := by
+    simp only [TableMap.filter]
+    generalize (t.getMap s).entries = l
+    induction l with
+    | nil => rfl
+    | cons kv rest ih =>
+      simp only [List.map_cons, List.filter_cons, hmatch]
+      cases vPred kv.2 <;> simp only [↓reduceIte, Bool.false_eq_true, List.map_cons, ih]
+  rwa [h2] at h1
+
+private theorem any_rows_eq_existsWhere {t : TableRef S K V} {s : S} {raw : Sql.State}
+    (hr : t.Represents s raw) (rowPred : Sql.Row → Bool) (vPred : V → Bool)
+    (hmatch : ∀ v, rowPred (t.codec.toRow v) = vPred v) :
+    (raw.rows t.name).any rowPred = (t.getMap s).existsWhere vPred := by
+  simp only [TableMap.existsWhere]
+  rw [hr.rowsPerm.any_eq, List.any_map]
+  congr 1
+  funext kv
+  exact hmatch kv.2
+
 private theorem richScan_matches_toRow {t : TableRef S K V} (w : WhereClause t.codec)
     (after? : Option (KeysetCursor t.codec)) (order : OrderBy t.codec) (limit : Nat)
     (v : V) :
@@ -922,29 +948,13 @@ private theorem richScan_matches_toRow {t : TableRef S K V} (w : WhereClause t.c
 
 private theorem filter_perm_where {t : TableRef S K V} {s : S} {raw : Sql.State}
     (hr : t.Represents s raw) (w : WhereClause t.codec)
-    (after? : Option (KeysetCursor t.codec)) (order : OrderBy t.codec) (limit : Nat)
-    :
+    (after? : Option (KeysetCursor t.codec)) (order : OrderBy t.codec) (limit : Nat) :
     let sc : Sql.Scan :=
       { table := t.table, where_ := w.sql, keyset := after?.map (·.bound),
         orderBy := order.specs, limit }
     let pred v := w.eval v && match after? with | none => true | some c => c.eval v
-    (raw.rows t.name |>.filter sc.matches).Perm (((t.getMap s).filter pred).map t.codec.toRow) := by
-  intro sc pred
-  have h1 := hr.rowsPerm.filter sc.matches
-  have h2 : (((t.getMap s).entries.map fun kv => t.codec.toRow kv.2).filter sc.matches) =
-      (((t.getMap s).filter pred).map t.codec.toRow) := by
-    simp only [TableMap.filter]
-    generalize (t.getMap s).entries = l
-    induction l with
-    | nil => rfl
-    | cons kv rest ih =>
-      simp only [List.map_cons, List.filter_cons]
-      have hm : sc.matches (t.codec.toRow kv.2) = pred kv.2 :=
-        richScan_matches_toRow w after? order limit kv.2
-      rw [hm]
-      cases pred kv.2 <;> simp only [↓reduceIte, Bool.false_eq_true, List.map_cons, ih]
-  rw [h2] at h1
-  exact h1
+    (raw.rows t.name |>.filter sc.matches).Perm (((t.getMap s).filter pred).map t.codec.toRow) :=
+  filter_perm_pred hr _ _ (richScan_matches_toRow w after? order limit)
 
 /-- 1/24: SQL soundness of `TableRef.getOp`. -/
 theorem get_sql_sound [BEq K] [LawfulBEq K] (t : TableRef S K V) (k : K)
@@ -1330,34 +1340,25 @@ theorem existsWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
   refine ⟨.bool ((raw.rows t.name).any sc.matches), ?_, ?_⟩
   · rw [sqlOp_exec_of_valid hvalid (by simpa [existsWhereOp, Sql.Op.table] using hr.holds)]
     rfl
-  · simp only [existsWhereOp, decodeBool, TableMap.existsWhere]
-    rw [hr.rowsPerm.any_eq, List.any_map]
-    congr 1
-    generalize (t.getMap s).entries = l
-    induction l with
-    | nil => rfl
-    | cons kv rest ih =>
-      simp only [List.any_cons, Function.comp_apply, sc, Sql.Scan.matches,
-        Option.all_none, Bool.and_true, w.sound, ih]
+  · simp only [existsWhereOp, decodeBool]
+    rw [any_rows_eq_existsWhere hr sc.matches w.eval (fun v => by
+      simp [sc, Sql.Scan.matches, w.sound])]
 
-private theorem scanCore_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
-    (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat)
-    {s : S} {raw : Sql.State} (hr : t.Represents s raw) :
-    let sc : Sql.Scan :=
-      { table := t.table, where_ := w.sql, keyset := after?.map (·.bound),
-        orderBy := order.specs, limit }
-    let pred v := w.eval v && match after? with | none => true | some c => c.eval v
-    decodeRows t.codec (sc.run (raw.rows t.name)) =
-      .ok ((t.getMap s).scanInOrder pred order.before limit) := by
-  intro sc pred
-  have hfp := filter_perm_where hr w after? order limit
-  have hnd_sub : (((t.getMap s).filter pred).map fun v => t.table.keyOf (t.codec.toRow v)).Nodup := by
-    have hsub : ((t.getMap s).filter pred).Sublist ((t.getMap s).entries.map Prod.snd) := by
+private theorem scanPredCore_sql_sound (t : TableRef S K V) (sc : Sql.Scan)
+    (htab : sc.table = t.table) (order : OrderBy t.codec) (hord : sc.orderBy = order.specs)
+    (rowPred : Sql.Row → Bool) (vPred : V → Bool)
+    {s : S} {raw : Sql.State} (hr : t.Represents s raw)
+    (hmatch : ∀ v, rowPred (t.codec.toRow v) = vPred v) :
+    decodeRows t.codec (((raw.rows t.name).filter rowPred).mergeSort sc.before |>.take sc.limit) =
+      .ok ((t.getMap s).scanInOrder vPred order.before sc.limit) := by
+  have hfp := filter_perm_pred hr rowPred vPred hmatch
+  have hnd_sub : (((t.getMap s).filter vPred).map fun v => t.table.keyOf (t.codec.toRow v)).Nodup := by
+    have hsub : ((t.getMap s).filter vPred).Sublist ((t.getMap s).entries.map Prod.snd) := by
       simp only [TableMap.filter]
       exact List.filter_sublist.map Prod.snd
     exact (keys_nodup_toRow hr).sublist (hsub.map _)
-  have hms := mergeSort_richScan_map_toRow sc order rfl rfl hfp hnd_sub
-  simp only [Sql.Scan.run, TableMap.scanInOrder]
+  have hms := mergeSort_richScan_map_toRow sc order htab hord hfp hnd_sub
+  simp only [TableMap.scanInOrder]
   rw [hms, ← List.map_take, decodeRows_map_toRow]
 
 /-- 6/24: SQL soundness of `TableRef.scanWhereOp`. -/
@@ -1370,8 +1371,9 @@ theorem scanWhere_sql_sound (t : TableRef S K V) (w : WhereClause t.codec)
   refine ⟨.rows (sc.run (raw.rows t.name)), ?_, ?_⟩
   · rw [sqlOp_exec_of_valid hvalid (by simpa [scanWhereOp, Sql.Op.table] using hr.holds)]
     rfl
-  · have h := scanCore_sql_sound t w order none limit hr
-    simpa [scanWhereOp, decodeRowList, sc] using h
+  · have h := scanPredCore_sql_sound t sc rfl order rfl sc.matches
+      (fun v => w.eval v && true) hr (richScan_matches_toRow w none order limit)
+    simpa [scanWhereOp, decodeRowList, Sql.Scan.run, sc] using h
 
 /-- 7/24: SQL soundness of `TableRef.scanKeysetOp`. -/
 theorem scanKeyset_sql_sound {C : Type} (t : TableRef S K V) (w : WhereClause t.codec)
@@ -1387,8 +1389,10 @@ theorem scanKeyset_sql_sound {C : Type} (t : TableRef S K V) (w : WhereClause t.
   refine ⟨.rows (sc.run (raw.rows t.name)), ?_, ?_⟩
   · rw [sqlOp_exec_of_valid hvalid (by simpa [scanKeysetOp, Sql.Op.table] using hr.holds)]
     rfl
-  · have h := scanCore_sql_sound t w order.toOrderBy (order.cursorOfPage page) limit hr
-    cases page <;> simpa [scanKeysetOp, decodeRowList, sc, TableMap.scanKeyset,
+  · have h := scanPredCore_sql_sound t sc rfl order.toOrderBy rfl sc.matches
+      (fun v => w.eval v && match order.cursorOfPage page with | none => true | some c => c.eval v)
+      hr (richScan_matches_toRow w (order.cursorOfPage page) order.toOrderBy limit)
+    cases page <;> simpa [scanKeysetOp, decodeRowList, Sql.Scan.run, sc, TableMap.scanKeyset,
       KeysetOrder.cursorOfPage] using h
 
 private theorem richScan_matchesFilter_toRow {t : TableRef S K V} (f : QueryFilter t)
@@ -1404,34 +1408,6 @@ private theorem richScan_matchesFilter_toRow {t : TableRef S K V} (f : QueryFilt
   | none => simp
   | some c => simp [c.sound, Bool.and_comm]
 
-private theorem filter_perm_queryFilter {t : TableRef S K V} {s : S} {raw : Sql.State}
-    (hr : DbState.Stores raw s) (f : QueryFilter t)
-    (after? : Option (KeysetCursor t.codec)) (order : OrderBy t.codec) (limit : Nat) :
-    let sc : Sql.Scan :=
-      { table := t.table, keyset := after?.map (·.bound),
-        orderBy := order.specs, limit }
-    let pred v := f.eval s v && match after? with | none => true | some c => c.eval v
-    (raw.rows t.name |>.filter (sc.matchesFilter f.sql raw)).Perm
-      (((t.getMap s).filter pred).map t.codec.toRow) := by
-  intro sc pred
-  have hrep := t.stores_get raw s hr
-  have h1 := hrep.rowsPerm.filter (sc.matchesFilter f.sql raw)
-  have h2 : (((t.getMap s).entries.map fun kv => t.codec.toRow kv.2).filter
-        (sc.matchesFilter f.sql raw)) =
-      (((t.getMap s).filter pred).map t.codec.toRow) := by
-    simp only [TableMap.filter]
-    generalize (t.getMap s).entries = l
-    induction l with
-    | nil => rfl
-    | cons kv rest ih =>
-      simp only [List.map_cons, List.filter_cons]
-      have hm : sc.matchesFilter f.sql raw (t.codec.toRow kv.2) = pred kv.2 :=
-        richScan_matchesFilter_toRow f after? order limit hr kv.2
-      rw [hm]
-      cases pred kv.2 <;> simp only [↓reduceIte, Bool.false_eq_true, List.map_cons, ih]
-  rw [h2] at h1
-  exact h1
-
 /-- SQL soundness of `TableRef.countFilterOp`. -/
 theorem countFilter_sql_sound (t : TableRef S K V) (f : QueryFilter t)
     (hvalid : (t.countFilterOp f).sql.valid = true) :
@@ -1444,7 +1420,8 @@ theorem countFilter_sql_sound (t : TableRef S K V) (f : QueryFilter t)
       (hextra := by simpa [countFilterOp, Sql.Op.extraTables] using f.holdsSub raw s hr)]
     rfl
   · simp only [countFilterOp, decodeCount, TableMap.countWhere]
-    have hfp := filter_perm_queryFilter hr f none .pk 0
+    have hfp := filter_perm_pred (t.stores_get raw s hr) (sc.matchesFilter f.sql raw)
+      (fun v => f.eval s v && true) (richScan_matchesFilter_toRow f none .pk 0 hr)
     have hlen := hfp.length_eq
     simp only [List.length_map, TableMap.filter, Bool.and_true] at hlen
     exact congrArg Except.ok hlen
@@ -1460,36 +1437,9 @@ theorem existsFilter_sql_sound (t : TableRef S K V) (f : QueryFilter t)
       (by simpa [existsFilterOp, Sql.Op.table] using (t.stores_get raw s hr).holds)
       (hextra := by simpa [existsFilterOp, Sql.Op.extraTables] using f.holdsSub raw s hr)]
     rfl
-  · simp only [existsFilterOp, decodeBool, TableMap.existsWhere]
-    rw [(t.stores_get raw s hr).rowsPerm.any_eq, List.any_map]
-    congr 1
-    generalize (t.getMap s).entries = l
-    induction l with
-    | nil => rfl
-    | cons kv rest ih =>
-      simp only [List.any_cons, Function.comp_apply, sc, Sql.Scan.matchesFilter, Sql.Scan.matches,
-        Sql.Where.holds, Option.all_none, Bool.and_true, Bool.true_and, f.sound raw s hr, ih]
-
-private theorem scanFilterCore_sql_sound (t : TableRef S K V) (f : QueryFilter t)
-    (order : OrderBy t.codec) (after? : Option (KeysetCursor t.codec)) (limit : Nat)
-    {s : S} {raw : Sql.State} (hr : DbState.Stores raw s) :
-    let sc : Sql.Scan :=
-      { table := t.table, keyset := after?.map (·.bound),
-        orderBy := order.specs, limit }
-    let pred v := f.eval s v && match after? with | none => true | some c => c.eval v
-    decodeRows t.codec (sc.runFilter f.sql raw (raw.rows t.name)) =
-      .ok ((t.getMap s).scanInOrder pred order.before limit) := by
-  intro sc pred
-  have hrep := t.stores_get raw s hr
-  have hfp := filter_perm_queryFilter hr f after? order limit
-  have hnd_sub : (((t.getMap s).filter pred).map fun v => t.table.keyOf (t.codec.toRow v)).Nodup := by
-    have hsub : ((t.getMap s).filter pred).Sublist ((t.getMap s).entries.map Prod.snd) := by
-      simp only [TableMap.filter]
-      exact List.filter_sublist.map Prod.snd
-    exact (keys_nodup_toRow hrep).sublist (hsub.map _)
-  have hms := mergeSort_richScan_map_toRow sc order rfl rfl hfp hnd_sub
-  simp only [Sql.Scan.runFilter, TableMap.scanInOrder]
-  rw [hms, ← List.map_take, decodeRows_map_toRow]
+  · simp only [existsFilterOp, decodeBool]
+    rw [any_rows_eq_existsWhere (t.stores_get raw s hr) (sc.matchesFilter f.sql raw) (f.eval s)
+      (fun v => by simp [sc, Sql.Scan.matchesFilter, Sql.Scan.matches, Sql.Where.holds, f.sound raw s hr])]
 
 /-- SQL soundness of `TableRef.scanFilterOp`. -/
 theorem scanFilter_sql_sound (t : TableRef S K V) (f : QueryFilter t)
@@ -1503,8 +1453,10 @@ theorem scanFilter_sql_sound (t : TableRef S K V) (f : QueryFilter t)
       (by simpa [scanFilterOp, Sql.Op.table] using (t.stores_get raw s hr).holds)
       (hextra := by simpa [scanFilterOp, Sql.Op.extraTables] using f.holdsSub raw s hr)]
     rfl
-  · have h := scanFilterCore_sql_sound t f order none limit hr
-    simpa [scanFilterOp, decodeRowList, sc] using h
+  · have h := scanPredCore_sql_sound t sc rfl order rfl (sc.matchesFilter f.sql raw)
+      (fun v => f.eval s v && true) (t.stores_get raw s hr)
+      (richScan_matchesFilter_toRow f none order limit hr)
+    simpa [scanFilterOp, decodeRowList, Sql.Scan.runFilter, sc] using h
 
 /-- SQL soundness of `TableRef.scanKeysetFilterOp`. -/
 theorem scanKeysetFilter_sql_sound {C : Type} (t : TableRef S K V) (f : QueryFilter t)
@@ -1522,9 +1474,12 @@ theorem scanKeysetFilter_sql_sound {C : Type} (t : TableRef S K V) (f : QueryFil
       (by simpa [scanKeysetFilterOp, Sql.Op.table] using (t.stores_get raw s hr).holds)
       (hextra := by simpa [scanKeysetFilterOp, Sql.Op.extraTables] using f.holdsSub raw s hr)]
     rfl
-  · have h := scanFilterCore_sql_sound t f order.toOrderBy (order.cursorOfPage page) limit hr
-    cases page <;> simpa [scanKeysetFilterOp, decodeRowList, sc, TableMap.scanKeyset,
-      KeysetOrder.cursorOfPage] using h
+  · have h := scanPredCore_sql_sound t sc rfl order.toOrderBy rfl (sc.matchesFilter f.sql raw)
+      (fun v => f.eval s v && match order.cursorOfPage page with | none => true | some c => c.eval v)
+      (t.stores_get raw s hr)
+      (richScan_matchesFilter_toRow f (order.cursorOfPage page) order.toOrderBy limit hr)
+    cases page <;> simpa [scanKeysetFilterOp, decodeRowList, Sql.Scan.runFilter, sc,
+      TableMap.scanKeyset, KeysetOrder.cursorOfPage] using h
 
 private theorem agg_vals_perm (t : TableRef S K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue)
