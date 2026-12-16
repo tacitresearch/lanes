@@ -6,7 +6,7 @@ module
 
 public import Lanes.Services.Postgres.Conn
 public import Lanes.Lib.Crypto.Hmac
-public import Lanes.Lib.Crypto.Digest
+public import Lanes.Lib.Crypto.Native
 public import Lanes.Db.Migration
 public import Lanes.Db.Query
 public import Lanes.Lib.Encoding.Digits

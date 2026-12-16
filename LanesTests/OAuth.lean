@@ -971,6 +971,11 @@ def refreshTests : List (String × Bool) :=
         && TokenCipher.decrypt? keys0 "other" "alice" .refresh encRt == none
         && TokenCipher.decrypt? keys0 "hub" "alice" .access encRt == none
         && TokenCipher.decrypt? (Auth.Keys.of key2) "hub" "alice" .refresh encRt == none),
+    ("oauth refresh: TokenCipher preserves v1 key/nonce derivation and decrypts pre-upgrade ciphertexts",
+      let preUpgradeV1 :=
+        "v1.0.4voMfCkf96Af8ZvOTMvftyz7BEEBqtuCVSHfnTENrTl4eykgEnoVYJV_yMuo4TC3e24cM3Y5VA"
+      TokenCipher.decrypt? keys0 "hub" "alice" .refresh preUpgradeV1 == some rt
+        && encRt == preUpgradeV1),
     ("oauth refresh: Refresh.request builds RFC 6749 §6 form body with optional scope",
       Refresh.request client rt == [("grant_type", "refresh_token"), ("refresh_token", rt.reveal),
           ("client_id", "app"), ("client_secret", "s3cret")]
