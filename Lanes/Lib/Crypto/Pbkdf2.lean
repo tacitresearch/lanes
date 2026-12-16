@@ -11,9 +11,10 @@ PBKDF2 with HMAC-SHA-256 (RFC 8018), which SCRAM-SHA-256 calls `Hi`. It is for a
 to a server that asks for it, not for digesting passwords: those are Argon2id.
 
 `deriveReference` is the pure Lean definition used for proofs; at runtime `derive` runs OpenSSL's
-`PKCS5_PBKDF2_HMAC` (`lanes_pbkdf2_sha256` in `native/lanes.c`), falling back to `deriveReference`
-if an argument exceeds OpenSSL's `int` range or OpenSSL returns an error. Tested against RFC
-7914's vectors, `deriveReference`, and Python's `hashlib` (`LanesTests/Crypto.lean`).
+`PKCS5_PBKDF2_HMAC` (`lanes_pbkdf2_sha256` in `native/lanes.c`), aborting fail-closed via
+`cryptoFatal` if an argument exceeds OpenSSL's `int` range or OpenSSL returns an error, rather
+than silently executing the timing-unsafe Lean reference. Tested against RFC 7914's vectors,
+`deriveReference`, and Python's `hashlib` (`LanesTests/Crypto.lean`).
 -/
 
 @[expose] public section
@@ -50,10 +51,11 @@ def deriveReference (password salt : ByteArray) (iterations length : Nat) : Byte
 private def deriveImpl (password salt : ByteArray) (iterations length : Nat) : ByteArray :=
   if iterations == 0 || length == 0 then .empty
   else if iterations ≤ 0x7FFFFFFF && length ≤ 0x7FFFFFFF then
-    (Lanes.pbkdf2Sha256 password salt iterations.toUInt32 length.toUInt32).getD
-      (deriveReference password salt iterations length)
+    match Lanes.pbkdf2Sha256 password salt iterations.toUInt32 length.toUInt32 with
+    | some out => out
+    | none => cryptoFatal "Lanes.Pbkdf2.derive: OpenSSL PKCS5_PBKDF2_HMAC failed"
   else
-    deriveReference password salt iterations length
+    cryptoFatal "Lanes.Pbkdf2.derive: iterations or length exceeds OpenSSL INT_MAX"
 
 /-- The first `length` bytes of the key derived from `password` and `salt`; empty when
 `iterations = 0`. -/

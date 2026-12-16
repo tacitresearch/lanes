@@ -7,7 +7,7 @@ module
 public import Lanes.Services.Sqlite.Sql
 public import Lanes.Db.DbM
 public import Lanes.Db.Migration
-public import Lanes.Lib.Crypto.Digest
+public import Lanes.Lib.Crypto.Native
 
 /-!
 What SQLite as a store decides, pure, so that `Lanes/Services/Sqlite/IO/Database.lean` only

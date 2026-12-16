@@ -31,132 +31,32 @@ namespace Lanes.OAuth
 
 namespace TokenCipher
 
-private theorem foldl_max_ge (l : List Auth.Signer) (m : Nat) :
-    m ≤ l.foldl (fun acc s => max acc (Digits.toChars 10 s.id).length) m := by
-  induction l generalizing m with
-  | nil => exact Nat.le_refl _
-  | cons s rest ih =>
-    simp only [List.foldl_cons]
-    exact Nat.le_trans (Nat.le_max_left _ _) (ih _)
-
-private theorem foldl_max_mem {l : List Auth.Signer} {s : Auth.Signer} (h : s ∈ l) (m : Nat) :
-    (Digits.toChars 10 s.id).length ≤
-      l.foldl (fun acc s => max acc (Digits.toChars 10 s.id).length) m := by
-  induction l generalizing m with
-  | nil => cases h
-  | cons a rest ih =>
-    simp only [List.foldl_cons]
-    rcases List.mem_cons.mp h with rfl | h
-    · exact Nat.le_trans (Nat.le_max_right _ _) (foldl_max_ge rest _)
-    · exact ih h _
-
-private theorem length_le_maxKeyIdDigits {keys : Auth.Keys} {id : Nat} {k : Hmac.Key}
-    (h : keys.find? id = some k) :
-    (Digits.toChars 10 id).length ≤ maxKeyIdDigits keys := by
-  simp only [Auth.Keys.find?, Option.map_eq_some_iff] at h
-  obtain ⟨s, hs, _⟩ := h
-  have hmem := List.mem_of_find?_eq_some hs
-  have hid : s.id = id := by simpa using List.find?_some hs
-  rw [← hid]
-  exact foldl_max_mem hmem 0
-
-private theorem byteArray_extract_append_left (a b : ByteArray) :
-    (a ++ b).extract 0 a.size = a := by
-  apply ByteArray.ext
-  apply Array.ext
-  · change ((a ++ b).extract 0 a.size).size = a.size
-    rw [ByteArray.size_extract, ByteArray.size_append]
-    omega
-  · intro i hi1 hi2
-    have hlt : i < a.size := hi2
-    have h1 : ((a ++ b).extract 0 a.size)[i]'hi1 =
-        (a ++ b)[0 + i]'(by rw [ByteArray.size_append]; omega) :=
-      ByteArray.getElem_extract hi1
-    have h2 : (a ++ b)[0 + i]'(by rw [ByteArray.size_append]; omega) = a[i]'hlt := by
-      simpa using ByteArray.getElem_append_left hlt (b := b)
-    exact h1.trans h2
-
-private theorem byteArray_extract_append_right (a b : ByteArray) :
-    (a ++ b).extract a.size (a ++ b).size = b := by
-  apply ByteArray.ext
-  apply Array.ext
-  · change ((a ++ b).extract a.size (a ++ b).size).size = b.size
-    rw [ByteArray.size_extract, ByteArray.size_append]
-    omega
-  · intro i hi1 hi2
-    have hlt : i < b.size := hi2
-    have h1 : ((a ++ b).extract a.size (a ++ b).size)[i]'hi1 =
-        (a ++ b)[a.size + i]'(by rw [ByteArray.size_append]; omega) :=
-      ByteArray.getElem_extract hi1
-    have h2 : (a ++ b)[a.size + i]'(by rw [ByteArray.size_append]; omega) = b[i]'hlt := by
-      rw [ByteArray.getElem_append_right (by omega)]
-      simp
-    exact h1.trans h2
-
-private theorem fieldsRaw_encryptWithNonce (keys : Auth.Keys) (nonce : Aead.Nonce)
-    (provider subject : String) (kind : TokenKind) (token : Secret) :
-    fieldsRaw (encryptWithNonce keys nonce provider subject kind token) =
-      some (Digits.toChars 10 keys.current.id,
-        Base64.encode .rawUrl
-          (nonce.bytes ++ Aead.encrypt (key keys.current.key) nonce
-            (ad keys.current.id provider subject kind) token.reveal.toUTF8)) := by
-  have hlist :
-      (encryptWithNonce keys nonce provider subject kind token).toList =
-        'v' :: '1' :: '.' :: ((Auth.decimal keys.current.id).toList ++ '.' ::
-          (Base64.encode .rawUrl
-            (nonce.bytes ++ Aead.encrypt (key keys.current.key) nonce
-              (ad keys.current.id provider subject kind) token.reveal.toUTF8)).toList) := by
-    simp [encryptWithNonce]
-  simp only [fieldsRaw, hlist, Auth.decimal, String.toList_ofList,
-    Auth.splitDot_append (Auth.dot_not_mem_toChars _),
-    String.ofList_toList, Option.map_some]
-
-private theorem decrypt?_encryptWithNonce_of {keys seals : Auth.Keys}
-    (hk : keys.find? seals.current.id = some seals.current.key)
-    (nonce : Aead.Nonce) (provider subject : String) (kind : TokenKind) (token : Secret) :
-    decrypt? keys provider subject kind (encryptWithNonce seals nonce provider subject kind token) =
-      some token := by
-  have hlen := length_le_maxKeyIdDigits hk
-  simp only [decrypt?, fieldsRaw_encryptWithNonce,
-    Digits.ofCharsBounded?_toChars (b := 10) (by omega) (by omega) hlen,
-    hk, Base64.decode_encode]
-  have hn : nonce.bytes.size = 12 := nonce.size_eq
-  have hl : (nonce.bytes ++ Aead.encrypt (key seals.current.key) nonce
-      (ad seals.current.id provider subject kind) token.reveal.toUTF8).extract 0 12 = nonce.bytes := by
-    rw [← hn]; exact byteArray_extract_append_left nonce.bytes _
-  have hr : (nonce.bytes ++ Aead.encrypt (key seals.current.key) nonce
-      (ad seals.current.id provider subject kind) token.reveal.toUTF8).extract 12
-      (nonce.bytes ++ Aead.encrypt (key seals.current.key) nonce
-      (ad seals.current.id provider subject kind) token.reveal.toUTF8).size =
-      Aead.encrypt (key seals.current.key) nonce
-        (ad seals.current.id provider subject kind) token.reveal.toUTF8 := by
-    rw [← hn]; exact byteArray_extract_append_right nonce.bytes _
-  rw [hl, hr]
-  simp only [Aead.Nonce.ofBytes?, hn, ↓reduceDIte, Option.bind_some, Aead.decrypt_encrypt]
-  rw [String.toUTF8_eq_toByteArray, fromUTF8?_toByteArray]
-  cases token
-  rfl
+private theorem decrypt?_of_open? {keys : Auth.Keys} {provider subject : String} {kind : TokenKind}
+    {sealed : String} {token : Secret}
+    (h : Auth.aeadOpen? keys keyPrefix (ad · provider subject kind) sealed = some token.reveal.toUTF8) :
+    decrypt? keys provider subject kind sealed = some token := by
+  simp only [decrypt?, h, Option.bind_some, String.toUTF8_eq_toByteArray, fromUTF8?_toByteArray,
+    Option.map_some]
 
 /-- Encrypting a token with an explicit nonce decrypts back to the exact `Secret`. -/
 theorem decrypt?_encryptWithNonce (keys : Auth.Keys) (nonce : Aead.Nonce)
     (provider subject : String) (kind : TokenKind) (token : Secret) :
     decrypt? keys provider subject kind (encryptWithNonce keys nonce provider subject kind token) =
       some token :=
-  decrypt?_encryptWithNonce_of keys.find?_current nonce provider subject kind token
+  decrypt?_of_open? (Auth.aeadOpen?_sealWithNonce keys keyPrefix nonce _ _)
 
 /-- Encrypting a token with the derived nonce decrypts back to the exact `Secret`. -/
 theorem decrypt?_encrypt (keys : Auth.Keys) (provider subject : String) (kind : TokenKind)
     (token : Secret) :
     decrypt? keys provider subject kind (encrypt keys provider subject kind token) = some token :=
-  decrypt?_encryptWithNonce keys _ provider subject kind token
+  decrypt?_of_open? (Auth.aeadOpen?_seal keys keyPrefix _ _ noncePrefix)
 
 /-- A token encrypted before a key rotation to a new id still decrypts after the rotation. -/
 theorem decrypt?_encrypt_rotate (keys : Auth.Keys) {next : Auth.Signer} (hid : next.id ≠ keys.current.id)
     (provider subject : String) (kind : TokenKind) (token : Secret) :
     decrypt? (keys.rotate next) provider subject kind (encrypt keys provider subject kind token) =
       some token :=
-  decrypt?_encryptWithNonce_of (by rw [Auth.Keys.find?_rotate hid]; exact keys.find?_current)
-    _ provider subject kind token
+  decrypt?_of_open? (Auth.aeadOpen?_seal_rotate keys hid keyPrefix _ _ noncePrefix)
 
 private theorem eq_of_toUTF8 {a b : String} (h : a.toUTF8 = b.toUTF8) : a = b := by
   have h' : a.toByteArray = b.toByteArray := by
@@ -207,22 +107,11 @@ theorem decrypt?_eq_some {keys : Auth.Keys} {provider subject : String} {kind : 
       Aead.decrypt (key k) nonce (ad id provider subject kind) (raw.extract 12 raw.size) =
         some plain ∧
       String.fromUTF8? plain = some token.reveal := by
-  unfold decrypt? at h
-  split at h
-  · split at h
-    · rename_i id _
-      split at h
-      · rename_i k hk
-        split at h
-        · rename_i raw _
-          simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
-          obtain ⟨nonce, -, plain, hdec, s, hutf8, htok⟩ := h
-          subst htok
-          exact ⟨id, k, nonce, raw, plain, hk, hdec, hutf8⟩
-        · cases h
-      · cases h
-    · cases h
-  · cases h
+  simp only [decrypt?, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+  obtain ⟨plain, hopen, s, hutf8, htok⟩ := h
+  subst htok
+  obtain ⟨id, k, nonce, raw, hk, hdec⟩ := Auth.aeadOpen?_eq_some hopen
+  exact ⟨id, k, nonce, raw, plain, hk, hdec, hutf8⟩
 
 end TokenCipher
 

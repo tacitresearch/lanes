@@ -79,7 +79,7 @@ theorem find?_rotate {keys : Keys} {next : Signer} {id : Nat} (h : next.id ≠ i
   simp [find?, rotate, List.find?_cons, beq_iff_eq, h]
 
 /-- The longest decimal representation of any key id in `keys`. -/
-private def maxIdDigits (keys : Keys) : Nat :=
+def maxIdDigits (keys : Keys) : Nat :=
   (keys.current :: keys.previous).foldl (fun m s => max m (Digits.toChars 10 s.id).length) 0
 
 private theorem foldl_max_ge (l : List Signer) (m : Nat) :
@@ -100,7 +100,7 @@ private theorem foldl_max_mem {l : List Signer} {s : Signer} (h : s ∈ l) (m : 
     · exact Nat.le_trans (Nat.le_max_right _ _) (foldl_max_ge rest _)
     · exact ih h _
 
-private theorem length_le_maxIdDigits {keys : Keys} {id : Nat} {k : Hmac.Key} (h : keys.find? id = some k) :
+theorem length_le_maxIdDigits {keys : Keys} {id : Nat} {k : Hmac.Key} (h : keys.find? id = some k) :
     (Digits.toChars 10 id).length ≤ keys.maxIdDigits := by
   simp only [find?, Option.map_eq_some_iff] at h
   obtain ⟨s, hs, _⟩ := h
@@ -347,16 +347,18 @@ theorem checkForm_formToken (keys : Keys) (session : String) :
     checkForm keys session (formToken keys session) = true :=
   checkForm_signerFormToken keys.find?_current session
 
-/-! ## Encrypted, scope-bound tokens (`v2`) -/
+/-! ## Encrypted, scope-bound tokens (`v2`) and at-rest AEAD (`v1`) -/
 
 /-- Length-prefixed byte frame: decimal byte count, NUL, then the bytes. -/
 def frame (b : ByteArray) : ByteArray :=
   (decimal b.size).toUTF8 ++ ⟨#[0]⟩ ++ b
 
-private def boxKeyInput (purpose : Purpose) : ByteArray :=
+def boxKeyInput (purpose : Purpose) : ByteArray :=
   ⟨#[0xff]⟩ ++ "lanes-aead-key\x00".toUTF8 ++ purpose.name.toUTF8
 
-private def boxKey (key : Hmac.Key) (purpose : Purpose) : Aead.Key .chaCha20Poly1305 :=
+/-- Derived 32-byte ChaCha20-Poly1305 key for `purpose`, domain-separated from `v1` MACs and
+from every other purpose. -/
+def boxKey (key : Hmac.Key) (purpose : Purpose) : Aead.Key .chaCha20Poly1305 :=
   ⟨key.mac (boxKeyInput purpose), Hmac.size_mac _ _⟩
 
 def boxAdRaw (id : Nat) (expires : String) (purpose : Purpose) (scope : String) : ByteArray :=
@@ -373,13 +375,25 @@ def boxNonce (key : Hmac.Key) (ad plain : ByteArray) : Aead.Nonce :=
   ⟨(key.mac (boxNonceInput ad plain)).extract 0 12,
     by simp [ByteArray.size_extract, Hmac.size_mac]⟩
 
+/-- Seal `plain` with ChaCha20-Poly1305 under `(key, nonce, ad)` as unpadded URL-safe Base64 of
+`nonce || ciphertext || tag`. -/
+@[no_expose] def aeadSealBody (key : Aead.Key .chaCha20Poly1305) (nonce : Aead.Nonce)
+    (ad plain : ByteArray) : String :=
+  Base64.encode .rawUrl (nonce.bytes ++ Aead.encrypt key nonce ad plain)
+
+/-- Open an `aeadSealBody` ciphertext under `(key, ad)`. -/
+@[no_expose] def aeadOpenBody? (key : Aead.Key .chaCha20Poly1305) (ad : ByteArray)
+    (body : String) : Option ByteArray :=
+  (Base64.decode .rawUrl body).bind fun raw =>
+    (Aead.Nonce.ofBytes? (raw.extract 0 12)).bind fun nonce =>
+      Aead.decrypt key nonce ad (raw.extract 12 raw.size)
+
 @[no_expose] def Signer.box (s : Signer) (purpose : Purpose) (expires_s : Nat) (plain : ByteArray)
     (scope : String := "") : String :=
   let ad := boxAd s.id expires_s purpose scope
   let nonce := boxNonce s.key ad plain
-  let ct := Aead.encrypt (boxKey s.key purpose) nonce ad plain
   "v2." ++ decimal s.id ++ "." ++ decimal expires_s ++ "."
-    ++ Base64.encode .rawUrl (nonce.bytes ++ ct)
+    ++ aeadSealBody (boxKey s.key purpose) nonce ad plain
 
 /-- Encrypt and authenticate `plain` for `purpose` under the current key, bound to `scope` and
 refused from `expires_s`. -/
@@ -411,13 +425,7 @@ private def boxedFieldsRaw (token : String) : Option (List Char × List Char × 
       match keys.find? id with
       | some key =>
         if Digits.canonicalDec expChars && Digits.ltDec now_s expChars then
-          match Base64.decode .rawUrl body with
-          | some raw =>
-            (Aead.Nonce.ofBytes? (raw.extract 0 12)).bind fun nonce =>
-              Aead.decrypt (boxKey key purpose) nonce
-                (boxAdRaw id (String.ofList expChars) purpose scope)
-                (raw.extract 12 raw.size)
-          | none => none
+          aeadOpenBody? (boxKey key purpose) (boxAdRaw id (String.ofList expChars) purpose scope) body
         else none
       | none => none
     | none => none
@@ -459,30 +467,25 @@ private theorem byteArray_extract_append_right (a b : ByteArray) :
 private theorem boxedFieldsRaw_signerBox (s : Signer) (purpose : Purpose) (expires_s : Nat)
     (plain : ByteArray) (scope : String) :
     boxedFieldsRaw (Signer.box s purpose expires_s plain scope) =
-      some (Digits.toChars 10 s.id, Digits.toChars 10 expires_s, Base64.encode .rawUrl
-        ((boxNonce s.key (boxAd s.id expires_s purpose scope) plain).bytes
-          ++ Aead.encrypt (boxKey s.key purpose)
-              (boxNonce s.key (boxAd s.id expires_s purpose scope) plain)
-              (boxAd s.id expires_s purpose scope) plain)) := by
+      some (Digits.toChars 10 s.id, Digits.toChars 10 expires_s,
+        aeadSealBody (boxKey s.key purpose)
+          (boxNonce s.key (boxAd s.id expires_s purpose scope) plain)
+          (boxAd s.id expires_s purpose scope) plain) := by
   have hlist :
       (Signer.box s purpose expires_s plain scope).toList =
         'v' :: '2' :: '.' :: ((decimal s.id).toList ++ '.' :: ((decimal expires_s).toList
-          ++ '.' :: (Base64.encode .rawUrl
-            ((boxNonce s.key (boxAd s.id expires_s purpose scope) plain).bytes
-              ++ Aead.encrypt (boxKey s.key purpose)
-                  (boxNonce s.key (boxAd s.id expires_s purpose scope) plain)
-                  (boxAd s.id expires_s purpose scope) plain)).toList)) := by
+          ++ '.' :: (aeadSealBody (boxKey s.key purpose)
+            (boxNonce s.key (boxAd s.id expires_s purpose scope) plain)
+            (boxAd s.id expires_s purpose scope) plain).toList)) := by
     simp [Signer.box]
   simp only [boxedFieldsRaw, hlist, decimal, String.toList_ofList,
     splitDot_append (dot_not_mem_toChars _),
     String.ofList_toList, Option.bind_eq_bind, Option.bind_some]
 
-private theorem unbox?_raw (key : Aead.Key .chaCha20Poly1305) (nonce : Aead.Nonce)
+theorem aeadOpenBody?_seal (key : Aead.Key .chaCha20Poly1305) (nonce : Aead.Nonce)
     (ad plain : ByteArray) :
-    (Aead.Nonce.ofBytes? ((nonce.bytes ++ Aead.encrypt key nonce ad plain).extract 0 12)).bind
-      (fun n => Aead.decrypt key n ad
-        ((nonce.bytes ++ Aead.encrypt key nonce ad plain).extract 12
-          (nonce.bytes ++ Aead.encrypt key nonce ad plain).size)) = some plain := by
+    aeadOpenBody? key ad (aeadSealBody key nonce ad plain) = some plain := by
+  simp only [aeadOpenBody?, aeadSealBody, Base64.decode_encode, Option.bind_some]
   have hn : nonce.bytes.size = 12 := nonce.size_eq
   have hl : (nonce.bytes ++ Aead.encrypt key nonce ad plain).extract 0 12 = nonce.bytes := by
     rw [← hn]; exact byteArray_extract_append_left nonce.bytes _
@@ -501,8 +504,9 @@ theorem unbox?_signerBox {keys : Keys} {s : Signer} (hk : keys.find? s.id = some
   simp only [unbox?, boxedFieldsRaw_signerBox,
     Digits.ofCharsBounded?_toChars (b := 10) (by omega) (by omega) hlen,
     hk, Digits.canonicalDec_toChars, Digits.ltDec_toChars, h, decide_true, Bool.and_true,
-    ↓reduceIte, Base64.decode_encode]
-  exact unbox?_raw (boxKey s.key purpose) (boxNonce s.key (boxAd s.id expires_s purpose scope) plain)
+    ↓reduceIte]
+  exact aeadOpenBody?_seal (boxKey s.key purpose)
+    (boxNonce s.key (boxAd s.id expires_s purpose scope) plain)
     (boxAd s.id expires_s purpose scope) plain
 
 theorem unbox?_box (keys : Keys) (purpose : Purpose) {now_s expires_s : Nat} (h : now_s < expires_s)
@@ -526,6 +530,109 @@ theorem unbox?_box_expired (keys : Keys) (s : Signer) (purpose : Purpose) {now_s
   split
   · split <;> rfl
   · rfl
+
+/-- Derive a 32-byte ChaCha20-Poly1305 key using domain-separated KDF label `kdfPrefix`
+(leading `0xff` never occurs in UTF-8, separating derived keys from `v1` MACs). -/
+def aeadKey (key : Hmac.Key) (kdfPrefix : ByteArray) : Aead.Key .chaCha20Poly1305 :=
+  ⟨key.mac (⟨#[0xff]⟩ ++ kdfPrefix), Hmac.size_mac _ _⟩
+
+/-- Seal `plain` under the current key using KDF label `kdfPrefix`, an explicit 12-byte `nonce`,
+and key-id-bound associated data `ad`, without an expiry timestamp (for at-rest secrets). -/
+@[no_expose] def aeadSealWithNonce (keys : Keys) (kdfPrefix : ByteArray) (nonce : Aead.Nonce)
+    (ad : Nat → ByteArray) (plain : ByteArray) : String :=
+  let s := keys.current
+  "v1." ++ decimal s.id ++ "." ++ aeadSealBody (aeadKey s.key kdfPrefix) nonce (ad s.id) plain
+
+/-- Seal `plain` under the current key using KDF label `kdfPrefix`, a deterministic SIV-like nonce
+derived from `(key, noncePrefix, ad, plain)`, and key-id-bound associated data `ad`, without an
+expiry timestamp. -/
+@[no_expose] def aeadSeal (keys : Keys) (kdfPrefix : ByteArray) (ad : Nat → ByteArray)
+    (plain : ByteArray) (noncePrefix : ByteArray := "lanes-aead-nonce\x00".toUTF8) : String :=
+  let s := keys.current
+  let associated := ad s.id
+  let nonce : Aead.Nonce :=
+    ⟨(s.key.mac (⟨#[0xff]⟩ ++ noncePrefix ++ frame associated ++ frame plain)).extract 0 12,
+      by simp [ByteArray.size_extract, Hmac.size_mac]⟩
+  aeadSealWithNonce keys kdfPrefix nonce ad plain
+
+private def sealedFieldsRaw (sealed : String) : Option (List Char × String) :=
+  match sealed.toList with
+  | 'v' :: '1' :: '.' :: rest =>
+    (splitDot rest).map fun (idChars, bodyChars) => (idChars, String.ofList bodyChars)
+  | _ => none
+
+/-- Open a ciphertext produced by `aeadSeal` or `aeadSealWithNonce` using KDF label `kdfPrefix`
+and key-id-bound `ad`. -/
+@[no_expose] def aeadOpen? (keys : Keys) (kdfPrefix : ByteArray) (ad : Nat → ByteArray)
+    (sealed : String) : Option ByteArray :=
+  match sealedFieldsRaw sealed with
+  | some (idChars, body) =>
+    match Digits.ofCharsBounded? 10 keys.maxIdDigits idChars with
+    | some id =>
+      match keys.find? id with
+      | some k => aeadOpenBody? (aeadKey k kdfPrefix) (ad id) body
+      | none => none
+    | none => none
+  | none => none
+
+private theorem sealedFieldsRaw_aeadSealWithNonce (keys : Keys) (kdfPrefix : ByteArray)
+    (nonce : Aead.Nonce) (ad : Nat → ByteArray) (plain : ByteArray) :
+    sealedFieldsRaw (aeadSealWithNonce keys kdfPrefix nonce ad plain) =
+      some (Digits.toChars 10 keys.current.id,
+        aeadSealBody (aeadKey keys.current.key kdfPrefix) nonce (ad keys.current.id) plain) := by
+  have hlist :
+      (aeadSealWithNonce keys kdfPrefix nonce ad plain).toList =
+        'v' :: '1' :: '.' :: ((decimal keys.current.id).toList ++ '.' ::
+          (aeadSealBody (aeadKey keys.current.key kdfPrefix) nonce (ad keys.current.id) plain).toList) := by
+    simp [aeadSealWithNonce]
+  simp only [sealedFieldsRaw, hlist, decimal, String.toList_ofList,
+    splitDot_append (dot_not_mem_toChars _), String.ofList_toList, Option.map_some]
+
+theorem aeadOpen?_sealWithNonce_of {keys seals : Keys}
+    (hk : keys.find? seals.current.id = some seals.current.key)
+    (kdfPrefix : ByteArray) (nonce : Aead.Nonce) (ad : Nat → ByteArray) (plain : ByteArray) :
+    aeadOpen? keys kdfPrefix ad (aeadSealWithNonce seals kdfPrefix nonce ad plain) = some plain := by
+  have hlen := keys.length_le_maxIdDigits hk
+  simp only [aeadOpen?, sealedFieldsRaw_aeadSealWithNonce,
+    Digits.ofCharsBounded?_toChars (b := 10) (by omega) (by omega) hlen, hk]
+  exact aeadOpenBody?_seal (aeadKey seals.current.key kdfPrefix) nonce (ad seals.current.id) plain
+
+theorem aeadOpen?_sealWithNonce (keys : Keys) (kdfPrefix : ByteArray) (nonce : Aead.Nonce)
+    (ad : Nat → ByteArray) (plain : ByteArray) :
+    aeadOpen? keys kdfPrefix ad (aeadSealWithNonce keys kdfPrefix nonce ad plain) = some plain :=
+  aeadOpen?_sealWithNonce_of keys.find?_current kdfPrefix nonce ad plain
+
+theorem aeadOpen?_seal (keys : Keys) (kdfPrefix : ByteArray) (ad : Nat → ByteArray)
+    (plain : ByteArray) (noncePrefix : ByteArray := "lanes-aead-nonce\x00".toUTF8) :
+    aeadOpen? keys kdfPrefix ad (aeadSeal keys kdfPrefix ad plain noncePrefix) = some plain :=
+  aeadOpen?_sealWithNonce keys kdfPrefix _ ad plain
+
+theorem aeadOpen?_seal_rotate (keys : Keys) {next : Signer} (hid : next.id ≠ keys.current.id)
+    (kdfPrefix : ByteArray) (ad : Nat → ByteArray) (plain : ByteArray)
+    (noncePrefix : ByteArray := "lanes-aead-nonce\x00".toUTF8) :
+    aeadOpen? (keys.rotate next) kdfPrefix ad (aeadSeal keys kdfPrefix ad plain noncePrefix) =
+      some plain :=
+  aeadOpen?_sealWithNonce_of (by rw [Keys.find?_rotate hid]; exact keys.find?_current)
+    kdfPrefix _ ad plain
+
+theorem aeadOpen?_eq_some {keys : Keys} {kdfPrefix : ByteArray} {ad : Nat → ByteArray}
+    {sealed : String} {plain : ByteArray}
+    (h : aeadOpen? keys kdfPrefix ad sealed = some plain) :
+    ∃ (id : Nat) (k : Hmac.Key) (nonce : Aead.Nonce) (raw : ByteArray),
+      keys.find? id = some k ∧
+      Aead.decrypt (aeadKey k kdfPrefix) nonce (ad id) (raw.extract 12 raw.size) = some plain := by
+  unfold aeadOpen? at h
+  split at h
+  · split at h
+    · rename_i id _
+      split at h
+      · rename_i k hk
+        simp only [aeadOpenBody?, Option.bind_eq_some_iff] at h
+        obtain ⟨raw, -, nonce, -, hdec⟩ := h
+        exact ⟨id, k, nonce, raw, hk, hdec⟩
+      · cases h
+    · cases h
+  · cases h
 
 /-! ## Typed encrypted tokens -/
 

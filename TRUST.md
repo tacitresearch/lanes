@@ -85,9 +85,9 @@ Assumed of every C file (`native/`):
 ### The C
 
 `native/ossl_abi.h`, 167 lines\
-`native/lanes.c`, 109 lines\
-`Lanes/Lib/Crypto/Native.lean`, 99 lines\
-`Lanes/Lib/Crypto/Pbkdf2.lean`, 64 lines
+`native/lanes.c`, 114 lines\
+`Lanes/Lib/Crypto/Native.lean`, 111 lines\
+`Lanes/Lib/Crypto/Pbkdf2.lean`, 66 lines
 
 - **Does:** The C binds what Lean cannot express or check: OpenSSL's SHA-256, HMAC-SHA-256,
   PBKDF2-HMAC-SHA-256 (`PKCS5_PBKDF2_HMAC`), `CRYPTO_memcmp`, and Argon2id. `randomBytes` uses
@@ -96,9 +96,12 @@ Assumed of every C file (`native/`):
   - OpenSSL's code for those five.
   - The C computes what its Lean reference does (`Sha256.reference`, `Hmac.reference`,
     `Pbkdf2.deriveReference`, `Bytes.sameReference`). Theorems are about the reference, and hold
-    of the binary only as far as the C computes the same. When OpenSSL returns an error (or
-    lengths exceed `INT_MAX`), SHA-256, HMAC-SHA-256, and PBKDF2 return `none` from C and fall
-    back to their pure Lean references.
+    of the binary only as far as the C computes the same. When OpenSSL returns an error — or when
+    an `int`-bounded parameter exceeds `INT_MAX` (the key length for HMAC-SHA-256; password length,
+    salt length, `iterations`, or `length` for PBKDF2; SHA-256 and HMAC-SHA-256 messages take
+    `size_t`) — SHA-256, HMAC-SHA-256, and PBKDF2 return `none` from C (or fail the Lean bound
+    check for PBKDF2 `iterations`/`length`) and abort fail-closed via `cryptoFatal`
+    (`lean_internal_panic`) rather than falling back to their timing-unsafe pure Lean references.
   - Argon2id has no reference: that it is Argon2id is OpenSSL's. `lanes_argon2id` returns
     `Option ByteArray` (`none` when OpenSSL cannot run it or allocate the requested memory).
   - `CRYPTO_memcmp`, SHA-256, HMAC-SHA-256, and PBKDF2 take a time that depends on the lengths of
@@ -169,7 +172,7 @@ Assumed of every C file (`native/`):
 ### Authenticated encryption
 
 `native/aead.c`, 120 lines\
-`Lanes/Lib/Crypto/Aead.lean`, 100 lines
+`Lanes/Lib/Crypto/Aead.lean`, 104 lines
 
 - **Does:** The C encrypts and decrypts with OpenSSL's AES-256-GCM and ChaCha20-Poly1305: the
   ciphertext, then a 16-byte tag.
@@ -184,8 +187,10 @@ Assumed of every C file (`native/`):
   - Decryption gives a message only when OpenSSL's check of the tag passes. A message
     shorter than a tag is refused before OpenSSL sees it.
   - It does no IO and chooses nothing. Encryption returns `Option ByteArray` from C (`none` if
-    OpenSSL cannot seal). `Aead.encrypt` takes a ChaCha20-Poly1305 key only and falls back to
-    the reference; AES-256-GCM is sealed by `Aead.encrypt?` alone, which gives the `Option`.
+    OpenSSL cannot seal). `Aead.encrypt?` returns that `Option` directly for both AES-256-GCM and
+    ChaCha20-Poly1305; `Aead.encrypt` takes a ChaCha20-Poly1305 key only and aborts fail-closed
+    via `cryptoFatal` (`lean_internal_panic`) if OpenSSL cannot seal, rather than falling back to
+    the timing-unsafe reference.
 - **Not tested:**
   - A message over 2^30 bytes, which goes to OpenSSL in pieces.
   - That the plaintext of a message whose tag fails is cleared before its memory is given

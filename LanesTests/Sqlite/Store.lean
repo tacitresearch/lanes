@@ -3,7 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Services.Sqlite
-import Lanes.Lib.Crypto.Digest
+import Lanes.Lib.Crypto.Native
 import LanesTests.MemoryStore
 import LanesTests.Oracle.Service.Db
 import LanesTests.Live

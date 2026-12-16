@@ -49,10 +49,17 @@ theorem TokenKind.label_inj {a b : TokenKind} (h : a.label = b.label) : a = b :=
 
 namespace TokenCipher
 
-/-- Derive the 32-byte ChaCha20-Poly1305 key from `k`, domain-separated from `Auth.message`
+/-- KDF label for OAuth `v1` tokens encrypted at rest, domain-separated from `Auth.message`
 (leading `0xff` never occurs in UTF-8), `Auth.formMessage`, and `Auth.boxKeyInput`. -/
+def keyPrefix : ByteArray := "lanes-oauth-token-key\x00".toUTF8
+
+/-- Nonce-derivation label for deterministic OAuth `v1` token encryption. -/
+def noncePrefix : ByteArray := "lanes-oauth-token-nonce\x00".toUTF8
+
+/-- Derive the 32-byte ChaCha20-Poly1305 key from `k`, preserving the `v1` derivation
+(`0xff || "lanes-oauth-token-key\x00"`). -/
 def key (k : Hmac.Key) : Aead.Key .chaCha20Poly1305 :=
-  ⟨k.mac (⟨#[0xff]⟩ ++ "lanes-oauth-token-key\x00".toUTF8), Hmac.size_mac _ _⟩
+  Auth.aeadKey k keyPrefix
 
 /-- Length-prefixed AEAD associated data binding `(keyId, provider, subject, kind)` so a ciphertext
 cannot be transplanted across keys, providers, users, or token kinds. -/
@@ -63,66 +70,24 @@ def ad (keyId : Nat) (provider subject : String) (kind : TokenKind) : ByteArray 
     ++ Auth.frame subject.toUTF8
     ++ Auth.frame kind.label.toUTF8
 
-/-- Input to deterministic SIV-like nonce derivation for pure callers without an RNG. -/
-def nonceInput (associated plain : ByteArray) : ByteArray :=
-  ⟨#[0xff]⟩ ++ "lanes-oauth-token-nonce\x00".toUTF8
-    ++ Auth.frame associated ++ Auth.frame plain
-
-/-- Deterministic 12-byte nonce derived from `(k, associated, plain)`. -/
-def deriveNonce (k : Hmac.Key) (associated plain : ByteArray) : Aead.Nonce :=
-  ⟨(k.mac (nonceInput associated plain)).extract 0 12,
-    by simp [ByteArray.size_extract, Hmac.size_mac]⟩
-
-/-- Maximum decimal digits among all key ids configured in `keys`. -/
-def maxKeyIdDigits (keys : Auth.Keys) : Nat :=
-  (keys.current :: keys.previous).foldl (fun m s => max m (Digits.toChars 10 s.id).length) 0
-
 /-- Encrypt and authenticate `token` for `(provider, subject, kind)` using the current signer in
 `keys` and an explicit 12-byte `nonce`. -/
-@[no_expose] def encryptWithNonce (keys : Auth.Keys) (nonce : Aead.Nonce)
+def encryptWithNonce (keys : Auth.Keys) (nonce : Aead.Nonce)
     (provider subject : String) (kind : TokenKind) (token : Secret) : String :=
-  let s := keys.current
-  let associated := ad s.id provider subject kind
-  let plain := token.reveal.toUTF8
-  let ct := Aead.encrypt (key s.key) nonce associated plain
-  "v1." ++ Auth.decimal s.id ++ "." ++ Base64.encode .rawUrl (nonce.bytes ++ ct)
+  Auth.aeadSealWithNonce keys keyPrefix nonce (ad · provider subject kind) token.reveal.toUTF8
 
 /-- Encrypt and authenticate `token` for `(provider, subject, kind)` using the current signer in
 `keys` and a deterministic SIV-like nonce derived from `(key, ad, plaintext)`. -/
-@[no_expose] def encrypt (keys : Auth.Keys) (provider subject : String) (kind : TokenKind)
+def encrypt (keys : Auth.Keys) (provider subject : String) (kind : TokenKind)
     (token : Secret) : String :=
-  let s := keys.current
-  let associated := ad s.id provider subject kind
-  let plain := token.reveal.toUTF8
-  encryptWithNonce keys (deriveNonce s.key associated plain) provider subject kind token
-
-/-- Raw key-id digits and Base64 body of a `v1.<id>.<body>` ciphertext. -/
-def fieldsRaw (sealed : String) : Option (List Char × String) :=
-  match sealed.toList with
-  | 'v' :: '1' :: '.' :: rest =>
-    (Auth.splitDot rest).map fun (idChars, bodyChars) => (idChars, String.ofList bodyChars)
-  | _ => none
+  Auth.aeadSeal keys keyPrefix (ad · provider subject kind) token.reveal.toUTF8 noncePrefix
 
 /-- Decrypt and authenticate a ciphertext produced by `encrypt` or `encryptWithNonce`, verifying
 that it matches `(provider, subject, kind)` under the key named by its key id. -/
-@[no_expose] def decrypt? (keys : Auth.Keys) (provider subject : String) (kind : TokenKind)
+def decrypt? (keys : Auth.Keys) (provider subject : String) (kind : TokenKind)
     (sealed : String) : Option Secret :=
-  match fieldsRaw sealed with
-  | some (idChars, body) =>
-    match Digits.ofCharsBounded? 10 (maxKeyIdDigits keys) idChars with
-    | some id =>
-      match keys.find? id with
-      | some k =>
-        match Base64.decode .rawUrl body with
-        | some raw =>
-          (Aead.Nonce.ofBytes? (raw.extract 0 12)).bind fun nonce =>
-            (Aead.decrypt (key k) nonce (ad id provider subject kind)
-              (raw.extract 12 raw.size)).bind fun plain =>
-              (String.fromUTF8? plain).map (⟨·⟩)
-        | none => none
-      | none => none
-    | none => none
-  | none => none
+  (Auth.aeadOpen? keys keyPrefix (ad · provider subject kind) sealed).bind fun plain =>
+    (String.fromUTF8? plain).map (⟨·⟩)
 
 end TokenCipher
 

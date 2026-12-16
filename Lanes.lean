@@ -30,7 +30,6 @@ public import Lanes.Db.Store
 public import Lanes.Db.TableMap
 public import Lanes.Db.Version
 public import Lanes.Lib.Crypto.Certificate
-public import Lanes.Lib.Crypto.Digest
 public import Lanes.Lib.Crypto.Hkdf
 public import Lanes.Lib.Crypto.Hmac
 public import Lanes.Lib.Crypto.Md5

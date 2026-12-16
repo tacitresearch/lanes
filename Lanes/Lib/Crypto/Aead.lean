@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Lib.Crypto.ChaCha20Poly1305
+import Lanes.Lib.Crypto.Native
 
 /-!
 Authenticated encryption with associated data (RFC 5116) by OpenSSL's libcrypto
@@ -50,7 +51,9 @@ private opaque aesDecrypt (key nonce ad sealed : @& ByteArray) : Option ByteArra
 private opaque chaChaEncryptNative (key nonce ad msg : @& ByteArray) : Option ByteArray
 
 private def chaChaEncryptImpl (key nonce ad msg : ByteArray) : ByteArray :=
-  (chaChaEncryptNative key nonce ad msg).getD (ChaCha20Poly1305.encryptReference key nonce ad msg)
+  match chaChaEncryptNative key nonce ad msg with
+  | some out => out
+  | none => cryptoFatal "Lanes.Aead.encrypt: OpenSSL ChaCha20-Poly1305 seal failed"
 
 @[implemented_by chaChaEncryptImpl]
 private def chaChaEncrypt (key nonce ad msg : ByteArray) : ByteArray :=
@@ -61,16 +64,17 @@ private def chaChaDecrypt (key nonce ad sealed : @& ByteArray) : Option ByteArra
   ChaCha20Poly1305.decryptReference key nonce ad sealed
 
 /-- The ciphertext of `msg`, as long as it, then the tag over it and `ad`; `none` if OpenSSL
-cannot seal `msg` (never `none` for ChaCha20-Poly1305, which falls back to its Lean reference). -/
+cannot seal `msg` (fails closed for both AES-256-GCM and ChaCha20-Poly1305). -/
 @[no_expose]
 def encrypt? {cipher : Cipher} (key : Key cipher) (nonce : Nonce) (ad msg : ByteArray) :
     Option ByteArray :=
   match cipher with
   | .aes256Gcm => aesEncryptNative key.bytes nonce.bytes ad msg
-  | .chaCha20Poly1305 => some (chaChaEncrypt key.bytes nonce.bytes ad msg)
+  | .chaCha20Poly1305 => chaChaEncryptNative key.bytes nonce.bytes ad msg
 
 /-- The ciphertext of `msg`, as long as it, then the tag over it and `ad`. Restricted to
-ChaCha20-Poly1305, which has a total proved Lean reference; AES-256-GCM must use `encrypt?` and
+ChaCha20-Poly1305, which has a total proved Lean reference (aborts fail-closed if OpenSSL cannot
+seal, rather than running the timing-unsafe Lean reference); AES-256-GCM must use `encrypt?` and
 fail closed on `none`. -/
 @[no_expose]
 def encrypt (key : Key .chaCha20Poly1305) (nonce : Nonce) (ad msg : ByteArray) : ByteArray :=
