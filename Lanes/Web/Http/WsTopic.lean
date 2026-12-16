@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Std.Data.HashMap
 public import Lanes.Runtime.LoopPlace
 public import Lanes.Web.Http.WebSocket
 
@@ -98,13 +99,12 @@ inductive Action where
   | full (id : ReqId)
   deriving DecidableEq, Repr
 
-/-- Per-topic bounded ring and subscriber cursor table. -/
+/-- Per-topic bounded ring and subscriber cursor table (`O(1)` lookup, upsert, and erase). -/
 structure Topic where
   headCursor : Int64
   floorCursor : Int64
   ring : List WsTopicBatch := []
-  subs : List (ReqId × Int64) := []
-  deriving DecidableEq, Repr
+  subs : Std.HashMap ReqId Int64 := {}
 
 namespace Topic
 
@@ -113,32 +113,19 @@ def init (id : ReqId) (initCursor : Int64) : Topic where
   headCursor := initCursor
   floorCursor := initCursor
   ring := []
-  subs := [(id, initCursor)]
+  subs := ({} : Std.HashMap ReqId Int64).insert id initCursor
 
-/-- Look up subscriber `id`'s cursor. -/
+/-- Look up subscriber `id`'s cursor in `O(1)`. -/
 def subCursor? (t : Topic) (id : ReqId) : Option Int64 :=
-  (t.subs.find? (fun p => p.1 == id)).map (·.2)
+  t.subs[id]?
 
-/-- Replace or append `(id, cursor)` in a subscriber list. -/
-def upsertSub (id : ReqId) (cursor : Int64) : List (ReqId × Int64) → List (ReqId × Int64)
-  | [] => [(id, cursor)]
-  | (k, c) :: rest =>
-    if k == id then (k, cursor) :: rest
-    else (k, c) :: upsertSub id cursor rest
+/-- Number of active subscribers on this topic in `O(1)`. -/
+def subCount (t : Topic) : Nat :=
+  t.subs.size
 
-/-- Remove subscriber `id` from a subscriber list. -/
-def eraseSub (id : ReqId) : List (ReqId × Int64) → List (ReqId × Int64)
-  | [] => []
-  | (k, c) :: rest =>
-    if k == id then eraseSub id rest
-    else (k, c) :: eraseSub id rest
-
-/-- Advance subscriber `id`'s cursor to `max oldCursor cursor` (never moving backwards). -/
-def advanceSubList (id : ReqId) (cursor : Int64) : List (ReqId × Int64) → List (ReqId × Int64)
-  | [] => []
-  | (k, c) :: rest =>
-    if k == id then (k, if c < cursor then cursor else c) :: rest
-    else (k, c) :: advanceSubList id cursor rest
+/-- Whether this topic has no active subscribers in `O(1)`. -/
+def isEmpty (t : Topic) : Bool :=
+  t.subs.isEmpty
 
 /-- Join an existing topic at `initCursor`.
 If `initCursor < t.floorCursor`, the subscriber's snapshot is behind the ring floor and cannot
@@ -146,20 +133,25 @@ safely catch up, so `.lagged id` is emitted without subscribing. Otherwise any r
 with `b.cursor > initCursor` are replayed immediately and `id`'s cursor is recorded. -/
 def join (t : Topic) (id : ReqId) (initCursor : Int64) : Topic × List Action :=
   if initCursor < t.floorCursor then
-    ({ t with subs := eraseSub id t.subs }, [.lagged id])
+    ({ t with subs := t.subs.erase id }, [.lagged id])
   else
     let toSend := t.ring.filter (fun b => initCursor < b.cursor)
     let newCursor := (toSend.getLast?.map (·.cursor)).getD initCursor
     let acts := toSend.map fun b => Action.push id b.cursor b.frames
-    ({ t with subs := upsertSub id newCursor t.subs }, acts)
+    ({ t with subs := t.subs.insert id newCursor }, acts)
 
-/-- Remove subscriber `id` from the topic. -/
+/-- Remove subscriber `id` from the topic in `O(1)`. -/
 def leave (t : Topic) (id : ReqId) : Topic :=
-  { t with subs := eraseSub id t.subs }
+  { t with subs := t.subs.erase id }
 
-/-- Advance subscriber `id`'s cursor (e.g. after `onMessage` directly sent rows up to `cursor`). -/
+/-- Advance subscriber `id`'s cursor to `max oldCursor cursor` in `O(1)` (never moving backwards;
+no-op if `id` is not subscribed). -/
 def advanceSub (t : Topic) (id : ReqId) (cursor : Int64) : Topic :=
-  { t with subs := advanceSubList id cursor t.subs }
+  match t.subs[id]? with
+  | none => t
+  | some c =>
+    if c < cursor then { t with subs := t.subs.insert id cursor }
+    else t
 
 /-- Filter incoming batches to those with strictly ascending cursors above `head`. -/
 def acceptBatches (head : Int64) : List WsTopicBatch → Int64 × List WsTopicBatch
@@ -184,21 +176,26 @@ def evict (cfg : Config) (floor : Int64) : List WsTopicBatch → Int64 × List W
     else
       evict cfg b.cursor rest
 
+/-- Single subscriber step for `fanOut`: evict lagged subscribers (`subCur < floor`) with
+`.lagged`, otherwise emit `.push` actions for every batch in `ring` strictly above `subCur`
+(preserving ascending batch order) and record the advanced cursor. -/
+def fanOutStep (floor : Int64) (ring : List WsTopicBatch)
+    (acc : Std.HashMap ReqId Int64 × List Action) (id : ReqId) (subCur : Int64) :
+    Std.HashMap ReqId Int64 × List Action :=
+  if subCur < floor then
+    (acc.1, Action.lagged id :: acc.2)
+  else
+    let toSend := ring.filter (fun b => subCur < b.cursor)
+    let newCur := (toSend.getLast?.map (·.cursor)).getD subCur
+    let acts' := toSend.foldr (fun b rest => Action.push id b.cursor b.frames :: rest) acc.2
+    (acc.1.insert id newCur, acts')
+
 /-- Fan out `ring` to `subs` against `floor`: subscribers with `subCur < floor` are evicted with
 `.lagged`; remaining subscribers receive every batch in `ring` with `subCur < b.cursor` and have
 their cursor advanced to the last delivered batch's cursor. -/
-def fanOut (floor : Int64) (ring : List WsTopicBatch) :
-    List (ReqId × Int64) → List (ReqId × Int64) × List Action
-  | [] => ([], [])
-  | (id, subCur) :: rest =>
-    let (restSubs, restActs) := fanOut floor ring rest
-    if subCur < floor then
-      (restSubs, Action.lagged id :: restActs)
-    else
-      let toSend := ring.filter (fun b => subCur < b.cursor)
-      let newCur := (toSend.getLast?.map (·.cursor)).getD subCur
-      let acts := toSend.map fun b => Action.push id b.cursor b.frames
-      ((id, newCur) :: restSubs, acts ++ restActs)
+def fanOut (floor : Int64) (ring : List WsTopicBatch)
+    (subs : Std.HashMap ReqId Int64) : Std.HashMap ReqId Int64 × List Action :=
+  subs.fold (fanOutStep floor ring) (Std.HashMap.emptyWithCapacity subs.size, [])
 
 /-- Apply one shared poll result `rawBatches` to topic `t` under bounds `cfg`. -/
 def applyPoll (cfg : Config) (t : Topic) (rawBatches : List WsTopicBatch) :
@@ -213,7 +210,6 @@ end Topic
 /-- Per-core table of active topics bounded by `Config.topics_max`. -/
 structure Hub where
   topics : List (TopicKey × Topic) := []
-  deriving DecidableEq, Repr
 
 namespace Hub
 
