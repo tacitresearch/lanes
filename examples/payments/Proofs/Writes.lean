@@ -17,7 +17,7 @@ theorem pruneTasks_preserve (config : Config) :
   simp only [pruneTasks, List.mem_cons, List.not_mem_nil, or_false] at ht
   subst ht
   show (ShopDb.placedKeys.pruneBefore cutoff_ms).wp _ m db
-  rw [ShopDb.placedKeys.wp_pruneBefore]
+  db_wp
   exact h
 
 /-- Each component of `Shop.writes` keeps `ShopInv`: the router's commands, the charge worker, and
@@ -45,7 +45,7 @@ theorem pruneTasks_stepPreserve_paid (config : Config) :
   simp only [pruneTasks, List.mem_cons, List.not_mem_nil, or_false] at ht
   subst ht
   show (ShopDb.placedKeys.pruneBefore cutoff_ms).wp _ m db
-  rw [ShopDb.placedKeys.wp_pruneBefore]
+  db_wp
   exact paidMonotonic_refl db
 
 /-- Each component of `Shop.writes` keeps `.paid` orders and their amounts monotonic

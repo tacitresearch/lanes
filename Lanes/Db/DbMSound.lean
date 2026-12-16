@@ -27,73 +27,58 @@ open Lanes.Db.Sql hiding Column
 
 namespace DbM
 
-/-! ### Weakest preconditions (`wp`, `wpTotal`, `wpResult`) & commit-existence (`commits`) -/
+/-! ### Parameterized weakest precondition (`wpGen`) and standard modes (`wp`, `wpTotal`, `wpResult`, `wpTotalFresh`) -/
+
+/-- Parameterized weakest precondition for `DbM`:
+- `fresh id db` is assumed of every drawn `Int64` id at the database `db` of its draw;
+- `postOk a db'` is required on `.pure a`;
+- `postErr e` is required on `.abort e`.
+
+`wp`, `wpTotal`, `wpResult`, and `wpTotalFresh` are abbreviations of `wpGen`, so every `wpGen_*`
+lemma applies uniformly to all four (including under `db_wp`). -/
+def wpGen {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop) :
+    DbM eff Db E α → (α → Db → Prop) → (E → Prop) → Moment → Db → Prop
+  | .pure a, postOk, _, _, db => postOk a db
+  | .abort e, _, postErr, _, _ => postErr e
+  | .moment k, postOk, postErr, m, db => (k m).wpGen fresh postOk postErr m db
+  | .freshIdK _ k, postOk, postErr, m, db =>
+    ∀ id : Int64, fresh id db → (k id).wpGen fresh postOk postErr m db
+  | .read op k, postOk, postErr, m, db => (k (op.eval db)).wpGen fresh postOk postErr m db
+  | .write _ op k, postOk, postErr, m, db =>
+    let (r, db') := op.eval db
+    (k r).wpGen fresh postOk postErr m db'
+  | .bothK l r k, postOk, postErr, m, db =>
+    l.wpGen fresh
+      (fun a db₁ => r.wpGen fresh (fun b db₂ => (k (a, b)).wpGen fresh postOk postErr m db₂)
+        postErr m db₁)
+      postErr m db
 
 /-- Partial weakest precondition: every committed run of `t` at `m` from `db` (for every fresh-id
 stream) satisfies `post a db'`. On `.abort e`, the transaction rolls back and trivially satisfies
 partial correctness. -/
-def wp {eff : Effect} {Db E α : Type} [DbState Db] :
-    DbM eff Db E α → (α → Db → Prop) → Moment → Db → Prop
-  | .pure a, post, _, db => post a db
-  | .abort _, _, _, _ => True
-  | .moment k, post, m, db => (k m).wp post m db
-  | .freshIdK _ k, post, m, db => ∀ id : Int64, (k id).wp post m db
-  | .read op k, post, m, db => (k (op.eval db)).wp post m db
-  | .write _ op k, post, m, db =>
-    let (r, db') := op.eval db
-    (k r).wp post m db'
-  | .bothK l r k, post, m, db =>
-    l.wp (fun a db₁ => r.wp (fun b db₂ => (k (a, b)).wp post m db₂) m db₁) m db
+abbrev wp {eff : Effect} {Db E α : Type} [DbState Db]
+    (t : DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) : Prop :=
+  t.wpGen (fun _ _ => True) post (fun _ => True) m db
 
 /-- Total weakest precondition: `t` commits (never aborts) for every fresh-id stream and its
 committed answer and post-state satisfy `post a db'`. -/
-def wpTotal {eff : Effect} {Db E α : Type} [DbState Db] :
-    DbM eff Db E α → (α → Db → Prop) → Moment → Db → Prop
-  | .pure a, post, _, db => post a db
-  | .abort _, _, _, _ => False
-  | .moment k, post, m, db => (k m).wpTotal post m db
-  | .freshIdK _ k, post, m, db => ∀ id : Int64, (k id).wpTotal post m db
-  | .read op k, post, m, db => (k (op.eval db)).wpTotal post m db
-  | .write _ op k, post, m, db =>
-    let (r, db') := op.eval db
-    (k r).wpTotal post m db'
-  | .bothK l r k, post, m, db =>
-    l.wpTotal (fun a db₁ => r.wpTotal (fun b db₂ => (k (a, b)).wpTotal post m db₂) m db₁) m db
+abbrev wpTotal {eff : Effect} {Db E α : Type} [DbState Db]
+    (t : DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) : Prop :=
+  t.wpGen (fun _ _ => True) post (fun _ => False) m db
 
 /-- Full typed-outcome weakest precondition: every run either commits with `postOk a db'` or
 aborts with `postErr e` (rolling back to the caller's pre-state). -/
-def wpResult {eff : Effect} {Db E α : Type} [DbState Db] :
-    DbM eff Db E α → (α → Db → Prop) → (E → Prop) → Moment → Db → Prop
-  | .pure a, postOk, _, _, db => postOk a db
-  | .abort e, _, postErr, _, _ => postErr e
-  | .moment k, postOk, postErr, m, db => (k m).wpResult postOk postErr m db
-  | .freshIdK _ k, postOk, postErr, m, db => ∀ id : Int64, (k id).wpResult postOk postErr m db
-  | .read op k, postOk, postErr, m, db => (k (op.eval db)).wpResult postOk postErr m db
-  | .write _ op k, postOk, postErr, m, db =>
-    let (r, db') := op.eval db
-    (k r).wpResult postOk postErr m db'
-  | .bothK l r k, postOk, postErr, m, db =>
-    l.wpResult
-      (fun a db₁ => r.wpResult (fun b db₂ => (k (a, b)).wpResult postOk postErr m db₂) postErr m db₁)
-      postErr m db
+abbrev wpResult {eff : Effect} {Db E α : Type} [DbState Db]
+    (t : DbM eff Db E α) (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) : Prop :=
+  t.wpGen (fun _ _ => True) postOk postErr m db
 
 /-- Total weakest precondition under an assumption on the ids drawn: `t` commits (never aborts)
 with `post a db'` for every id stream whose every drawn id satisfies `fresh id db` at the database
 `db` of its draw. `wpTotal` is its instance at `fun _ _ => True` (`wpTotalFresh_true`); what a
 stream must satisfy is `drawsFresh` (`wpTotalFresh_sound`). -/
-def wpTotalFresh {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop) :
-    DbM eff Db E α → (α → Db → Prop) → Moment → Db → Prop
-  | .pure a, post, _, db => post a db
-  | .abort _, _, _, _ => False
-  | .moment k, post, m, db => (k m).wpTotalFresh fresh post m db
-  | .freshIdK _ k, post, m, db => ∀ id : Int64, fresh id db → (k id).wpTotalFresh fresh post m db
-  | .read op k, post, m, db => (k (op.eval db)).wpTotalFresh fresh post m db
-  | .write _ op k, post, m, db =>
-    let (r, db') := op.eval db
-    (k r).wpTotalFresh fresh post m db'
-  | .bothK l r k, post, m, db =>
-    l.wpTotalFresh fresh (fun a db₁ => r.wpTotalFresh fresh
-      (fun b db₂ => (k (a, b)).wpTotalFresh fresh post m db₂) m db₁) m db
+abbrev wpTotalFresh {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (t : DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) : Prop :=
+  t.wpGen fresh post (fun _ => False) m db
 
 /-- Every id the run of `t` at `m` from `db` draws from `ids`, starting at index `i`, satisfies
 `fresh` at the database of its draw. Defined along `DbM.run`: a run that aborts is asked nothing
@@ -121,295 +106,7 @@ def drawsFresh {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → D
 def commits {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α) (m : Moment) (db : Db) : Prop :=
   t.wpTotal (fun _ _ => True) m db
 
-theorem wp_sound {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α) (post : α → Db → Prop)
-    (m : Moment) (db : Db) (hwp : t.wp post m db) :
-    ∀ ids i a db' i', t.run m ids i db = .ok (a, db', i') → post a db' := by
-  induction t generalizing db with
-  | pure a =>
-    intro ids i a' db' i' hrun
-    simp only [run, Except.ok.injEq, Prod.mk.injEq] at hrun
-    rcases hrun with ⟨rfl, rfl, _⟩
-    exact hwp
-  | abort e =>
-    intro ids i a' db' i' hrun; cases hrun
-  | moment k ih =>
-    intro ids i a' db' i' hrun
-    exact ih m post db hwp ids i a' db' i' hrun
-  | freshIdK _ k ih =>
-    intro ids i a' db' i' hrun
-    exact ih (ids i) post db (hwp (ids i)) ids (i + 1) a' db' i' hrun
-  | read op k ih =>
-    intro ids i a' db' i' hrun
-    exact ih (op.eval db) post db hwp ids i a' db' i' hrun
-  | write _ op k ih =>
-    intro ids i a' db' i' hrun
-    exact ih (op.eval db).1 post (op.eval db).2 hwp ids i a' db' i' hrun
-  | bothK l r k ihl ihr ihk =>
-    intro ids i a' db' i' hrun
-    simp only [run] at hrun
-    cases hl : l.run m ids i db with
-    | error e => simp [hl] at hrun
-    | ok res₁ =>
-      rcases res₁ with ⟨a₁, db₁, i₁⟩
-      simp only [hl] at hrun
-      cases hr : r.run m ids i₁ db₁ with
-      | error e => simp [hr] at hrun
-      | ok res₂ =>
-        rcases res₂ with ⟨b₁, db₂, i₂⟩
-        simp only [hr] at hrun
-        have h1 := ihl _ db hwp ids i a₁ db₁ i₁ hl
-        have h2 := ihr _ db₁ h1 ids i₁ b₁ db₂ i₂ hr
-        exact ihk (a₁, b₁) post db₂ h2 ids i₂ a' db' i' hrun
-
-theorem wpTotal_sound {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α) (post : α → Db → Prop)
-    (m : Moment) (db : Db) (hwp : t.wpTotal post m db) :
-    ∀ ids i, ∃ a db' i', t.run m ids i db = .ok (a, db', i') ∧ post a db' := by
-  induction t generalizing db with
-  | pure a =>
-    intro ids i
-    exact ⟨a, db, i, rfl, hwp⟩
-  | abort _ =>
-    exact False.elim hwp
-  | moment k ih =>
-    intro ids i
-    exact ih m post db hwp ids i
-  | freshIdK _ k ih =>
-    intro ids i
-    exact ih (ids i) post db (hwp (ids i)) ids (i + 1)
-  | read op k ih =>
-    intro ids i
-    exact ih (op.eval db) post db hwp ids i
-  | write _ op k ih =>
-    intro ids i
-    exact ih (op.eval db).1 post (op.eval db).2 hwp ids i
-  | bothK l r k ihl ihr ihk =>
-    intro ids i
-    obtain ⟨a₁, db₁, i₁, hl, hp₁⟩ := ihl _ db hwp ids i
-    obtain ⟨b₁, db₂, i₂, hr, hp₂⟩ := ihr _ db₁ hp₁ ids i₁
-    obtain ⟨a', db', i', hk, hp'⟩ := ihk (a₁, b₁) post db₂ hp₂ ids i₂
-    exact ⟨a', db', i', by simp [run, hl, hr, hk], hp'⟩
-
-theorem wpResult_sound {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
-    (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db)
-    (hwp : t.wpResult postOk postErr m db) :
-    ∀ ids i,
-      match t.run m ids i db with
-      | .ok (a, db', _) => postOk a db'
-      | .error e => postErr e := by
-  induction t generalizing db with
-  | pure a => intro _ _; exact hwp
-  | abort e => intro _ _; exact hwp
-  | moment k ih => intro ids i; exact ih m postOk db hwp ids i
-  | freshIdK _ k ih => intro ids i; exact ih (ids i) postOk db (hwp (ids i)) ids (i + 1)
-  | read op k ih => intro ids i; exact ih (op.eval db) postOk db hwp ids i
-  | write _ op k ih => intro ids i; exact ih (op.eval db).1 postOk (op.eval db).2 hwp ids i
-  | bothK l r k ihl ihr ihk =>
-    intro ids i
-    simp only [run]
-    have hl := ihl _ db hwp ids i
-    cases hrl : l.run m ids i db with
-    | error e => simpa [hrl] using hl
-    | ok res₁ =>
-      rcases res₁ with ⟨a₁, db₁, i₁⟩
-      rw [hrl] at hl
-      dsimp only at hl ⊢
-      have hr := ihr _ db₁ hl ids i₁
-      cases hrr : r.run m ids i₁ db₁ with
-      | error e => simpa [hrr] using hr
-      | ok res₂ =>
-        rcases res₂ with ⟨b₁, db₂, i₂⟩
-        rw [hrr] at hr
-        dsimp only at hr ⊢
-        exact ihk (a₁, b₁) postOk db₂ hr ids i₂
-
-theorem commits_sound {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α) (m : Moment) (db : Db)
-    (hc : t.commits m db) :
-    ∀ ids i, ∃ a db' i', t.run m ids i db = .ok (a, db', i') := by
-  intro ids i
-  obtain ⟨a, db', i', hrun, _⟩ := wpTotal_sound t _ m db hc ids i
-  exact ⟨a, db', i', hrun⟩
-
-theorem wp_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α} {P Q : α → Db → Prop}
-    {m : Moment} {db : Db} (h : t.wp P m db) (himpl : ∀ a db', P a db' → Q a db') :
-    t.wp Q m db := by
-  induction t generalizing db with
-  | pure a => exact himpl a db h
-  | abort _ => trivial
-  | moment k ih => exact ih m h himpl
-  | freshIdK _ k ih => intro id; exact ih id (h id) himpl
-  | read op k ih => exact ih (op.eval db) h himpl
-  | write _ op k ih => exact ih (op.eval db).1 h himpl
-  | bothK l r k ihl ihr ihk =>
-    exact ihl h fun a db₁ h₁ =>
-      ihr h₁ fun b db₂ h₂ =>
-        ihk (a, b) h₂ himpl
-
-theorem wpTotal_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α} {P Q : α → Db → Prop}
-    {m : Moment} {db : Db} (h : t.wpTotal P m db) (himpl : ∀ a db', P a db' → Q a db') :
-    t.wpTotal Q m db := by
-  induction t generalizing db with
-  | pure a => exact himpl a db h
-  | abort _ => exact False.elim h
-  | moment k ih => exact ih m h himpl
-  | freshIdK _ k ih => intro id; exact ih id (h id) himpl
-  | read op k ih => exact ih (op.eval db) h himpl
-  | write _ op k ih => exact ih (op.eval db).1 h himpl
-  | bothK l r k ihl ihr ihk =>
-    exact ihl h fun a db₁ h₁ =>
-      ihr h₁ fun b db₂ h₂ =>
-        ihk (a, b) h₂ himpl
-
-theorem wpResult_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
-    {P Q : α → Db → Prop} {PE QE : E → Prop} {m : Moment} {db : Db}
-    (h : t.wpResult P PE m db) (hOk : ∀ a db', P a db' → Q a db') (hErr : ∀ e, PE e → QE e) :
-    t.wpResult Q QE m db := by
-  induction t generalizing db with
-  | pure a => exact hOk a db h
-  | abort e => exact hErr e h
-  | moment k ih => exact ih m h hOk
-  | freshIdK _ k ih => intro id; exact ih id (h id) hOk
-  | read op k ih => exact ih (op.eval db) h hOk
-  | write _ op k ih => exact ih (op.eval db).1 h hOk
-  | bothK l r k ihl ihr ihk =>
-    exact ihl h (fun a db₁ h₁ =>
-      ihr h₁ (fun b db₂ h₂ => ihk (a, b) h₂ hOk))
-
-theorem wp_and {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
-    {P Q : α → Db → Prop} {m : Moment} {db : Db}
-    (hp : t.wp P m db) (hq : t.wp Q m db) :
-    t.wp (fun a db' => P a db' ∧ Q a db') m db := by
-  induction t generalizing db with
-  | pure a => exact ⟨hp, hq⟩
-  | abort _ => trivial
-  | moment k ih => exact ih m hp hq
-  | freshIdK _ k ih => intro id; exact ih id (hp id) (hq id)
-  | read op k ih => exact ih (op.eval db) hp hq
-  | write _ op k ih => exact ih (op.eval db).1 hp hq
-  | bothK l r k ihl ihr ihk =>
-    simp only [wp] at hp hq ⊢
-    exact wp_mono (ihl hp hq) fun a db₁ ⟨h₁, h₂⟩ =>
-      wp_mono (ihr h₁ h₂) fun b db₂ ⟨h₃, h₄⟩ => ihk (a, b) h₃ h₄
-
-theorem wpTotal_and {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
-    {P Q : α → Db → Prop} {m : Moment} {db : Db}
-    (hp : t.wpTotal P m db) (hq : t.wp Q m db) :
-    t.wpTotal (fun a db' => P a db' ∧ Q a db') m db := by
-  induction t generalizing db with
-  | pure a => exact ⟨hp, hq⟩
-  | abort _ => exact False.elim hp
-  | moment k ih => exact ih m hp hq
-  | freshIdK _ k ih => intro id; exact ih id (hp id) (hq id)
-  | read op k ih => exact ih (op.eval db) hp hq
-  | write _ op k ih => exact ih (op.eval db).1 hp hq
-  | bothK l r k ihl ihr ihk =>
-    simp only [wpTotal, wp] at hp hq ⊢
-    exact wpTotal_mono (ihl hp hq) fun a db₁ ⟨h₁, h₂⟩ =>
-      wpTotal_mono (ihr h₁ h₂) fun b db₂ ⟨h₃, h₄⟩ => ihk (a, b) h₃ h₄
-
-theorem wpResult_and {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
-    {P Q : α → Db → Prop} {PE : E → Prop} {m : Moment} {db : Db}
-    (hp : t.wpResult P PE m db) (hq : t.wp Q m db) :
-    t.wpResult (fun a db' => P a db' ∧ Q a db') PE m db := by
-  induction t generalizing db with
-  | pure a => exact ⟨hp, hq⟩
-  | abort e => exact hp
-  | moment k ih => exact ih m hp hq
-  | freshIdK _ k ih => intro id; exact ih id (hp id) (hq id)
-  | read op k ih => exact ih (op.eval db) hp hq
-  | write _ op k ih => exact ih (op.eval db).1 hp hq
-  | bothK l r k ihl ihr ihk =>
-    simp only [wpResult, wp] at hp hq ⊢
-    exact wpResult_mono (ihl hp hq) (fun a db₁ ⟨h₁, h₂⟩ =>
-      wpResult_mono (ihr h₁ h₂) (fun b db₂ ⟨h₃, h₄⟩ => ihk (a, b) h₃ h₄) fun _ he => he)
-      fun _ he => he
-
-theorem wpTotal_implies_wp {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
-    {post : α → Db → Prop} {m : Moment} {db : Db} (h : t.wpTotal post m db) : t.wp post m db := by
-  induction t generalizing db with
-  | pure _ => exact h
-  | abort _ => exact False.elim h
-  | moment k ih => exact ih m h
-  | freshIdK _ k ih => intro id; exact ih id (h id)
-  | read op k ih => exact ih (op.eval db) h
-  | write _ op k ih => exact ih (op.eval db).1 h
-  | bothK l r k ihl ihr ihk =>
-    simp only [wpTotal, wp] at h ⊢
-    exact wp_mono (ihl h) fun a db₁ h₁ =>
-      wp_mono (ihr h₁) fun b db₂ h₂ => ihk (a, b) h₂
-
-/-- **Soundness of `wpTotalFresh`.** A transaction that meets `post` under the assumption `fresh`
-commits with `post` in every run whose drawn ids satisfy `fresh` (`drawsFresh`). -/
-theorem wpTotalFresh_sound {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
-    (fresh : Int64 → Db → Prop) (post : α → Db → Prop) (m : Moment) (db : Db)
-    (hwp : t.wpTotalFresh fresh post m db) (ids : Nat → Int64) (i : Nat)
-    (hdraws : t.drawsFresh fresh m ids i db) :
-    ∃ a db' i', t.run m ids i db = .ok (a, db', i') ∧ post a db' := by
-  induction t generalizing db i with
-  | pure a => exact ⟨a, db, i, rfl, hwp⟩
-  | abort _ => exact False.elim hwp
-  | moment k ih => exact ih m post db hwp i hdraws
-  | freshIdK _ k ih => exact ih (ids i) post db (hwp (ids i) hdraws.1) (i + 1) hdraws.2
-  | read op k ih => exact ih (op.eval db) post db hwp i hdraws
-  | write _ op k ih => exact ih (op.eval db).1 post (op.eval db).2 hwp i hdraws
-  | bothK l r k ihl ihr ihk =>
-    simp only [drawsFresh] at hdraws
-    obtain ⟨a₁, db₁, i₁, hl, hp₁⟩ := ihl _ db hwp i hdraws.1
-    have hrest := hdraws.2
-    simp only [hl] at hrest
-    obtain ⟨b₁, db₂, i₂, hr, hp₂⟩ := ihr _ db₁ hp₁ i₁ hrest.1
-    have hk := hrest.2
-    simp only [hr] at hk
-    obtain ⟨a', db', i', hk, hp'⟩ := ihk (a₁, b₁) post db₂ hp₂ i₂ hk
-    exact ⟨a', db', i', by simp [run, hl, hr, hk], hp'⟩
-
-/-- `wpTotalFresh` is monotone in its postcondition and antitone in its assumption: a weaker
-assumption on the ids says more. -/
-theorem wpTotalFresh_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
-    {fresh fresh' : Int64 → Db → Prop} {P Q : α → Db → Prop} {m : Moment} {db : Db}
-    (h : t.wpTotalFresh fresh P m db) (hfresh : ∀ id db', fresh' id db' → fresh id db')
-    (himpl : ∀ a db', P a db' → Q a db') : t.wpTotalFresh fresh' Q m db := by
-  induction t generalizing db with
-  | pure a => exact himpl a db h
-  | abort _ => exact False.elim h
-  | moment k ih => exact ih m h himpl
-  | freshIdK _ k ih => exact fun id hid => ih id (h id (hfresh id db hid)) himpl
-  | read op k ih => exact ih (op.eval db) h himpl
-  | write _ op k ih => exact ih (op.eval db).1 h himpl
-  | bothK l r k ihl ihr ihk =>
-    exact ihl h fun a db₁ h₁ => ihr h₁ fun b db₂ h₂ => ihk (a, b) h₂ himpl
-
-/-- A transaction that commits for every drawn id commits under any assumption on them. -/
-theorem wpTotalFresh_of_wpTotal {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
-    {fresh : Int64 → Db → Prop} {post : α → Db → Prop} {m : Moment} {db : Db}
-    (h : t.wpTotal post m db) : t.wpTotalFresh fresh post m db := by
-  induction t generalizing db with
-  | pure _ => exact h
-  | abort _ => exact False.elim h
-  | moment k ih => exact ih m h
-  | freshIdK _ k ih => exact fun id _ => ih id (h id)
-  | read op k ih => exact ih (op.eval db) h
-  | write _ op k ih => exact ih (op.eval db).1 h
-  | bothK l r k ihl ihr ihk =>
-    exact ihl (wpTotal_mono h fun a db₁ h₁ => ihr (wpTotal_mono h₁ fun b db₂ h₂ => ihk (a, b) h₂))
-
-/-- **`wpTotal` is `wpTotalFresh` with nothing assumed of the ids.** -/
-theorem wpTotalFresh_true {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
-    (post : α → Db → Prop) (m : Moment) (db : Db) :
-    t.wpTotalFresh (fun _ _ => True) post m db ↔ t.wpTotal post m db := by
-  refine ⟨fun h => ?_, wpTotalFresh_of_wpTotal⟩
-  induction t generalizing db with
-  | pure _ => exact h
-  | abort _ => exact False.elim h
-  | moment k ih => exact ih m _ _ h
-  | freshIdK _ k ih => exact fun id => ih id _ _ (h id trivial)
-  | read op k ih => exact ih (op.eval db) _ _ h
-  | write _ op k ih => exact ih (op.eval db).1 _ _ h
-  | bothK l r k ihl ihr ihk =>
-    exact ihl _ _ (wpTotalFresh_mono h (fun _ _ h => h) fun a db₁ h₁ =>
-      ihr _ _ (wpTotalFresh_mono h₁ (fun _ _ h => h) fun b db₂ h₂ => ihk (a, b) _ _ h₂))
-
-/-- Every id stream satisfies the assumption that assumes nothing, so `wpTotal_sound` is
-`wpTotalFresh_sound` at `fun _ _ => True`. -/
+/-- Every id stream satisfies the assumption that assumes nothing. -/
 theorem drawsFresh_true {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
     (m : Moment) (ids : Nat → Int64) (i : Nat) (db : Db) :
     t.drawsFresh (fun _ _ => True) m ids i db := by
@@ -430,61 +127,210 @@ theorem drawsFresh_true {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM ef
       · trivial
       · exact ihk _ _ _
 
+/-- **Soundness of `wpGen`.** Under any id stream satisfying `drawsFresh fresh`, a transaction
+meeting `wpGen fresh postOk postErr` either commits with `postOk` or aborts with `postErr`. -/
+theorem wpGen_sound {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
+    (fresh : Int64 → Db → Prop) (postOk : α → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) (hwp : t.wpGen fresh postOk postErr m db)
+    (ids : Nat → Int64) (i : Nat) (hdraws : t.drawsFresh fresh m ids i db) :
+    match t.run m ids i db with
+    | .ok (a, db', _) => postOk a db'
+    | .error e => postErr e := by
+  induction t generalizing db i with
+  | pure a => exact hwp
+  | abort e => exact hwp
+  | moment k ih => exact ih m postOk db hwp i hdraws
+  | freshIdK _ k ih => exact ih (ids i) postOk db (hwp (ids i) hdraws.1) (i + 1) hdraws.2
+  | read op k ih => exact ih (op.eval db) postOk db hwp i hdraws
+  | write _ op k ih => exact ih (op.eval db).1 postOk (op.eval db).2 hwp i hdraws
+  | bothK l r k ihl ihr ihk =>
+    simp only [drawsFresh] at hdraws
+    simp only [run]
+    have hl := ihl _ db hwp i hdraws.1
+    cases hrl : l.run m ids i db with
+    | error e => simpa [hrl] using hl
+    | ok res₁ =>
+      rcases res₁ with ⟨a₁, db₁, i₁⟩
+      rw [hrl] at hl
+      dsimp only at hl ⊢
+      have hrest := hdraws.2
+      simp only [hrl] at hrest
+      have hr := ihr _ db₁ hl i₁ hrest.1
+      cases hrr : r.run m ids i₁ db₁ with
+      | error e => simpa [hrr] using hr
+      | ok res₂ =>
+        rcases res₂ with ⟨b₁, db₂, i₂⟩
+        rw [hrr] at hr
+        dsimp only at hr ⊢
+        have hk := hrest.2
+        simp only [hrr] at hk
+        exact ihk (a₁, b₁) postOk db₂ hr i₂ hk
+
+theorem wpGen_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {fresh fresh' : Int64 → Db → Prop} {P Q : α → Db → Prop} {PE QE : E → Prop}
+    {m : Moment} {db : Db}
+    (h : t.wpGen fresh P PE m db)
+    (hfresh : ∀ id db', fresh' id db' → fresh id db')
+    (hOk : ∀ a db', P a db' → Q a db')
+    (hErr : ∀ e, PE e → QE e) :
+    t.wpGen fresh' Q QE m db := by
+  induction t generalizing db with
+  | pure a => exact hOk a db h
+  | abort e => exact hErr e h
+  | moment k ih => exact ih m h hOk
+  | freshIdK _ k ih => exact fun id hid => ih id (h id (hfresh id db hid)) hOk
+  | read op k ih => exact ih (op.eval db) h hOk
+  | write _ op k ih => exact ih (op.eval db).1 h hOk
+  | bothK l r k ihl ihr ihk =>
+    exact ihl h fun a db₁ h₁ => ihr h₁ fun b db₂ h₂ => ihk (a, b) h₂ hOk
+
+theorem wpGen_and {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {fresh : Int64 → Db → Prop} {P Q : α → Db → Prop} {PE QE : E → Prop}
+    {m : Moment} {db : Db}
+    (hp : t.wpGen fresh P PE m db) (hq : t.wpGen fresh Q QE m db) :
+    t.wpGen fresh (fun a db' => P a db' ∧ Q a db') (fun e => PE e ∧ QE e) m db := by
+  induction t generalizing db with
+  | pure a => exact ⟨hp, hq⟩
+  | abort e => exact ⟨hp, hq⟩
+  | moment k ih => exact ih m hp hq
+  | freshIdK _ k ih => exact fun id hid => ih id (hp id hid) (hq id hid)
+  | read op k ih => exact ih (op.eval db) hp hq
+  | write _ op k ih => exact ih (op.eval db).1 hp hq
+  | bothK l r k ihl ihr ihk =>
+    simp only [wpGen] at hp hq ⊢
+    exact wpGen_mono (ihl hp hq) (fun _ _ h => h)
+      (fun a db₁ ⟨h₁, h₂⟩ =>
+        wpGen_mono (ihr h₁ h₂) (fun _ _ h => h) (fun b db₂ ⟨h₃, h₄⟩ => ihk (a, b) h₃ h₄)
+          (fun _ h => h))
+      (fun _ h => h)
+
+theorem wp_sound {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α) (post : α → Db → Prop)
+    (m : Moment) (db : Db) (hwp : t.wp post m db) :
+    ∀ ids i a db' i', t.run m ids i db = .ok (a, db', i') → post a db' := by
+  intro ids i a db' i' hrun
+  have h := wpGen_sound t (fun _ _ => True) post (fun _ => True) m db hwp ids i
+    (drawsFresh_true t m ids i db)
+  rwa [hrun] at h
+
+theorem wpTotalFresh_sound {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
+    (fresh : Int64 → Db → Prop) (post : α → Db → Prop) (m : Moment) (db : Db)
+    (hwp : t.wpTotalFresh fresh post m db) (ids : Nat → Int64) (i : Nat)
+    (hdraws : t.drawsFresh fresh m ids i db) :
+    ∃ a db' i', t.run m ids i db = .ok (a, db', i') ∧ post a db' := by
+  have h := wpGen_sound t fresh post (fun _ => False) m db hwp ids i hdraws
+  cases hr : t.run m ids i db with
+  | error e => rw [hr] at h; exact False.elim h
+  | ok res => rcases res with ⟨a, db', i'⟩; rw [hr] at h; exact ⟨a, db', i', rfl, h⟩
+
+theorem wpTotal_sound {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α) (post : α → Db → Prop)
+    (m : Moment) (db : Db) (hwp : t.wpTotal post m db) :
+    ∀ ids i, ∃ a db' i', t.run m ids i db = .ok (a, db', i') ∧ post a db' :=
+  fun ids i => wpTotalFresh_sound t (fun _ _ => True) post m db hwp ids i (drawsFresh_true t m ids i db)
+
+theorem wpResult_sound {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
+    (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db)
+    (hwp : t.wpResult postOk postErr m db) :
+    ∀ ids i,
+      match t.run m ids i db with
+      | .ok (a, db', _) => postOk a db'
+      | .error e => postErr e :=
+  fun ids i => wpGen_sound t (fun _ _ => True) postOk postErr m db hwp ids i (drawsFresh_true t m ids i db)
+
+theorem commits_sound {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α) (m : Moment) (db : Db)
+    (hc : t.commits m db) :
+    ∀ ids i, ∃ a db' i', t.run m ids i db = .ok (a, db', i') := by
+  intro ids i
+  obtain ⟨a, db', i', hrun, _⟩ := wpTotal_sound t _ m db hc ids i
+  exact ⟨a, db', i', hrun⟩
+
+theorem wp_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α} {P Q : α → Db → Prop}
+    {m : Moment} {db : Db} (h : t.wp P m db) (himpl : ∀ a db', P a db' → Q a db') :
+    t.wp Q m db :=
+  wpGen_mono h (fun _ _ h => h) himpl (fun _ h => h)
+
+theorem wpTotal_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α} {P Q : α → Db → Prop}
+    {m : Moment} {db : Db} (h : t.wpTotal P m db) (himpl : ∀ a db', P a db' → Q a db') :
+    t.wpTotal Q m db :=
+  wpGen_mono h (fun _ _ h => h) himpl (fun _ h => h)
+
+theorem wpResult_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {P Q : α → Db → Prop} {PE QE : E → Prop} {m : Moment} {db : Db}
+    (h : t.wpResult P PE m db) (hOk : ∀ a db', P a db' → Q a db') (hErr : ∀ e, PE e → QE e) :
+    t.wpResult Q QE m db :=
+  wpGen_mono h (fun _ _ h => h) hOk hErr
+
+theorem wpTotalFresh_mono {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {fresh fresh' : Int64 → Db → Prop} {P Q : α → Db → Prop} {m : Moment} {db : Db}
+    (h : t.wpTotalFresh fresh P m db) (hfresh : ∀ id db', fresh' id db' → fresh id db')
+    (himpl : ∀ a db', P a db' → Q a db') : t.wpTotalFresh fresh' Q m db :=
+  wpGen_mono h hfresh himpl (fun _ h => h)
+
+theorem wp_and {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {P Q : α → Db → Prop} {m : Moment} {db : Db}
+    (hp : t.wp P m db) (hq : t.wp Q m db) :
+    t.wp (fun a db' => P a db' ∧ Q a db') m db :=
+  wpGen_mono (wpGen_and hp hq) (fun _ _ h => h) (fun _ _ h => h) (fun _ _ => trivial)
+
+theorem wpTotal_and {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {P Q : α → Db → Prop} {m : Moment} {db : Db}
+    (hp : t.wpTotal P m db) (hq : t.wp Q m db) :
+    t.wpTotal (fun a db' => P a db' ∧ Q a db') m db :=
+  wpGen_mono (wpGen_and hp hq) (fun _ _ h => h) (fun _ _ h => h) (fun _ h => h.1)
+
+theorem wpResult_and {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {P Q : α → Db → Prop} {PE : E → Prop} {m : Moment} {db : Db}
+    (hp : t.wpResult P PE m db) (hq : t.wp Q m db) :
+    t.wpResult (fun a db' => P a db' ∧ Q a db') PE m db :=
+  wpGen_mono (wpGen_and hp hq) (fun _ _ h => h) (fun _ _ h => h) (fun _ h => h.1)
+
+theorem wpTotal_implies_wp {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {post : α → Db → Prop} {m : Moment} {db : Db} (h : t.wpTotal post m db) : t.wp post m db :=
+  wpGen_mono h (fun _ _ h => h) (fun _ _ h => h) (fun _ _ => trivial)
+
+/-- A transaction that commits for every drawn id commits under any assumption on them. -/
+theorem wpTotalFresh_of_wpTotal {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
+    {fresh : Int64 → Db → Prop} {post : α → Db → Prop} {m : Moment} {db : Db}
+    (h : t.wpTotal post m db) : t.wpTotalFresh fresh post m db :=
+  wpGen_mono h (fun _ _ _ => trivial) (fun _ _ h => h) (fun _ h => h)
+
+/-- **`wpTotal` is `wpTotalFresh` with nothing assumed of the ids.** -/
+theorem wpTotalFresh_true {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
+    (post : α → Db → Prop) (m : Moment) (db : Db) :
+    t.wpTotalFresh (fun _ _ => True) post m db ↔ t.wpTotal post m db := .rfl
+
 /-- A typed-outcome postcondition that asks nothing of an abort is the partial one. -/
 theorem wp_of_wpResult {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
     {post : α → Db → Prop} {m : Moment} {db : Db}
-    (h : t.wpResult post (fun _ => True) m db) : t.wp post m db := by
-  induction t generalizing db with
-  | pure _ => exact h
-  | abort _ => trivial
-  | moment k ih => exact ih m h
-  | freshIdK _ k ih => exact fun id => ih id (h id)
-  | read op k ih => exact ih _ h
-  | write _ op k ih => exact ih _ h
-  | bothK l r k ihl ihr ihk =>
-    exact ihl (wpResult_mono h (fun a db₁ h₁ =>
-      ihr (wpResult_mono h₁ (fun b db₂ h₂ => ihk (a, b) h₂) fun _ h => h)) fun _ h => h)
+    (h : t.wpResult post (fun _ => True) m db) : t.wp post m db := h
 
 /-- A transaction that commits for every drawn id meets any typed-outcome postcondition. -/
 theorem wpResult_of_wpTotal {eff : Effect} {Db E α : Type} [DbState Db] {t : DbM eff Db E α}
     {post : α → Db → Prop} {postErr : E → Prop} {m : Moment} {db : Db}
-    (h : t.wpTotal post m db) : t.wpResult post postErr m db := by
-  induction t generalizing db with
-  | pure _ => exact h
-  | abort _ => exact h.elim
-  | moment k ih => exact ih m h
-  | freshIdK _ k ih => exact fun id => ih id (h id)
-  | read op k ih => exact ih _ h
-  | write _ op k ih => exact ih _ h
+    (h : t.wpTotal post m db) : t.wpResult post postErr m db :=
+  wpGen_mono h (fun _ _ h => h) (fun _ _ h => h) (fun _ => False.elim)
+
+/-- A read-only query draws no id, so `wpGen` is independent of its `fresh` assumption. -/
+theorem wpGen_query_fresh {Db E α : Type} [DbState Db] (fresh fresh' : Int64 → Db → Prop)
+    (q : QueryM Db E α) (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    q.wpGen fresh postOk postErr m db ↔ q.wpGen fresh' postOk postErr m db := by
+  induction q generalizing db with
+  | pure _ => rfl
+  | abort _ => rfl
+  | moment k ih => exact ih m postOk db
+  | freshIdK hw _ => cases hw
+  | read op k ih => exact ih (op.eval db) postOk db
+  | write hw _ _ => cases hw
   | bothK l r k ihl ihr ihk =>
-    exact ihl (wpTotal_mono h fun a db₁ h₁ => ihr (wpTotal_mono h₁ fun b db₂ h₂ => ihk (a, b) h₂))
-
-/-- A transaction that draws no id: under any assumption on drawn ids it commits exactly as
-`wpTotal` says, so `db_wp` reads it with the `wpTotal` lemma of its operation
-(`wpTotalFresh_noDraw`). Every `TableRef` operation and every lifted query is an instance. -/
-class NoDraw {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α) : Prop where
-  wpTotalFresh_iff : ∀ (fresh : Int64 → Db → Prop) (post : α → Db → Prop) (m : Moment) (db : Db),
-    t.wpTotalFresh fresh post m db ↔ t.wpTotal post m db
-
-theorem wpTotalFresh_noDraw {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α) [NoDraw t]
-    (fresh : Int64 → Db → Prop) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    t.wpTotalFresh fresh post m db ↔ t.wpTotal post m db :=
-  NoDraw.wpTotalFresh_iff fresh post m db
-
-/-- A read-only query draws no id. -/
-instance {Db E α : Type} [DbState Db] (q : QueryM Db E α) : NoDraw q where
-  wpTotalFresh_iff fresh post m db := by
-    refine ⟨fun h => ?_, wpTotalFresh_of_wpTotal⟩
-    induction q generalizing db with
-    | pure _ => exact h
-    | abort _ => exact False.elim h
-    | moment k ih => exact ih m _ _ h
-    | freshIdK hw _ => cases hw
-    | read op k ih => exact ih (op.eval db) _ _ h
-    | write hw _ _ => cases hw
-    | bothK l r k ihl ihr ihk =>
-      exact ihl _ _ (wpTotalFresh_mono h (fun _ _ h => h) fun a db₁ h₁ =>
-        ihr _ _ (wpTotalFresh_mono h₁ (fun _ _ h => h) fun b db₂ h₂ => ihk (a, b) _ _ h₂))
+    simp only [wpGen]
+    constructor
+    · intro h
+      exact (ihl _ db).mp (wpGen_mono h (fun _ _ h => h) (fun a db₁ h₁ =>
+        (ihr _ db₁).mp (wpGen_mono h₁ (fun _ _ h => h) (fun b db₂ h₂ => (ihk (a, b) postOk db₂).mp h₂)
+          (fun _ h => h))) (fun _ h => h))
+    · intro h
+      exact (ihl _ db).mpr (wpGen_mono h (fun _ _ h => h) (fun a db₁ h₁ =>
+        (ihr _ db₁).mpr (wpGen_mono h₁ (fun _ _ h => h) (fun b db₂ h₂ => (ihk (a, b) postOk db₂).mpr h₂)
+          (fun _ h => h))) (fun _ h => h))
 
 /-- Every read-only `QueryM` leaves `db` completely unchanged. -/
 theorem query_run_db_eq {Db E α : Type} [DbState Db] (q : QueryM Db E α) (m : Moment) (ids : Nat → Int64)
@@ -527,107 +373,243 @@ theorem query_wp_const {Db E α : Type} [DbState Db] (q : QueryM Db E α) (P : D
   | read op k ih => exact ih (op.eval db) db hp
   | write hw _ _ => cases hw
   | bothK l r k ihl ihr ihk =>
-    simp only [wp]
+    simp only [wp, wpGen]
     exact wp_mono (ihl db hp) fun a db₁ h₁ =>
       wp_mono (ihr db₁ h₁) fun b db₂ h₂ =>
         ihk (a, b) db₂ h₂
 
-/-! ### `wp`, `wpTotal`, and `wpResult` rewrite lemmas -/
+/-! ### `wpGen` rewrite lemmas (shared across `wp`, `wpTotal`, `wpResult`, `wpTotalFresh`) -/
 
-@[simp] theorem wp_pure {eff : Effect} {Db E α : Type} [DbState Db] (a : α) (post : α → Db → Prop) (m : Moment)
-    (db : Db) : (DbM.pure (eff := eff) (E := E) a).wp post m db ↔ post a db := .rfl
+@[simp] theorem wpGen_pure {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (a : α) (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (DbM.pure (eff := eff) (E := E) a).wpGen fresh postOk postErr m db ↔ postOk a db := .rfl
 
-@[simp] theorem wp_abort {eff : Effect} {Db E α : Type} [DbState Db] (e : E) (post : α → Db → Prop)
-    (m : Moment) (db : Db) : (DbM.abort (eff := eff) (α := α) e).wp post m db ↔ True := .rfl
+@[simp] theorem wpGen_abort {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (e : E) (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (DbM.abort (eff := eff) (α := α) e).wpGen fresh postOk postErr m db ↔ postErr e := .rfl
 
-@[simp] theorem wp_moment {eff : Effect} {Db E α : Type} [DbState Db] (k : Moment → DbM eff Db E α)
-    (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (DbM.moment k).wp post m db ↔ (k m).wp post m db := .rfl
-
-@[simp] theorem wp_freshIdK {eff : Effect} {Db E α : Type} [DbState Db] (hw : eff = .write)
-    (k : Int64 → DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (DbM.freshIdK hw k).wp post m db ↔ ∀ id : Int64, (k id).wp post m db := .rfl
-
-@[simp] theorem wp_read {eff : Effect} {Db E α β : Type} [DbState Db] (op : ReadOp Db β)
-    (k : β → DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (DbM.read op k).wp post m db ↔ (k (op.eval db)).wp post m db := .rfl
-
-@[simp] theorem wp_write {eff : Effect} {Db E α β : Type} [DbState Db] (hw : eff = .write) (op : WriteOp Db β)
-    (k : β → DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (DbM.write hw op k).wp post m db ↔ (k (op.eval db).1).wp post m (op.eval db).2 := .rfl
-
-@[simp] theorem wp_bothK {eff : Effect} {Db E α β γ : Type} [DbState Db] (l : DbM eff Db E β)
-    (r : DbM eff Db E γ) (k : β × γ → DbM eff Db E α) (post : α → Db → Prop)
+@[simp] theorem wpGen_moment {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (k : Moment → DbM eff Db E α) (postOk : α → Db → Prop) (postErr : E → Prop)
     (m : Moment) (db : Db) :
-    (DbM.bothK l r k).wp post m db ↔
-      l.wp (fun a db₁ => r.wp (fun b db₂ => (k (a, b)).wp post m db₂) m db₁) m db := .rfl
+    (DbM.moment k).wpGen fresh postOk postErr m db ↔ (k m).wpGen fresh postOk postErr m db := .rfl
 
-theorem wp_bind {eff : Effect} {Db E α β : Type} [DbState Db] (t : DbM eff Db E α) (f : α → DbM eff Db E β)
-    (post : β → Db → Prop) (m : Moment) (db : Db) :
-    (t.bind f).wp post m db ↔ t.wp (fun a db' => (f a).wp post m db') m db := by
+@[simp] theorem wpGen_freshIdK {eff : Effect} {Db E α : Type} [DbState Db]
+    (fresh : Int64 → Db → Prop) (hw : eff = .write) (k : Int64 → DbM eff Db E α)
+    (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (DbM.freshIdK hw k).wpGen fresh postOk postErr m db ↔
+      ∀ id : Int64, fresh id db → (k id).wpGen fresh postOk postErr m db := .rfl
+
+@[simp] theorem wpGen_read {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (op : ReadOp Db β) (k : β → DbM eff Db E α) (postOk : α → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (DbM.read op k).wpGen fresh postOk postErr m db ↔
+      (k (op.eval db)).wpGen fresh postOk postErr m db := .rfl
+
+@[simp] theorem wpGen_write {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (hw : eff = .write) (op : WriteOp Db β) (k : β → DbM eff Db E α)
+    (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (DbM.write hw op k).wpGen fresh postOk postErr m db ↔
+      (k (op.eval db).1).wpGen fresh postOk postErr m (op.eval db).2 := .rfl
+
+@[simp] theorem wpGen_bothK {eff : Effect} {Db E α β γ : Type} [DbState Db]
+    (fresh : Int64 → Db → Prop) (l : DbM eff Db E β) (r : DbM eff Db E γ)
+    (k : β × γ → DbM eff Db E α) (postOk : α → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (DbM.bothK l r k).wpGen fresh postOk postErr m db ↔
+      l.wpGen fresh
+        (fun a db₁ => r.wpGen fresh
+          (fun b db₂ => (k (a, b)).wpGen fresh postOk postErr m db₂) postErr m db₁)
+        postErr m db := .rfl
+
+theorem wpGen_bind {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (t : DbM eff Db E α) (f : α → DbM eff Db E β) (postOk : β → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (t.bind f).wpGen fresh postOk postErr m db ↔
+      t.wpGen fresh (fun a db' => (f a).wpGen fresh postOk postErr m db') postErr m db := by
   induction t generalizing db with
-  | pure a => rfl
+  | pure _ => rfl
   | abort _ => rfl
   | moment k ih => exact ih m f db
   | freshIdK _ k ih =>
-    simp only [bind, wp]
-    exact forall_congr' fun id => ih id f db
+    simp only [bind, wpGen]
+    exact forall_congr' fun id => imp_congr_right fun _ => ih id f db
   | read op k ih => exact ih (op.eval db) f db
   | write _ op k ih => exact ih (op.eval db).1 f (op.eval db).2
   | bothK l r k ihl ihr ihk =>
-    simp only [bind, wp]
+    simp only [bind, wpGen]
     constructor
     · intro h
-      exact wp_mono h fun a db₁ h₁ =>
-        wp_mono h₁ fun b db₂ h₂ => (ihk (a, b) f db₂).mp h₂
+      exact wpGen_mono h (fun _ _ h => h) (fun a db₁ h₁ =>
+        wpGen_mono h₁ (fun _ _ h => h) (fun b db₂ h₂ => (ihk (a, b) f db₂).mp h₂) fun _ he => he)
+        fun _ he => he
     · intro h
-      exact wp_mono h fun a db₁ h₁ =>
-        wp_mono h₁ fun b db₂ h₂ => (ihk (a, b) f db₂).mpr h₂
+      exact wpGen_mono h (fun _ _ h => h) (fun a db₁ h₁ =>
+        wpGen_mono h₁ (fun _ _ h => h) (fun b db₂ h₂ => (ihk (a, b) f db₂).mpr h₂) fun _ he => he)
+        fun _ he => he
 
-theorem wp_map {eff : Effect} {Db E α β : Type} [DbState Db] (f : α → β) (t : DbM eff Db E α)
-    (post : β → Db → Prop) (m : Moment) (db : Db) :
-    (f <$> t).wp post m db ↔ t.wp (fun a db' => post (f a) db') m db :=
-  wp_bind t (fun a => DbM.pure (f a)) post m db
+@[simp, db_wp_simps] theorem wpGen_map {eff : Effect} {Db E α β : Type} [DbState Db]
+    (fresh : Int64 → Db → Prop) (f : α → β) (t : DbM eff Db E α)
+    (postOk : β → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (f <$> t).wpGen fresh postOk postErr m db ↔
+      t.wpGen fresh (fun a db' => postOk (f a) db') postErr m db :=
+  wpGen_bind fresh t (fun a => DbM.pure (f a)) postOk postErr m db
 
-theorem wp_seq {eff : Effect} {Db E α β : Type} [DbState Db] (t : DbM eff Db E α) (u : Unit → DbM eff Db E β)
-    (post : β → Db → Prop) (m : Moment) (db : Db) :
-    (SeqRight.seqRight t u).wp post m db ↔ t.wp (fun _ db' => (u ()).wp post m db') m db :=
-  wp_bind t (fun _ => u ()) post m db
+@[simp, db_wp_simps] theorem wpGen_seq {eff : Effect} {Db E α β : Type} [DbState Db]
+    (fresh : Int64 → Db → Prop) (tf : DbM eff Db E (α → β)) (u : Unit → DbM eff Db E α)
+    (postOk : β → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (Seq.seq tf u).wpGen fresh postOk postErr m db ↔
+      tf.wpGen fresh
+        (fun f db' => (u ()).wpGen fresh (fun a db'' => postOk (f a) db'') postErr m db')
+        postErr m db := by
+  change (tf.bind fun f => f <$> u ()).wpGen fresh postOk postErr m db ↔ _
+  simp only [wpGen_bind, wpGen_map]
 
-theorem wp_seqLeft {eff : Effect} {Db E α β : Type} [DbState Db] (t : DbM eff Db E α)
-    (u : Unit → DbM eff Db E β) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (SeqLeft.seqLeft t u).wp post m db ↔
-      t.wp (fun a db' => (u ()).wp (fun _ db'' => post a db'') m db') m db := by
-  change (t.bind fun a => (u ()).bind fun _ => DbM.pure a).wp post m db ↔ _
-  simp only [wp_bind, wp_pure]
+@[simp, db_wp_simps] theorem wpGen_seqLeft {eff : Effect} {Db E α β : Type} [DbState Db]
+    (fresh : Int64 → Db → Prop) (t : DbM eff Db E α) (u : Unit → DbM eff Db E β)
+    (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (SeqLeft.seqLeft t u).wpGen fresh postOk postErr m db ↔
+      t.wpGen fresh (fun a db' => (u ()).wpGen fresh (fun _ db'' => postOk a db'') postErr m db')
+        postErr m db := by
+  change (t.bind fun a => (u ()).bind fun _ => DbM.pure a).wpGen fresh postOk postErr m db ↔ _
+  simp only [wpGen_bind, wpGen_pure]
 
-theorem wp_forM {eff : Effect} {Db E α : Type} [DbState Db] (xs : List α)
-    (f : α → DbM eff Db E Unit) (I : Db → Prop) (m : Moment) (db : Db)
-    (h0 : I db) (hstep : ∀ a ∈ xs, ∀ db', I db' → (f a).wp (fun _ db'' => I db'') m db') :
-    (xs.forM f).wp (fun _ db' => I db') m db := by
+@[simp, db_wp_simps] theorem wpGen_seqRight {eff : Effect} {Db E α β : Type} [DbState Db]
+    (fresh : Int64 → Db → Prop) (t : DbM eff Db E α) (u : Unit → DbM eff Db E β)
+    (postOk : β → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (SeqRight.seqRight t u).wpGen fresh postOk postErr m db ↔
+      t.wpGen fresh (fun _ db' => (u ()).wpGen fresh postOk postErr m db') postErr m db :=
+  wpGen_bind fresh t (fun _ => u ()) postOk postErr m db
+
+@[simp, db_wp_simps] theorem wpGen_discard {eff : Effect} {Db E α : Type} [DbState Db]
+    (fresh : Int64 → Db → Prop) (t : DbM eff Db E α)
+    (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (discard t : DbM eff Db E Unit).wpGen fresh postOk postErr m db ↔
+      t.wpGen fresh (fun _ db' => postOk () db') postErr m db :=
+  wpGen_map fresh (fun _ => ()) t postOk postErr m db
+
+theorem wpGen_forM {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (xs : List α) (f : α → DbM eff Db E Unit) (I : Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) (h0 : I db)
+    (hstep : ∀ a ∈ xs, ∀ db', I db' → (f a).wpGen fresh (fun _ db'' => I db'') postErr m db') :
+    (xs.forM f).wpGen fresh (fun _ db' => I db') postErr m db := by
   induction xs generalizing db with
   | nil => exact h0
   | cons a rest ih =>
-    change (DbM.bind (f a) (fun _ => rest.forM f)).wp (fun _ db' => I db') m db
-    rw [wp_bind]
-    exact wp_mono (hstep a List.mem_cons_self db h0) fun _ db' hI =>
-      ih db' hI fun b hb => hstep b (List.mem_cons_of_mem a hb)
+    change (DbM.bind (f a) (fun _ => rest.forM f)).wpGen fresh (fun _ db' => I db') postErr m db
+    rw [wpGen_bind]
+    exact wpGen_mono (hstep a List.mem_cons_self db h0) (fun _ _ h => h)
+      (fun _ db' hI => ih db' hI fun b hb => hstep b (List.mem_cons_of_mem a hb))
+      (fun _ h => h)
 
-theorem wp_discard {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
-    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
-    (discard t : DbM eff Db E Unit).wp post m db ↔ t.wp (fun _ db' => post () db') m db :=
-  wp_map (fun _ => ()) t post m db
+theorem wpGen_ite {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (c : Prop) [Decidable c] (t e : DbM eff Db E α) (postOk : α → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (if c then t else e).wpGen fresh postOk postErr m db ↔
+      (c → t.wpGen fresh postOk postErr m db) ∧ (¬ c → e.wpGen fresh postOk postErr m db) := by
+  by_cases hc : c <;> simp [hc]
+
+theorem wpGen_mapError {eff : Effect} {Db E E' α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (f : E → E') (t : DbM eff Db E α) (postOk : α → Db → Prop) (postErr : E' → Prop)
+    (m : Moment) (db : Db) :
+    (t.mapError f).wpGen fresh postOk postErr m db ↔
+      t.wpGen fresh postOk (fun e => postErr (f e)) m db := by
+  induction t generalizing db with
+  | pure _ => rfl
+  | abort _ => rfl
+  | moment k ih => exact ih m postOk db
+  | freshIdK _ k ih =>
+    simp only [mapError, wpGen]
+    exact forall_congr' fun id => imp_congr_right fun _ => ih id postOk db
+  | read op k ih => exact ih (op.eval db) postOk db
+  | write _ op k ih => exact ih (op.eval db).1 postOk (op.eval db).2
+  | bothK l r k ihl ihr ihk =>
+    simp only [mapError, wpGen]
+    constructor
+    · intro h
+      exact (ihl _ db).mp (wpGen_mono h (fun _ _ h => h) (fun a db₁ h₁ =>
+        (ihr _ db₁).mp (wpGen_mono h₁ (fun _ _ h => h) (fun b db₂ h₂ => (ihk (a, b) postOk db₂).mp h₂)
+          fun _ he => he)) fun _ he => he)
+    · intro h
+      exact (ihl _ db).mpr (wpGen_mono h (fun _ _ h => h) (fun a db₁ h₁ =>
+        (ihr _ db₁).mpr (wpGen_mono h₁ (fun _ _ h => h) (fun b db₂ h₂ => (ihk (a, b) postOk db₂).mpr h₂)
+          fun _ he => he)) fun _ he => he)
+
+theorem wpGen_liftQuery {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (q : QueryM Db E α) (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (liftQuery q).wpGen fresh postOk postErr m db ↔
+      q.wpGen (fun _ _ => True) postOk postErr m db := by
+  induction q generalizing db with
+  | pure _ => rfl
+  | abort _ => rfl
+  | moment k ih => exact ih m postOk db
+  | freshIdK hw _ => cases hw
+  | read op k ih => exact ih (op.eval db) postOk db
+  | write hw _ _ => cases hw
+  | bothK l r k ihl ihr ihk =>
+    simp only [liftQuery, wpGen]
+    constructor
+    · intro h
+      exact (ihl _ db).mp (wpGen_mono h (fun _ _ h => h) (fun a db₁ h₁ =>
+        (ihr _ db₁).mp (wpGen_mono h₁ (fun _ _ h => h) (fun b db₂ h₂ => (ihk (a, b) postOk db₂).mp h₂)
+          fun _ he => he)) fun _ he => he)
+    · intro h
+      exact (ihl _ db).mpr (wpGen_mono h (fun _ _ h => h) (fun a db₁ h₁ =>
+        (ihr _ db₁).mpr (wpGen_mono h₁ (fun _ _ h => h) (fun b db₂ h₂ => (ihk (a, b) postOk db₂).mpr h₂)
+          fun _ he => he)) fun _ he => he)
+
+theorem wpGen_getMoment {eff : Effect} {Db E : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (postOk : Moment → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (getMoment (eff := eff) (Db := Db) (E := E)).wpGen fresh postOk postErr m db ↔ postOk m db := .rfl
+
+theorem wpGen_nowMs {eff : Effect} {Db E : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (postOk : Int64 → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (nowMs (eff := eff) (Db := Db) (E := E)).wpGen fresh postOk postErr m db ↔
+      postOk (Int64.ofNat m.now_ms) db := .rfl
+
+theorem wpGen_now {eff : Effect} {Db E : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (postOk : Instant → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (now (eff := eff) (Db := Db) (E := E)).wpGen fresh postOk postErr m db ↔
+      postOk m.instant db := .rfl
+
+theorem wpGen_freshId {Db E : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (postOk : Int64 → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (freshId (Db := Db) (E := E)).wpGen fresh postOk postErr m db ↔
+      ∀ id : Int64, fresh id db → postOk id db := .rfl
+
+theorem wpGen_both {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (l : QueryM Db E α) (r : QueryM Db E β) (postOk : α × β → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (both l r).wpGen fresh postOk postErr m db ↔
+      l.wpGen fresh (fun a db₁ => r.wpGen fresh (fun b db₂ => postOk (a, b) db₂) postErr m db₁)
+        postErr m db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_both3 {Db E α β γ : Type} [DbState Db]
+    (fresh : Int64 → Db → Prop) (a : QueryM Db E α) (b : QueryM Db E β) (c : QueryM Db E γ)
+    (postOk : α × β × γ → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (both3 a b c).wpGen fresh postOk postErr m db ↔
+      a.wpGen fresh (fun x db₁ => b.wpGen fresh (fun y db₂ =>
+        c.wpGen fresh (fun z db₃ => postOk (x, y, z) db₃) postErr m db₂) postErr m db₁)
+        postErr m db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_both4 {Db E α β γ δ : Type} [DbState Db]
+    (fresh : Int64 → Db → Prop) (a : QueryM Db E α) (b : QueryM Db E β)
+    (c : QueryM Db E γ) (d : QueryM Db E δ)
+    (postOk : α × β × γ × δ → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (both4 a b c d).wpGen fresh postOk postErr m db ↔
+      a.wpGen fresh (fun w db₁ => b.wpGen fresh (fun x db₂ => c.wpGen fresh (fun y db₃ =>
+        d.wpGen fresh (fun z db₄ => postOk (w, x, y, z) db₄) postErr m db₃) postErr m db₂)
+        postErr m db₁) postErr m db := .rfl
 
 theorem wp_true {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
     (m : Moment) (db : Db) : t.wp (fun _ _ => True) m db := by
   induction t generalizing db with
   | pure _ | abort _ => trivial
   | moment _ ih => exact ih m db
-  | freshIdK _ _ ih => intro id; exact ih id db
+  | freshIdK _ _ ih => intro id _; exact ih id db
   | read op _ ih => exact ih (op.eval db) db
   | write _ op _ ih => exact ih (op.eval db).1 (op.eval db).2
   | bothK _ _ _ ihl ihr ihk =>
-    simp only [wp]
+    simp only [wp, wpGen]
     exact wp_mono (ihl db) fun a db₁ _ => wp_mono (ihr db₁) fun b db₂ _ => ihk (a, b) db₂
 
 theorem run_bind {eff : Effect} {Db E α β : Type} [DbState Db] :
@@ -663,224 +645,46 @@ theorem run_map {eff : Effect} {Db E α β : Type} [DbState Db] (f : α → β) 
   rw [run_bind]
   cases t.run m ids i db <;> rfl
 
-theorem wp_ite {eff : Effect} {Db E α : Type} [DbState Db] (c : Prop) [Decidable c]
-    (t e : DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (if c then t else e).wp post m db ↔ (c → t.wp post m db) ∧ (¬ c → e.wp post m db) := by
-  by_cases hc : c <;> simp [hc]
+/-! ### Mode-specific specializations (`wp_*`, `wpTotal_*`, `wpTotalFresh_*`, `wpResult_*`) -/
 
-theorem wp_mapError {eff : Effect} {Db E E' α : Type} [DbState Db] (f : E → E') (t : DbM eff Db E α)
-    (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (t.mapError f).wp post m db ↔ t.wp post m db := by
-  induction t generalizing db with
-  | pure _ => rfl
-  | abort _ => rfl
-  | moment k ih => exact ih m post db
-  | freshIdK _ k ih =>
-    simp only [mapError, wp]
-    exact forall_congr' fun id => ih id post db
-  | read op k ih => exact ih (op.eval db) post db
-  | write _ op k ih => exact ih (op.eval db).1 post (op.eval db).2
-  | bothK l r k ihl ihr ihk =>
-    simp only [mapError, wp]
-    constructor
-    · intro h
-      exact (ihl _ db).mp (wp_mono h fun a db₁ h₁ =>
-        (ihr _ db₁).mp (wp_mono h₁ fun b db₂ h₂ => (ihk (a, b) post db₂).mp h₂))
-    · intro h
-      exact (ihl _ db).mpr (wp_mono h fun a db₁ h₁ =>
-        (ihr _ db₁).mpr (wp_mono h₁ fun b db₂ h₂ => (ihk (a, b) post db₂).mpr h₂))
+theorem wp_pure {eff : Effect} {Db E α : Type} [DbState Db] (a : α) (post : α → Db → Prop)
+    (m : Moment) (db : Db) : (DbM.pure (eff := eff) (E := E) a).wp post m db ↔ post a db := .rfl
 
-theorem wp_liftQuery {Db E α : Type} [DbState Db] (q : QueryM Db E α) (post : α → Db → Prop)
-    (m : Moment) (db : Db) :
-    (liftQuery q).wp post m db ↔ q.wp post m db := by
-  induction q generalizing db with
-  | pure a => rfl
-  | abort _ => rfl
-  | moment k ih => exact ih m post db
-  | freshIdK hw _ => cases hw
-  | read op k ih => exact ih (op.eval db) post db
-  | write hw _ _ => cases hw
-  | bothK l r k ihl ihr ihk =>
-    simp only [liftQuery, wp]
-    constructor
-    · intro h
-      exact (ihl _ db).mp (wp_mono h fun a db₁ h₁ =>
-        (ihr _ db₁).mp (wp_mono h₁ fun b db₂ h₂ => (ihk (a, b) post db₂).mp h₂))
-    · intro h
-      exact (ihl _ db).mpr (wp_mono h fun a db₁ h₁ =>
-        (ihr _ db₁).mpr (wp_mono h₁ fun b db₂ h₂ => (ihk (a, b) post db₂).mpr h₂))
+theorem wp_abort {eff : Effect} {Db E α : Type} [DbState Db] (e : E) (post : α → Db → Prop)
+    (m : Moment) (db : Db) : (DbM.abort (eff := eff) (α := α) e).wp post m db ↔ True := .rfl
 
-theorem wp_getMoment {eff : Effect} {Db E : Type} [DbState Db] (post : Moment → Db → Prop)
-    (m : Moment) (db : Db) :
-    (getMoment (eff := eff) (Db := Db) (E := E)).wp post m db ↔ post m db := .rfl
+theorem wp_bind {eff : Effect} {Db E α β : Type} [DbState Db] (t : DbM eff Db E α)
+    (f : α → DbM eff Db E β) (post : β → Db → Prop) (m : Moment) (db : Db) :
+    (t.bind f).wp post m db ↔ t.wp (fun a db' => (f a).wp post m db') m db :=
+  wpGen_bind _ t f post _ m db
+
+theorem wp_discard {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
+    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
+    (discard t : DbM eff Db E Unit).wp post m db ↔ t.wp (fun _ db' => post () db') m db :=
+  wpGen_discard _ t post _ m db
+
+theorem wp_forM {eff : Effect} {Db E α : Type} [DbState Db] (xs : List α)
+    (f : α → DbM eff Db E Unit) (I : Db → Prop) (m : Moment) (db : Db)
+    (h0 : I db) (hstep : ∀ a ∈ xs, ∀ db', I db' → (f a).wp (fun _ db'' => I db'') m db') :
+    (xs.forM f).wp (fun _ db' => I db') m db :=
+  wpGen_forM _ xs f I _ m db h0 hstep
 
 theorem wp_nowMs {eff : Effect} {Db E : Type} [DbState Db] (post : Int64 → Db → Prop)
     (m : Moment) (db : Db) :
     (nowMs (eff := eff) (Db := Db) (E := E)).wp post m db ↔ post (Int64.ofNat m.now_ms) db := .rfl
 
-theorem wp_now {eff : Effect} {Db E : Type} [DbState Db] (post : Instant → Db → Prop)
-    (m : Moment) (db : Db) :
-    (now (eff := eff) (Db := Db) (E := E)).wp post m db ↔ post m.instant db := .rfl
-
-theorem wp_freshId {Db E : Type} [DbState Db] (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
-    (freshId (Db := Db) (E := E)).wp post m db ↔ ∀ id : Int64, post id db := .rfl
-
-theorem wp_both {Db E α β : Type} [DbState Db] (l : QueryM Db E α) (r : QueryM Db E β)
-    (post : α × β → Db → Prop) (m : Moment) (db : Db) :
-    (both l r).wp post m db ↔
-      l.wp (fun a db₁ => r.wp (fun b db₂ => post (a, b) db₂) m db₁) m db := .rfl
-
-theorem wp_both3 {Db E α β γ : Type} [DbState Db] (a : QueryM Db E α) (b : QueryM Db E β)
-    (c : QueryM Db E γ) (post : α × β × γ → Db → Prop) (m : Moment) (db : Db) :
-    (both3 a b c).wp post m db ↔
-      a.wp (fun x db₁ => b.wp (fun y db₂ => c.wp (fun z db₃ => post (x, y, z) db₃) m db₂) m db₁) m db := .rfl
-
-theorem wp_both4 {Db E α β γ δ : Type} [DbState Db] (a : QueryM Db E α) (b : QueryM Db E β)
-    (c : QueryM Db E γ) (d : QueryM Db E δ) (post : α × β × γ × δ → Db → Prop) (m : Moment) (db : Db) :
-    (both4 a b c d).wp post m db ↔
-      a.wp (fun w db₁ => b.wp (fun x db₂ => c.wp (fun y db₃ =>
-        d.wp (fun z db₄ => post (w, x, y, z) db₄) m db₃) m db₂) m db₁) m db := .rfl
-
-@[simp] theorem wpTotal_pure {eff : Effect} {Db E α : Type} [DbState Db] (a : α) (post : α → Db → Prop)
+theorem wpTotal_pure {eff : Effect} {Db E α : Type} [DbState Db] (a : α) (post : α → Db → Prop)
     (m : Moment) (db : Db) : (DbM.pure (eff := eff) (E := E) a).wpTotal post m db ↔ post a db := .rfl
 
-@[simp] theorem wpTotal_abort {eff : Effect} {Db E α : Type} [DbState Db] (e : E) (post : α → Db → Prop)
-    (m : Moment) (db : Db) : (DbM.abort (eff := eff) (α := α) e).wpTotal post m db ↔ False := .rfl
-
-@[simp] theorem wpTotal_moment {eff : Effect} {Db E α : Type} [DbState Db] (k : Moment → DbM eff Db E α)
-    (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (DbM.moment k).wpTotal post m db ↔ (k m).wpTotal post m db := .rfl
-
-@[simp] theorem wpTotal_freshIdK {eff : Effect} {Db E α : Type} [DbState Db] (hw : eff = .write)
-    (k : Int64 → DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (DbM.freshIdK hw k).wpTotal post m db ↔ ∀ id : Int64, (k id).wpTotal post m db := .rfl
-
-@[simp] theorem wpTotal_read {eff : Effect} {Db E α β : Type} [DbState Db] (op : ReadOp Db β)
-    (k : β → DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (DbM.read op k).wpTotal post m db ↔ (k (op.eval db)).wpTotal post m db := .rfl
-
-@[simp] theorem wpTotal_write {eff : Effect} {Db E α β : Type} [DbState Db] (hw : eff = .write)
-    (op : WriteOp Db β) (k : β → DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (DbM.write hw op k).wpTotal post m db ↔ (k (op.eval db).1).wpTotal post m (op.eval db).2 := .rfl
-
-@[simp] theorem wpTotal_bothK {eff : Effect} {Db E α β γ : Type} [DbState Db] (l : DbM eff Db E β)
-    (r : DbM eff Db E γ) (k : β × γ → DbM eff Db E α) (post : α → Db → Prop)
-    (m : Moment) (db : Db) :
-    (DbM.bothK l r k).wpTotal post m db ↔
-      l.wpTotal (fun a db₁ => r.wpTotal (fun b db₂ => (k (a, b)).wpTotal post m db₂) m db₁) m db := .rfl
-
-theorem wpTotal_bind {eff : Effect} {Db E α β : Type} [DbState Db] (t : DbM eff Db E α) (f : α → DbM eff Db E β)
-    (post : β → Db → Prop) (m : Moment) (db : Db) :
-    (t.bind f).wpTotal post m db ↔ t.wpTotal (fun a db' => (f a).wpTotal post m db') m db := by
-  induction t generalizing db with
-  | pure a => rfl
-  | abort _ => rfl
-  | moment k ih => exact ih m f db
-  | freshIdK _ k ih =>
-    simp only [bind, wpTotal]
-    exact forall_congr' fun id => ih id f db
-  | read op k ih => exact ih (op.eval db) f db
-  | write _ op k ih => exact ih (op.eval db).1 f (op.eval db).2
-  | bothK l r k ihl ihr ihk =>
-    simp only [bind, wpTotal]
-    constructor
-    · intro h
-      exact wpTotal_mono h fun a db₁ h₁ =>
-        wpTotal_mono h₁ fun b db₂ h₂ => (ihk (a, b) f db₂).mp h₂
-    · intro h
-      exact wpTotal_mono h fun a db₁ h₁ =>
-        wpTotal_mono h₁ fun b db₂ h₂ => (ihk (a, b) f db₂).mpr h₂
-
-theorem wpTotal_map {eff : Effect} {Db E α β : Type} [DbState Db] (f : α → β) (t : DbM eff Db E α)
-    (post : β → Db → Prop) (m : Moment) (db : Db) :
-    (f <$> t).wpTotal post m db ↔ t.wpTotal (fun a db' => post (f a) db') m db :=
-  wpTotal_bind t (fun a => DbM.pure (f a)) post m db
-
-theorem wpTotal_seq {eff : Effect} {Db E α β : Type} [DbState Db] (t : DbM eff Db E α)
-    (u : Unit → DbM eff Db E β) (post : β → Db → Prop) (m : Moment) (db : Db) :
-    (SeqRight.seqRight t u).wpTotal post m db ↔
-      t.wpTotal (fun _ db' => (u ()).wpTotal post m db') m db :=
-  wpTotal_bind t (fun _ => u ()) post m db
-
-theorem wpTotal_seqLeft {eff : Effect} {Db E α β : Type} [DbState Db] (t : DbM eff Db E α)
-    (u : Unit → DbM eff Db E β) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (SeqLeft.seqLeft t u).wpTotal post m db ↔
-      t.wpTotal (fun a db' => (u ()).wpTotal (fun _ db'' => post a db'') m db') m db := by
-  change (t.bind fun a => (u ()).bind fun _ => DbM.pure a).wpTotal post m db ↔ _
-  simp only [wpTotal_bind, wpTotal_pure]
+theorem wpTotal_bind {eff : Effect} {Db E α β : Type} [DbState Db] (t : DbM eff Db E α)
+    (f : α → DbM eff Db E β) (post : β → Db → Prop) (m : Moment) (db : Db) :
+    (t.bind f).wpTotal post m db ↔ t.wpTotal (fun a db' => (f a).wpTotal post m db') m db :=
+  wpGen_bind _ t f post _ m db
 
 theorem wpTotal_discard {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db E α)
     (post : Unit → Db → Prop) (m : Moment) (db : Db) :
     (discard t : DbM eff Db E Unit).wpTotal post m db ↔ t.wpTotal (fun _ db' => post () db') m db :=
-  wpTotal_map (fun _ => ()) t post m db
-
-theorem wpTotal_ite {eff : Effect} {Db E α : Type} [DbState Db] (c : Prop) [Decidable c]
-    (t e : DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (if c then t else e).wpTotal post m db ↔
-      (c → t.wpTotal post m db) ∧ (¬ c → e.wpTotal post m db) := by
-  by_cases hc : c <;> simp [hc]
-
-theorem wpTotal_mapError {eff : Effect} {Db E E' α : Type} [DbState Db] (f : E → E') (t : DbM eff Db E α)
-    (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (t.mapError f).wpTotal post m db ↔ t.wpTotal post m db := by
-  induction t generalizing db with
-  | pure _ => rfl
-  | abort _ => rfl
-  | moment k ih => exact ih m post db
-  | freshIdK _ k ih =>
-    simp only [mapError, wpTotal]
-    exact forall_congr' fun id => ih id post db
-  | read op k ih => exact ih (op.eval db) post db
-  | write _ op k ih => exact ih (op.eval db).1 post (op.eval db).2
-  | bothK l r k ihl ihr ihk =>
-    simp only [mapError, wpTotal]
-    constructor
-    · intro h
-      exact (ihl _ db).mp (wpTotal_mono h fun a db₁ h₁ =>
-        (ihr _ db₁).mp (wpTotal_mono h₁ fun b db₂ h₂ => (ihk (a, b) post db₂).mp h₂))
-    · intro h
-      exact (ihl _ db).mpr (wpTotal_mono h fun a db₁ h₁ =>
-        (ihr _ db₁).mpr (wpTotal_mono h₁ fun b db₂ h₂ => (ihk (a, b) post db₂).mpr h₂))
-
-theorem wpTotal_liftQuery {Db E α : Type} [DbState Db] (q : QueryM Db E α) (post : α → Db → Prop)
-    (m : Moment) (db : Db) :
-    (liftQuery q).wpTotal post m db ↔ q.wpTotal post m db := by
-  induction q generalizing db with
-  | pure a => rfl
-  | abort _ => rfl
-  | moment k ih => exact ih m post db
-  | freshIdK hw _ => cases hw
-  | read op k ih => exact ih (op.eval db) post db
-  | write hw _ _ => cases hw
-  | bothK l r k ihl ihr ihk =>
-    simp only [liftQuery, wpTotal]
-    constructor
-    · intro h
-      exact (ihl _ db).mp (wpTotal_mono h fun a db₁ h₁ =>
-        (ihr _ db₁).mp (wpTotal_mono h₁ fun b db₂ h₂ => (ihk (a, b) post db₂).mp h₂))
-    · intro h
-      exact (ihl _ db).mpr (wpTotal_mono h fun a db₁ h₁ =>
-        (ihr _ db₁).mpr (wpTotal_mono h₁ fun b db₂ h₂ => (ihk (a, b) post db₂).mpr h₂))
-
-theorem wpTotal_getMoment {eff : Effect} {Db E : Type} [DbState Db] (post : Moment → Db → Prop)
-    (m : Moment) (db : Db) :
-    (getMoment (eff := eff) (Db := Db) (E := E)).wpTotal post m db ↔ post m db := .rfl
-
-theorem wpTotal_nowMs {eff : Effect} {Db E : Type} [DbState Db] (post : Int64 → Db → Prop)
-    (m : Moment) (db : Db) :
-    (nowMs (eff := eff) (Db := Db) (E := E)).wpTotal post m db ↔ post (Int64.ofNat m.now_ms) db := .rfl
-
-theorem wpTotal_now {eff : Effect} {Db E : Type} [DbState Db] (post : Instant → Db → Prop)
-    (m : Moment) (db : Db) :
-    (now (eff := eff) (Db := Db) (E := E)).wpTotal post m db ↔ post m.instant db := .rfl
-
-theorem wpTotal_freshId {Db E : Type} [DbState Db] (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
-    (freshId (Db := Db) (E := E)).wpTotal post m db ↔ ∀ id : Int64, post id db := .rfl
-
-theorem wpTotal_both {Db E α β : Type} [DbState Db] (l : QueryM Db E α) (r : QueryM Db E β)
-    (post : α × β → Db → Prop) (m : Moment) (db : Db) :
-    (both l r).wpTotal post m db ↔
-      l.wpTotal (fun a db₁ => r.wpTotal (fun b db₂ => post (a, b) db₂) m db₁) m db := .rfl
+  wpGen_discard _ t post _ m db
 
 theorem wpTotal_both3 {Db E α β γ : Type} [DbState Db] (a : QueryM Db E α) (b : QueryM Db E β)
     (c : QueryM Db E γ) (post : α × β × γ → Db → Prop) (m : Moment) (db : Db) :
@@ -894,349 +698,56 @@ theorem wpTotal_both4 {Db E α β γ δ : Type} [DbState Db] (a : QueryM Db E α
       a.wpTotal (fun w db₁ => b.wpTotal (fun x db₂ => c.wpTotal (fun y db₃ =>
         d.wpTotal (fun z db₄ => post (w, x, y, z) db₄) m db₃) m db₂) m db₁) m db := .rfl
 
-/-! ### `wpTotalFresh` rewrite lemmas -/
-
-@[simp] theorem wpTotalFresh_pure {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+theorem wpTotalFresh_pure {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
     (a : α) (post : α → Db → Prop) (m : Moment) (db : Db) :
     (DbM.pure (eff := eff) (E := E) a).wpTotalFresh fresh post m db ↔ post a db := .rfl
-
-@[simp] theorem wpTotalFresh_abort {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
-    (e : E) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (DbM.abort (eff := eff) (α := α) e).wpTotalFresh fresh post m db ↔ False := .rfl
-
-@[simp] theorem wpTotalFresh_moment {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
-    (k : Moment → DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (DbM.moment k).wpTotalFresh fresh post m db ↔ (k m).wpTotalFresh fresh post m db := .rfl
-
-@[simp] theorem wpTotalFresh_freshIdK {eff : Effect} {Db E α : Type} [DbState Db]
-    (fresh : Int64 → Db → Prop) (hw : eff = .write) (k : Int64 → DbM eff Db E α)
-    (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (DbM.freshIdK hw k).wpTotalFresh fresh post m db ↔
-      ∀ id : Int64, fresh id db → (k id).wpTotalFresh fresh post m db := .rfl
-
-@[simp] theorem wpTotalFresh_read {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
-    (op : ReadOp Db β) (k : β → DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (DbM.read op k).wpTotalFresh fresh post m db ↔ (k (op.eval db)).wpTotalFresh fresh post m db := .rfl
-
-@[simp] theorem wpTotalFresh_write {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
-    (hw : eff = .write) (op : WriteOp Db β) (k : β → DbM eff Db E α) (post : α → Db → Prop)
-    (m : Moment) (db : Db) :
-    (DbM.write hw op k).wpTotalFresh fresh post m db ↔
-      (k (op.eval db).1).wpTotalFresh fresh post m (op.eval db).2 := .rfl
-
-@[simp] theorem wpTotalFresh_bothK {eff : Effect} {Db E α β γ : Type} [DbState Db]
-    (fresh : Int64 → Db → Prop) (l : DbM eff Db E β) (r : DbM eff Db E γ) (k : β × γ → DbM eff Db E α)
-    (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (DbM.bothK l r k).wpTotalFresh fresh post m db ↔
-      l.wpTotalFresh fresh (fun a db₁ => r.wpTotalFresh fresh
-        (fun b db₂ => (k (a, b)).wpTotalFresh fresh post m db₂) m db₁) m db := .rfl
 
 theorem wpTotalFresh_bind {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
     (t : DbM eff Db E α) (f : α → DbM eff Db E β) (post : β → Db → Prop) (m : Moment) (db : Db) :
     (t.bind f).wpTotalFresh fresh post m db ↔
-      t.wpTotalFresh fresh (fun a db' => (f a).wpTotalFresh fresh post m db') m db := by
-  induction t generalizing db with
-  | pure a => rfl
-  | abort _ => rfl
-  | moment k ih => exact ih m f db
-  | freshIdK _ k ih =>
-    simp only [bind, wpTotalFresh]
-    exact forall_congr' fun id => imp_congr_right fun _ => ih id f db
-  | read op k ih => exact ih (op.eval db) f db
-  | write _ op k ih => exact ih (op.eval db).1 f (op.eval db).2
-  | bothK l r k ihl ihr ihk =>
-    simp only [bind, wpTotalFresh]
-    constructor
-    · intro h
-      exact wpTotalFresh_mono h (fun _ _ h => h) fun a db₁ h₁ =>
-        wpTotalFresh_mono h₁ (fun _ _ h => h) fun b db₂ h₂ => (ihk (a, b) f db₂).mp h₂
-    · intro h
-      exact wpTotalFresh_mono h (fun _ _ h => h) fun a db₁ h₁ =>
-        wpTotalFresh_mono h₁ (fun _ _ h => h) fun b db₂ h₂ => (ihk (a, b) f db₂).mpr h₂
-
-theorem wpTotalFresh_map {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
-    (f : α → β) (t : DbM eff Db E α) (post : β → Db → Prop) (m : Moment) (db : Db) :
-    (f <$> t).wpTotalFresh fresh post m db ↔ t.wpTotalFresh fresh (fun a db' => post (f a) db') m db :=
-  wpTotalFresh_bind fresh t (fun a => DbM.pure (f a)) post m db
-
-theorem wpTotalFresh_seq {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
-    (t : DbM eff Db E α) (u : Unit → DbM eff Db E β) (post : β → Db → Prop) (m : Moment) (db : Db) :
-    (SeqRight.seqRight t u).wpTotalFresh fresh post m db ↔
-      t.wpTotalFresh fresh (fun _ db' => (u ()).wpTotalFresh fresh post m db') m db :=
-  wpTotalFresh_bind fresh t (fun _ => u ()) post m db
-
-theorem wpTotalFresh_seqLeft {eff : Effect} {Db E α β : Type} [DbState Db] (fresh : Int64 → Db → Prop)
-    (t : DbM eff Db E α) (u : Unit → DbM eff Db E β) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (SeqLeft.seqLeft t u).wpTotalFresh fresh post m db ↔
-      t.wpTotalFresh fresh
-        (fun a db' => (u ()).wpTotalFresh fresh (fun _ db'' => post a db'') m db') m db := by
-  change (t.bind fun a => (u ()).bind fun _ => DbM.pure a).wpTotalFresh fresh post m db ↔ _
-  simp only [wpTotalFresh_bind, wpTotalFresh_pure]
-
-theorem wpTotalFresh_discard {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
-    (t : DbM eff Db E α) (post : Unit → Db → Prop) (m : Moment) (db : Db) :
-    (discard t : DbM eff Db E Unit).wpTotalFresh fresh post m db ↔
-      t.wpTotalFresh fresh (fun _ db' => post () db') m db :=
-  wpTotalFresh_map fresh (fun _ => ()) t post m db
-
-theorem wpTotalFresh_ite {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
-    (c : Prop) [Decidable c] (t e : DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (if c then t else e).wpTotalFresh fresh post m db ↔
-      (c → t.wpTotalFresh fresh post m db) ∧ (¬ c → e.wpTotalFresh fresh post m db) := by
-  by_cases hc : c <;> simp [hc]
+      t.wpTotalFresh fresh (fun a db' => (f a).wpTotalFresh fresh post m db') m db :=
+  wpGen_bind fresh t f post _ m db
 
 theorem wpTotalFresh_mapError {eff : Effect} {Db E E' α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
     (f : E → E') (t : DbM eff Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (t.mapError f).wpTotalFresh fresh post m db ↔ t.wpTotalFresh fresh post m db := by
-  induction t generalizing db with
-  | pure _ => rfl
-  | abort _ => rfl
-  | moment k ih => exact ih m post db
-  | freshIdK _ k ih =>
-    simp only [mapError, wpTotalFresh]
-    exact forall_congr' fun id => imp_congr_right fun _ => ih id post db
-  | read op k ih => exact ih (op.eval db) post db
-  | write _ op k ih => exact ih (op.eval db).1 post (op.eval db).2
-  | bothK l r k ihl ihr ihk =>
-    simp only [mapError, wpTotalFresh]
-    constructor
-    · intro h
-      exact (ihl _ db).mp (wpTotalFresh_mono h (fun _ _ h => h) fun a db₁ h₁ =>
-        (ihr _ db₁).mp (wpTotalFresh_mono h₁ (fun _ _ h => h) fun b db₂ h₂ => (ihk (a, b) post db₂).mp h₂))
-    · intro h
-      exact (ihl _ db).mpr (wpTotalFresh_mono h (fun _ _ h => h) fun a db₁ h₁ =>
-        (ihr _ db₁).mpr (wpTotalFresh_mono h₁ (fun _ _ h => h) fun b db₂ h₂ => (ihk (a, b) post db₂).mpr h₂))
+    (t.mapError f).wpTotalFresh fresh post m db ↔ t.wpTotalFresh fresh post m db :=
+  wpGen_mapError fresh f t post _ m db
 
-/-- A lifted query draws no id, so it commits as `wpTotal` says of the query. -/
 theorem wpTotalFresh_liftQuery {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
     (q : QueryM Db E α) (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (liftQuery q).wpTotalFresh fresh post m db ↔ q.wpTotal post m db := by
-  refine Iff.trans ⟨fun h => ?_, wpTotalFresh_of_wpTotal⟩ (wpTotal_liftQuery q post m db)
-  induction q generalizing db with
-  | pure _ => exact h
-  | abort _ => exact False.elim h
-  | moment k ih => exact ih m _ _ h
-  | freshIdK hw _ => cases hw
-  | read op k ih => exact ih (op.eval db) _ _ h
-  | write hw _ _ => cases hw
-  | bothK l r k ihl ihr ihk =>
-    exact ihl _ _ (wpTotalFresh_mono h (fun _ _ h => h) fun a db₁ h₁ =>
-      ihr _ _ (wpTotalFresh_mono h₁ (fun _ _ h => h) fun b db₂ h₂ => ihk (a, b) _ _ h₂))
-
-instance {Db E α : Type} [DbState Db] (q : QueryM Db E α) : NoDraw (liftQuery q) where
-  wpTotalFresh_iff fresh post m db :=
-    (wpTotalFresh_liftQuery fresh q post m db).trans (wpTotal_liftQuery q post m db).symm
-
-theorem wpTotalFresh_getMoment {eff : Effect} {Db E : Type} [DbState Db] (fresh : Int64 → Db → Prop)
-    (post : Moment → Db → Prop) (m : Moment) (db : Db) :
-    (getMoment (eff := eff) (Db := Db) (E := E)).wpTotalFresh fresh post m db ↔ post m db := .rfl
+    (liftQuery q).wpTotalFresh fresh post m db ↔ q.wpTotal post m db :=
+  wpGen_liftQuery fresh q post _ m db
 
 theorem wpTotalFresh_nowMs {eff : Effect} {Db E : Type} [DbState Db] (fresh : Int64 → Db → Prop)
     (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
     (nowMs (eff := eff) (Db := Db) (E := E)).wpTotalFresh fresh post m db ↔
       post (Int64.ofNat m.now_ms) db := .rfl
 
-theorem wpTotalFresh_now {eff : Effect} {Db E : Type} [DbState Db] (fresh : Int64 → Db → Prop)
-    (post : Instant → Db → Prop) (m : Moment) (db : Db) :
-    (now (eff := eff) (Db := Db) (E := E)).wpTotalFresh fresh post m db ↔
-      post m.instant db := .rfl
-
-/-- The drawn id is one the assumption admits at the database of the draw. -/
-theorem wpTotalFresh_freshId {Db E : Type} [DbState Db] (fresh : Int64 → Db → Prop)
-    (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
-    (freshId (Db := Db) (E := E)).wpTotalFresh fresh post m db ↔ ∀ id : Int64, fresh id db → post id db :=
-  .rfl
-
-@[simp] theorem wpResult_pure {eff : Effect} {Db E α : Type} [DbState Db] (a : α) (postOk : α → Db → Prop)
+theorem wpResult_pure {eff : Effect} {Db E α : Type} [DbState Db] (a : α) (postOk : α → Db → Prop)
     (postErr : E → Prop) (m : Moment) (db : Db) :
     (DbM.pure (eff := eff) (E := E) a).wpResult postOk postErr m db ↔ postOk a db := .rfl
 
-@[simp] theorem wpResult_abort {eff : Effect} {Db E α : Type} [DbState Db] (e : E) (postOk : α → Db → Prop)
+theorem wpResult_abort {eff : Effect} {Db E α : Type} [DbState Db] (e : E) (postOk : α → Db → Prop)
     (postErr : E → Prop) (m : Moment) (db : Db) :
     (DbM.abort (eff := eff) (α := α) e).wpResult postOk postErr m db ↔ postErr e := .rfl
-
-@[simp] theorem wpResult_moment {eff : Effect} {Db E α : Type} [DbState Db] (k : Moment → DbM eff Db E α)
-    (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (DbM.moment k).wpResult postOk postErr m db ↔ (k m).wpResult postOk postErr m db := .rfl
-
-@[simp] theorem wpResult_freshIdK {eff : Effect} {Db E α : Type} [DbState Db] (hw : eff = .write)
-    (k : Int64 → DbM eff Db E α) (postOk : α → Db → Prop) (postErr : E → Prop)
-    (m : Moment) (db : Db) :
-    (DbM.freshIdK hw k).wpResult postOk postErr m db ↔
-      ∀ id : Int64, (k id).wpResult postOk postErr m db := .rfl
-
-@[simp] theorem wpResult_read {eff : Effect} {Db E α β : Type} [DbState Db] (op : ReadOp Db β)
-    (k : β → DbM eff Db E α) (postOk : α → Db → Prop) (postErr : E → Prop)
-    (m : Moment) (db : Db) :
-    (DbM.read op k).wpResult postOk postErr m db ↔
-      (k (op.eval db)).wpResult postOk postErr m db := .rfl
-
-@[simp] theorem wpResult_write {eff : Effect} {Db E α β : Type} [DbState Db] (hw : eff = .write)
-    (op : WriteOp Db β) (k : β → DbM eff Db E α) (postOk : α → Db → Prop) (postErr : E → Prop)
-    (m : Moment) (db : Db) :
-    (DbM.write hw op k).wpResult postOk postErr m db ↔
-      (k (op.eval db).1).wpResult postOk postErr m (op.eval db).2 := .rfl
-
-@[simp] theorem wpResult_bothK {eff : Effect} {Db E α β γ : Type} [DbState Db] (l : DbM eff Db E β)
-    (r : DbM eff Db E γ) (k : β × γ → DbM eff Db E α) (postOk : α → Db → Prop)
-    (postErr : E → Prop) (m : Moment) (db : Db) :
-    (DbM.bothK l r k).wpResult postOk postErr m db ↔
-      l.wpResult (fun a db₁ => r.wpResult (fun b db₂ => (k (a, b)).wpResult postOk postErr m db₂)
-        postErr m db₁) postErr m db := .rfl
 
 theorem wpResult_bind {eff : Effect} {Db E α β : Type} [DbState Db] (t : DbM eff Db E α)
     (f : α → DbM eff Db E β) (postOk : β → Db → Prop) (postErr : E → Prop)
     (m : Moment) (db : Db) :
     (t.bind f).wpResult postOk postErr m db ↔
-      t.wpResult (fun a db' => (f a).wpResult postOk postErr m db') postErr m db := by
-  induction t generalizing db with
-  | pure _ => rfl
-  | abort _ => rfl
-  | moment k ih => exact ih m f db
-  | freshIdK _ k ih =>
-    simp only [bind, wpResult]
-    exact forall_congr' fun id => ih id f db
-  | read op k ih => exact ih (op.eval db) f db
-  | write _ op k ih => exact ih (op.eval db).1 f (op.eval db).2
-  | bothK l r k ihl ihr ihk =>
-    simp only [bind, wpResult]
-    constructor
-    · intro h
-      exact wpResult_mono h (fun a db₁ h₁ =>
-        wpResult_mono h₁ (fun b db₂ h₂ => (ihk (a, b) f db₂).mp h₂) fun _ he => he) fun _ he => he
-    · intro h
-      exact wpResult_mono h (fun a db₁ h₁ =>
-        wpResult_mono h₁ (fun b db₂ h₂ => (ihk (a, b) f db₂).mpr h₂) fun _ he => he) fun _ he => he
-
-@[simp, db_wp_simps] theorem wpResult_map {eff : Effect} {Db E α β : Type} [DbState Db] (f : α → β)
-    (t : DbM eff Db E α) (postOk : β → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (f <$> t).wpResult postOk postErr m db ↔
-      t.wpResult (fun a db' => postOk (f a) db') postErr m db :=
-  wpResult_bind t (fun a => DbM.pure (f a)) postOk postErr m db
-
-@[simp, db_wp_simps] theorem wpResult_seq {eff : Effect} {Db E α β : Type} [DbState Db]
-    (tf : DbM eff Db E (α → β)) (u : Unit → DbM eff Db E α)
-    (postOk : β → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (Seq.seq tf u).wpResult postOk postErr m db ↔
-      tf.wpResult (fun f db' => (u ()).wpResult (fun a db'' => postOk (f a) db'') postErr m db')
-        postErr m db := by
-  change (tf.bind fun f => f <$> u ()).wpResult postOk postErr m db ↔ _
-  simp only [wpResult_bind, wpResult_map]
-
-@[simp, db_wp_simps] theorem wpResult_seqLeft {eff : Effect} {Db E α β : Type} [DbState Db]
-    (t : DbM eff Db E α) (u : Unit → DbM eff Db E β)
-    (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (SeqLeft.seqLeft t u).wpResult postOk postErr m db ↔
-      t.wpResult (fun a db' => (u ()).wpResult (fun _ db'' => postOk a db'') postErr m db')
-        postErr m db := by
-  change (t.bind fun a => (u ()).bind fun _ => DbM.pure a).wpResult postOk postErr m db ↔ _
-  simp only [wpResult_bind, wpResult_pure]
-
-@[simp, db_wp_simps] theorem wpResult_seqRight {eff : Effect} {Db E α β : Type} [DbState Db]
-    (t : DbM eff Db E α) (u : Unit → DbM eff Db E β)
-    (postOk : β → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (SeqRight.seqRight t u).wpResult postOk postErr m db ↔
-      t.wpResult (fun _ db' => (u ()).wpResult postOk postErr m db') postErr m db :=
-  wpResult_bind t (fun _ => u ()) postOk postErr m db
-
-@[simp, db_wp_simps] theorem wpResult_discard {eff : Effect} {Db E α : Type} [DbState Db]
-    (t : DbM eff Db E α) (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (discard t : DbM eff Db E Unit).wpResult postOk postErr m db ↔
-      t.wpResult (fun _ db' => postOk () db') postErr m db :=
-  wpResult_map (fun _ => ()) t postOk postErr m db
-
-theorem wpResult_ite {eff : Effect} {Db E α : Type} [DbState Db] (c : Prop) [Decidable c]
-    (t e : DbM eff Db E α) (postOk : α → Db → Prop) (postErr : E → Prop)
-    (m : Moment) (db : Db) :
-    (if c then t else e).wpResult postOk postErr m db ↔
-      (c → t.wpResult postOk postErr m db) ∧ (¬ c → e.wpResult postOk postErr m db) := by
-  by_cases hc : c <;> simp [hc]
-
-theorem wpResult_mapError {eff : Effect} {Db E E' α : Type} [DbState Db] (f : E → E') (t : DbM eff Db E α)
-    (postOk : α → Db → Prop) (postErr : E' → Prop) (m : Moment) (db : Db) :
-    (t.mapError f).wpResult postOk postErr m db ↔ t.wpResult postOk (fun e => postErr (f e)) m db := by
-  induction t generalizing db with
-  | pure _ => rfl
-  | abort _ => rfl
-  | moment k ih => exact ih m postOk db
-  | freshIdK _ k ih =>
-    simp only [mapError, wpResult]
-    exact forall_congr' fun id => ih id postOk db
-  | read op k ih => exact ih (op.eval db) postOk db
-  | write _ op k ih => exact ih (op.eval db).1 postOk (op.eval db).2
-  | bothK l r k ihl ihr ihk =>
-    simp only [mapError, wpResult]
-    constructor
-    · intro h
-      exact (ihl _ db).mp (wpResult_mono h (fun a db₁ h₁ =>
-        (ihr _ db₁).mp (wpResult_mono h₁ (fun b db₂ h₂ => (ihk (a, b) postOk db₂).mp h₂) fun _ he => he))
-        fun _ he => he)
-    · intro h
-      exact (ihl _ db).mpr (wpResult_mono h (fun a db₁ h₁ =>
-        (ihr _ db₁).mpr (wpResult_mono h₁ (fun b db₂ h₂ => (ihk (a, b) postOk db₂).mpr h₂) fun _ he => he))
-        fun _ he => he)
-
-theorem wpResult_liftQuery {Db E α : Type} [DbState Db] (q : QueryM Db E α)
-    (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (liftQuery q).wpResult postOk postErr m db ↔ q.wpResult postOk postErr m db := by
-  induction q generalizing db with
-  | pure _ => rfl
-  | abort _ => rfl
-  | moment k ih => exact ih m postOk db
-  | freshIdK hw _ => cases hw
-  | read op k ih => exact ih (op.eval db) postOk db
-  | write hw _ _ => cases hw
-  | bothK l r k ihl ihr ihk =>
-    simp only [liftQuery, wpResult]
-    constructor
-    · intro h
-      exact (ihl _ db).mp (wpResult_mono h (fun a db₁ h₁ =>
-        (ihr _ db₁).mp (wpResult_mono h₁ (fun b db₂ h₂ => (ihk (a, b) postOk db₂).mp h₂) fun _ he => he))
-        fun _ he => he)
-    · intro h
-      exact (ihl _ db).mpr (wpResult_mono h (fun a db₁ h₁ =>
-        (ihr _ db₁).mpr (wpResult_mono h₁ (fun b db₂ h₂ => (ihk (a, b) postOk db₂).mpr h₂) fun _ he => he))
-        fun _ he => he)
-
-theorem wpResult_getMoment {eff : Effect} {Db E : Type} [DbState Db] (postOk : Moment → Db → Prop)
-    (postErr : E → Prop) (m : Moment) (db : Db) :
-    (getMoment (eff := eff) (Db := Db) (E := E)).wpResult postOk postErr m db ↔ postOk m db := .rfl
+      t.wpResult (fun a db' => (f a).wpResult postOk postErr m db') postErr m db :=
+  wpGen_bind _ t f postOk postErr m db
 
 theorem wpResult_nowMs {eff : Effect} {Db E : Type} [DbState Db] (postOk : Int64 → Db → Prop)
     (postErr : E → Prop) (m : Moment) (db : Db) :
     (nowMs (eff := eff) (Db := Db) (E := E)).wpResult postOk postErr m db ↔
       postOk (Int64.ofNat m.now_ms) db := .rfl
 
-theorem wpResult_now {eff : Effect} {Db E : Type} [DbState Db] (postOk : Instant → Db → Prop)
-    (postErr : E → Prop) (m : Moment) (db : Db) :
-    (now (eff := eff) (Db := Db) (E := E)).wpResult postOk postErr m db ↔
-      postOk m.instant db := .rfl
-
 theorem wpResult_freshId {Db E : Type} [DbState Db] (postOk : Int64 → Db → Prop) (postErr : E → Prop)
     (m : Moment) (db : Db) :
     (freshId (Db := Db) (E := E)).wpResult postOk postErr m db ↔
-      ∀ id : Int64, postOk id db := .rfl
-
-theorem wpResult_both {Db E α β : Type} [DbState Db] (l : QueryM Db E α) (r : QueryM Db E β)
-    (postOk : α × β → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (both l r).wpResult postOk postErr m db ↔
-      l.wpResult (fun a db₁ => r.wpResult (fun b db₂ => postOk (a, b) db₂) postErr m db₁)
-        postErr m db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_both3 {Db E α β γ : Type} [DbState Db]
-    (a : QueryM Db E α) (b : QueryM Db E β) (c : QueryM Db E γ)
-    (postOk : α × β × γ → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (both3 a b c).wpResult postOk postErr m db ↔
-      a.wpResult (fun x db₁ => b.wpResult (fun y db₂ =>
-        c.wpResult (fun z db₃ => postOk (x, y, z) db₃) postErr m db₂) postErr m db₁) postErr m db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_both4 {Db E α β γ δ : Type} [DbState Db]
-    (a : QueryM Db E α) (b : QueryM Db E β) (c : QueryM Db E γ) (d : QueryM Db E δ)
-    (postOk : α × β × γ × δ → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (both4 a b c d).wpResult postOk postErr m db ↔
-      a.wpResult (fun w db₁ => b.wpResult (fun x db₂ => c.wpResult (fun y db₃ =>
-        d.wpResult (fun z db₄ => postOk (w, x, y, z) db₄) postErr m db₃) postErr m db₂) postErr m db₁)
-        postErr m db := .rfl
+      ∀ id : Int64, postOk id db := by
+  simp [wpGen_freshId]
 
 /-! ### Invariant preservation & indexed write GADT interface (`Cmd`) -/
 
@@ -1490,12 +1001,22 @@ theorem both_runQuery {Db E α β : Type} [DbState Db] (l : QueryM Db E α) (r :
       simp [hr, Except.map]
 
 
+/-- A total `DbM` with `Empty` error type has the same `wpGen` for any error postcondition. -/
+theorem wpGen_empty_err {eff : Effect} {Db α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (t : DbM eff Db Empty α) (postOk : α → Db → Prop) (postErr₁ postErr₂ : Empty → Prop)
+    (m : Moment) (db : Db) :
+    t.wpGen fresh postOk postErr₁ m db ↔ t.wpGen fresh postOk postErr₂ m db := by
+  have : postErr₁ = postErr₂ := funext nofun
+  rw [this]
+
 /-- **A read that cannot abort, in a transaction, as a weakest precondition**: what the read
 gives (`DbM.liftTotal`, the `MonadLift` of a `QueryM Db Empty`). -/
-@[simp] theorem wp_liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α)
-    (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (liftTotal (E := E) q).wp post m db ↔ q.wp post m db := by
-  rw [liftTotal, wp_liftQuery, wp_mapError]
+@[simp] theorem wpGen_liftTotal {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (q : QueryM Db Empty α) (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (liftTotal (E := E) q).wpGen fresh postOk postErr m db ↔
+      q.wpGen (fun _ _ => True) postOk (fun e => nomatch e) m db := by
+  rw [liftTotal, wpGen_liftQuery, wpGen_mapError]
+  exact wpGen_empty_err _ q postOk _ _ m db
 
 /-- The lift Lean inserts for a read that cannot abort, where a transaction is expected, is
 `liftTotal`. -/
@@ -1507,18 +1028,20 @@ expected, is `mapError` of the empty function. -/
 @[simp] theorem liftM_mapError {Db E α : Type} [DbState Db] (q : QueryM Db Empty α) :
     (liftM q : QueryM Db E α) = q.mapError nofun := rfl
 
-/-- `wp_liftTotal` for `wpTotal`. -/
-@[simp] theorem wpTotal_liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α)
+theorem wp_liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α)
     (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (liftTotal (E := E) q).wpTotal post m db ↔ q.wpTotal post m db := by
-  rw [liftTotal, wpTotal_liftQuery, wpTotal_mapError]
+    (liftTotal (E := E) q).wp post m db ↔ q.wp post m db :=
+  (wpGen_liftTotal _ q post _ m db).trans (wpGen_empty_err _ q post _ _ m db)
 
-/-- `wp_liftTotal` for `wpResult`: the read never aborts, so no error is asked of. -/
-@[simp] theorem wpResult_liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α)
+theorem wpTotal_liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α)
+    (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (liftTotal (E := E) q).wpTotal post m db ↔ q.wpTotal post m db :=
+  (wpGen_liftTotal _ q post _ m db).trans (wpGen_empty_err _ q post _ _ m db)
+
+theorem wpResult_liftTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α)
     (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (liftTotal q).wpResult postOk postErr m db ↔ q.wpResult postOk (fun e => nomatch e) m db := by
-  rw [liftTotal, wpResult_liftQuery, wpResult_mapError]
-  exact ⟨fun h => wpResult_mono h (fun _ _ h => h) nofun, fun h => wpResult_mono h (fun _ _ h => h) nofun⟩
+    (liftTotal q).wpResult postOk postErr m db ↔ q.wpResult postOk (fun e => nomatch e) m db :=
+  wpGen_liftTotal _ q postOk postErr m db
 
 /-- Running `DbM.ofTotal q` as a query is running `q` and mapping its empty error type. -/
 @[simp] theorem runQuery_ofTotal {Db E α : Type} [DbState Db] (q : QueryM Db Empty α)
@@ -1529,31 +1052,34 @@ expected, is `mapError` of the empty function. -/
   | ok _ => rfl
   | error e => exact nomatch e
 
-/-- `DbM.ofTotal` preserves `wp`. -/
-@[simp] theorem wp_ofTotal {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db Empty α)
-    (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (ofTotal (E := E) t).wp post m db ↔ t.wp post m db := by
-  rw [ofTotal, wp_mapError]
+/-- `DbM.ofTotal` preserves `wpGen` (a total step never aborts, so no error postcondition is needed). -/
+@[simp] theorem wpGen_ofTotal {eff : Effect} {Db E α : Type} [DbState Db] (fresh : Int64 → Db → Prop)
+    (t : DbM eff Db Empty α) (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (ofTotal (E := E) t).wpGen fresh postOk postErr m db ↔
+      t.wpGen fresh postOk (fun e => nomatch e) m db := by
+  rw [ofTotal, wpGen_mapError]
+  exact wpGen_empty_err fresh t postOk _ _ m db
 
-/-- `DbM.ofTotal` preserves `wpTotal`. -/
-@[simp] theorem wpTotal_ofTotal {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db Empty α)
+theorem wp_ofTotal {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db Empty α)
     (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (ofTotal (E := E) t).wpTotal post m db ↔ t.wpTotal post m db := by
-  rw [ofTotal, wpTotal_mapError]
+    (ofTotal (E := E) t).wp post m db ↔ t.wp post m db :=
+  (wpGen_ofTotal _ t post _ m db).trans (wpGen_empty_err _ t post _ _ m db)
 
-/-- `DbM.ofTotal` preserves `wpTotalFresh`. -/
-@[simp] theorem wpTotalFresh_ofTotal {eff : Effect} {Db E α : Type} [DbState Db]
+theorem wpTotal_ofTotal {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db Empty α)
+    (post : α → Db → Prop) (m : Moment) (db : Db) :
+    (ofTotal (E := E) t).wpTotal post m db ↔ t.wpTotal post m db :=
+  (wpGen_ofTotal _ t post _ m db).trans (wpGen_empty_err _ t post _ _ m db)
+
+theorem wpTotalFresh_ofTotal {eff : Effect} {Db E α : Type} [DbState Db]
     (fresh : Int64 → Db → Prop) (t : DbM eff Db Empty α)
     (post : α → Db → Prop) (m : Moment) (db : Db) :
-    (ofTotal (E := E) t).wpTotalFresh fresh post m db ↔ t.wpTotalFresh fresh post m db := by
-  rw [ofTotal, wpTotalFresh_mapError]
+    (ofTotal (E := E) t).wpTotalFresh fresh post m db ↔ t.wpTotalFresh fresh post m db :=
+  (wpGen_ofTotal fresh t post _ m db).trans (wpGen_empty_err fresh t post _ _ m db)
 
-/-- `DbM.ofTotal` for `wpResult`: a total step never aborts, so no error postcondition is needed. -/
-@[simp] theorem wpResult_ofTotal {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db Empty α)
+theorem wpResult_ofTotal {eff : Effect} {Db E α : Type} [DbState Db] (t : DbM eff Db Empty α)
     (postOk : α → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (ofTotal t).wpResult postOk postErr m db ↔ t.wpResult postOk (fun e => nomatch e) m db := by
-  rw [ofTotal, wpResult_mapError]
-  exact ⟨fun h => wpResult_mono h (fun _ _ h => h) nofun, fun h => wpResult_mono h (fun _ _ h => h) nofun⟩
+    (ofTotal t).wpResult postOk postErr m db ↔ t.wpResult postOk (fun e => nomatch e) m db :=
+  wpGen_ofTotal _ t postOk postErr m db
 
 end DbM
 
@@ -1561,211 +1087,282 @@ namespace TableRef
 
 variable {Db K V : Type} [DbState Db]
 
-/-! ### `wp`, `wpTotal`, and `wpResult` lemmas for `TableRef` operations -/
+/-! ### Unified `wpGen` lemmas for `TableRef` operations (covering `wp`, `wpTotal`, `wpTotalFresh`, `wpResult`) -/
+
+@[simp, db_wp_simps] theorem wpGen_get {eff : Effect} {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (k : K)
+    (postOk : Option V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.get (eff := eff) (E := E) k).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).get k) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_contains {eff : Effect} {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (k : K)
+    (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.contains (eff := eff) (E := E) k).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).contains k) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_getMany {eff : Effect} {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (ks : List K)
+    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.getMany (eff := eff) (E := E) ks).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).getMany ks) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_countWhere {eff : Effect} {E : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (w : WhereClause t.codec)
+    (postOk : Nat → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.countWhere (eff := eff) (E := E) w).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).countWhere w.eval) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_existsWhere {eff : Effect} {E : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (w : WhereClause t.codec)
+    (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.existsWhere (eff := eff) (E := E) w).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).existsWhere w.eval) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_scanWhere {eff : Effect} {E : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : OrderBy t.codec) (limit : Nat)
+    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.scanWhere (eff := eff) (E := E) w order limit).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).scanInOrder w.eval order.before limit) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_scanKeyset {eff : Effect} {E C : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : KeysetOrder t.codec C) (page : KeysetPage C) (limit : Nat)
+    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.scanKeyset (eff := eff) (E := E) w order page limit).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).scanKeyset w.eval order.toOrderBy.before
+        (order.cursorOfPage page) (fun c v => c.eval v) limit) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_countFilter {eff : Effect} {E : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (f : QueryFilter t)
+    (postOk : Nat → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.countFilter (eff := eff) (E := E) f).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).countWhere (f.eval db)) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_existsFilter {eff : Effect} {E : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (f : QueryFilter t)
+    (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.existsFilter (eff := eff) (E := E) f).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).existsWhere (f.eval db)) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_scanFilter {eff : Effect} {E : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (f : QueryFilter t)
+    (order : OrderBy t.codec) (limit : Nat)
+    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.scanFilter (eff := eff) (E := E) f order limit).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).scanInOrder (f.eval db) order.before limit) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_scanKeysetFilter {eff : Effect} {E C : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (f : QueryFilter t)
+    (order : KeysetOrder t.codec C) (page : KeysetPage C) (limit : Nat)
+    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.scanKeysetFilter (eff := eff) (E := E) f order page limit).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).scanKeyset (f.eval db) order.toOrderBy.before
+        (order.cursorOfPage page) (fun c v => c.eval v) limit) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_sumWhere {eff : Effect} {E : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue)
+    (postOk : Int64 → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.sumWhere (eff := eff) (E := E) w col henc).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).sumWhere w.eval col.get) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_minWhere {eff : Effect} {E : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue)
+    (postOk : Option Int64 → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.minWhere (eff := eff) (E := E) w col henc).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).minWhere w.eval col.get) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_maxWhere {eff : Effect} {E : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue)
+    (postOk : Option Int64 → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.maxWhere (eff := eff) (E := E) w col henc).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).maxWhere w.eval col.get) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_avgWhere {eff : Effect} {E : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (w : WhereClause t.codec)
+    (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue)
+    (postOk : Option (Int64 × Nat) → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.avgWhere (eff := eff) (E := E) w col henc).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).avgWhere w.eval col.get) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_countBy {eff : Effect} {E β : Type}
+    [ColumnValue β] [BEq β] [LawfulBEq β] (fresh : Int64 → Db → Prop)
+    (t : TableRef Db K V) (col : Column t.codec β) (w : WhereClause t.codec)
+    (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue)
+    (postOk : List (β × Nat) → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.countBy (eff := eff) (E := E) col w order limit henc).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).countBy w.eval col.get
+        (fun a b => Sql.Value.compare (col.encode a) (col.encode b))
+        (order.beforeOn col.encode) limit) db := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_insert {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (v : V)
+    (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.insert (E := E) v).wpGen fresh postOk postErr m db ↔
+      if t.clashes (t.getMap db) v then postOk false db
+      else postOk ((t.getMap db).insert (t.codec.keyOf v) v).1
+        (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) := by
+  simp only [insert, DbM.wpGen_write, DbM.wpGen_pure, insertOp]
+  split <;> rfl
+
+@[simp, db_wp_simps] theorem wpGen_insert_ {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (v : V)
+    (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.insert_ (E := E) v).wpGen fresh postOk postErr m db ↔
+      if t.clashes (t.getMap db) v then postOk () db
+      else postOk () (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) := by
+  simp only [insert_, DbM.wpGen_write, DbM.wpGen_pure, insertOp]
+  split <;> rfl
+
+@[simp, db_wp_simps] theorem wpGen_upsert {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (v : V)
+    (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.upsert (E := E) v).wpGen fresh postOk postErr m db ↔
+      if t.clashes (t.getMap db) v then postOk false db
+      else postOk true (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
+  simp only [upsert, DbM.wpGen_write, DbM.wpGen_pure, upsertOp]
+  split <;> rfl
+
+@[simp, db_wp_simps] theorem wpGen_upsert_ {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (v : V)
+    (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.upsert_ (E := E) v).wpGen fresh postOk postErr m db ↔
+      if t.clashes (t.getMap db) v then postOk () db
+      else postOk () (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
+  simp only [upsert_, DbM.wpGen_write, DbM.wpGen_pure, upsertOp]
+  split <;> rfl
+
+@[simp, db_wp_simps] theorem wpGen_replace {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (v : V)
+    (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.replace (E := E) v).wpGen fresh postOk postErr m db ↔
+      if t.clashes (t.getMap db) v then postOk false db
+      else postOk ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).1
+        (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
+  simp only [replace, DbM.wpGen_write, DbM.wpGen_pure, replaceOp]
+  split <;> rfl
+
+@[simp, db_wp_simps] theorem wpGen_replace_ {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (v : V)
+    (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.replace_ (E := E) v).wpGen fresh postOk postErr m db ↔
+      if t.clashes (t.getMap db) v then postOk () db
+      else postOk () (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
+  simp only [replace_, DbM.wpGen_write, DbM.wpGen_pure, replaceOp]
+  split <;> rfl
+
+@[simp, db_wp_simps] theorem wpGen_replaceReturning {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (v : V)
+    (postOk : Option V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.replaceReturning (E := E) v).wpGen fresh postOk postErr m db ↔
+      if t.clashes (t.getMap db) v then postOk none db
+      else postOk ((t.getMap db).updateReturning (t.codec.keyOf v) (fun _ => v)).1
+        (t.setMap db ((t.getMap db).updateReturning (t.codec.keyOf v) (fun _ => v)).2) := by
+  simp only [replaceReturning, DbM.wpGen_write, DbM.wpGen_pure, replaceReturningOp]
+  split <;> rfl
+
+@[simp, db_wp_simps] theorem wpGen_patch {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (k : K)
+    (sets : SetClause t.codec) (postOk : Bool → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (t.patch (E := E) k sets).wpGen fresh postOk postErr m db ↔
+      postOk (t.patchMap (t.getMap db) k sets).1.isSome
+        (t.setMap db (t.patchMap (t.getMap db) k sets).2) := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_patchReturning {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (k : K)
+    (sets : SetClause t.codec) (postOk : Option V → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (t.patchReturning (E := E) k sets).wpGen fresh postOk postErr m db ↔
+      postOk (t.patchMap (t.getMap db) k sets).1
+        (t.setMap db (t.patchMap (t.getMap db) k sets).2) := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_updateWhere {E : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (w : WhereClause t.codec)
+    (sets : SetClause t.codec) (postOk : List V → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (t.updateWhere (E := E) w sets).wpGen fresh postOk postErr m db ↔
+      if t.updateWhereClashes (t.getMap db) w sets then postOk [] db
+      else postOk (((t.getMap db).updateWhere w.eval sets.apply).1.mergeSort (OrderBy.pk (t := t.codec)).before)
+        (t.setMap db ((t.getMap db).updateWhere w.eval sets.apply).2) := by
+  simp only [updateWhere, DbM.wpGen_write, DbM.wpGen_pure, updateWhereOp]
+  split <;> rfl
+
+@[simp, db_wp_simps] theorem wpGen_updateWhereCount {E : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (w : WhereClause t.codec)
+    (sets : SetClause t.codec) (postOk : Nat → Db → Prop) (postErr : E → Prop)
+    (m : Moment) (db : Db) :
+    (t.updateWhereCount (E := E) w sets).wpGen fresh postOk postErr m db ↔
+      if t.updateWhereClashes (t.getMap db) w sets then postOk 0 db
+      else postOk ((t.getMap db).updateWhere w.eval sets.apply).1.length
+        (t.setMap db ((t.getMap db).updateWhere w.eval sets.apply).2) := by
+  simp only [updateWhereCount, DbM.wpGen_write, DbM.wpGen_pure, updateWhereCountOp]
+  split <;> rfl
+
+@[simp, db_wp_simps] theorem wpGen_delete {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (k : K)
+    (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.delete (E := E) k).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).deleteReturning k).1.isSome
+        (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_delete_ {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (k : K)
+    (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.delete_ (E := E) k).wpGen fresh postOk postErr m db ↔
+      postOk () (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_deleteReturning {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (k : K)
+    (postOk : Option V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.deleteReturning (E := E) k).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).deleteReturning k).1
+        (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_deleteWhere {E : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (w : WhereClause t.codec)
+    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.deleteWhere (E := E) w).wpGen fresh postOk postErr m db ↔
+      postOk (((t.getMap db).deleteWhere w.eval).1.mergeSort (OrderBy.pk (t := t.codec)).before)
+        (t.setMap db ((t.getMap db).deleteWhere w.eval).2) := .rfl
+
+@[simp, db_wp_simps] theorem wpGen_deleteWhereCount {E : Type}
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (w : WhereClause t.codec)
+    (postOk : Nat → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.deleteWhereCount (E := E) w).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).deleteWhere w.eval).1.length
+        (t.setMap db ((t.getMap db).deleteWhere w.eval).2) := .rfl
+
+/-! ### Mode-specific `TableRef` specializations -/
 
 theorem wp_get {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (post : Option V → Db → Prop) (m : Moment) (db : Db) :
     (t.get (eff := eff) (E := E) k).wp post m db ↔ post ((t.getMap db).get k) db := .rfl
 
-theorem wp_contains {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (post : Bool → Db → Prop) (m : Moment) (db : Db) :
-    (t.contains (eff := eff) (E := E) k).wp post m db ↔ post ((t.getMap db).contains k) db := .rfl
-
-theorem wp_getMany {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (ks : List K)
-    (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.getMany (eff := eff) (E := E) ks).wp post m db ↔ post ((t.getMap db).getMany ks) db := .rfl
-
-theorem wp_countWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (post : Nat → Db → Prop) (m : Moment) (db : Db) :
-    (t.countWhere (eff := eff) (E := E) w).wp post m db ↔
-      post ((t.getMap db).countWhere w.eval) db := .rfl
-
-theorem wp_existsWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (post : Bool → Db → Prop) (m : Moment) (db : Db) :
-    (t.existsWhere (eff := eff) (E := E) w).wp post m db ↔
-      post ((t.getMap db).existsWhere w.eval) db := .rfl
-
 theorem wp_scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (order : OrderBy t.codec) (limit : Nat)
-    (post : List V → Db → Prop) (m : Moment) (db : Db) :
+    (order : OrderBy t.codec) (limit : Nat) (post : List V → Db → Prop) (m : Moment) (db : Db) :
     (t.scanWhere (eff := eff) (E := E) w order limit).wp post m db ↔
       post ((t.getMap db).scanInOrder w.eval order.before limit) db := .rfl
-
-theorem wp_scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (order : KeysetOrder t.codec C) (page : KeysetPage C) (limit : Nat)
-    (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.scanKeyset (eff := eff) (E := E) w order page limit).wp post m db ↔
-      post ((t.getMap db).scanKeyset w.eval order.toOrderBy.before
-        (order.cursorOfPage page) (fun c v => c.eval v) limit) db := .rfl
-
-theorem wp_countFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
-    (post : Nat → Db → Prop) (m : Moment) (db : Db) :
-    (t.countFilter (eff := eff) (E := E) f).wp post m db ↔
-      post ((t.getMap db).countWhere (f.eval db)) db := .rfl
-
-theorem wp_existsFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
-    (post : Bool → Db → Prop) (m : Moment) (db : Db) :
-    (t.existsFilter (eff := eff) (E := E) f).wp post m db ↔
-      post ((t.getMap db).existsWhere (f.eval db)) db := .rfl
-
-theorem wp_scanFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
-    (order : OrderBy t.codec) (limit : Nat)
-    (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.scanFilter (eff := eff) (E := E) f order limit).wp post m db ↔
-      post ((t.getMap db).scanInOrder (f.eval db) order.before limit) db := .rfl
-
-theorem wp_scanKeysetFilter {eff : Effect} {E C : Type} (t : TableRef Db K V) (f : QueryFilter t)
-    (order : KeysetOrder t.codec C) (page : KeysetPage C) (limit : Nat)
-    (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.scanKeysetFilter (eff := eff) (E := E) f order page limit).wp post m db ↔
-      post ((t.getMap db).scanKeyset (f.eval db) order.toOrderBy.before
-        (order.cursorOfPage page) (fun c v => c.eval v) limit) db := .rfl
-
-
-theorem wp_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : Column t.codec Int64)
-    (henc : col.encode = ColumnValue.toValue) (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
-    (t.sumWhere (eff := eff) (E := E) w col henc).wp post m db ↔
-      post ((t.getMap db).sumWhere w.eval col.get) db := .rfl
-
-theorem wp_minWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : Column t.codec Int64)
-    (henc : col.encode = ColumnValue.toValue) (post : Option Int64 → Db → Prop) (m : Moment) (db : Db) :
-    (t.minWhere (eff := eff) (E := E) w col henc).wp post m db ↔
-      post ((t.getMap db).minWhere w.eval col.get) db := .rfl
-
-theorem wp_maxWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : Column t.codec Int64)
-    (henc : col.encode = ColumnValue.toValue) (post : Option Int64 → Db → Prop) (m : Moment) (db : Db) :
-    (t.maxWhere (eff := eff) (E := E) w col henc).wp post m db ↔
-      post ((t.getMap db).maxWhere w.eval col.get) db := .rfl
-
-theorem wp_avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : Column t.codec Int64)
-    (henc : col.encode = ColumnValue.toValue) (post : Option (Int64 × Nat) → Db → Prop) (m : Moment) (db : Db) :
-    (t.avgWhere (eff := eff) (E := E) w col henc).wp post m db ↔
-      post ((t.getMap db).avgWhere w.eval col.get) db := .rfl
-
-theorem wp_countBy {eff : Effect} {E β : Type} [ColumnValue β] [BEq β] [LawfulBEq β]
-    (t : TableRef Db K V) (col : Column t.codec β) (w : WhereClause t.codec)
-    (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue)
-    (post : List (β × Nat) → Db → Prop) (m : Moment) (db : Db) :
-    (t.countBy (eff := eff) (E := E) col w order limit henc).wp post m db ↔
-      post ((t.getMap db).countBy w.eval col.get
-        (fun a b => Sql.Value.compare (col.encode a) (col.encode b))
-        (order.beforeOn col.encode) limit) db := .rfl
 
 theorem wp_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.insert (E := E) v).wp post m db ↔
       if t.clashes (t.getMap db) v then post false db
       else post ((t.getMap db).insert (t.codec.keyOf v) v).1
-        (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) := by
-  simp only [insert, DbM.wp_write, DbM.wp_pure, insertOp]
-  split <;> rfl
-
-theorem wp_insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
-    (t.insert_ (E := E) v).wp post m db ↔
-      if t.clashes (t.getMap db) v then post () db
-      else post () (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) := by
-  simp only [insert_, DbM.wp_write, DbM.wp_pure, insertOp]
-  split <;> rfl
-
-theorem wp_upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (post : Bool → Db → Prop) (m : Moment) (db : Db) :
-    (t.upsert (E := E) v).wp post m db ↔
-      if t.clashes (t.getMap db) v then post false db
-      else post true (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
-  simp only [upsert, DbM.wp_write, DbM.wp_pure, upsertOp]
-  split <;> rfl
-
-theorem wp_upsert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
-    (t.upsert_ (E := E) v).wp post m db ↔
-      if t.clashes (t.getMap db) v then post () db
-      else post () (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
-  simp only [upsert_, DbM.wp_write, DbM.wp_pure, upsertOp]
-  split <;> rfl
+        (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) :=
+  wpGen_insert _ t v post _ m db
 
 theorem wp_replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.replace (E := E) v).wp post m db ↔
       if t.clashes (t.getMap db) v then post false db
       else post ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).1
-        (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
-  simp only [replace, DbM.wp_write, DbM.wp_pure, replaceOp]
-  split <;> rfl
-
-theorem wp_replace_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
-    (t.replace_ (E := E) v).wp post m db ↔
-      if t.clashes (t.getMap db) v then post () db
-      else post () (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
-  simp only [replace_, DbM.wp_write, DbM.wp_pure, replaceOp]
-  split <;> rfl
-
-theorem wp_replaceReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (post : Option V → Db → Prop) (m : Moment) (db : Db) :
-    (t.replaceReturning (E := E) v).wp post m db ↔
-      if t.clashes (t.getMap db) v then post none db
-      else post ((t.getMap db).updateReturning (t.codec.keyOf v) (fun _ => v)).1
-        (t.setMap db ((t.getMap db).updateReturning (t.codec.keyOf v) (fun _ => v)).2) := by
-  simp only [replaceReturning, DbM.wp_write, DbM.wp_pure, replaceReturningOp]
-  split <;> rfl
-
-theorem wp_patch {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec) (post : Bool → Db → Prop) (m : Moment) (db : Db) :
-    (t.patch (E := E) k sets).wp post m db ↔
-      post (t.patchMap (t.getMap db) k sets).1.isSome
-        (t.setMap db (t.patchMap (t.getMap db) k sets).2) := .rfl
-
-theorem wp_patchReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec) (post : Option V → Db → Prop) (m : Moment) (db : Db) :
-    (t.patchReturning (E := E) k sets).wp post m db ↔
-      post (t.patchMap (t.getMap db) k sets).1
-        (t.setMap db (t.patchMap (t.getMap db) k sets).2) := .rfl
-
-theorem wp_updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (sets : SetClause t.codec) (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.updateWhere (E := E) w sets).wp post m db ↔
-      if t.updateWhereClashes (t.getMap db) w sets then post [] db
-      else post (((t.getMap db).updateWhere w.eval sets.apply).1.mergeSort (OrderBy.pk (t := t.codec)).before)
-        (t.setMap db ((t.getMap db).updateWhere w.eval sets.apply).2) := by
-  simp only [updateWhere, DbM.wp_write, DbM.wp_pure, updateWhereOp]
-  split <;> rfl
-
-theorem wp_updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (sets : SetClause t.codec) (post : Nat → Db → Prop) (m : Moment) (db : Db) :
-    (t.updateWhereCount (E := E) w sets).wp post m db ↔
-      if t.updateWhereClashes (t.getMap db) w sets then post 0 db
-      else post ((t.getMap db).updateWhere w.eval sets.apply).1.length
-        (t.setMap db ((t.getMap db).updateWhere w.eval sets.apply).2) := by
-  simp only [updateWhereCount, DbM.wp_write, DbM.wp_pure, updateWhereCountOp]
-  split <;> rfl
-
-theorem wp_delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (post : Bool → Db → Prop) (m : Moment) (db : Db) :
-    (t.delete (E := E) k).wp post m db ↔
-      post ((t.getMap db).deleteReturning k).1.isSome
-        (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
-
-theorem wp_delete_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
-    (t.delete_ (E := E) k).wp post m db ↔
-      post () (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
-
-theorem wp_deleteReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (post : Option V → Db → Prop) (m : Moment) (db : Db) :
-    (t.deleteReturning (E := E) k).wp post m db ↔
-      post ((t.getMap db).deleteReturning k).1
-        (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
-
-theorem wp_deleteWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.deleteWhere (E := E) w).wp post m db ↔
-      post (((t.getMap db).deleteWhere w.eval).1.mergeSort (OrderBy.pk (t := t.codec)).before)
-        (t.setMap db ((t.getMap db).deleteWhere w.eval).2) := .rfl
+        (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) :=
+  wpGen_replace _ t v post _ m db
 
 theorem wp_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (post : Nat → Db → Prop) (m : Moment) (db : Db) :
@@ -1777,182 +1374,21 @@ theorem wpTotal_get {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRe
     (post : Option V → Db → Prop) (m : Moment) (db : Db) :
     (t.get (eff := eff) (E := E) k).wpTotal post m db ↔ post ((t.getMap db).get k) db := .rfl
 
-theorem wpTotal_contains {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (post : Bool → Db → Prop) (m : Moment) (db : Db) :
-    (t.contains (eff := eff) (E := E) k).wpTotal post m db ↔ post ((t.getMap db).contains k) db := .rfl
-
-theorem wpTotal_getMany {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (ks : List K)
-    (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.getMany (eff := eff) (E := E) ks).wpTotal post m db ↔ post ((t.getMap db).getMany ks) db := .rfl
-
-theorem wpTotal_countWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (post : Nat → Db → Prop) (m : Moment) (db : Db) :
-    (t.countWhere (eff := eff) (E := E) w).wpTotal post m db ↔
-      post ((t.getMap db).countWhere w.eval) db := .rfl
-
-theorem wpTotal_existsWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (post : Bool → Db → Prop) (m : Moment) (db : Db) :
-    (t.existsWhere (eff := eff) (E := E) w).wpTotal post m db ↔
-      post ((t.getMap db).existsWhere w.eval) db := .rfl
-
-theorem wpTotal_scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (order : OrderBy t.codec) (limit : Nat)
-    (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.scanWhere (eff := eff) (E := E) w order limit).wpTotal post m db ↔
-      post ((t.getMap db).scanInOrder w.eval order.before limit) db := .rfl
-
-theorem wpTotal_scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (order : KeysetOrder t.codec C)
-    (page : KeysetPage C) (limit : Nat)
-    (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.scanKeyset (eff := eff) (E := E) w order page limit).wpTotal post m db ↔
-      post ((t.getMap db).scanKeyset w.eval order.toOrderBy.before
-        (order.cursorOfPage page) (fun c v => c.eval v) limit) db := .rfl
-
-theorem wpTotal_countFilter {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (f : QueryFilter t) (post : Nat → Db → Prop) (m : Moment) (db : Db) :
-    (t.countFilter (eff := eff) (E := E) f).wpTotal post m db ↔
-      post ((t.getMap db).countWhere (f.eval db)) db := .rfl
-
-theorem wpTotal_existsFilter {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (f : QueryFilter t) (post : Bool → Db → Prop) (m : Moment) (db : Db) :
-    (t.existsFilter (eff := eff) (E := E) f).wpTotal post m db ↔
-      post ((t.getMap db).existsWhere (f.eval db)) db := .rfl
-
-theorem wpTotal_scanFilter {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (f : QueryFilter t) (order : OrderBy t.codec) (limit : Nat)
-    (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.scanFilter (eff := eff) (E := E) f order limit).wpTotal post m db ↔
-      post ((t.getMap db).scanInOrder (f.eval db) order.before limit) db := .rfl
-
-theorem wpTotal_scanKeysetFilter {eff : Effect} {E C : Type} (t : TableRef Db K V)
-    (f : QueryFilter t) (order : KeysetOrder t.codec C)
-    (page : KeysetPage C) (limit : Nat)
-    (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.scanKeysetFilter (eff := eff) (E := E) f order page limit).wpTotal post m db ↔
-      post ((t.getMap db).scanKeyset (f.eval db) order.toOrderBy.before
-        (order.cursorOfPage page) (fun c v => c.eval v) limit) db := .rfl
-
-
-theorem wpTotal_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (col : Column t.codec Int64)
-    (henc : col.encode = ColumnValue.toValue)
-    (post : Int64 → Db → Prop) (m : Moment) (db : Db) :
-    (t.sumWhere (eff := eff) (E := E) w col henc).wpTotal post m db ↔
-      post ((t.getMap db).sumWhere w.eval col.get) db := .rfl
-
-theorem wpTotal_minWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (col : Column t.codec Int64)
-    (henc : col.encode = ColumnValue.toValue)
-    (post : Option Int64 → Db → Prop) (m : Moment) (db : Db) :
-    (t.minWhere (eff := eff) (E := E) w col henc).wpTotal post m db ↔
-      post ((t.getMap db).minWhere w.eval col.get) db := .rfl
-
-theorem wpTotal_maxWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (col : Column t.codec Int64)
-    (henc : col.encode = ColumnValue.toValue)
-    (post : Option Int64 → Db → Prop) (m : Moment) (db : Db) :
-    (t.maxWhere (eff := eff) (E := E) w col henc).wpTotal post m db ↔
-      post ((t.getMap db).maxWhere w.eval col.get) db := .rfl
-
-theorem wpTotal_avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (col : Column t.codec Int64)
-    (henc : col.encode = ColumnValue.toValue)
-    (post : Option (Int64 × Nat) → Db → Prop) (m : Moment) (db : Db) :
-    (t.avgWhere (eff := eff) (E := E) w col henc).wpTotal post m db ↔
-      post ((t.getMap db).avgWhere w.eval col.get) db := .rfl
-
-theorem wpTotal_countBy {eff : Effect} {E β : Type} [ColumnValue β] [BEq β] [LawfulBEq β]
-    (t : TableRef Db K V) (col : Column t.codec β) (w : WhereClause t.codec)
-    (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue)
-    (post : List (β × Nat) → Db → Prop) (m : Moment) (db : Db) :
-    (t.countBy (eff := eff) (E := E) col w order limit henc).wpTotal post m db ↔
-      post ((t.getMap db).countBy w.eval col.get
-        (fun a b => Sql.Value.compare (col.encode a) (col.encode b))
-        (order.beforeOn col.encode) limit) db := .rfl
-
 theorem wpTotal_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.insert (E := E) v).wpTotal post m db ↔
       if t.clashes (t.getMap db) v then post false db
       else post ((t.getMap db).insert (t.codec.keyOf v) v).1
-        (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) := by
-  simp only [insert, DbM.wpTotal_write, DbM.wpTotal_pure, insertOp]
-  split <;> rfl
-
-theorem wpTotal_upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (post : Bool → Db → Prop) (m : Moment) (db : Db) :
-    (t.upsert (E := E) v).wpTotal post m db ↔
-      if t.clashes (t.getMap db) v then post false db
-      else post true (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
-  simp only [upsert, DbM.wpTotal_write, DbM.wpTotal_pure, upsertOp]
-  split <;> rfl
+        (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) :=
+  wpGen_insert _ t v post _ m db
 
 theorem wpTotal_replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.replace (E := E) v).wpTotal post m db ↔
       if t.clashes (t.getMap db) v then post false db
       else post ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).1
-        (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
-  simp only [replace, DbM.wpTotal_write, DbM.wpTotal_pure, replaceOp]
-  split <;> rfl
-
-theorem wpTotal_replaceReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (post : Option V → Db → Prop) (m : Moment) (db : Db) :
-    (t.replaceReturning (E := E) v).wpTotal post m db ↔
-      if t.clashes (t.getMap db) v then post none db
-      else post ((t.getMap db).updateReturning (t.codec.keyOf v) (fun _ => v)).1
-        (t.setMap db ((t.getMap db).updateReturning (t.codec.keyOf v) (fun _ => v)).2) := by
-  simp only [replaceReturning, DbM.wpTotal_write, DbM.wpTotal_pure, replaceReturningOp]
-  split <;> rfl
-
-theorem wpTotal_patch {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec) (post : Bool → Db → Prop) (m : Moment) (db : Db) :
-    (t.patch (E := E) k sets).wpTotal post m db ↔
-      post (t.patchMap (t.getMap db) k sets).1.isSome
-        (t.setMap db (t.patchMap (t.getMap db) k sets).2) := .rfl
-
-theorem wpTotal_patchReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec) (post : Option V → Db → Prop) (m : Moment) (db : Db) :
-    (t.patchReturning (E := E) k sets).wpTotal post m db ↔
-      post (t.patchMap (t.getMap db) k sets).1
-        (t.setMap db (t.patchMap (t.getMap db) k sets).2) := .rfl
-
-theorem wpTotal_updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (sets : SetClause t.codec) (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.updateWhere (E := E) w sets).wpTotal post m db ↔
-      if t.updateWhereClashes (t.getMap db) w sets then post [] db
-      else post (((t.getMap db).updateWhere w.eval sets.apply).1.mergeSort (OrderBy.pk (t := t.codec)).before)
-        (t.setMap db ((t.getMap db).updateWhere w.eval sets.apply).2) := by
-  simp only [updateWhere, DbM.wpTotal_write, DbM.wpTotal_pure, updateWhereOp]
-  split <;> rfl
-
-theorem wpTotal_updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (sets : SetClause t.codec) (post : Nat → Db → Prop) (m : Moment) (db : Db) :
-    (t.updateWhereCount (E := E) w sets).wpTotal post m db ↔
-      if t.updateWhereClashes (t.getMap db) w sets then post 0 db
-      else post ((t.getMap db).updateWhere w.eval sets.apply).1.length
-        (t.setMap db ((t.getMap db).updateWhere w.eval sets.apply).2) := by
-  simp only [updateWhereCount, DbM.wpTotal_write, DbM.wpTotal_pure, updateWhereCountOp]
-  split <;> rfl
-
-theorem wpTotal_delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (post : Bool → Db → Prop) (m : Moment) (db : Db) :
-    (t.delete (E := E) k).wpTotal post m db ↔
-      post ((t.getMap db).deleteReturning k).1.isSome
-        (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
-
-theorem wpTotal_deleteReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (post : Option V → Db → Prop) (m : Moment) (db : Db) :
-    (t.deleteReturning (E := E) k).wpTotal post m db ↔
-      post ((t.getMap db).deleteReturning k).1
-        (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
-
-theorem wpTotal_deleteWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (post : List V → Db → Prop) (m : Moment) (db : Db) :
-    (t.deleteWhere (E := E) w).wpTotal post m db ↔
-      post (((t.getMap db).deleteWhere w.eval).1.mergeSort (OrderBy.pk (t := t.codec)).before)
-        (t.setMap db ((t.getMap db).deleteWhere w.eval).2) := .rfl
+        (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) :=
+  wpGen_replace _ t v post _ m db
 
 theorem wpTotal_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (post : Nat → Db → Prop) (m : Moment) (db : Db) :
@@ -1960,377 +1396,24 @@ theorem wpTotal_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClau
       post ((t.getMap db).deleteWhere w.eval).1.length
         (t.setMap db ((t.getMap db).deleteWhere w.eval).2) := .rfl
 
-@[simp] theorem wpResult_get {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
+theorem wpResult_get {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (postOk : Option V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.get (eff := eff) (E := E) k).wpResult postOk postErr m db ↔
       postOk ((t.getMap db).get k) db := .rfl
 
-@[simp, db_wp_simps] theorem wpResult_contains {eff : Effect} {E : Type} [BEq K] [LawfulBEq K]
-    (t : TableRef Db K V) (k : K) (postOk : Bool → Db → Prop) (postErr : E → Prop)
-    (m : Moment) (db : Db) :
-    (t.contains (eff := eff) (E := E) k).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).contains k) db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_getMany {eff : Effect} {E : Type} [BEq K] [LawfulBEq K]
-    (t : TableRef Db K V) (ks : List K) (postOk : List V → Db → Prop) (postErr : E → Prop)
-    (m : Moment) (db : Db) :
-    (t.getMany (eff := eff) (E := E) ks).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).getMany ks) db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_countWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (postOk : Nat → Db → Prop) (postErr : E → Prop)
-    (m : Moment) (db : Db) :
-    (t.countWhere (eff := eff) (E := E) w).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).countWhere w.eval) db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_existsWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (postOk : Bool → Db → Prop) (postErr : E → Prop)
-    (m : Moment) (db : Db) :
-    (t.existsWhere (eff := eff) (E := E) w).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).existsWhere w.eval) db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (order : OrderBy t.codec) (limit : Nat)
+theorem wpResult_scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
+    (order : OrderBy t.codec) (limit : Nat)
     (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.scanWhere (eff := eff) (E := E) w order limit).wpResult postOk postErr m db ↔
       postOk ((t.getMap db).scanInOrder w.eval order.before limit) db := .rfl
 
-@[simp, db_wp_simps] theorem wpResult_scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (order : KeysetOrder t.codec C)
-    (page : KeysetPage C) (limit : Nat)
-    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.scanKeyset (eff := eff) (E := E) w order page limit).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).scanKeyset w.eval order.toOrderBy.before
-        (order.cursorOfPage page) (fun c v => c.eval v) limit) db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_countFilter {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (f : QueryFilter t)
-    (postOk : Nat → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.countFilter (eff := eff) (E := E) f).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).countWhere (f.eval db)) db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_existsFilter {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (f : QueryFilter t)
-    (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.existsFilter (eff := eff) (E := E) f).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).existsWhere (f.eval db)) db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_scanFilter {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (f : QueryFilter t) (order : OrderBy t.codec) (limit : Nat)
-    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.scanFilter (eff := eff) (E := E) f order limit).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).scanInOrder (f.eval db) order.before limit) db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_scanKeysetFilter {eff : Effect} {E C : Type}
-    (t : TableRef Db K V) (f : QueryFilter t) (order : KeysetOrder t.codec C)
-    (page : KeysetPage C) (limit : Nat)
-    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.scanKeysetFilter (eff := eff) (E := E) f order page limit).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).scanKeyset (f.eval db) order.toOrderBy.before
-        (order.cursorOfPage page) (fun c v => c.eval v) limit) db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue)
-    (postOk : Int64 → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.sumWhere (eff := eff) (E := E) w col henc).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).sumWhere w.eval col.get) db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_minWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue)
-    (postOk : Option Int64 → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.minWhere (eff := eff) (E := E) w col henc).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).minWhere w.eval col.get) db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_maxWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue)
-    (postOk : Option Int64 → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.maxWhere (eff := eff) (E := E) w col henc).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).maxWhere w.eval col.get) db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue)
-    (postOk : Option (Int64 × Nat) → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.avgWhere (eff := eff) (E := E) w col henc).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).avgWhere w.eval col.get) db := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_countBy {eff : Effect} {E β : Type}
-    [ColumnValue β] [BEq β] [LawfulBEq β]
-    (t : TableRef Db K V) (col : Column t.codec β) (w : WhereClause t.codec)
-    (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue)
-    (postOk : List (β × Nat) → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.countBy (eff := eff) (E := E) col w order limit henc).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).countBy w.eval col.get
-        (fun a b => Sql.Value.compare (col.encode a) (col.encode b))
-        (order.beforeOn col.encode) limit) db := .rfl
-
-@[simp] theorem wpResult_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
+theorem wpResult_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
     (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.insert (E := E) v).wpResult postOk postErr m db ↔
       if t.clashes (t.getMap db) v then postOk false db
       else postOk ((t.getMap db).insert (t.codec.keyOf v) v).1
-        (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) := by
-  simp only [insert, DbM.wpResult_write, DbM.wpResult_pure, insertOp]
-  split <;> rfl
-
-@[simp, db_wp_simps] theorem wpResult_insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.insert_ (E := E) v).wpResult postOk postErr m db ↔
-      if t.clashes (t.getMap db) v then postOk () db
-      else postOk () (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) := by
-  simp only [insert_, DbM.wpResult_write, DbM.wpResult_pure, insertOp]
-  split <;> rfl
-
-@[simp] theorem wpResult_upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.upsert (E := E) v).wpResult postOk postErr m db ↔
-      if t.clashes (t.getMap db) v then postOk false db
-      else postOk true (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
-  simp only [upsert, DbM.wpResult_write, DbM.wpResult_pure, upsertOp]
-  split <;> rfl
-
-@[simp, db_wp_simps] theorem wpResult_upsert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.upsert_ (E := E) v).wpResult postOk postErr m db ↔
-      if t.clashes (t.getMap db) v then postOk () db
-      else postOk () (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
-  simp only [upsert_, DbM.wpResult_write, DbM.wpResult_pure, upsertOp]
-  split <;> rfl
-
-@[simp] theorem wpResult_replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.replace (E := E) v).wpResult postOk postErr m db ↔
-      if t.clashes (t.getMap db) v then postOk false db
-      else postOk ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).1
-        (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
-  simp only [replace, DbM.wpResult_write, DbM.wpResult_pure, replaceOp]
-  split <;> rfl
-
-@[simp, db_wp_simps] theorem wpResult_replace_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.replace_ (E := E) v).wpResult postOk postErr m db ↔
-      if t.clashes (t.getMap db) v then postOk () db
-      else postOk () (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
-  simp only [replace_, DbM.wpResult_write, DbM.wpResult_pure, replaceOp]
-  split <;> rfl
-
-@[simp, db_wp_simps] theorem wpResult_replaceReturning {E : Type} [BEq K] [LawfulBEq K]
-    (t : TableRef Db K V) (v : V) (postOk : Option V → Db → Prop) (postErr : E → Prop)
-    (m : Moment) (db : Db) :
-    (t.replaceReturning (E := E) v).wpResult postOk postErr m db ↔
-      if t.clashes (t.getMap db) v then postOk none db
-      else postOk ((t.getMap db).updateReturning (t.codec.keyOf v) (fun _ => v)).1
-        (t.setMap db ((t.getMap db).updateReturning (t.codec.keyOf v) (fun _ => v)).2) := by
-  simp only [replaceReturning, DbM.wpResult_write, DbM.wpResult_pure, replaceReturningOp]
-  split <;> rfl
-
-@[simp] theorem wpResult_patch {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec) (postOk : Bool → Db → Prop) (postErr : E → Prop)
-    (m : Moment) (db : Db) :
-    (t.patch (E := E) k sets).wpResult postOk postErr m db ↔
-      postOk (t.patchMap (t.getMap db) k sets).1.isSome
-        (t.setMap db (t.patchMap (t.getMap db) k sets).2) := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_patchReturning {E : Type} [BEq K] [LawfulBEq K]
-    (t : TableRef Db K V) (k : K) (sets : SetClause t.codec)
-    (postOk : Option V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.patchReturning (E := E) k sets).wpResult postOk postErr m db ↔
-      postOk (t.patchMap (t.getMap db) k sets).1
-        (t.setMap db (t.patchMap (t.getMap db) k sets).2) := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_updateWhere {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (sets : SetClause t.codec)
-    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.updateWhere (E := E) w sets).wpResult postOk postErr m db ↔
-      if t.updateWhereClashes (t.getMap db) w sets then postOk [] db
-      else postOk (((t.getMap db).updateWhere w.eval sets.apply).1.mergeSort (OrderBy.pk (t := t.codec)).before)
-        (t.setMap db ((t.getMap db).updateWhere w.eval sets.apply).2) := by
-  simp only [updateWhere, DbM.wpResult_write, DbM.wpResult_pure, updateWhereOp]
-  split <;> rfl
-
-@[simp, db_wp_simps] theorem wpResult_updateWhereCount {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (sets : SetClause t.codec)
-    (postOk : Nat → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.updateWhereCount (E := E) w sets).wpResult postOk postErr m db ↔
-      if t.updateWhereClashes (t.getMap db) w sets then postOk 0 db
-      else postOk ((t.getMap db).updateWhere w.eval sets.apply).1.length
-        (t.setMap db ((t.getMap db).updateWhere w.eval sets.apply).2) := by
-  simp only [updateWhereCount, DbM.wpResult_write, DbM.wpResult_pure, updateWhereCountOp]
-  split <;> rfl
-
-@[simp] theorem wpResult_delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.delete (E := E) k).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).deleteReturning k).1.isSome
-        (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_delete_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (postOk : Unit → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
-    (t.delete_ (E := E) k).wpResult postOk postErr m db ↔
-      postOk () (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_deleteReturning {E : Type} [BEq K] [LawfulBEq K]
-    (t : TableRef Db K V) (k : K) (postOk : Option V → Db → Prop) (postErr : E → Prop)
-    (m : Moment) (db : Db) :
-    (t.deleteReturning (E := E) k).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).deleteReturning k).1
-        (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_deleteWhere {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (postOk : List V → Db → Prop) (postErr : E → Prop)
-    (m : Moment) (db : Db) :
-    (t.deleteWhere (E := E) w).wpResult postOk postErr m db ↔
-      postOk (((t.getMap db).deleteWhere w.eval).1.mergeSort (OrderBy.pk (t := t.codec)).before)
-        (t.setMap db ((t.getMap db).deleteWhere w.eval).2) := .rfl
-
-@[simp, db_wp_simps] theorem wpResult_deleteWhereCount {E : Type} (t : TableRef Db K V)
-    (w : WhereClause t.codec) (postOk : Nat → Db → Prop) (postErr : E → Prop)
-    (m : Moment) (db : Db) :
-    (t.deleteWhereCount (E := E) w).wpResult postOk postErr m db ↔
-      postOk ((t.getMap db).deleteWhere w.eval).1.length
-        (t.setMap db ((t.getMap db).deleteWhere w.eval).2) := .rfl
-
-theorem wpTotal_insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
-    (t.insert_ (E := E) v).wpTotal post m db ↔
-      if t.clashes (t.getMap db) v then post () db
-      else post () (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) := by
-  simp only [insert_, DbM.wpTotal_write, DbM.wpTotal_pure, insertOp]
-  split <;> rfl
-
-theorem wpTotal_upsert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
-    (t.upsert_ (E := E) v).wpTotal post m db ↔
-      if t.clashes (t.getMap db) v then post () db
-      else post () (t.setMap db ((t.getMap db).upsert (t.codec.keyOf v) v)) := by
-  simp only [upsert_, DbM.wpTotal_write, DbM.wpTotal_pure, upsertOp]
-  split <;> rfl
-
-theorem wpTotal_replace_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V)
-    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
-    (t.replace_ (E := E) v).wpTotal post m db ↔
-      if t.clashes (t.getMap db) v then post () db
-      else post () (t.setMap db ((t.getMap db).update (t.codec.keyOf v) (fun _ => v)).2) := by
-  simp only [replace_, DbM.wpTotal_write, DbM.wpTotal_pure, replaceOp]
-  split <;> rfl
-
-theorem wpTotal_delete_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (post : Unit → Db → Prop) (m : Moment) (db : Db) :
-    (t.delete_ (E := E) k).wpTotal post m db ↔
-      post () (t.setMap db ((t.getMap db).deleteReturning k).2) := .rfl
-
-/-! ### No `TableRef` operation draws an id (`DbM.NoDraw`)
-
-So under `DbM.wpTotalFresh` each is read by its `wpTotal` lemma (`DbM.wpTotalFresh_noDraw`). -/
-
-instance noDraw_get {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) :
-    DbM.NoDraw (t.get (eff := eff) (E := E) k) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_contains {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) :
-    DbM.NoDraw (t.contains (eff := eff) (E := E) k) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_getMany {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (ks : List K) :
-    DbM.NoDraw (t.getMany (eff := eff) (E := E) ks) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_countWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
-    DbM.NoDraw (t.countWhere (eff := eff) (E := E) w) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_existsWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
-    DbM.NoDraw (t.existsWhere (eff := eff) (E := E) w) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (order : OrderBy t.codec) (limit : Nat) :
-    DbM.NoDraw (t.scanWhere (eff := eff) (E := E) w order limit) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (order : KeysetOrder t.codec C) (page : KeysetPage C) (limit : Nat) :
-    DbM.NoDraw (t.scanKeyset (eff := eff) (E := E) w order page limit) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_countFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t) :
-    DbM.NoDraw (t.countFilter (eff := eff) (E := E) f) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_existsFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t) :
-    DbM.NoDraw (t.existsFilter (eff := eff) (E := E) f) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_scanFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
-    (order : OrderBy t.codec) (limit : Nat) :
-    DbM.NoDraw (t.scanFilter (eff := eff) (E := E) f order limit) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_scanKeysetFilter {eff : Effect} {E C : Type} (t : TableRef Db K V) (f : QueryFilter t)
-    (order : KeysetOrder t.codec C) (page : KeysetPage C) (limit : Nat) :
-    DbM.NoDraw (t.scanKeysetFilter (eff := eff) (E := E) f order page limit) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue) :
-    DbM.NoDraw (t.sumWhere (eff := eff) (E := E) w col henc) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_minWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue) :
-    DbM.NoDraw (t.minWhere (eff := eff) (E := E) w col henc) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_maxWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue) :
-    DbM.NoDraw (t.maxWhere (eff := eff) (E := E) w col henc) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (col : Column t.codec Int64) (henc : col.encode = ColumnValue.toValue) :
-    DbM.NoDraw (t.avgWhere (eff := eff) (E := E) w col henc) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_countBy {eff : Effect} {E β : Type} [ColumnValue β] [BEq β] [LawfulBEq β]
-    (t : TableRef Db K V) (col : Column t.codec β) (w : WhereClause t.codec)
-    (order : Sql.GroupOrder) (limit : Nat) (henc : col.encode = ColumnValue.toValue) :
-    DbM.NoDraw (t.countBy (eff := eff) (E := E) col w order limit henc) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
-    DbM.NoDraw (t.insert (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
-    DbM.NoDraw (t.insert_ (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
-    DbM.NoDraw (t.upsert (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_upsert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
-    DbM.NoDraw (t.upsert_ (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
-    DbM.NoDraw (t.replace (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_replace_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
-    DbM.NoDraw (t.replace_ (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_replaceReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
-    DbM.NoDraw (t.replaceReturning (E := E) v) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_patch {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec) :
-    DbM.NoDraw (t.patch (E := E) k sets) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_patchReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
-    (sets : SetClause t.codec) :
-    DbM.NoDraw (t.patchReturning (E := E) k sets) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (sets : SetClause t.codec) :
-    DbM.NoDraw (t.updateWhere (E := E) w sets) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
-    (sets : SetClause t.codec) :
-    DbM.NoDraw (t.updateWhereCount (E := E) w sets) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) :
-    DbM.NoDraw (t.delete (E := E) k) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_delete_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) :
-    DbM.NoDraw (t.delete_ (E := E) k) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_deleteReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) :
-    DbM.NoDraw (t.deleteReturning (E := E) k) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_deleteWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
-    DbM.NoDraw (t.deleteWhere (E := E) w) := ⟨fun _ _ _ _ => .rfl⟩
-
-instance noDraw_deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
-    DbM.NoDraw (t.deleteWhereCount (E := E) w) := ⟨fun _ _ _ _ => .rfl⟩
+        (t.setMap db ((t.getMap db).insert (t.codec.keyOf v) v).2) :=
+  wpGen_insert _ t v postOk postErr m db
 
 /-! ### `TableRef` read evaluation & congruence lemmas -/
 
@@ -2488,6 +1571,63 @@ theorem scanKeysetFilter_congr {E C : Type} (t : TableRef Db K V) (f : QueryFilt
 /-- **`modify` as a weakest precondition**: with no row at `k`, `false` and the database as
 it was; with row `v`, `true` and `f v` stored at `k` when `f v` keeps its key and clashes with no
 `UNIQUE` index, else `false` and the database as it was. -/
+theorem wpGen_modify {E : Type} [BEq K] [LawfulBEq K] (fresh : Int64 → Db → Prop)
+    (t : TableRef Db K V) (k : K) (f : V → V)
+    (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.modify (E := E) k f).wpGen fresh postOk postErr m db ↔
+      match (t.getMap db).get k with
+      | none => postOk false db
+      | some v =>
+        if t.codec.keyOf (f v) == k && !t.clashes (t.getMap db) (f v) then
+          postOk true (t.setMap db ((t.getMap db).upsert k (f v)))
+        else postOk false db := by
+  simp only [modify, DbM.bind_eq, DbM.wpGen_bind, wpGen_get, DbM.pure_eq]
+  cases hg : (t.getMap db).get k with
+  | none => simp
+  | some v =>
+    by_cases hk : (t.codec.keyOf (f v) == k) = true
+    · have hk' := beq_iff_eq.mp hk
+      cases hc : t.clashes (t.getMap db) (f v) <;>
+        simp [hc, wpGen_replace, hk', TableMap.update, TableMap.updateReturning, hg]
+    · simp [hk]
+
+/-- **`modifyReturning` as a weakest precondition**: as `wpGen_modify`, answering the row stored
+(`some (f v)`) where that answers `true`, and `none` where it answers `false`. -/
+theorem wpGen_modifyReturning {E : Type} [BEq K] [LawfulBEq K] (fresh : Int64 → Db → Prop)
+    (t : TableRef Db K V) (k : K) (f : V → V)
+    (postOk : Option V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.modifyReturning (E := E) k f).wpGen fresh postOk postErr m db ↔
+      match (t.getMap db).get k with
+      | none => postOk none db
+      | some v =>
+        if t.codec.keyOf (f v) == k && !t.clashes (t.getMap db) (f v) then
+          postOk (some (f v)) (t.setMap db ((t.getMap db).upsert k (f v)))
+        else postOk none db := by
+  simp only [modifyReturning, DbM.bind_eq, DbM.wpGen_bind, wpGen_get, DbM.pure_eq]
+  cases hg : (t.getMap db).get k with
+  | none => simp
+  | some v =>
+    by_cases hk : (t.codec.keyOf (f v) == k) = true
+    · have hk' := beq_iff_eq.mp hk
+      cases hc : t.clashes (t.getMap db) (f v) <;>
+        simp [hc, wpGen_replaceReturning, hk', TableMap.updateReturning, hg]
+    · simp [hk]
+
+/-- **`insertFresh` as a weakest precondition**: draws an `id` satisfying `fresh id db` and inserts
+`mkRow id` into `t`, returning `some id` if inserted or `none` (leaving `db` unchanged) on a PK or
+unique-index clash. -/
+theorem wpGen_insertFresh {E : Type} [BEq K] [LawfulBEq K] (fresh : Int64 → Db → Prop)
+    (t : TableRef Db K V) (mkRow : Int64 → V)
+    (postOk : Option Int64 → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.insertFresh (E := E) mkRow).wpGen fresh postOk postErr m db ↔
+      ∀ id : Int64, fresh id db →
+        if t.clashes (t.getMap db) (mkRow id) then postOk none db
+        else
+          let ins := (t.getMap db).insert (t.codec.keyOf (mkRow id)) (mkRow id)
+          postOk (if ins.1 then some id else none) (t.setMap db ins.2) := by
+  simp only [insertFresh, DbM.wpGen_freshIdK, DbM.wpGen_write, DbM.wpGen_pure, insertOp]
+  constructor <;> intro h id hf <;> (have hi := h id hf; by_cases hc : t.clashes (t.getMap db) (mkRow id) = true <;> simpa [hc] using hi)
+
 theorem wp_modify {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) (f : V → V)
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.modify (E := E) k f).wp post m db ↔
@@ -2496,19 +1636,9 @@ theorem wp_modify {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
       | some v =>
         if t.codec.keyOf (f v) == k && !t.clashes (t.getMap db) (f v) then
           post true (t.setMap db ((t.getMap db).upsert k (f v)))
-        else post false db := by
-  simp only [modify, DbM.bind_eq, DbM.wp_bind, wp_get, DbM.pure_eq]
-  cases hg : (t.getMap db).get k with
-  | none => simp
-  | some v =>
-    by_cases hk : (t.codec.keyOf (f v) == k) = true
-    · have hk' := beq_iff_eq.mp hk
-      cases hc : t.clashes (t.getMap db) (f v) <;>
-        simp [hc, wp_replace, hk', TableMap.update, TableMap.updateReturning, hg]
-    · simp [hk]
+        else post false db :=
+  wpGen_modify _ t k f post _ m db
 
-/-- **`modifyReturning` as a weakest precondition**: as `wp_modify`, answering the row stored
-(`some (f v)`) where that answers `true`, and `none` where it answers `false`. -/
 theorem wp_modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (f : V → V) (post : Option V → Db → Prop) (m : Moment) (db : Db) :
     (t.modifyReturning (E := E) k f).wp post m db ↔
@@ -2517,20 +1647,9 @@ theorem wp_modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V
       | some v =>
         if t.codec.keyOf (f v) == k && !t.clashes (t.getMap db) (f v) then
           post (some (f v)) (t.setMap db ((t.getMap db).upsert k (f v)))
-        else post none db := by
-  simp only [modifyReturning, DbM.bind_eq, DbM.wp_bind, wp_get, DbM.pure_eq]
-  cases hg : (t.getMap db).get k with
-  | none => simp
-  | some v =>
-    by_cases hk : (t.codec.keyOf (f v) == k) = true
-    · have hk' := beq_iff_eq.mp hk
-      cases hc : t.clashes (t.getMap db) (f v) <;>
-        simp [hc, wp_replaceReturning, hk', TableMap.updateReturning, hg]
-    · simp [hk]
+        else post none db :=
+  wpGen_modifyReturning _ t k f post _ m db
 
-/-- **`modify` as a total weakest precondition (it always commits)**: with no row at `k`, `false` and the database as
-it was; with row `v`, `true` and `f v` stored at `k` when `f v` keeps its key and clashes with no
-`UNIQUE` index, else `false` and the database as it was. -/
 theorem wpTotal_modify {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) (f : V → V)
     (post : Bool → Db → Prop) (m : Moment) (db : Db) :
     (t.modify (E := E) k f).wpTotal post m db ↔
@@ -2539,19 +1658,9 @@ theorem wpTotal_modify {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k
       | some v =>
         if t.codec.keyOf (f v) == k && !t.clashes (t.getMap db) (f v) then
           post true (t.setMap db ((t.getMap db).upsert k (f v)))
-        else post false db := by
-  simp only [modify, DbM.bind_eq, DbM.wpTotal_bind, wpTotal_get, DbM.pure_eq]
-  cases hg : (t.getMap db).get k with
-  | none => simp
-  | some v =>
-    by_cases hk : (t.codec.keyOf (f v) == k) = true
-    · have hk' := beq_iff_eq.mp hk
-      cases hc : t.clashes (t.getMap db) (f v) <;>
-        simp [hc, wpTotal_replace, hk', TableMap.update, TableMap.updateReturning, hg]
-    · simp [hk]
+        else post false db :=
+  wpGen_modify _ t k f post _ m db
 
-/-- **`modifyReturning` as a total weakest precondition (it always commits)**: as `wpTotal_modify`, answering the row stored
-(`some (f v)`) where that answers `true`, and `none` where it answers `false`. -/
 theorem wpTotal_modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (f : V → V) (post : Option V → Db → Prop) (m : Moment) (db : Db) :
     (t.modifyReturning (E := E) k f).wpTotal post m db ↔
@@ -2560,20 +1669,9 @@ theorem wpTotal_modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef D
       | some v =>
         if t.codec.keyOf (f v) == k && !t.clashes (t.getMap db) (f v) then
           post (some (f v)) (t.setMap db ((t.getMap db).upsert k (f v)))
-        else post none db := by
-  simp only [modifyReturning, DbM.bind_eq, DbM.wpTotal_bind, wpTotal_get, DbM.pure_eq]
-  cases hg : (t.getMap db).get k with
-  | none => simp
-  | some v =>
-    by_cases hk : (t.codec.keyOf (f v) == k) = true
-    · have hk' := beq_iff_eq.mp hk
-      cases hc : t.clashes (t.getMap db) (f v) <;>
-        simp [hc, wpTotal_replaceReturning, hk', TableMap.updateReturning, hg]
-    · simp [hk]
+        else post none db :=
+  wpGen_modifyReturning _ t k f post _ m db
 
-/-- **`modify` as a typed-outcome weakest precondition (it never aborts)**: with no row at `k`, `false` and the database as
-it was; with row `v`, `true` and `f v` stored at `k` when `f v` keeps its key and clashes with no
-`UNIQUE` index, else `false` and the database as it was. -/
 theorem wpResult_modify {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) (f : V → V)
     (postOk : Bool → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.modify (E := E) k f).wpResult postOk postErr m db ↔
@@ -2582,19 +1680,9 @@ theorem wpResult_modify {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (
       | some v =>
         if t.codec.keyOf (f v) == k && !t.clashes (t.getMap db) (f v) then
           postOk true (t.setMap db ((t.getMap db).upsert k (f v)))
-        else postOk false db := by
-  simp only [modify, DbM.bind_eq, DbM.wpResult_bind, wpResult_get, DbM.pure_eq]
-  cases hg : (t.getMap db).get k with
-  | none => simp
-  | some v =>
-    by_cases hk : (t.codec.keyOf (f v) == k) = true
-    · have hk' := beq_iff_eq.mp hk
-      cases hc : t.clashes (t.getMap db) (f v) <;>
-        simp [hc, wpResult_replace, hk', TableMap.update, TableMap.updateReturning, hg]
-    · simp [hk]
+        else postOk false db :=
+  wpGen_modify _ t k f postOk postErr m db
 
-/-- **`modifyReturning` as a typed-outcome weakest precondition (it never aborts)**: as `wpResult_modify`, answering the row stored
-(`some (f v)`) where that answers `true`, and `none` where it answers `false`. -/
 theorem wpResult_modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (f : V → V) (postOk : Option V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.modifyReturning (E := E) k f).wpResult postOk postErr m db ↔
@@ -2603,19 +1691,9 @@ theorem wpResult_modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef 
       | some v =>
         if t.codec.keyOf (f v) == k && !t.clashes (t.getMap db) (f v) then
           postOk (some (f v)) (t.setMap db ((t.getMap db).upsert k (f v)))
-        else postOk none db := by
-  simp only [modifyReturning, DbM.bind_eq, DbM.wpResult_bind, wpResult_get, DbM.pure_eq]
-  cases hg : (t.getMap db).get k with
-  | none => simp
-  | some v =>
-    by_cases hk : (t.codec.keyOf (f v) == k) = true
-    · have hk' := beq_iff_eq.mp hk
-      cases hc : t.clashes (t.getMap db) (f v) <;>
-        simp [hc, wpResult_replaceReturning, hk', TableMap.updateReturning, hg]
-    · simp [hk]
+        else postOk none db :=
+  wpGen_modifyReturning _ t k f postOk postErr m db
 
-/-- **`insertFresh` as a weakest precondition**: draws `id : Int64` and inserts `mkRow id` into `t`,
-returning `some id` if inserted or `none` (leaving `db` unchanged) on a PK or unique-index clash. -/
 theorem wp_insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (mkRow : Int64 → V)
     (post : Option Int64 → Db → Prop) (m : Moment) (db : Db) :
     (t.insertFresh (E := E) mkRow).wp post m db ↔
@@ -2624,10 +1702,8 @@ theorem wp_insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (m
         else
           let ins := (t.getMap db).insert (t.codec.keyOf (mkRow id)) (mkRow id)
           post (if ins.1 then some id else none) (t.setMap db ins.2) := by
-  simp only [insertFresh, DbM.wp_freshIdK, DbM.wp_write, DbM.wp_pure, insertOp]
-  constructor <;> intro h id <;> (have hi := h id; by_cases hc : t.clashes (t.getMap db) (mkRow id) = true <;> simpa [hc] using hi)
+  simp [wpGen_insertFresh]
 
-/-- **`insertFresh` as a total weakest precondition (it never aborts)**. -/
 theorem wpTotal_insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V)
     (mkRow : Int64 → V) (post : Option Int64 → Db → Prop) (m : Moment) (db : Db) :
     (t.insertFresh (E := E) mkRow).wpTotal post m db ↔
@@ -2636,10 +1712,8 @@ theorem wpTotal_insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K 
         else
           let ins := (t.getMap db).insert (t.codec.keyOf (mkRow id)) (mkRow id)
           post (if ins.1 then some id else none) (t.setMap db ins.2) := by
-  simp only [insertFresh, DbM.wpTotal_freshIdK, DbM.wpTotal_write, DbM.wpTotal_pure, insertOp]
-  constructor <;> intro h id <;> (have hi := h id; by_cases hc : t.clashes (t.getMap db) (mkRow id) = true <;> simpa [hc] using hi)
+  simp [wpGen_insertFresh]
 
-/-- **`insertFresh` as a typed-outcome weakest precondition (it never aborts)**. -/
 theorem wpResult_insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V)
     (mkRow : Int64 → V) (postOk : Option Int64 → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
     (t.insertFresh (E := E) mkRow).wpResult postOk postErr m db ↔
@@ -2648,11 +1722,8 @@ theorem wpResult_insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K
         else
           let ins := (t.getMap db).insert (t.codec.keyOf (mkRow id)) (mkRow id)
           postOk (if ins.1 then some id else none) (t.setMap db ins.2) := by
-  simp only [insertFresh, DbM.wpResult_freshIdK, DbM.wpResult_write, DbM.wpResult_pure, insertOp]
-  constructor <;> intro h id <;> (have hi := h id; by_cases hc : t.clashes (t.getMap db) (mkRow id) = true <;> simpa [hc] using hi)
+  simp [wpGen_insertFresh]
 
-/-- **`insertFresh` under `DbM.wpTotalFresh`**: draws an `id` satisfying `fresh id db` and inserts
-`mkRow id`, returning `some id` on success or `none` on conflict. -/
 theorem wpTotalFresh_insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V)
     (mkRow : Int64 → V) (fresh : Int64 → Db → Prop) (post : Option Int64 → Db → Prop)
     (m : Moment) (db : Db) :
@@ -2661,10 +1732,8 @@ theorem wpTotalFresh_insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef 
         if t.clashes (t.getMap db) (mkRow id) then post none db
         else
           let ins := (t.getMap db).insert (t.codec.keyOf (mkRow id)) (mkRow id)
-          post (if ins.1 then some id else none) (t.setMap db ins.2) := by
-  simp only [insertFresh, DbM.wpTotalFresh_freshIdK, DbM.wpTotalFresh_write, DbM.wpTotalFresh_pure,
-    insertOp]
-  constructor <;> intro h id hf <;> (have hi := h id hf; by_cases hc : t.clashes (t.getMap db) (mkRow id) = true <;> simpa [hc] using hi)
+          post (if ins.1 then some id else none) (t.setMap db ins.2) :=
+  wpGen_insertFresh fresh t mkRow post _ m db
 
 /-- **`insertFresh` on a table with no `UNIQUE` secondary index when `fresh` guarantees an unused
 key**: unconditionally stores `mkRow id` at `t.codec.keyOf (mkRow id)` and returns `some id` with
@@ -2774,7 +1843,7 @@ theorem wp_frame {eff : Effect} {Db E α : Type} [DbState Db]
   | pure _ => exact hdb
   | abort _ => trivial
   | moment k ih => exact ih m (hw m) hdb
-  | freshIdK _ k ih => intro id; exact ih id (hw id) hdb
+  | freshIdK _ k ih => intro id _; exact ih id (hw id) hdb
   | read op k ih => exact ih (op.eval db) (hw (op.eval db)) hdb
   | write _ op k ih =>
     rcases hw with ⟨hop, hk⟩
@@ -2785,7 +1854,7 @@ theorem wp_frame {eff : Effect} {Db E α : Type} [DbState Db]
     exact ih (op.eval db).1 (hk (op.eval db).1) hdb'
   | bothK l r k ihl ihr ihk =>
     rcases hw with ⟨hl, hr, hk⟩
-    simp only [wp]
+    simp only [wp, wpGen]
     exact wp_mono (ihl hl hdb) fun a db₁ h₁ =>
       wp_mono (ihr hr h₁) fun b db₂ h₂ => ihk (a, b) (hk (a, b)) h₂
 
@@ -3133,59 +2202,11 @@ end TableRef
 
 attribute [db_wp_simps]
   DbM.commits DbM.bind_eq DbM.pure_eq
-  DbM.wp_pure DbM.wp_abort DbM.wp_moment DbM.wp_freshIdK DbM.wp_read
-  DbM.wp_write DbM.wp_bothK DbM.wp_bind DbM.wp_map DbM.wp_seq DbM.wp_seqLeft
-  DbM.wp_discard DbM.wp_ite DbM.wp_mapError DbM.wp_liftQuery DbM.wp_getMoment DbM.wp_nowMs DbM.wp_now
-  DbM.wp_freshId DbM.wp_both DbM.wp_both3 DbM.wp_both4
-  DbM.wpTotal_pure DbM.wpTotal_abort DbM.wpTotal_moment DbM.wpTotal_freshIdK
-  DbM.wpTotal_read DbM.wpTotal_write DbM.wpTotal_bothK
-  DbM.wpTotal_bind DbM.wpTotal_map DbM.wpTotal_seq DbM.wpTotal_seqLeft
-  DbM.wpTotal_discard DbM.wpTotal_ite
-  DbM.wpTotal_mapError DbM.wpTotal_liftQuery DbM.wpTotal_getMoment DbM.wpTotal_nowMs DbM.wpTotal_now
-  DbM.wpTotal_freshId DbM.wpTotal_both DbM.wpTotal_both3 DbM.wpTotal_both4
-  DbM.wpTotalFresh_pure DbM.wpTotalFresh_abort DbM.wpTotalFresh_moment DbM.wpTotalFresh_freshIdK
-  DbM.wpTotalFresh_read DbM.wpTotalFresh_write DbM.wpTotalFresh_bothK
-  DbM.wpTotalFresh_bind DbM.wpTotalFresh_map DbM.wpTotalFresh_seq DbM.wpTotalFresh_seqLeft
-  DbM.wpTotalFresh_discard DbM.wpTotalFresh_ite
-  DbM.wpTotalFresh_mapError DbM.wpTotalFresh_liftQuery DbM.wpTotalFresh_getMoment
-  DbM.wpTotalFresh_nowMs DbM.wpTotalFresh_now DbM.wpTotalFresh_freshId DbM.wpTotalFresh_noDraw
-  DbM.wpResult_pure DbM.wpResult_abort DbM.wpResult_moment DbM.wpResult_freshIdK
-  DbM.wpResult_read DbM.wpResult_write DbM.wpResult_bothK
-  DbM.wpResult_bind DbM.wpResult_ite DbM.wpResult_mapError DbM.wpResult_liftQuery
-  DbM.wpResult_getMoment DbM.wpResult_nowMs DbM.wpResult_now DbM.wpResult_freshId DbM.wpResult_both
-  DbM.wp_liftTotal DbM.wpTotal_liftTotal DbM.wpResult_liftTotal
-  DbM.wp_ofTotal DbM.wpTotal_ofTotal DbM.wpTotalFresh_ofTotal DbM.wpResult_ofTotal
-  TableRef.wp_get TableRef.wp_contains TableRef.wp_getMany TableRef.wp_countWhere
-  TableRef.wp_existsWhere TableRef.wp_scanWhere TableRef.wp_scanKeyset
-  TableRef.wp_countFilter TableRef.wp_existsFilter TableRef.wp_scanFilter
-  TableRef.wp_scanKeysetFilter
-  TableRef.wp_sumWhere TableRef.wp_minWhere TableRef.wp_maxWhere TableRef.wp_avgWhere
-  TableRef.wp_countBy
-  TableRef.wp_insert TableRef.wp_insert_ TableRef.wp_upsert TableRef.wp_upsert_
-  TableRef.wp_replace TableRef.wp_replace_ TableRef.wp_replaceReturning
-  TableRef.wp_patch TableRef.wp_patchReturning
-  TableRef.wp_updateWhere TableRef.wp_updateWhereCount
-  TableRef.wp_delete TableRef.wp_delete_ TableRef.wp_deleteReturning
-  TableRef.wp_deleteWhere TableRef.wp_deleteWhereCount
-  TableRef.wpTotal_get TableRef.wpTotal_contains TableRef.wpTotal_getMany
-  TableRef.wpTotal_countWhere TableRef.wpTotal_existsWhere TableRef.wpTotal_scanWhere
-  TableRef.wpTotal_scanKeyset
-  TableRef.wpTotal_countFilter TableRef.wpTotal_existsFilter TableRef.wpTotal_scanFilter
-  TableRef.wpTotal_scanKeysetFilter
-  TableRef.wpTotal_sumWhere TableRef.wpTotal_minWhere TableRef.wpTotal_maxWhere
-  TableRef.wpTotal_avgWhere TableRef.wpTotal_countBy TableRef.wpTotal_insert TableRef.wpTotal_insert_
-  TableRef.wpTotal_upsert TableRef.wpTotal_upsert_
-  TableRef.wpTotal_replace TableRef.wpTotal_replace_ TableRef.wpTotal_replaceReturning
-  TableRef.wpTotal_patch TableRef.wpTotal_patchReturning
-  TableRef.wpTotal_updateWhere TableRef.wpTotal_updateWhereCount
-  TableRef.wpTotal_delete TableRef.wpTotal_delete_ TableRef.wpTotal_deleteReturning
-  TableRef.wpTotal_deleteWhere TableRef.wpTotal_deleteWhereCount
-  TableRef.wpResult_get TableRef.wpResult_insert TableRef.wpResult_upsert
-  TableRef.wpResult_replace TableRef.wpResult_patch TableRef.wpResult_delete
-  TableRef.wp_modify TableRef.wp_modifyReturning TableRef.wpTotal_modify
-  TableRef.wpTotal_modifyReturning TableRef.wpResult_modify TableRef.wpResult_modifyReturning
-  TableRef.wp_insertFresh TableRef.wpTotal_insertFresh
-  TableRef.wpResult_insertFresh TableRef.wpTotalFresh_insertFresh
+  DbM.wpGen_pure DbM.wpGen_abort DbM.wpGen_moment DbM.wpGen_freshIdK DbM.wpGen_read
+  DbM.wpGen_write DbM.wpGen_bothK DbM.wpGen_bind DbM.wpGen_ite DbM.wpGen_mapError
+  DbM.wpGen_liftQuery DbM.wpGen_getMoment DbM.wpGen_nowMs DbM.wpGen_now
+  DbM.wpGen_freshId DbM.wpGen_both DbM.wpGen_liftTotal DbM.wpGen_ofTotal
+  TableRef.wpGen_modify TableRef.wpGen_modifyReturning TableRef.wpGen_insertFresh
   TableRef.get_set TableRef.set_get TableRef.set_set
   TableRef.get_set_other TableRef.get_set_other_symm
   TableMap.isSome_deleteReturning_fst
@@ -3267,7 +2288,7 @@ macro_rules
   | `(tactic| db_wp [$defs,*]) => `(tactic|
       (simp only [$defs,*, db_wp_simps, tableRefGetMap, tableRefSetMap, tableCodecKeyOf,
         liftM, MonadLiftT.monadLift, MonadLift.monadLift,
-        implies_true, and_true, true_and, ite_self];
+        implies_true, true_implies, and_true, true_and, ite_self];
        try simp (discharger := decide) only [TableRef.clashes_eq_false_of_no_unique,
          TableRef.updateWhereClashes_eq_false_of_no_unique, TableRef.patchMap_of_no_unique,
          Bool.false_eq_true, ↓reduceIte, Bool.or_false, Bool.not_false, Bool.and_true]))
