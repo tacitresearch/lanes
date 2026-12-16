@@ -71,7 +71,7 @@ def depositTxn (acctId amount : Int64) : TxnM LedgerDb String Bool := do
 has type
   TxnM LedgerDb String Bool
 but is expected to have type
-  QueryM LedgerDb String Bool
+  DbM Effect.read LedgerDb String Bool
 in the application
   both (LedgerDb.accountsRef.insert { id := 1, name := "x", balance := 0 }) -/
 #guard_msgs in
@@ -121,7 +121,9 @@ private example (acctId : Int64) (m : Moment) (db : LedgerDb) :
 private example (acctId : Int64) (m : Moment) (db : LedgerDb) :
     (QueryM.ofTotal (E := String) (totalBalance acctId)).runQuery m db =
       .ok ((db.accounts.get acctId).map (·.balance)) := by
-  simp [totalBalance, DbM.runQuery_ofTotal, DbM.runQuery_map, Except.map, Except.mapError]
+  rw [DbM.runQuery_ofTotal]
+  simp [totalBalance, DbM.runQuery, DbM.bind_eq, DbM.run_bind, DbM.pure_eq, DbM.run,
+    TableRef.get, TableRef.getOp, Except.map, Except.mapError]
 
 theorem depositTxn_preserves (acctId amount : Int64) :
     DbM.Preserves (depositTxn acctId amount) NonNegBalances := by
@@ -1037,18 +1039,25 @@ theorem miniDelete_commits_of_contains (m : Moment) (db : MiniDb) (k : Int64)
 /-! ## `wpTotal` of pipelined reads, and of a run under an idempotency key -/
 
 /-- Three reads in one round trip commit with what each read finds (`DbM.wpTotal_both3`). -/
-theorem both3_commits (m : Moment) (db : LedgerDb) :
-    (DbM.both3 (E := String) (LedgerDb.accountsRef.get 1) (LedgerDb.accountsRef.get 2)
+theorem both3_commits {eff : Effect} (m : Moment) (db : LedgerDb) :
+    (DbM.both3 (eff := eff) (E := String) (LedgerDb.accountsRef.get 1) (LedgerDb.accountsRef.get 2)
       (LedgerDb.entriesRef.get 1)).wpTotal
       (fun r db' => db' = db ∧ r = (db.accounts.get 1, db.accounts.get 2, db.entries.get 1)) m db := by
   db_wp
 
 /-- Four reads likewise (`DbM.wpTotal_both4`). -/
-theorem both4_commits (m : Moment) (db : LedgerDb) :
-    (DbM.both4 (E := String) (LedgerDb.accountsRef.get 1) (LedgerDb.accountsRef.get 2)
+theorem both4_commits {eff : Effect} (m : Moment) (db : LedgerDb) :
+    (DbM.both4 (eff := eff) (E := String) (LedgerDb.accountsRef.get 1) (LedgerDb.accountsRef.get 2)
       (LedgerDb.entriesRef.get 1) (LedgerDb.entriesRef.get 2)).wpTotal
       (fun r db' => db' = db ∧
         r = (db.accounts.get 1, db.accounts.get 2, db.entries.get 1, db.entries.get 2)) m db := by
+  db_wp
+
+/-- Two pipelined writes in `TxnM` apply in strict left-to-right order (`DbM.wpGen_both`). -/
+theorem both_writes_commits (m : Moment) (db : LedgerDb) (a1 a2 : Account) :
+    (DbM.both (E := String) (LedgerDb.accountsRef.upsert_ a1)
+      (LedgerDb.accountsRef.upsert_ a2)).wpTotal
+      (fun _ db' => db'.accounts = (db.accounts.upsert a1.id a1).upsert a2.id a2) m db := by
   db_wp
 
 abbrev OnceDb := TableMap String IdempotencyKeys.Entry

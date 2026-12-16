@@ -715,8 +715,10 @@ the store `main` chooses.
 
 - **Assumed:**
   - An attempt is `BEGIN ISOLATION LEVEL SERIALIZABLE` (or `SERIALIZABLE READ ONLY` for queries),
-    one statement (or 1-RTT pipelined batch for `DbM.both`) per step, `COMMIT`, and `ROLLBACK`
-    when it ended otherwise. Retry/backoff/deadline/id-memoization follow `Lanes/Db/CallFlow.lean`.
+    one statement (or 1-RTT pipelined batch for `DbM.both` on reads or terminal writes) per step,
+    `COMMIT` (coalesced onto the final batch or `lanes_announced` when no live-table write remains
+    to announce), and `ROLLBACK` when it ended otherwise. Retry/backoff/deadline/id-memoization
+    follow `Lanes/Db/CallFlow.lean`.
   - On HTTP core loops, TLS, HA multi-host failover (`targetSessionAttrs`), DNS refresh
     (`HostBook`), 16-round read caps, and out-of-band `CancelRequest` on query timeout all run
     directly through `Postgres.Wire`.
@@ -731,7 +733,9 @@ the store `main` chooses.
     ends when the script does or the connection is lost. Every `DbM` call runs at the `Moment`
     its caller gives (`Postgres.Core.driver`).
   - `BEGIN` goes with the first operation's statement (or `DbM.both` batch) as one request
-    (`Request.beginThen` / `Request.batch`). After an error in a batch PostgreSQL skips every
+    (`Request.beginThen` / `Request.batch`), and `COMMIT` goes with the final batch (or
+    `lanes_announced`) as one commit-coalesced `Request.batch _ _ true` when no unannounced
+    live-table write remains. After an error in a batch PostgreSQL skips every
     message up to the `Sync`, so a statement sent with a `BEGIN` that failed is not run.
   - An attempt of a transaction with no operation sends nothing and takes no connection
     (`LiveStage.begin`).
@@ -961,7 +965,7 @@ the store `main` chooses.
 
 ### SQL compilation
 
-`Lanes/Services/Postgres/Sql.lean`, 988 lines\
+`Lanes/Services/Postgres/Sql.lean`, 1009 lines\
 `Lanes/Services/Sqlite/Sql.lean`, 575 lines
 
 - **Does:** Compiles typed `Db.Sql.Op` table operations, `WhereClause` predicates, `SetClause`
@@ -1382,8 +1386,8 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - limit: A watch made after a commit it missed whose notification was lost and nobody noticed is told by the re-check, within `Config.interval` re-checks of being made. Before the instance has read a version after its start, every watch made is marked.
 - A statement past `message_max`, or a reply past the connection's bounds, fails its call with `54000` after one attempt, which is rolled back. rests on: "The typed store's driver". tested: `LanesTests/Db.lean`, `LanesTests/PostgresStore.lean`
 - A scan is by the primary key or an index its table declares. A scan by any other index is refused before anything is sent. tested: `LanesTests/Db.lean`
-- A PostgreSQL `DbM` attempt that sent a request ends committed only by the reply `committed` to its `COMMIT`, and that reply does end it committed, on the pool's driver and on a core's loop alike: both drivers move an attempt only by `Postgres.LiveStage.next` on a reply and `Postgres.LiveStage.advance` on an id, and no stage either reaches waits for a `ROLLBACK` of an attempt that committed. An attempt with no operation sends nothing and ends committed. The first request of an attempt opens its transaction at the isolation the driver gives, `SERIALIZABLE` for a write and `SERIALIZABLE READ ONLY` for a query or a live query (`Postgres.isolationOf`). proved: `Lanes.Postgres.LiveStage.next_committed`, `Lanes.Postgres.LiveStage.next_commit`, `Lanes.Postgres.LiveStage.next_open`, `Lanes.Postgres.LiveStage.advance_committed`, `Lanes.Postgres.LiveStage.advance_open`, `Lanes.Postgres.LiveStage.advance_begins`. model-checked: `LanesTests/PostgresAttempt.lean`, a write, a query and a live query under every reply to every request, with an attempt that commits, a conflict, a `COMMIT` not answered, an abort rolled back and an announcement reached. rests on: that each driver gives `Postgres.isolationOf` of the transaction's effect ("The typed store's driver")
-- Two batches of reads side by side in a `DbM.both` go out as one request when together they are at most `DbFrontier.batch_max` operations, and the left batch alone when they are more. proved: `Lanes.Postgres.DbFrontier.collect_both_fits`, `Lanes.Postgres.DbFrontier.collect_both_over`. tested: `LanesTests/PostgresAttempt.lean` (`batch_max` reads, one fewer and one more)
+- A PostgreSQL `DbM` attempt that sent a request ends committed only by the reply `committed` to its `COMMIT` or `batchCommitted` to its commit-coalesced final batch / announcement (`Request.batch _ _ true`), and that reply does end it committed, on the pool's driver and on a core's loop alike: both drivers move an attempt only by `Postgres.LiveStage.next` on a reply and `Postgres.LiveStage.advance` on an id, and no stage either reaches waits for a `ROLLBACK` of an attempt that committed. An attempt with no operation sends nothing and ends committed. The first request of an attempt opens its transaction at the isolation the driver gives, `SERIALIZABLE` for a write and `SERIALIZABLE READ ONLY` for a query or a live query (`Postgres.isolationOf`). proved: `Lanes.Postgres.LiveStage.next_committed`, `Lanes.Postgres.LiveStage.next_commit`, `Lanes.Postgres.LiveStage.next_open`, `Lanes.Postgres.LiveStage.advance_committed`, `Lanes.Postgres.LiveStage.advance_open`, `Lanes.Postgres.LiveStage.advance_begins`, `Lanes.Postgres.Conn.outcome_batchCommitted`. model-checked: `LanesTests/PostgresAttempt.lean`, a write, a query and a live query under every reply to every request, with an attempt that commits, a conflict, a `COMMIT` not answered, an abort rolled back and an announcement reached. rests on: that each driver gives `Postgres.isolationOf` of the transaction's effect ("The typed store's driver")
+- Two batches of reads or terminal writes side by side in a `DbM.both` go out as one request in left-to-right order when together they are at most `DbFrontier.batch_max` operations, and the left batch alone when they are more (or when the left branch has a monadic continuation after its first batch in `TxnM`). proved: `Lanes.Postgres.DbFrontier.collect_both_fits`, `Lanes.Postgres.DbFrontier.collect_bothK_final_fits`, `Lanes.Postgres.DbFrontier.collect_both_over`. tested: `LanesTests/PostgresAttempt.lean` (`batch_max` reads and writes, one fewer and one more, non-terminal left ordering, and tail `COMMIT` coalescing), `LanesTests/PostgresStore.lean` (live PostgreSQL write pipelining and abort rollback)
 - On a core's loop the driver reaches PostgreSQL over TLS, with the certificates to trust read once a core, and refuses a server whose certificate chains to none of them or is for another name; a host given as a name is looked up once as the first core starts and then again every `resolve_ms` on one shared background thread per hostname across the pool's cores until the last core stops, and a lookup again that finds none keeps the address found before. tested: `LanesTests/PostgresCores.lean`, with `scripts/with-postgres --tls`; the lookups with a fake resolver. rests on: "The typed store's driver", "TLS"
 - In every run of a name's lookups and a connection's TLS on a loop (`Dial.Lookups.step`, `Dial.Dialing.step`), where lookups find an address or none, the connection asks for TLS, a session is made or not, the socket reads and the handshake steps at any moment: a new connection goes to the address the last lookup that found one found, and to none only before any did; the connection is told `secured` or `insecure` once at most and neither before the handshake ends, `secured` only once the handshake is done and `insecure` once no session was made or the handshake failed, and no read of the socket goes to the connection as it came once it asked for TLS (bytes after the request for TLS in the same read are `Conn.beforeTls`'s). proved: `Lanes.Dial.Lookups.latest_run`, `Lanes.Dial.Dialing.sound_run`, `Lanes.Dial.resolved_found`, `Lanes.Dial.resolved_none`, `Lanes.Dial.route_shaking`, `Lanes.Dial.shaken_up`. model-checked: `LanesTests/Dial.lean`, with a session up, and `insecure` told for a session not made and for a handshake that fails, and an address kept through a lookup that found none. rests on: the driver routes, begins and steps as `Dial` decides ("The typed store's driver")
 - SQL migrations leave the tables, columns, types, nullability, collations, primary keys, and declared secondary and unique indexes the schema declares, in a database encoded in UTF-8 (`Postgres.Sql.indexesDiff`, `Postgres.Sql.ddl`). differentially tested: `LanesTests/Oracle/Service/Db.lean`, `LanesTests/Oracle/Service/Edges.lean`, `LanesTests/TypedDb.lean`

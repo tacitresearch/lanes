@@ -25,7 +25,11 @@ def replies : List (String × Reply) :=
   [("a row", found ["1", "a"]), ("a count", found ["1"]), ("a snapshot", found ["10:12:10"]),
    ("no row", empty), ("two answers", .batchRows [{ rows := [[some "1", some "a"]] }, { rows := [] }]),
    ("no rows", .batchRows [{ rows := [] }, { rows := [] }]),
-   ("one answer", .batchRows [{ rows := [] }]), ("committed", .committed),
+   ("one answer", .batchRows [{ rows := [] }]),
+   ("one batch committed", .batchCommitted [{ rows := [[some "1", some "a"]] }]),
+   ("empty batch committed", .batchCommitted [{ rows := [] }]),
+   ("two batch committed", .batchCommitted [{ rows := [] }, { rows := [] }]),
+   ("committed", .committed),
    ("rolled back", .rolledBack), ("a conflict", sqlstate "40001"), ("a lost server", sqlstate "08006"),
    ("an error", sqlstate "22000"), ("too large", .tooLarge), ("no reply", .unknown)]
 
@@ -50,7 +54,7 @@ def Machine.answer {eff : Effect} {α : Type} (mc : Machine eff α) (w : Walk ef
     let reply := (replies[i]?.map (·.2)).getD .unknown
     { step := stage.next (isolationOf eff) {} mc.liveTables mc.trackChanges mc.trackSpans reply
       inTx := true
-      commitAnswered := stage.isCommit && reply matches .committed }
+      commitAnswered := stage.isCommit && (reply matches .committed || reply matches .batchCommitted _) }
 
 def Machine.walk {eff : Effect} {α : Type} (mc : Machine eff α) (path : List Nat) : Walk eff α :=
   path.foldl mc.answer { step := mc.start }
@@ -66,7 +70,7 @@ def Machine.model {eff : Effect} {α : Type} (mc : Machine eff α) : Check.Machi
 
 def begins (iso : Isolation) : Request → Bool
   | .beginThen i _ => i == iso
-  | .batch i _ => i == some iso
+  | .batch i _ _ => i == some iso
   | .begin _ | .statement _ | .commit | .rollback => false
 
 def props {eff : Effect} {α : Type} (mc : Machine eff α) : List (Property (List Nat)) :=
@@ -84,13 +88,12 @@ def props {eff : Effect} {α : Type} (mc : Machine eff α) : List (Property (Lis
     .sometimes "a COMMIT that is not answered ends an attempt unknown" <| on fun w =>
       w.step matches .done .unknown ]
 
-/-- Two reads in one batch, an abort of the domain, an id, two writes and their announcement. -/
+/-- Two reads in one batch, an abort of the domain, an id, two pipelined writes and their announcement. -/
 def move : TxnM PgLiveDb String Unit := do
   let (one, _) ← DbM.liftQuery (DbM.both (PgLiveDb.notesRef.get 1) (PgLiveDb.notesRef.get 2))
   if one.isNone then DbM.abort "no note"
   let id ← DbM.freshId
-  discard <| PgLiveDb.notesRef.upsert { id, body := "b" }
-  discard <| PgLiveDb.notesRef.delete 1
+  discard <| DbM.both (PgLiveDb.notesRef.upsert { id, body := "b" }) (PgLiveDb.notesRef.delete 1)
 
 def live : List String := [notes.table.name]
 
@@ -109,8 +112,8 @@ def watches : Machine .read (Option PgNoteRow) :=
 def write := Check.search writes.model (props writes ++ [
   .sometimes "an abort of the domain is rolled back" fun path =>
     (writes.walk path).step matches .send .rollback (.rollback (.aborted _)),
-  .sometimes "a write is announced before its COMMIT" fun path =>
-    (writes.walk path).step matches .send _ (.announce ..),
+  .sometimes "a write is announced coalesced with its COMMIT" fun path =>
+    (writes.walk path).step matches .send (.batch none [_] true) (.announce ..),
   .sometimes "an id is asked for inside the transaction" fun path =>
     (writes.walk path).step matches .needId _ _ true .. ])
 
@@ -133,20 +136,79 @@ def reads : Nat → QueryM PgLiveDb String Unit
   | 0 => discard (PgLiveDb.notesRef.get 0)
   | n + 1 => discard (DbM.both (reads n) (PgLiveDb.notesRef.get (Int64.ofNat (n + 1))))
 
+/-- `n + 1` writes side by side in `TxnM`. -/
+def writeChain : Nat → TxnM PgLiveDb String Unit
+  | 0 => PgLiveDb.notesRef.upsert_ { id := 0, body := "n0" }
+  | n + 1 => discard (DbM.both (writeChain n)
+      (PgLiveDb.notesRef.upsert_ { id := Int64.ofNat (n + 1), body := s!"n{n + 1}" }))
+
+/-- Number of SQL ops in the first frontier batch (either `batch` or `finalBatch`). -/
+def frontierLen {eff : Effect} {α : Type} (t : DbM eff PgLiveDb String α) : Nat :=
+  match DbFrontier.collect {} t with
+  | .batch ops _ | .finalBatch ops _ => ops.length
+  | .done _ | .needId _ => 0
+
+/-- Whether the first frontier is a `finalBatch` of `k` ops. -/
+def isFinalBatchOf {eff : Effect} {α : Type} (t : DbM eff PgLiveDb String α) (k : Nat) : Bool :=
+  match DbFrontier.collect {} t with
+  | .finalBatch ops _ => ops.length == k
+  | .batch .. | .done _ | .needId _ => false
+
 /-- How many operations the first batch of `n` reads side by side holds. -/
 def firstBatch (n : Nat) : Nat :=
-  match DbFrontier.collect {} (reads (n - 1)) with
-  | .batch ops _ => ops.length
-  | .done _ | .needId _ => 0
+  frontierLen (reads (n - 1))
 
 /-- How many operations the first batch of `n` reads lifted into `TxnM` via `DbM.liftQuery` holds. -/
 def firstTxnBatch (n : Nat) : Nat :=
-  let txn : TxnM PgLiveDb String Unit := DbM.liftQuery (reads (n - 1))
-  match DbFrontier.collect {} txn with
-  | .batch ops _ => ops.length
-  | .done _ | .needId _ => 0
+  frontierLen (DbM.liftQuery (reads (n - 1)))
+
+/-- How many operations the first batch of `n` writes side by side in `TxnM` holds. -/
+def firstWriteBatch (n : Nat) : Nat :=
+  frontierLen (writeChain (n - 1))
+
+/-- Multi-step left branch (`get` then `upsert`) paired with a right write must NOT pipeline the
+right write ahead of the left branch's continuation. -/
+def nonTerminalLeft : TxnM PgLiveDb String (Bool × Bool) :=
+  DbM.both
+    (do
+      let _ ← PgLiveDb.notesRef.get 1
+      PgLiveDb.notesRef.upsert { id := 1, body := "left" })
+    (PgLiveDb.notesRef.upsert { id := 1, body := "right" })
+
+/-- Left branch drawing `freshId` must stop at `.needId` before right branch's write runs. -/
+def freshIdLeft : TxnM PgLiveDb String (Bool × Bool) :=
+  DbM.both
+    (do
+      let id ← DbM.freshId
+      PgLiveDb.notesRef.upsert { id, body := "fresh" })
+    (PgLiveDb.notesRef.upsert { id := 99, body := "right" })
+
+/-- Read-then-write transaction: 2 RTTs total (`BEGIN + 2 reads`, then `2 writes + COMMIT`). -/
+def readThenWrite2Rtt : TxnM PgLiveDb String (Bool × Bool) := do
+  let _ ← DbM.both (PgLiveDb.notesRef.get 1) (PgLiveDb.notesRef.get 2)
+  DbM.both (PgLiveDb.notesRef.upsert { id := 1, body := "a" })
+           (PgLiveDb.notesRef.upsert { id := 2, body := "b" })
 
 def tests : List (String × Bool) :=
+  let write3 : TxnM PgLiveDb String (Bool × Bool × Bool) :=
+    DbM.both3
+      (PgLiveDb.notesRef.upsert { id := 1, body := "a" })
+      (PgLiveDb.notesRef.upsert { id := 2, body := "b" })
+      (PgLiveDb.notesRef.upsert { id := 3, body := "c" })
+  let stepWrite3 := LiveStage.begin (isolationOf .write) {} [] write3
+  let write3Is1Rtt := match stepWrite3 with
+    | .send (.batch (some .serializable) stmts true) (.batchCommit pairs _ _ _) =>
+      stmts.length == 3 && pairs.length == 3
+    | _ => false
+  let stepRtw1 := LiveStage.begin (isolationOf .write) {} [] readThenWrite2Rtt
+  let rtwIs2Rtt := match stepRtw1 with
+    | .send (.batch (some .serializable) stmts1 false) stage1 =>
+      stmts1.length == 2 &&
+        match stage1.next (isolationOf .write) {} [] false false
+            (.batchRows [{ rows := [] }, { rows := [] }]) with
+        | .send (.batch none stmts2 true) (.batchCommit _ _ _ _) => stmts2.length == 2
+        | _ => false
+    | _ => false
   [ (s!"postgres attempt: a write ends committed only by COMMIT's reply, under every reply ({write.states} states)",
       write.ok),
     (s!"postgres attempt: so does a query ({query.states} states)", query.ok),
@@ -164,6 +226,17 @@ def tests : List (String × Bool) :=
         && firstBatch DbFrontier.batch_max == DbFrontier.batch_max
         && firstBatch (DbFrontier.batch_max + 1) == DbFrontier.batch_max),
     ("postgres attempt: DbM.liftQuery preserves DbM.both pipelining inside TxnM in a single batch",
-      firstTxnBatch 4 == 4 && firstTxnBatch DbFrontier.batch_max == DbFrontier.batch_max) ]
+      firstTxnBatch 4 == 4 && firstTxnBatch DbFrontier.batch_max == DbFrontier.batch_max),
+    ("postgres attempt: DbM.both pipelines terminal writes in TxnM up to batch_max",
+      isFinalBatchOf (writeChain 2) 3
+        && firstWriteBatch (DbFrontier.batch_max - 1) == DbFrontier.batch_max - 1
+        && firstWriteBatch DbFrontier.batch_max == DbFrontier.batch_max
+        && firstWriteBatch (DbFrontier.batch_max + 1) == DbFrontier.batch_max),
+    ("postgres attempt: non-terminal left branch in TxnM does not reorder right writes ahead of left's continuation",
+      frontierLen nonTerminalLeft == 1),
+    ("postgres attempt: freshId in left branch of DbM.both stops at needId before right writes",
+      match DbFrontier.collect {} freshIdLeft with | .needId _ => true | _ => false),
+    ("postgres attempt: tail COMMIT coalescing runs 3-write TxnM in 1 RTT and read-then-write TxnM in 2 RTTs",
+      write3Is1Rtt && rtwIs2Rtt) ]
 
 end LanesTests.PostgresAttempt

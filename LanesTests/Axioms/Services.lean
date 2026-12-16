@@ -35,6 +35,7 @@ lanes_gate [
   Lanes.Postgres.Conn.run_fifo,
   Lanes.Postgres.Conn.step_fifo,
   Lanes.Postgres.Conn.outcome_committed,
+  Lanes.Postgres.Conn.outcome_batchCommitted,
   Lanes.Postgres.Conn.step_committed,
   Lanes.Postgres.Conn.step_query,
   Lanes.Postgres.Conn.valid_decode,
@@ -115,6 +116,7 @@ lanes_gate [
   Lanes.Postgres.LiveStage.advance_committed,
   Lanes.Postgres.LiveStage.advance_begins,
   Lanes.Postgres.DbFrontier.collect_both_fits,
+  Lanes.Postgres.DbFrontier.collect_bothK_final_fits,
   Lanes.Postgres.DbFrontier.collect_both_over
 ]
 

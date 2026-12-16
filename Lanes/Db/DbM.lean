@@ -40,73 +40,73 @@ variable {Db K V : Type} [DbState Db]
 
 def get {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) :
     DbM eff Db E (Option V) :=
-  .read ⟨t.getOp k, .of_table t (t.get_sql_sound k)⟩ .pure
+  .readPure ⟨t.getOp k, .of_table t (t.get_sql_sound k)⟩ (fun x => x)
 
 def contains {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) :
     DbM eff Db E Bool :=
-  .read ⟨t.containsOp k, .of_table t (t.contains_sql_sound k)⟩ .pure
+  .readPure ⟨t.containsOp k, .of_table t (t.contains_sql_sound k)⟩ (fun x => x)
 
 def getMany {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (ks : List K) :
     DbM eff Db E (List V) :=
-  .read ⟨t.getManyOp ks, .of_table t (t.getMany_sql_sound ks)⟩ .pure
+  .readPure ⟨t.getManyOp ks, .of_table t (t.getMany_sql_sound ks)⟩ (fun x => x)
 
 def countWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
     DbM eff Db E Nat :=
-  .read ⟨t.countWhereOp w, .of_table t (t.countWhere_sql_sound w)⟩ .pure
+  .readPure ⟨t.countWhereOp w, .of_table t (t.countWhere_sql_sound w)⟩ (fun x => x)
 
 def existsWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
     DbM eff Db E Bool :=
-  .read ⟨t.existsWhereOp w, .of_table t (t.existsWhere_sql_sound w)⟩ .pure
+  .readPure ⟨t.existsWhereOp w, .of_table t (t.existsWhere_sql_sound w)⟩ (fun x => x)
 
 def scanWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (order : OrderBy t.codec := .pk) (limit : Nat := Sql.Scan.limit_max) :
     DbM eff Db E (List V) :=
-  .read ⟨t.scanWhereOp w order limit, .of_table t (t.scanWhere_sql_sound w order limit)⟩ .pure
+  .readPure ⟨t.scanWhereOp w order limit, .of_table t (t.scanWhere_sql_sound w order limit)⟩ (fun x => x)
 
 def scanKeyset {eff : Effect} {E C : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (order : KeysetOrder t.codec C) (page : KeysetPage C := .first)
     (limit : Nat := Sql.Scan.limit_max) : DbM eff Db E (List V) :=
-  .read ⟨t.scanKeysetOp w order page limit,
-    .of_table t (t.scanKeyset_sql_sound w order page limit)⟩ .pure
+  .readPure ⟨t.scanKeysetOp w order page limit,
+    .of_table t (t.scanKeyset_sql_sound w order page limit)⟩ (fun x => x)
 
 def countFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t) :
     DbM eff Db E Nat :=
-  .read ⟨t.countFilterOp f, .of_stores (t.countFilter_sql_sound f)⟩ .pure
+  .readPure ⟨t.countFilterOp f, .of_stores (t.countFilter_sql_sound f)⟩ (fun x => x)
 
 def existsFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t) :
     DbM eff Db E Bool :=
-  .read ⟨t.existsFilterOp f, .of_stores (t.existsFilter_sql_sound f)⟩ .pure
+  .readPure ⟨t.existsFilterOp f, .of_stores (t.existsFilter_sql_sound f)⟩ (fun x => x)
 
 def scanFilter {eff : Effect} {E : Type} (t : TableRef Db K V) (f : QueryFilter t)
     (order : OrderBy t.codec := .pk) (limit : Nat := Sql.Scan.limit_max) :
     DbM eff Db E (List V) :=
-  .read ⟨t.scanFilterOp f order limit, .of_stores (t.scanFilter_sql_sound f order limit)⟩ .pure
+  .readPure ⟨t.scanFilterOp f order limit, .of_stores (t.scanFilter_sql_sound f order limit)⟩ (fun x => x)
 
 def scanKeysetFilter {eff : Effect} {E C : Type} (t : TableRef Db K V) (f : QueryFilter t)
     (order : KeysetOrder t.codec C) (page : KeysetPage C := .first)
     (limit : Nat := Sql.Scan.limit_max) : DbM eff Db E (List V) :=
-  .read ⟨t.scanKeysetFilterOp f order page limit,
-    .of_stores (t.scanKeysetFilter_sql_sound f order page limit)⟩ .pure
+  .readPure ⟨t.scanKeysetFilterOp f order page limit,
+    .of_stores (t.scanKeysetFilter_sql_sound f order page limit)⟩ (fun x => x)
 
 def sumWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64)
     (henc : col.encode = ColumnValue.toValue := by rfl) : DbM eff Db E Int64 :=
-  .read ⟨t.sumWhereOp w col, .of_table_fails t fun hv => t.sumWhere_sql_sound w col hv henc⟩ .pure
+  .readPure ⟨t.sumWhereOp w col, .of_table_fails t fun hv => t.sumWhere_sql_sound w col hv henc⟩ (fun x => x)
 
 def minWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64)
     (henc : col.encode = ColumnValue.toValue := by rfl) : DbM eff Db E (Option Int64) :=
-  .read ⟨t.minWhereOp w col, .of_table t fun hv => t.minWhere_sql_sound w col hv henc⟩ .pure
+  .readPure ⟨t.minWhereOp w col, .of_table t fun hv => t.minWhere_sql_sound w col hv henc⟩ (fun x => x)
 
 def maxWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64)
     (henc : col.encode = ColumnValue.toValue := by rfl) : DbM eff Db E (Option Int64) :=
-  .read ⟨t.maxWhereOp w col, .of_table t fun hv => t.maxWhere_sql_sound w col hv henc⟩ .pure
+  .readPure ⟨t.maxWhereOp w col, .of_table t fun hv => t.maxWhere_sql_sound w col hv henc⟩ (fun x => x)
 
 def avgWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (col : Column t.codec Int64)
     (henc : col.encode = ColumnValue.toValue := by rfl) : DbM eff Db E (Option (Int64 × Nat)) :=
-  .read ⟨t.avgWhereOp w col, .of_table_fails t fun hv => t.avgWhere_sql_sound w col hv henc⟩ .pure
+  .readPure ⟨t.avgWhereOp w col, .of_table_fails t fun hv => t.avgWhere_sql_sound w col hv henc⟩ (fun x => x)
 
 /-- `SELECT col, COUNT(*) FROM t WHERE w GROUP BY col ORDER BY order LIMIT limit`. -/
 def countBy {eff : Effect} {E β : Type} [ColumnValue β] [BEq β] [LawfulBEq β]
@@ -115,14 +115,14 @@ def countBy {eff : Effect} {E β : Type} [ColumnValue β] [BEq β] [LawfulBEq β
     (order : Sql.GroupOrder := .keyAsc)
     (limit : Nat := Sql.Scan.limit_max)
     (henc : col.encode = ColumnValue.toValue := by rfl) : DbM eff Db E (List (β × Nat)) :=
-  .read ⟨t.countByOp col w order limit, .of_table t fun hv => t.countBy_sql_sound col w order limit hv henc⟩ .pure
+  .readPure ⟨t.countByOp col w order limit, .of_table t fun hv => t.countBy_sql_sound col w order limit hv henc⟩ (fun x => x)
 
 def insert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Bool :=
-  .write rfl ⟨t.insertOp v, .of_table t (t.insert_sql_sound v)⟩ .pure
+  .writePure rfl ⟨t.insertOp v, .of_table t (t.insert_sql_sound v)⟩ (fun x => x)
 
 /-- Insert `v` and discard the `Bool` result. -/
 def insert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Unit :=
-  .write rfl ⟨t.insertOp v, .of_table t (t.insert_sql_sound v)⟩ fun _ => .pure ()
+  .writePure rfl ⟨t.insertOp v, .of_table t (t.insert_sql_sound v)⟩ fun _ => ()
 
 /-- Draw a fresh `Int64` identifier (`DbM.freshId`) and insert `mkRow id` into `t`, returning
 `some id` if the row was inserted and `none` (leaving `t` unchanged) if the primary key is already
@@ -136,40 +136,40 @@ When `t` has no `UNIQUE` secondary indexes, every stored key of `t` lies in `iss
 def insertFresh {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (mkRow : Int64 → V) :
     TxnM Db E (Option Int64) :=
   .freshIdK rfl fun id =>
-    .write rfl ⟨t.insertOp (mkRow id), .of_table t (t.insert_sql_sound (mkRow id))⟩ fun ok =>
-      .pure (if ok then some id else none)
+    .writePure rfl ⟨t.insertOp (mkRow id), .of_table t (t.insert_sql_sound (mkRow id))⟩ fun ok =>
+      if ok then some id else none
 
 /-- Insert or replace row by PK; returns `false` (no-op) if a declared `UNIQUE` secondary index
 would collide with another key. -/
 def upsert {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Bool :=
-  .write rfl ⟨t.upsertOp v, .of_table t (t.upsert_sql_sound v)⟩ .pure
+  .writePure rfl ⟨t.upsertOp v, .of_table t (t.upsert_sql_sound v)⟩ (fun x => x)
 
 /-- Insert or replace row by PK and discard the `Bool` result. -/
 def upsert_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Unit :=
-  .write rfl ⟨t.upsertOp v, .of_table t (t.upsert_sql_sound v)⟩ fun _ => .pure ()
+  .writePure rfl ⟨t.upsertOp v, .of_table t (t.upsert_sql_sound v)⟩ fun _ => ()
 
 /-- Whole-row `UPDATE t SET … WHERE pk = $1`. -/
 def replace {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Bool :=
-  .write rfl ⟨t.replaceOp v, .of_table t (t.replace_sql_sound v)⟩ .pure
+  .writePure rfl ⟨t.replaceOp v, .of_table t (t.replace_sql_sound v)⟩ (fun x => x)
 
 /-- Whole-row `UPDATE t SET … WHERE pk = $1` and discard the `Bool` result. -/
 def replace_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) : TxnM Db E Unit :=
-  .write rfl ⟨t.replaceOp v, .of_table t (t.replace_sql_sound v)⟩ fun _ => .pure ()
+  .writePure rfl ⟨t.replaceOp v, .of_table t (t.replace_sql_sound v)⟩ fun _ => ()
 
 /-- Whole-row `UPDATE t SET … WHERE pk = $1 RETURNING *`. -/
 def replaceReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (v : V) :
     TxnM Db E (Option V) :=
-  .write rfl ⟨t.replaceReturningOp v, .of_table t (t.replaceReturning_sql_sound v)⟩ .pure
+  .writePure rfl ⟨t.replaceReturningOp v, .of_table t (t.replaceReturning_sql_sound v)⟩ (fun x => x)
 
 /-- Partial-column `UPDATE t SET <sets> WHERE pk = $1`. -/
 def patch {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (sets : SetClause t.codec) : TxnM Db E Bool :=
-  .write rfl ⟨t.patchOp k sets, .of_table t (t.patch_sql_sound k sets)⟩ .pure
+  .writePure rfl ⟨t.patchOp k sets, .of_table t (t.patch_sql_sound k sets)⟩ (fun x => x)
 
 /-- Partial-column `UPDATE t SET <sets> WHERE pk = $1 RETURNING *`. -/
 def patchReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K)
     (sets : SetClause t.codec) : TxnM Db E (Option V) :=
-  .write rfl ⟨t.patchReturningOp k sets, .of_table t (t.patchReturning_sql_sound k sets)⟩ .pure
+  .writePure rfl ⟨t.patchReturningOp k sets, .of_table t (t.patchReturning_sql_sound k sets)⟩ (fun x => x)
 
 /-- Derived SQL-executable read-modify-write for an arbitrary Lean function `f : V → V`: executes
 as `SELECT … WHERE pk = $1` followed by whole-row `UPDATE … WHERE pk = $1` (zero opaque closures
@@ -195,32 +195,32 @@ def modifyReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : 
 /-- Bulk `UPDATE t SET <sets> WHERE <w> RETURNING *` (returned rows sorted deterministically by PK). -/
 def updateWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (sets : SetClause t.codec) : TxnM Db E (List V) :=
-  .write rfl ⟨t.updateWhereOp w sets, .of_table t (t.updateWhere_sql_sound w sets)⟩ .pure
+  .writePure rfl ⟨t.updateWhereOp w sets, .of_table t (t.updateWhere_sql_sound w sets)⟩ (fun x => x)
 
 /-- Bulk `UPDATE t SET <sets> WHERE <w>` returning the number of updated rows. -/
 def updateWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec)
     (sets : SetClause t.codec) : TxnM Db E Nat :=
-  .write rfl ⟨t.updateWhereCountOp w sets, .of_table t (t.updateWhereCount_sql_sound w sets)⟩ .pure
+  .writePure rfl ⟨t.updateWhereCountOp w sets, .of_table t (t.updateWhereCount_sql_sound w sets)⟩ (fun x => x)
 
 def delete {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) : TxnM Db E Bool :=
-  .write rfl ⟨t.deleteOp k, .of_table t (t.delete_sql_sound k)⟩ .pure
+  .writePure rfl ⟨t.deleteOp k, .of_table t (t.delete_sql_sound k)⟩ (fun x => x)
 
 /-- Delete row by PK and discard the `Bool` result. -/
 def delete_ {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) : TxnM Db E Unit :=
-  .write rfl ⟨t.deleteOp k, .of_table t (t.delete_sql_sound k)⟩ fun _ => .pure ()
+  .writePure rfl ⟨t.deleteOp k, .of_table t (t.delete_sql_sound k)⟩ fun _ => ()
 
 def deleteReturning {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V) (k : K) : TxnM Db E (Option V) :=
-  .write rfl ⟨t.deleteReturningOp k, .of_table t (t.deleteReturning_sql_sound k)⟩ .pure
+  .writePure rfl ⟨t.deleteReturningOp k, .of_table t (t.deleteReturning_sql_sound k)⟩ (fun x => x)
 
 /-- Bulk `DELETE FROM t WHERE <w> RETURNING *` (returned rows sorted deterministically by PK). -/
 def deleteWhere {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
     TxnM Db E (List V) :=
-  .write rfl ⟨t.deleteWhereOp w, .of_table t (t.deleteWhere_sql_sound w)⟩ .pure
+  .writePure rfl ⟨t.deleteWhereOp w, .of_table t (t.deleteWhere_sql_sound w)⟩ (fun x => x)
 
 /-- Bulk `DELETE FROM t WHERE <w>` returning the number of deleted rows. -/
 def deleteWhereCount {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
     TxnM Db E Nat :=
-  .write rfl ⟨t.deleteWhereCountOp w, .of_table t (t.deleteWhereCount_sql_sound w)⟩ .pure
+  .writePure rfl ⟨t.deleteWhereCountOp w, .of_table t (t.deleteWhereCount_sql_sound w)⟩ (fun x => x)
 
 end TableRef
 

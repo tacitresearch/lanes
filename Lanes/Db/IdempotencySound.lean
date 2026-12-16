@@ -294,8 +294,7 @@ theorem once_replay [k.payload.Lawful] {E : Type}
         cases hc : (k.ref.getMap db₁).contains key with
         | true => simp [TableMap.insert, hc, DbM.run] at h
         | false =>
-          simp only [TableMap.insert, hc, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.run,
-            Except.ok.injEq, Prod.mk.injEq] at h
+          simp only [TableMap.insert, hc, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq] at h
           obtain ⟨rfl, rfl, -⟩ := h
           simp [TableRef.get_set, TableMap.get_upsert, Jobs.Payload.decode_encode, DbM.pure_eq, DbM.run]
 
@@ -341,8 +340,7 @@ theorem once_mismatch {E : Type}
         cases hc : (k.ref.getMap db₁).contains key with
         | true => simp [TableMap.insert, hc, DbM.run] at h
         | false =>
-          simp only [TableMap.insert, hc, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq, DbM.run,
-            Except.ok.injEq, Prod.mk.injEq] at h
+          simp only [TableMap.insert, hc, Bool.false_eq_true, ↓reduceIte, DbM.pure_eq] at h
           obtain ⟨rfl, rfl, -⟩ := h
           have hne_b : (reqHash == reqHash') = false := beq_eq_false_iff_ne.mpr (Ne.symm hne)
           simp [TableRef.get_set, TableMap.get_upsert, hne_b, DbM.run]

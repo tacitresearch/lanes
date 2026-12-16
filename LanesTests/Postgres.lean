@@ -308,6 +308,22 @@ def replyTests : List (String × Bool) :=
             [{ columns := ["a"], rows := [[some "1"]], tag := "SELECT 1" },
              { columns := ["b"], rows := [[some "2"]], tag := "SELECT 1" }])]
         && c.status == .inTx),
+    ("postgres: Request.batch with commit=true pipelines BEGIN + statements + COMMIT in 1 RTT and returns batchCommitted",
+      let req := Request.batch (some .serializable)
+        [{ sql := "INSERT INTO t VALUES (1) RETURNING 1" }, { sql := "INSERT INTO t VALUES (2) RETURNING 1" }] true
+      let (c, qActs) := Conn.submit cfg 8 req { phase := .ready }
+      let wireReply :=
+        [ Backend.parseComplete, .bindComplete, .commandComplete "BEGIN",
+          .parseComplete, .bindComplete, .rowDescription [{ name := "a", type := 23, size := 0, modifier := 0 }], .dataRow [some "1".toUTF8], .commandComplete "INSERT 0 1",
+          .parseComplete, .bindComplete, .rowDescription [{ name := "b", type := 23, size := 0, modifier := 0 }], .dataRow [some "1".toUTF8], .commandComplete "INSERT 0 1",
+          .parseComplete, .bindComplete, .commandComplete "COMMIT",
+          .readyForQuery .idle ].foldl (fun acc m => acc ++ m.encode) .empty
+      let (c, rActs) := Conn.step cfg c (.received wireReply)
+      (qActs matches [.query 8 _])
+        && rActs == [.reply 8 (.batchCommitted
+            [{ columns := ["a"], rows := [[some "1"]], tag := "INSERT 0 1" },
+             { columns := ["b"], rows := [[some "1"]], tag := "INSERT 0 1" }])]
+        && c.reusable),
     ("postgres: a pool of 10 with a runner of 1 gives 4 cores 3, 2, 2 and 2, and is refused for 10 cores or a runner of 0",
       (List.range 4).map (Postgres.coreSlice 10 1 4) == [3, 2, 2, 2]
         && Postgres.sliceProblem 10 1 9 == none && (Postgres.sliceProblem 10 1 10).isSome

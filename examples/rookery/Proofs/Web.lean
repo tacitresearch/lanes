@@ -510,8 +510,7 @@ private theorem followsQuery_runQuery_congr (viewer : Option Name) (n : Name) (m
   | none => rfl
   | some v =>
     unfold followsQuery
-    exact DbM.bind_runQuery_congr (TableRef.get_congr RookeryDb.followsRef (v, n) m (h v rfl))
-      fun _ _ => rfl
+    exact TableRef.get_congr RookeryDb.followsRef (v, n) m (h v rfl)
 
 /-- **Per-route read confidentiality on `GET /u/<name>` (`Rookery.Web.profile_confidential`).**
 Across any two `Loopback` states serving `Web.router s` at the same `now_ms`, `rngCounter`,

@@ -72,16 +72,20 @@ def kept {β : Type} (statements_max : Nat) (m : Std.HashMap String β) (sql : S
 
 /-! ## Typed `DbM` attempt (`Stage`) -/
 
-/-- Eliminate `.bothK` structurally into sequential `DbM.bind` steps for local SQLite execution. -/
+/-- Eliminate `.bothK` / `.bothPure` structurally into sequential `DbM.bind` steps for local SQLite execution. -/
 def flattenDbM {eff : Effect} {S E α : Type} [DbState S] : DbM eff S E α → DbM eff S E α
   | .pure a => .pure a
   | .abort e => .abort e
   | .moment k => .moment fun m => flattenDbM (k m)
   | .freshIdK hw k => .freshIdK hw fun id => flattenDbM (k id)
   | .read op k => .read op fun r => flattenDbM (k r)
+  | .readPure op f => .read op fun r => .pure (f r)
   | .write hw op k => .write hw op fun r => flattenDbM (k r)
+  | .writePure hw op f => .write hw op fun r => .pure (f r)
   | .bothK l r k =>
     (flattenDbM l).bind fun a => (flattenDbM r).bind fun b => flattenDbM (k (a, b))
+  | .bothPure l r f =>
+    (flattenDbM l).bind fun a => (flattenDbM r).bind fun b => .pure (f (a, b))
 
 /-- Result of running a `DbM` attempt on a SQLite session. -/
 inductive AttemptOutcome (E A : Type) where
@@ -133,6 +137,15 @@ def advance (query trackLive : Bool) (moment : Moment) (inTxn : Bool) (idIdx : N
         .send (.begin query) (.begun ro.sql ro.decode k idIdx seen changes spans)
     else
       stopped inTxn (.refused s!"a SQL operation on {ro.sql.table.name} that the schema does not admit")
+  | .readPure ro f =>
+    if ro.sql.valid then
+      if inTxn then
+        .send (.statement (Sql.sqlOpStatement ro.sql trackLive))
+          (.op ro.sql ro.decode (fun r => .pure (f r)) idIdx seen changes spans)
+      else
+        .send (.begin query) (.begun ro.sql ro.decode (fun r => .pure (f r)) idIdx seen changes spans)
+    else
+      stopped inTxn (.refused s!"a SQL operation on {ro.sql.table.name} that the schema does not admit")
   | .write _ wo k =>
     if wo.sql.valid then
       if inTxn then
@@ -142,7 +155,16 @@ def advance (query trackLive : Bool) (moment : Moment) (inTxn : Bool) (idIdx : N
         .send (.begin query) (.begun wo.sql wo.decode k idIdx seen changes spans)
     else
       stopped inTxn (.refused s!"a SQL operation on {wo.sql.table.name} that the schema does not admit")
-  | .bothK .. => stopped inTxn (.error "unflattened DbM.bothK")
+  | .writePure _ wo f =>
+    if wo.sql.valid then
+      if inTxn then
+        .send (.statement (Sql.sqlOpStatement wo.sql trackLive))
+          (.op wo.sql wo.decode (fun r => .pure (f r)) idIdx seen changes spans)
+      else
+        .send (.begin query) (.begun wo.sql wo.decode (fun r => .pure (f r)) idIdx seen changes spans)
+    else
+      stopped inTxn (.refused s!"a SQL operation on {wo.sql.table.name} that the schema does not admit")
+  | .bothK .. | .bothPure .. => stopped inTxn (.error "unflattened DbM.bothK")
 
 /-- Begin a `DbM` attempt (flattening `.bothK` up front). -/
 def begin (query trackLive : Bool) (moment : Moment) (t : DbM eff S E A) : Next eff S E A :=
@@ -210,12 +232,22 @@ theorem advance_open (query trackLive : Bool) (moment : Moment) (inTxn : Bool) (
     split
     · cases inTxn <;> simp [NextOpen, Open]
     · exact stopped_open inTxn (ended := .refused _) (by simp)
+  | readPure ro _ =>
+    simp only [advance]
+    split
+    · cases inTxn <;> simp [NextOpen, Open]
+    · exact stopped_open inTxn (ended := .refused _) (by simp)
   | write _ wo k _ =>
     simp only [advance]
     split
     · cases inTxn <;> simp [NextOpen, Open]
     · exact stopped_open inTxn (ended := .refused _) (by simp)
-  | bothK _ _ _ _ _ _ => exact stopped_open inTxn (ended := .error _) (by simp)
+  | writePure _ wo _ =>
+    simp only [advance]
+    split
+    · cases inTxn <;> simp [NextOpen, Open]
+    · exact stopped_open inTxn (ended := .refused _) (by simp)
+  | bothK _ _ _ _ _ _ | bothPure _ _ _ _ _ => exact stopped_open inTxn (ended := .error _) (by simp)
 
 theorem replySqlOp_error {o : Sql.Op} {trackLive : Bool} {r : Answer}
     {ended : Attempt E (A × List Change × List Span)}
@@ -268,12 +300,22 @@ theorem advance_inTxn_ne_committed (query trackLive : Bool) (moment : Moment)
     split
     · simp
     · simp [stopped]
+  | readPure ro _ =>
+    simp only [advance]
+    split
+    · simp
+    · simp [stopped]
   | write _ wo _ _ =>
     simp only [advance]
     split
     · simp
     · simp [stopped]
-  | bothK _ _ _ _ _ _ => simp [advance, stopped]
+  | writePure _ wo _ =>
+    simp only [advance]
+    split
+    · simp
+    · simp [stopped]
+  | bothK _ _ _ _ _ _ | bothPure _ _ _ _ _ => simp [advance, stopped]
 
 theorem next_committed {query trackLive : Bool} {moment : Moment} {stage : Stage eff S E A}
     {answer : Answer} {p : A × List Change × List Span} (hopen : stage.Open)

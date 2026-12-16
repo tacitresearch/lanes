@@ -96,6 +96,13 @@ def runDbMTracked {eff : Effect} {S E α : Type} [DbState S] (trackChanges : Boo
         let sp := op.sql.spans
         (runDbMTracked trackChanges moment ids (k v) i db).map fun (a, db', i', cs, sps) =>
           (a, db', i', cs, sp ++ sps)
+  | .readPure op f, i, db =>
+    match op.sql.exec db with
+    | .error e => .error (.sql e)
+    | .ok (res, _) =>
+      match op.decode res with
+      | .error e => .error (.sql e)
+      | .ok v => .ok (f v, db, i, [], op.sql.spans)
   | .write _ op k, i, db =>
     match op.sql.exec db with
     | .error e => .error (.sql e)
@@ -107,6 +114,16 @@ def runDbMTracked {eff : Effect} {S E α : Type} [DbState S] (trackChanges : Boo
         let cs0 := if trackChanges then op.sql.changes old res (op.sql.returned db) else []
         (runDbMTracked trackChanges moment ids (k v) i db').map fun (a, db'', i', cs, sps) =>
           (a, db'', i', cs0 ++ cs, sps)
+  | .writePure _ op f, i, db =>
+    match op.sql.exec db with
+    | .error e => .error (.sql e)
+    | .ok (res, db') =>
+      match op.decode res with
+      | .error e => .error (.sql e)
+      | .ok v =>
+        let old (t : Table) (key : Row) := (t.only (db.rows t.name) key).map (Change.ofRow t)
+        let cs0 := if trackChanges then op.sql.changes old res (op.sql.returned db) else []
+        .ok (f v, db', i, cs0, [])
   | .bothK l r k, i, db =>
     match runDbMTracked trackChanges moment ids l i db with
     | .error e => .error e
@@ -116,6 +133,14 @@ def runDbMTracked {eff : Effect} {S E α : Type} [DbState S] (trackChanges : Boo
       | .ok (b, db₂, i₂, cs₂, sp₂) =>
         (runDbMTracked trackChanges moment ids (k (a, b)) i₂ db₂).map fun (c, db₃, i₃, cs₃, sp₃) =>
           (c, db₃, i₃, cs₁ ++ cs₂ ++ cs₃, sp₁ ++ sp₂ ++ sp₃)
+  | .bothPure l r f, i, db =>
+    match runDbMTracked trackChanges moment ids l i db with
+    | .error e => .error e
+    | .ok (a, db₁, i₁, cs₁, sp₁) =>
+      match runDbMTracked trackChanges moment ids r i₁ db₁ with
+      | .error e => .error e
+      | .ok (b, db₂, i₂, cs₂, sp₂) =>
+        .ok (f (a, b), db₂, i₂, cs₁ ++ cs₂, sp₁ ++ sp₂)
 
 /-- How an attempt on the store in memory ended: it is never tried again. -/
 def ended {E α : Type} : Except (SqlError E) α → Attempt E α
