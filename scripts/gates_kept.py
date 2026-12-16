@@ -42,9 +42,24 @@ def live(text):
 
 
 def gates(text):
-    """The names gated in a Lean file: lines `#guard_msgs in #print axioms NAME` of its code, the
-    one form `lanes lint` takes."""
-    return set(re.findall(r"^#guard_msgs in #print axioms (\S+)", live(text), re.MULTILINE))
+    """The names gated in a Lean file: `lanes_gate [thm₁, ...]` blocks (not preceded by
+    `#guard_msgs ... in`) as well as legacy `#guard_msgs in #print axioms NAME` lines, so base
+    commits using the legacy form compare cleanly against heads using `lanes_gate`."""
+    code = live(text)
+    found = set(re.findall(r"^#guard_msgs in #print axioms (\S+)", code, re.MULTILINE))
+    # Strip negative test blocks (`#guard_msgs ... in lanes_gate [...]`), including multiline headers.
+    cleaned = re.sub(
+        r"^#guard_msgs\b(?:\s*\([^)]*\))*\s+in\s+lanes_gate\s*\[[^\]]*\]",
+        "",
+        code,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    for m in re.finditer(r"^lanes_gate\s*\[([^\]]*)\]", cleaned, re.MULTILINE | re.DOTALL):
+        for part in m.group(1).split(","):
+            name = part.strip()
+            if name:
+                found.add(name)
+    return found
 
 
 def dropped(base, merged, body):
@@ -59,14 +74,19 @@ def tree(commit):
             sys.exit(f"git {args[0]} in {commit}: {out.stderr}")
         return out.stdout
 
-    files = git("grep", "-l", "#print axioms", commit, "--", "*.lean", ok=(0, 1)).splitlines()
+    files = git("grep", "-l", "-E", "(#print axioms|lanes_gate)", commit, "--", "*.lean",
+                ok=(0, 1)).splitlines()
     return set().union(*(gates(git("show", file)) for file in files))
 
 
 def main():
     base, merged = sys.argv[1:]
-    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
-        body = json.load(f)["pull_request"]["body"]
+    event_path = os.environ.get("GITHUB_EVENT_PATH")
+    if event_path:
+        with open(event_path, encoding="utf-8") as f:
+            body = json.load(f)["pull_request"]["body"]
+    else:
+        body = ""
     before = tree(base)
     if not before:
         sys.exit(f"{base} has no gate: this is not the base's tree")
