@@ -393,7 +393,7 @@ Assumed of every C file (`native/`):
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 39 lines\
 `Lanes/Web/IO/Router/Run.lean`, 67 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 600 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 608 lines\
 `Lanes/Web/IO/App.lean`, 438 lines
 
 - **Assumed:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
@@ -976,7 +976,7 @@ the store `main` chooses.
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
-`Lanes/Services/Postgres/CoreMachine.lean`, 902 lines\
+`Lanes/Services/Postgres/CoreMachine.lean`, 926 lines\
 `Lanes/Services/Postgres/EngineState.lean`, 214 lines\
 `Lanes/Web/LiveState.lean`, 633 lines
 

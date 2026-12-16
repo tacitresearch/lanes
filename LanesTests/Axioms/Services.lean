@@ -322,6 +322,8 @@ lanes_gate [
   Lanes.Postgres.Core.applyDecision_done_retries,
   Lanes.Postgres.Core.ended_cancelled_no_retry,
   Lanes.Postgres.Core.endedWithJitter_cancelled_no_retry,
+  Lanes.Postgres.Core.retryJitter_after_stop_noop,
+  Lanes.Postgres.Core.retryJitter_cancelled_no_retry,
   Lanes.Postgres.Core.turn_cancelStarted_retires_line,
   Lanes.Postgres.Core.turn_stop_clears_state
 ]

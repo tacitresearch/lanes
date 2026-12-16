@@ -873,7 +873,50 @@ def psqlTests : IO (List (String × Bool)) := do
     && stAfterCascade.pool.waiting.isEmpty
     && stAfterCascade.rstates.isEmpty
   failCore.stop
+  -- Regression tests for .cancel and .stop arriving between .needJitter and .retryJitter
+  let jitterGapTests : Bool × Bool :=
+    let step : Core.StepOf String := .done .conflict none
+    let st0 : Core.State Tls.Session String Unit := {}
+    let (st1, acts1) := Core.turn fuelCfg st0 (.start 55 .uncounted step () 100)
+    let emittedJitter := acts1.findSome? fun
+      | .needJitter job attempt => some (job, attempt)
+      | _ => none
+    match emittedJitter with
+    | none => (false, false)
+    | some (job, attempt) =>
+      -- (a) .cancel arrives between .needJitter and .retryJitter
+      let (stC1, _) := Core.turn fuelCfg st1 (.cancel 55 101)
+      let (stC2, actsC2) := Core.turn fuelCfg stC1 (.retryJitter job attempt 2 102)
+      let failedUnavail := actsC2.any fun
+        | .fail _ (.failed .unavailable) => true
+        | _ => false
+      let cancelGapOk := st1.jittering.contains job.id
+        && failedUnavail
+        && stC2.retries.isEmpty
+        && stC2.rstates.isEmpty
+        && stC2.jittering.isEmpty
+      -- (b) .stop arrives between .needJitter and .retryJitter
+      let (stS1, actsS1) := Core.turn fuelCfg st1 (.stop 101)
+      let stopFailedJob := actsS1.any fun
+        | .fail _ (.failed .unavailable) => true
+        | _ => false
+      let (stS2, actsS2) := Core.turn fuelCfg stS1 (.retryJitter job attempt 2 102)
+      let stopGapOk := stopFailedJob
+        && stS1.pool.closed
+        && stS1.rstates.isEmpty
+        && stS1.retries.isEmpty
+        && stS1.jittering.isEmpty
+        && stS2.pool.closed
+        && stS2.rstates.isEmpty
+        && stS2.retries.isEmpty
+        && stS2.jittering.isEmpty
+        && actsS2.isEmpty
+      (cancelGapOk, stopGapOk)
   return results ++ [
+    ("postgres: Core.turn cancel between needJitter and retryJitter fails unavailable with no retries or lingering rstates",
+      jitterGapTests.1),
+    ("postgres: Core.turn stop between needJitter and retryJitter does not resurrect rstates or retries after shutdown",
+      jitterGapTests.2),
     ("postgres: Core.execActions drains consecutive immediate dial failures at waiting_max iteratively without stack overflow",
       dialCascadeOk),
     ("postgres: Core.turn does not dispatch a cancelled pending checkout when an idle connection is available",
