@@ -125,7 +125,9 @@ def ContentRange.parse? (raw : String) : Option ContentRange := do
     | _ => none
   | _ => none
 
-/-- Whether a `206` response's `ContentRange` matches the requested `Range`. -/
+/-- Whether a `206` response's `ContentRange` matches the requested `Range`.
+Open-ended ranges (`.starting` and `.final`) require a known numeric total length so the client
+can verify that the response reaches the end of the object and covers the exact suffix. -/
 def Range.matchesContentRange (r : Range) (cr : ContentRange) : Bool :=
   match r with
   | .span reqFirst reqLast _ =>
@@ -134,14 +136,13 @@ def Range.matchesContentRange (r : Range) (cr : ContentRange) : Bool :=
       | some t => cr.last == min reqLast (t - 1)
       | none => cr.last == reqLast
   | .starting reqFirst =>
-    cr.first == reqFirst &&
-      match cr.total with
-      | some t => cr.last + 1 == t
-      | none => true
+    match cr.total with
+    | some t => cr.first == reqFirst && cr.last + 1 == t
+    | none => false
   | .final reqBytes =>
     match cr.total with
     | some t => cr.last + 1 == t && cr.first == t - min reqBytes t
-    | none => cr.length ≤ reqBytes
+    | none => false
 
 /-- Validates the response status and headers for a full (`range = none`) or ranged
 (`range = some reqRange`) download. Returns `some expectedBytes` when the response head is valid

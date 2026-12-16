@@ -709,6 +709,18 @@ def parallelAndStreamTests : Async (List (String × Bool)) := do
     let dupCr206Outcome ← S3.downloadStream dupCr206Bucket creds (key "dup-cr-206")
       (fun _ => dupCrChunksRef.modify (· + 1)) reqRange smallCfg
     let dupCrChunks ← dupCrChunksRef.get
+    let unknownSuffixBucket ← serveRawOnce
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-11/*\r\nContent-Length: 2\r\n\r\nab"
+    let unknownSuffixChunksRef ← IO.mkRef 0
+    let unknownSuffixOutcome ← S3.downloadStream unknownSuffixBucket creds (key "unknown-suffix-206")
+      (fun _ => unknownSuffixChunksRef.modify (· + 1)) (some (Range.final 5)) smallCfg
+    let unknownSuffixChunks ← unknownSuffixChunksRef.get
+    let unknownStartBucket ← serveRawOnce
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/*\r\nContent-Length: 16\r\n\r\n0123456789abcdef"
+    let unknownStartChunksRef ← IO.mkRef 0
+    let unknownStartOutcome ← S3.downloadStream unknownStartBucket creds (key "unknown-start-206")
+      (fun _ => unknownStartChunksRef.modify (· + 1)) (some (Range.starting 0)) smallCfg
+    let unknownStartChunks ← unknownStartChunksRef.get
     let preservedAfter206 ← IO.FS.readBinFile existingPath
     let entriesAfter206 ← dir.readDir
     let leftoverTmpAfter206 := entriesAfter206.any fun e => e.fileName.startsWith "existing.bin.part."
@@ -808,13 +820,15 @@ def parallelAndStreamTests : Async (List (String × Bool)) := do
           && missingOutcome == .answered .missing && !missingExists),
       ("s3 stream: downloadToFile preserves an existing destination file and cleans up its temp file on mid-transfer failure",
         cutOutcome == .unanswered .incomplete && preserved == sentinel && !leftoverTmp),
-      ("s3 stream: 206 ranged downloads reject mismatched Content-Range intervals, duplicate headers, Content-Length mismatches, and truncated/extra bodies without committing",
+      ("s3 stream: 206 ranged downloads reject mismatched Content-Range intervals, duplicate headers, unknown totals on open-ended ranges, Content-Length mismatches, and truncated/extra bodies without committing",
         badRangeOutcome == .answered .unreadable
           && badRangeStreamOutcome == .answered .unreadable && badRangeChunks == 0
           && trunc206Outcome == .answered .unreadable
           && badCl206Outcome == .answered .unreadable && badClChunks == 0
           && extra206Outcome == .answered .unreadable
           && dupCr206Outcome == .answered .unreadable && dupCrChunks == 0
+          && unknownSuffixOutcome == .answered .unreadable && unknownSuffixChunks == 0
+          && unknownStartOutcome == .answered .unreadable && unknownStartChunks == 0
           && preservedAfter206 == sentinel && !leftoverTmpAfter206),
       ("s3 range: ContentRange.parse? and Range.matchesContentRange validate bounds, clamping, and unknown totals",
         (match ContentRange.parse? "bytes 0-15/16" with
@@ -831,9 +845,14 @@ def parallelAndStreamTests : Async (List (String × Bool)) := do
           | some cr => cr.total == none && cr.length == 16
               && (Range.span 0 15 (by decide)).matchesContentRange cr
               && !(Range.span 0 99 (by decide)).matchesContentRange cr
-              && (Range.starting 0).matchesContentRange cr
-              && (Range.final 16).matchesContentRange cr
+              && !(Range.starting 0).matchesContentRange cr
+              && !(Range.final 16).matchesContentRange cr
               && !(Range.final 15).matchesContentRange cr
+          | none => false)
+        && (match ContentRange.parse? "bytes 10-11/*" with
+          | some cr => cr.total == none && cr.length == 2
+              && !(Range.final 5).matchesContentRange cr
+              && !(Range.starting 10).matchesContentRange cr
           | none => false)
         && (ContentRange.parse? "bytes 10-5/20").isNone
         && (ContentRange.parse? "bytes 0-20/20").isNone
