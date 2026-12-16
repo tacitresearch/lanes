@@ -33,7 +33,7 @@ def repository : String := "https://github.com/tacitresearch/lanes"
 /-- The release tag compiled into this `lanes` binary, matching `version` in `lakefile.lean`.
 Used when `lanes new` runs outside a Lanes git checkout (for example, as a standalone installed
 binary) without `--rev` or `--lanes-path`. -/
-def defaultRev : String := "v0.1.0"
+def defaultRev : String := "v0.2.0"
 
 /-- The source written to `lakefile.toml` when `lanes new` runs standalone (outside a Lanes git
 checkout) without `--rev` or `--lanes-path`. -/
