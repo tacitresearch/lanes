@@ -104,10 +104,10 @@ def exec (db : Database) (st : Statement) : Async (Option (List (List (Option St
   | .failed _ | .unknown _ => return none
 
 /-- Why the last connection that failed to open closed, if one has. -/
-def lastFailure (db : Database) : BaseIO (Option Closing) := db.core.lastFailure.get
+def lastFailure (db : Database) : BaseIO (Option Closing) := db.core.lastFailure
 
 /-- The runner's connections, open or being opened, as its thread last left them. -/
-def connections (db : Database) : BaseIO Nat := return (← db.core.lines.get).size
+def connections (db : Database) : BaseIO Nat := return (← db.core.state.get).lines.size
 
 /-- What a script's problems are, or why it did not run. -/
 def problems (db : Database) (s : Script (List String)) : Async (List String) := do

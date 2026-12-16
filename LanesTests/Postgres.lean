@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Services.Postgres.Conn
 import Lanes.Services.Postgres.Attempt
 import Lanes.Services.Postgres.Script
-import Lanes.Services.Postgres.IO.CoreState
+import Lanes.Services.Postgres.CoreMachine
 import Lanes.Services.Postgres.IO.Core
 import Lanes.Lib.Crypto.Certificate
 import LanesTests.Live
@@ -321,12 +321,12 @@ def replyTests : List (String × Bool) :=
       let next : TargetSessionAttrs × Target := (.any, { host := "127.0.0.2", port := 5432, password := none })
       let client : Client.Config :=
         { host := "127.0.0.1", conn := cfg, timeout_ms := 3000, connectTimeout_ms := some 500 }
-      let lines (line : Wire.LineOf Unit) (use : Core.Use) :
-          Std.HashMap Nat (Core.LineOf Unit) :=
+      let lines (line : Wire.LineOf Unit) (use : Core.UseOf Unit Unit) :
+          Std.HashMap Nat (Core.LineOf Unit Unit Unit) :=
         Std.HashMap.emptyWithCapacity.insert 7 { wire := line, use }
-      let slow (line : Wire.LineOf Unit) (now : Nat) (use : Core.Use := .idle) :=
+      let slow (line : Wire.LineOf Unit) (now : Nat) (use : Core.UseOf Unit Unit := .idle) :=
         Core.collectSlowLines client now (lines line use)
-      let wake (line : Wire.LineOf Unit) (use : Core.Use := .idle) :=
+      let wake (line : Wire.LineOf Unit) (use : Core.UseOf Unit Unit := .idle) :=
         Core.nextDeadline client {} (lines line use)
       let opened := { dial with opened := true }
       slow dial 599 == [] && slow dial 600 == [7]
@@ -625,21 +625,19 @@ def psqlTests : IO (List (String × Bool)) := do
   let lanesMd5 := replayExact md5Config (← recorded "lanes-md5") [who]
   let lanesWrong := replayExact { scramConfig' (← lanesNonce "lanes-scram-wrong") with password := some ⟨"wrong"⟩ }
     (← recorded "lanes-scram-wrong") []
-  let rs1 ← IO.mkRef ({} : Db.CallFlow.RetryState)
-  let rs2 ← IO.mkRef ({} : Db.CallFlow.RetryState)
-  let mkJob (id : Runtime.ReqId) (rs : IO.Ref Db.CallFlow.RetryState) : Core.Job :=
-    { reqId := id, call := .counted "q"
-      startStep := pure (.done .dropped (pure ()))
-      onFinalFailure := fun _ => pure (), rstate := rs }
-  let j1 := mkJob 10 rs1
-  let j2 := mkJob 20 rs2
-  let items : Array Core.Todo :=
-    #[.pool (.opened 1), .start j1, .step j1 (.done .dropped (pure ())), .start j2,
-      .ended j1 .dropped (pure ())]
+  let mkJob (jobId : Nat) (reqId : Runtime.ReqId) : Core.JobOf Unit Unit :=
+    { id := jobId, reqId, call := .counted "q"
+      startStep := .done .dropped none
+      onFail := () }
+  let j1 := mkJob 1 10
+  let j2 := mkJob 2 20
+  let items : Array (Core.TodoOf Unit Unit) :=
+    #[.pool (.opened 1), .start j1, .step j1 (.done .dropped none), .start j2,
+      .ended j1 .dropped none]
   let filtered := Core.filterTodoForCancel 10 items
   let cancelFilterOk := filtered.size == 2
-    && (match filtered[0]? with | some (Core.Todo.pool (.opened 1)) => true | _ => false)
-    && (match filtered[1]? with | some (Core.Todo.start j) => j.reqId == 20 | _ => false)
+    && (match filtered[0]? with | some (Core.TodoOf.pool (.opened 1)) => true | _ => false)
+    && (match filtered[1]? with | some (Core.TodoOf.start j) => j.reqId == 20 | _ => false)
   -- A dropped attempt is tried again; of a call cancelled meanwhile it is the last.
   let flowCfg : Db.CallFlow.Config := {}
   let again := Db.CallFlow.decide (E := Unit) (A := Unit) flowCfg {} 0 0 .dropped
@@ -651,13 +649,13 @@ def psqlTests : IO (List (String × Bool)) := do
   -- `Core.cancel` on a core with a call waiting for a connection, one running on a line whose
   -- server gave a cancel key, one on a line that has none, and another request's call.
   let failed ← IO.mkRef (0 : Nat)
-  let mkCall (id : Runtime.ReqId) : BaseIO Core.Job := do
-    return { reqId := id, call := .counted "q", startStep := pure (.done .dropped (pure ()))
-             onFinalFailure := fun _ => failed.modify (· + 1), rstate := ← IO.mkRef {} }
-  let waitingJob ← mkCall 10
-  let keyedJob ← mkCall 10
-  let keylessJob ← mkCall 10
-  let otherJob ← mkCall 20
+  let mkCall (jobId : Nat) (id : Runtime.ReqId) : Core.JobOf (BaseIO Unit) Core.FailFn :=
+    { id := jobId, reqId := id, call := .counted "q", startStep := .done .dropped none
+      onFail := fun _ => failed.modify (· + 1) }
+  let waitingJob := mkCall 101 10
+  let keyedJob := mkCall 102 10
+  let keylessJob := mkCall 103 10
+  let otherJob := mkCall 104 20
   let clientCfg : Client.Config := { host := "127.0.0.1", sslmode := .disable, conn := { user := "u", database := "d" } }
   let place : Runtime.LoopPlace :=
     { index := 0, cores := 1, watch := fun _ => pure true, close := Loop.close
@@ -668,40 +666,48 @@ def psqlTests : IO (List (String × Bool)) := do
       target := { host := "127.0.0.1", port := 9, password := none }, want := .any, dialRest := []
       cfg := clientCfg.conn, conn := { backendKey := if keyed then some (1, 2) else none }, since_ms := 0
       opened := true }
-  let running (job : Core.Job) : Core.Use := .attempt job (fun _ => .done .dropped (pure ())) false 1
-  core.clients.modify (·.insert 1 (.attempt waitingJob .commit (fun _ => .done .dropped (pure ())) false, 1000))
-  core.lines.modify fun lines => ((lines.insert 7 { wire := wire true, use := running keyedJob }).insert 8
-    { wire := wire false, use := running keylessJob }).insert 9 { wire := wire true, use := running otherJob }
+  let running (job : Core.JobOf (BaseIO Unit) Core.FailFn) : Core.UseOf (BaseIO Unit) Core.FailFn :=
+    .attempt job (fun _ => .done .dropped none) false 1
+  core.state.modify fun st =>
+    let rstates := (((st.rstates.insert 101 {}).insert 102 {}).insert 103 {}).insert 104 {}
+    let clients := st.clients.insert 1 (.attempt waitingJob .commit (fun _ => .done .dropped none) false, 1000)
+    let lines := ((st.lines.insert 7 { wire := wire true, use := running keyedJob }).insert 8
+      { wire := wire false, use := running keylessJob }).insert 9 { wire := wire true, use := running otherJob }
+    { st with rstates, clients, lines }
   core.cancel 10
-  let sentCancel := !(← core.cancels.get).isEmpty
-  for (socket, _) in (← core.cancels.get).toList do Loop.close socket
-  let marked (job : Core.Job) : IO Bool := return (← job.rstate.get).cancelled
-  let retired (id : Nat) : IO Bool := return (← core.lines.get)[id]?.any (·.cancelled)
-  let marks ← [waitingJob, keyedJob, keylessJob, otherJob].mapM marked
+  let stAfterCancel ← core.state.get
+  let sentCancel := !stAfterCancel.cancels.isEmpty
+  for (socket, _) in stAfterCancel.cancels.toList do Loop.close socket
+  let marked (job : Core.JobOf (BaseIO Unit) Core.FailFn) : Bool :=
+    (stAfterCancel.rstates[job.id]?.map (·.cancelled)).getD false
+  let retired (id : Nat) : Bool := stAfterCancel.lines[id]?.any (·.cancelled)
+  let marks := [waitingJob, keyedJob, keylessJob, otherJob].map marked
   let cancelMarksOk := marks == [true, true, true, false]
   -- Retired exactly when a `CancelRequest` was started for it; never the line with no key, nor
   -- another request's.
-  let retires ← [7, 8, 9].mapM retired
+  let retires := [7, 8, 9].map retired
   let cancelRetiresOk := retires == [sentCancel, false, false]
-  core.ended waitingJob .dropped (pure ())
+  let ctx1 := Core.endedWithJitter core.cfg 0 0 waitingJob .dropped none { st := stAfterCancel }
+  for a in ctx1.acts do
+    if let .fail f o := a then f o
   let failedOnce ← failed.get
-  let retriesOnce ← core.retries.get
-  let endedOnce := failedOnce == 1 && retriesOnce.isEmpty
-  core.ended otherJob .dropped (pure ())
+  let endedOnce := failedOnce == 1 && ctx1.st.retries.isEmpty
+  let ctx2 := Core.endedWithJitter core.cfg 0 0 otherJob .dropped none { st := ctx1.st }
+  for a in ctx2.acts do
+    if let .fail f o := a then f o
   let failedTwice ← failed.get
-  let retriesTwice ← core.retries.get
-  let cancelEndsCoreOk := endedOnce && failedTwice == 1 && retriesTwice.size == 1
-  let twoLines : Std.HashMap Nat (Core.LineOf Tls.Session) :=
+  let cancelEndsCoreOk := endedOnce && failedTwice == 1 && ctx2.st.retries.size == 1
+  let twoLines : Std.HashMap Nat (Core.LineOf Tls.Session Unit Unit) :=
     (Std.HashMap.emptyWithCapacity.insert 7 { wire := wire true }).insert 8 { wire := wire true }
   let retireOk := (Core.retire [7] twoLines)[7]?.any (!·.poolable)
     && (Core.retire [7] twoLines)[8]?.any (!·.cancelled)
   let flag (s : Script Reply) : Option Bool :=
-    match Core.Step.ofScript (E := Empty) (fun _ => pure ()) false (.committed <$> s) with
+    match Core.StepOf.ofScript (D := Unit) (E := Empty) (fun _ => ()) false (.committed <$> s) with
     | .send _ _ mayCommit => some mayCommit
     | _ => none
   -- The flag of a script's second request, the first answered.
   let second (s : Script Reply) : Option Bool :=
-    match Core.Step.ofScript (E := Empty) (fun _ => pure ()) false (.committed <$> s) with
+    match Core.StepOf.ofScript (D := Unit) (E := Empty) (fun _ => ()) false (.committed <$> s) with
     | .send _ next _ =>
       (match next (.rows { columns := [], rows := [], tag := "" }) with
         | .send _ _ mayCommit => some mayCommit
@@ -716,7 +722,170 @@ def psqlTests : IO (List (String × Bool)) := do
     && flag (Script.exec (.batch none [{ sql := "DELETE FROM t" }])) == some true
     && flag (Script.exec (.begin .serializable)) == some false
     && flag (Script.exec .rollback) == some false
+  -- Regression tests for CoreMachine fuel boundaries (drainLoop 255/256/260 local draws,
+  -- advanceOnLine 63/64/65 local draws) and Core.Config.announced_max bound.
+  let rec mkNeedIdChain (n slot : Nat) (inTx : Bool) (tail : Core.StepOf String) : Core.StepOf String :=
+    match n with
+    | 0 => tail
+    | k + 1 => .needId slot (fun _ => mkNeedIdChain k (slot + 1) inTx tail) inTx
+  let fuelCfg : Core.Config := {
+    client := clientCfg
+    policy := { max := 1, waiting_max := 8 }
+    flow := {}
+    checkout_ms := 1000
+    announced_max := 4
+    sequence := some { name := "test_seq", block := 512 } }
+  let fuelSupply : Lanes.Db.Ids.Supply := ({} : Lanes.Db.Ids.Supply).refill 1 1 512 0
+  let runDrainBoundary (n : Nat) : Bool :=
+    let step := mkNeedIdChain n 0 false (.done (.committed ()) (some "delivered"))
+    let st0 : Core.State Tls.Session String Unit := { supply := fuelSupply }
+    let (st1, acts1) := Core.turn fuelCfg st0 (.start 1 .uncounted step () 100)
+    let deliv1 := acts1.any fun | .deliver s => s == "delivered" | _ => false
+    if deliv1 then st1.pending.isEmpty && st1.rstates.isEmpty
+    else
+      let wakesNow := Core.wakeAt fuelCfg st1 100 == some 100
+      let (st2, acts2) := Core.turn fuelCfg st1 (.tick 100)
+      let deliv2 := acts2.any fun | .deliver s => s == "delivered" | _ => false
+      !st1.pending.isEmpty && wakesNow && deliv2 && st2.pending.isEmpty && st2.rstates.isEmpty
+  let drainFuelOk := runDrainBoundary 254 && runDrainBoundary 255
+    && runDrainBoundary 256 && runDrainBoundary 260
+  let runAdvanceBoundary (n : Nat) : Bool :=
+    let commitStep : Core.StepOf String :=
+      .send .commit (fun _ => .done (.committed ()) (some "committed")) true
+    let chain := mkNeedIdChain n 0 true commitStep
+    let job : Core.JobOf String Unit := {
+      id := 1, reqId := 1, call := .uncounted, startStep := chain, onFail := () }
+    let w : Wire.Line := wire true
+    let line : Core.LineOf Tls.Session String Unit := {
+      wire := w, use := .attempt job (fun _ => chain) false 1 }
+    let st0 : Core.State Tls.Session String Unit := {
+      supply := fuelSupply
+      rstates := Std.HashMap.emptyWithCapacity.insert 1 { started_ms := 0 } }
+    let (st1, acts1) := Core.turn fuelCfg st0
+      (.wireDone 1 line w #[.reply 1 (.rows { columns := [], rows := [], tag := "BEGIN" })] false 0 100)
+    let sentCommit := acts1.any fun
+      | .runWire 1 line' _ => (line'.use matches .attempt _ _ true _)
+      | _ => false
+    let noFail := !(acts1.any fun | .fail .. => true | _ => false)
+    sentCommit && noFail && st1.pending.isEmpty
+  let advanceLine64Ok := runAdvanceBoundary 63 && runAdvanceBoundary 64 && runAdvanceBoundary 65
+  let announcedBoundOk : Bool :=
+    let w : Wire.Line := wire true
+    let line : Core.LineOf Tls.Session String Unit := { wire := w, use := .idle }
+    let (pool1, _) := Lanes.Pool.step fuelCfg.policy {} (.checkout 0)
+    let (pool2, _) := Lanes.Pool.step fuelCfg.policy pool1 (.opened 2)
+    let (pool3, _) := Lanes.Pool.step fuelCfg.policy pool2 (.checkin 2 true)
+    let st0 : Core.State Tls.Session String Unit := {
+      pool := pool3
+      lines := Std.HashMap.emptyWithCapacity.insert 2 line }
+    let (_, acts) := Core.turn fuelCfg st0 (.startPrune 100)
+    let pruned := acts.any fun
+      | .runWire 2 line' _ => (line'.use matches .prune _)
+      | _ => false
+    let cfgAt := { fuelCfg with announced_max := 4 }
+    let cfgPast := { fuelCfg with announced_max := 5 }
+    pruned && Live.pruneEvery cfgAt.announced_max > 0
+      && Live.pruneExcess cfgAt.announced_max != Live.pruneExcess cfgPast.announced_max
+  let cancelIdsReplyOk : Bool :=
+    let nextStep : Int64 → Core.StepOf String := fun _ =>
+      .send .commit (fun _ => .done (.committed ()) (some "committed")) true
+    let job : Core.JobOf String Unit := {
+      id := 99, reqId := 42, call := .uncounted, startStep := .needId 0 nextStep false, onFail := () }
+    let w : Wire.Line := wire true
+    let line : Core.LineOf Tls.Session String Unit := {
+      wire := w, use := .ids job 0 nextStep 1 }
+    let (pool1, _) := Lanes.Pool.step fuelCfg.policy {} (.checkout 0)
+    let (pool2, _) := Lanes.Pool.step fuelCfg.policy pool1 (.opened 1)
+    let st0 : Core.State Tls.Session String Unit := {
+      pool := pool2
+      lines := Std.HashMap.emptyWithCapacity.insert 1 line
+      rstates := Std.HashMap.emptyWithCapacity.insert 99 { started_ms := 0 } }
+    let (st1, _) := Core.turn fuelCfg st0 (.cancel 42 100)
+    let line1 := st1.lines[1]?.getD line
+    let st1' := { st1 with lines := st1.lines.erase 1 }
+    let seqReply : Reply := .rows { columns := ["nextval"], rows := [[text "100"]], tag := "SELECT 1" }
+    let (st2, acts2) := Core.turn fuelCfg st1' (.wireDone 1 line1 w #[.reply 1 seqReply] false 0 105)
+    let failedUnavail := acts2.any fun
+      | .fail _ (.failed .unavailable) => true
+      | _ => false
+    let noSubmit := !(acts2.any fun | .runWire .. => true | _ => false)
+    let noDeliver := !(acts2.any fun | .deliver .. => true | _ => false)
+    failedUnavail && noSubmit && noDeliver
+      && st2.rstates.isEmpty && st2.clients.isEmpty && st2.retries.isEmpty
+  let cancelPendingCheckoutOk : Bool :=
+    -- With 1 idle line in st0.lines, drain fuel is 1*4 + 256 = 260:
+    -- 1 (.start) + 258 (.needId) + 1 (.send -> checkout) = 260, leaving .pool (.checkout _) in pending.
+    let w : Wire.Line := wire true
+    let line : Core.LineOf Tls.Session String Unit := { wire := w, use := .idle }
+    let (pool1, _) := Lanes.Pool.step fuelCfg.policy {} (.checkout 0)
+    let (pool2, _) := Lanes.Pool.step fuelCfg.policy pool1 (.opened 2)
+    let (pool3, _) := Lanes.Pool.step fuelCfg.policy pool2 (.checkin 2 true)
+    let st0 : Core.State Tls.Session String Unit := {
+      pool := pool3
+      lines := Std.HashMap.emptyWithCapacity.insert 2 line
+      supply := fuelSupply }
+    let sendStep : Core.StepOf String :=
+      .send .commit (fun _ => .done (.committed ()) (some "committed")) true
+    let step := mkNeedIdChain 259 0 false sendStep
+    let (st1, acts1) := Core.turn fuelCfg st0 (.start 77 .uncounted step () 100)
+    let checkoutPending := !st1.pending.isEmpty && !st1.clients.isEmpty
+      && !(acts1.any fun | .runWire .. => true | _ => false)
+    let (st2, acts2) := Core.turn fuelCfg st1 (.cancel 77 105)
+    let failedUnavail := acts2.any fun
+      | .fail _ (.failed .unavailable) => true
+      | _ => false
+    let noSubmit := !(acts2.any fun | .runWire .. => true | _ => false)
+    let noDeliver := !(acts2.any fun | .deliver .. => true | _ => false)
+    let connReturnedIdle := st2.pool.idle.contains 2 && st2.lines.contains 2
+    checkoutPending && failedUnavail && noSubmit && noDeliver && connReturnedIdle
+      && st2.clients.isEmpty && st2.rstates.isEmpty && st2.retries.isEmpty && st2.pending.isEmpty
+  -- Consecutive immediate dial failures at waiting_max must drain iteratively without stack overflow
+  let failNow ← IO.mkRef false
+  let nowRef ← IO.mkRef (0 : Nat)
+  let dialCount ← IO.mkRef (0 : Nat)
+  let failedCount ← IO.mkRef (0 : Nat)
+  let failNet : Loop.Ops := { Loop.Ops.real with
+    connect := fun _ _ => do
+      dialCount.modify (· + 1)
+      if ← failNow.get then pure Loop.failed else pure 100
+    close := fun _ => pure () }
+  let failPlace : Runtime.LoopPlace :=
+    { index := 0, cores := 1, watch := fun _ => pure true, close := fun _ => pure ()
+      now_ms := nowRef.get, wall_ms := pure 0, offloadCancellable := fun _ _ => pure (pure ()) }
+  let waiterLimit := 2048
+  let failCore ← Core.openOnPlace (← Pool.new clientCfg) { max := 1, waiting_max := waiterLimit }
+    none none { attempts_max := 1 } 60000 0 failPlace failNet
+    (fun n => pure (.ok (ByteArray.mk (Array.replicate n 0))))
+  for i in [0:waiterLimit] do
+    failCore.script (E := Empty) i none (Db.Attempt.committed <$> Script.exec .commit) fun o => do
+      if o matches .failed _ then failedCount.modify (· + 1)
+  let queuedAtLimit := (← failCore.state.get).pool.waiting.length
+  failNow.set true
+  nowRef.set 20000
+  failCore.hooks.tick
+  let stAfterCascade ← failCore.state.get
+  let finalFailed ← failedCount.get
+  let finalDials ← dialCount.get
+  let dialCascadeOk := queuedAtLimit == waiterLimit
+    && finalFailed == waiterLimit
+    && finalDials == waiterLimit
+    && stAfterCascade.clients.isEmpty
+    && stAfterCascade.pool.waiting.isEmpty
+    && stAfterCascade.rstates.isEmpty
+  failCore.stop
   return results ++ [
+    ("postgres: Core.execActions drains consecutive immediate dial failures at waiting_max iteratively without stack overflow",
+      dialCascadeOk),
+    ("postgres: Core.turn does not dispatch a cancelled pending checkout when an idle connection is available",
+      cancelPendingCheckoutOk),
+    ("postgres: Core.turn terminates a cancelled job as unavailable on a successful sequence ID reply without submitting",
+      cancelIdsReplyOk),
+    ("postgres: Core.turn preserves pending work across drainLoop fuel boundaries (254/255/256/260 local draws)",
+      drainFuelOk),
+    ("postgres: Core.advanceOnLine resumes across 63/64/65 consecutive local freshId draws without dropping",
+      advanceLine64Ok),
+    ("postgres: Core.Config.announced_max governs startPrune and pruneExcess at and past the bound",
+      announcedBoundOk),
     ("postgres: a script's statement outside a transaction, in flight when the client stops, is unknown like a COMMIT",
       stopUnknown),
     ("postgres: a script's statement inside its own transaction, in flight when the client stops, has changed nothing; its COMMIT is unknown",
