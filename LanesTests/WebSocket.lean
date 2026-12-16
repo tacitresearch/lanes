@@ -1083,11 +1083,96 @@ def topicRaceLive : Async (List (String × Bool)) := do
     finally
       server.stop
       mem.close
+  -- Case 5: rapid disconnect + rejoin on the same topic while S1's poll (R1) is in flight:
+  -- R1's stale callback must NOT corrupt S2's recycled topic (neither delivering stale batches nor
+  -- clearing S2's inFlight flag to break single-flight).
+  let recycleRaceOk ← do
+    let mem ← Db.Memory.Database.new
+    let .ok () ← mem.declareSchema FeedDb.schema | mem.close; pure false
+    let store := mem.store FeedDb String [lanes_ws_feed.table.name]
+    let watchStarts ← IO.mkRef (0 : Nat)
+    let heldWatch1 ← IO.mkRef (none : Option (BaseIO Unit))
+    let heldWatch2 ← IO.mkRef (none : Option (BaseIO Unit))
+    let baseBackend := store.backend.mapCmd fun c => (Lanes.CmdKind.cmdKind c, feedHandler.run c)
+    let recycleBackend : Db.Backend FeedDb String FeedCmd := {
+      State := baseBackend.State
+      openCore := baseBackend.openCore
+      driver := fun h =>
+        let d := baseBackend.driver h
+        { d with
+          query := fun id kind m q k => do
+            if kind == "topicRace.watch" then
+              let n ← watchStarts.modifyGet fun c => (c + 1, c + 1)
+              if n == 1 then
+                -- Hold S1's watch poll (R1) with a row so it would corrupt S2 if applied
+                d.query id kind m q fun out => heldWatch1.set (some (k out))
+              else if n == 2 then
+                -- Hold S2's watch poll (R2) so it stays in flight while R1's stale callback fires
+                d.query id kind m q fun out => heldWatch2.set (some (k out))
+              else
+                d.query id kind m q k
+            else
+              d.query id kind m q k } }
+    let server ← Http.serve
+      (Http.Site.serveBackend raceRouter recycleBackend
+        (opts := { announcements := some mem.announcements }))
+      { port := 0, cores := 1, tick_ms := 20 }
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["race", "r5"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", "http://ws.test")]
+    try
+      -- Insert row 1 so S1's poll R1 captures a non-empty batch ["1:stale"]
+      let _ ← Lanes.block (store.txn "direct.post" (← Moment.read) (postRow "stale"))
+      -- Connect S1; announcements tick starts R1 and holds it
+      let sock1 ← TCP.Socket.Client.mk
+      sock1.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+      sock1.send reqWire
+      let (_, head1, _) ← recvTexts sock1 (fun _ => true)
+      -- Trigger announcement so R1 starts
+      let _ ← Lanes.block (store.txn "direct.post" (← Moment.read) (postRow "row2"))
+      Async.sleep 60
+      let started1 ← watchStarts.get
+      -- Disconnect S1 while R1 is still held in flight (leaveTopic cancels R1 and erases "r5")
+      try sock1.shutdown catch _ => pure ()
+      Async.sleep 50
+      -- Immediately connect S2 to the SAME topic "r5"
+      let sock2 ← TCP.Socket.Client.mk
+      sock2.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+      sock2.send reqWire
+      let (buf2, head2, _) ← recvTexts sock2 (fun _ => true)
+      -- Trigger announcement so S2's poll R2 starts and is held in flight
+      let _ ← Lanes.block (store.txn "direct.post" (← Moment.read) (postRow "row3"))
+      Async.sleep 60
+      let started2 ← watchStarts.get
+      -- Now fire R1's stale callback while R2 is STILL in flight!
+      if let some resume1 ← heldWatch1.modifyGet fun r => (r, none) then resume1
+      -- Trigger another announcement while R2 is still in flight: if R1 cleared entry2.inFlight,
+      -- this would launch a 3rd concurrent poll (breaking single-flight)!
+      let _ ← Lanes.block (store.txn "direct.post" (← Moment.read) (postRow "row4"))
+      Async.sleep 60
+      let startedDuringR2 ← watchStarts.get
+      -- S2 should NOT have received R1's stale batch while R2 is still in flight; ping checks cursor is still 0
+      sock2.send (masked .text "ping".toUTF8)
+      let (buf2, _, textsWhileR2) ← recvTexts sock2 (·.length ≥ 1) buf2
+      -- Now release R2; S2 should receive R2's batches cleanly and then the pending repoll for row4
+      if let some resume2 ← heldWatch2.modifyGet fun r => (r, none) then resume2
+      let (_, _, textsFinal) ← recvTexts sock2 (·.length ≥ 5) buf2
+      try sock2.shutdown catch _ => pure ()
+      pure (head1.startsWith "HTTP/1.1 101"
+        && head2.startsWith "HTTP/1.1 101"
+        && started1 == 1
+        && started2 == 2
+        && startedDuringR2 == 2
+        && textsWhileR2 == ["seen:0"]
+        && textsFinal == ["seen:0", "1:stale", "2:row2", "3:row3", "4:row4"])
+    finally
+      server.stop
+      mem.close
   return [
     ("websocket live topic race: topic advance during in-flight onMessage is merged into stateRef", order1Ok),
     ("websocket live topic race: onMessage completing before topic poll deduplicates echo", order2Ok),
     ("websocket live topic race: lagged eviction (1012) cancels in-flight driver query for socket", lagCancelOk),
-    ("websocket live topic race: concurrent topic poll during in-flight onMessage echo delivers row once", echoDedupOk) ]
+    ("websocket live topic race: concurrent topic poll during in-flight onMessage echo delivers row once", echoDedupOk),
+    ("websocket live topic race: stale pollTopic callback after disconnect+rejoin does not corrupt recycled topic", recycleRaceOk) ]
 
 def live : Std.Async.Async (List (String × Bool)) :=
   return (← echoLive) ++ (← configLive) ++ (← feedLive) ++ (← topicFanOutLive) ++ (← topicRaceLive)

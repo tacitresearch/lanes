@@ -247,7 +247,8 @@ def nextCancelDeadline (cancels : Std.HashMap UInt32 Wire.Cancel) : Option Nat :
 
 def collectStopFinishes {S D F : Type} (lines : List (Nat × LineOf S D F))
     (clients : List (Nat × (WantOf D F × Nat))) (retries : Array (Nat × TodoOf D F))
-    (todo : Array (TodoOf D F)) : List (JobOf D F × Outcome Empty Empty) × Bool := Id.run do
+    (todo : Array (TodoOf D F)) (jittering : List (Nat × JobOf D F) := []) :
+    List (JobOf D F × Outcome Empty Empty) × Bool := Id.run do
   let mut seen : Std.HashSet Nat := {}
   let mut out : Array (JobOf D F × Outcome Empty Empty) := #[]
   let mut clearedPrune := false
@@ -280,6 +281,8 @@ def collectStopFinishes {S D F : Type} (lines : List (Nat × LineOf S D F))
     let (s', o') := addTodo seen out item; seen := s'; out := o'
   for item in todo do
     let (s', o') := addTodo seen out item; seen := s'; out := o'
+  for (_, job) in jittering do
+    let (s', o') := add seen out job (.failed .unavailable); seen := s'; out := o'
   return (out.toList, clearedPrune)
 
 /-! ## Unified pure `Core.State`, `Core.Event`, `Core.Action`, and `Core.turn` -/
@@ -301,6 +304,9 @@ structure State (S D F : Type) where
   opening : List Nat := []
   clients : Std.HashMap Nat (WantOf D F × Nat) := {}
   rstates : Std.HashMap Nat CallFlow.RetryState := {}
+  /-- Jobs awaiting a CSPRNG jitter draw between emitting `.needJitter` and receiving `.retryJitter`,
+  so `.cancel` and `.stop` arriving in that gap still find them. -/
+  jittering : Std.HashMap Nat (JobOf D F) := {}
   fresh : Nat := 0
   retries : Array (Nat × TodoOf D F) := #[]
   /-- Deferred work preserved across turns whenever `drainLoop` reaches its per-turn fuel bound,
@@ -659,9 +665,21 @@ def applyDecision (now : Nat) (job : JobOf D F) (deliver : Option D)
 
 def endedWithJitter (cfg : Config) (now jitter : Nat) (job : JobOf D F)
     (attempt : Attempt Unit Unit) (deliver : Option D) (ctx : TurnCtx S D F) : TurnCtx S D F :=
-  let rstate := ctx.st.rstates[job.id]?.getD { started_ms := now }
-  let decision := afterCancel rstate.cancelled (CallFlow.decide cfg.flow rstate now jitter attempt)
-  applyDecision now job deliver decision ctx
+  let jittering := ctx.st.jittering
+  let st : State S D F := { ctx.st with jittering := {} }
+  let jittering := jittering.erase job.id
+  let ctx : TurnCtx S D F := { ctx with st := { st with jittering } }
+  if ctx.st.pool.closed then
+    ctx
+  else
+    match ctx.st.rstates[job.id]? with
+    | none => ctx
+    | some rstate =>
+      if rstate.cancelled then
+        applyDecision now job deliver (.done (.failed .unavailable)) ctx
+      else
+        let decision := CallFlow.decide cfg.flow rstate now jitter attempt
+        applyDecision now job deliver decision ctx
 
 def ended (cfg : Config) (now : Nat) (job : JobOf D F)
     (attempt : Attempt Unit Unit) (deliver : Option D) (ctx : TurnCtx S D F) : TurnCtx S D F :=
@@ -669,11 +687,14 @@ def ended (cfg : Config) (now : Nat) (job : JobOf D F)
   let rstate := ctx.st.rstates[job.id]?.getD { started_ms := now }
   match attempt with
   | .conflict | .dropped =>
-    if rstate.cancelled then
+    if rstate.cancelled || ctx.st.pool.closed then
       applyDecision now job deliver (.done (.failed .unavailable)) ctx
     else
       -- Defer CSPRNG jitter draw to IO shell only on retryable attempts (zero syscalls on commit!)
-      emit ctx (.needJitter job attempt)
+      let jittering := ctx.st.jittering
+      let st : State S D F := { ctx.st with jittering := {} }
+      let jittering := jittering.insert job.id job
+      emit { ctx with st := { st with jittering } } (.needJitter job attempt)
   | _ =>
     let decision := afterCancel rstate.cancelled (CallFlow.decide cfg.flow rstate now 0 attempt)
     applyDecision now job deliver decision ctx
@@ -856,6 +877,8 @@ def turn (cfg : Config) (st : State S D F) (ev : Event S D F) :
         | .advanceLine _ job _ =>
           if job.reqId == reqId then m.modify job.id ({ · with cancelled := true }) else m
         | _ => m
+      let rstates := st.jittering.fold (init := rstates) fun m jobId job =>
+        if job.reqId == reqId then m.modify jobId ({ · with cancelled := true }) else m
       let st : State S D F := { st with retries := keptRetries, pending := keptPending, rstates }
       let waiting := clientsMatchingReq reqId st.clients
       let active := activeLinesMatchingReq reqId st.lines
@@ -876,12 +899,13 @@ def turn (cfg : Config) (st : State S D F) (ev : Event S D F) :
     | .stop now =>
       let (finishes, clearedPrune) :=
         collectStopFinishes ctx.st.lines.toList ctx.st.clients.toList ctx.st.retries ctx.st.pending
+          ctx.st.jittering.toList
       let ctx : TurnCtx S D F := if clearedPrune then emit ctx .pruneFinished else ctx
       let ctx : TurnCtx S D F := finishes.foldl (init := ctx) fun ctx (job, res) =>
         emit (emit ctx (.count job.call (.endedEmpty res))) (.fail job.onFail res)
       let opening := ctx.st.opening
       let ctx : TurnCtx S D F :=
-        { ctx with st := { ctx.st with clients := {}, rstates := {}, opening := [], pending := #[] } }
+        { ctx with st := { ctx.st with clients := {}, rstates := {}, jittering := {}, opening := [], pending := #[] } }
       let ctx := pushTodo ctx (.pool .close)
       let ctx := opening.foldl (init := ctx) fun ctx _ => pushTodo ctx (.pool .failed)
       let ctx := drain cfg now ctx
@@ -893,7 +917,7 @@ def turn (cfg : Config) (st : State S D F) (ev : Event S D F) :
       -- Close any remaining cancel sockets
       let remCancels := ctx.st.cancels.toList
       let ctx : TurnCtx S D F :=
-        { ctx with st := { ctx.st with cancels := {}, moreReadable := #[], retries := #[], pending := #[] } }
+        { ctx with st := { ctx.st with cancels := {}, moreReadable := #[], retries := #[], pending := #[], jittering := {} } }
       remCancels.foldl (init := ctx) fun ctx (sock, _) => emit ctx (.closeSocket sock)
   (ctx.st, ctx.acts)
 

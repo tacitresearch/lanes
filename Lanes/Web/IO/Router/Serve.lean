@@ -134,20 +134,28 @@ private partial def Shell.pollTopic (sh : Shell S E Cmd C A) (key : WsTopic.Topi
     | some cur => m.insert key { cur with inFlight := true, pendingPoll := false }
     | none => m
   entry.runPoll entry.reqId topic.headCursor fun batches? => do
-    if !(← sh.topicMeta.get).contains key then return
+    match (← sh.topicMeta.get)[key]? with
+    | some cur => if cur.reqId != entry.reqId then return
+    | none => return
     if let some batches := batches? then
       let acts ← sh.wsTopics.modifyGet fun hub =>
         let (hub', acts) := hub.applyPoll sh.opts.wsTopics key batches
         (acts, hub')
       sh.performTopicActions key acts
       if ((← sh.wsTopics.get).topic? key).isNone then
-        if let some m ← sh.topicMeta.modifyGet fun mp => (mp[key]?, mp.erase key) then
+        if let some m ← sh.topicMeta.modifyGet fun mp =>
+          match mp[key]? with
+          | some cur => if cur.reqId == entry.reqId then (some cur, mp.erase key) else (none, mp)
+          | none => (none, mp) then
           sh.driver.cancel m.reqId
         return
     let repoll ← sh.topicMeta.modifyGet fun m =>
       match m[key]? with
       | some cur =>
-        (cur.pendingPoll, m.insert key { cur with inFlight := false, pendingPoll := false })
+        if cur.reqId == entry.reqId then
+          (cur.pendingPoll, m.insert key { cur with inFlight := false, pendingPoll := false })
+        else
+          (false, m)
       | none => (false, m)
     if repoll then
       sh.pollTopic key

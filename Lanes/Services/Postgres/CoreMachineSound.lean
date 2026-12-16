@@ -92,7 +92,7 @@ theorem ended_cancelled_no_retry (cfg : Config) (now : Nat) (job : JobOf D F)
   unfold ended
   dsimp only
   have hst : (emit ctx (.count job.call (.attempted attempt))).st = ctx.st := rfl
-  simp only [hst, hrs, Option.getD_some, hc, ↓reduceIte]
+  simp only [hst, hrs, Option.getD_some, hc, Bool.true_or, ↓reduceIte]
   cases h : attempt with
   | conflict | dropped =>
     constructor
@@ -117,10 +117,38 @@ theorem endedWithJitter_cancelled_no_retry (cfg : Config) (now jitter : Nat) (jo
     (hc : rs.cancelled = true) :
     (endedWithJitter cfg now jitter job attempt deliver ctx).st.retries = ctx.st.retries := by
   unfold endedWithJitter
-  simp only [hrs, Option.getD_some, hc]
-  obtain ⟨outcome, hout⟩ := afterCancel_no_retry (CallFlow.decide cfg.flow rs now jitter attempt)
-  rw [hout]
-  exact applyDecision_done_retries now job deliver outcome ctx
+  dsimp only
+  split
+  · rfl
+  · simp only [hrs, hc, ↓reduceIte]
+    exact applyDecision_done_retries now job deliver (.failed .unavailable) _
+
+/-- Once the pool is closed (e.g. after `Event.stop`), a late `Event.retryJitter` is a pure
+no-op on `rstates`, `retries`, `pool.closed`, and emitted actions. -/
+theorem retryJitter_after_stop_noop (cfg : Config) (st : State S D F)
+    (job : JobOf D F) (attempt : Attempt Unit Unit) (jitter now : Nat)
+    (hclosed : st.pool.closed = true) :
+    let res := turn cfg st (.retryJitter job attempt jitter now)
+    res.1.pool.closed = true ∧
+    res.1.rstates = st.rstates ∧
+    res.1.retries = st.retries ∧
+    res.2 = #[] := by
+  simp [turn, endedWithJitter, hclosed]
+
+/-- A cancelled job arriving at `Event.retryJitter` while the pool is still open never
+schedules a retry, erases its `rstates` and `jittering` entries, and fails `.unavailable`. -/
+theorem retryJitter_cancelled_no_retry (cfg : Config) (st : State S D F)
+    (job : JobOf D F) (attempt : Attempt Unit Unit) (jitter now : Nat)
+    (hopen : st.pool.closed = false)
+    (rs : CallFlow.RetryState) (hrs : st.rstates[job.id]? = some rs)
+    (hc : rs.cancelled = true) :
+    let res := turn cfg st (.retryJitter job attempt jitter now)
+    res.1.retries = st.retries ∧
+    res.1.rstates[job.id]? = none ∧
+    res.1.jittering[job.id]? = none ∧
+    res.2 = #[.count job.call (.ended (.failed .unavailable)),
+              .fail job.onFail (.failed .unavailable)] := by
+  simp [turn, endedWithJitter, hopen, hrs, hc, applyDecision, emit]
 
 /-- Starting a `CancelRequest` records the cancel socket in `st'.cancels`, and when
 `retireLine = true`, marks line `id` non-poolable (`LineOf.poolable = false`). -/
@@ -311,7 +339,7 @@ private theorem foldl_emit_todo {α : Type} (f : TurnCtx S D F → α → TurnCt
     rw [ih (f ctx x), hf ctx x]
 
 /-- Stopping the core clears every tracked collection (`lines`, `sockets`, `cancels`, `moreReadable`,
-`retries`, `pending`, `clients`, `rstates`, `opening`). -/
+`retries`, `pending`, `clients`, `rstates`, `jittering`, `opening`). -/
 theorem turn_stop_clears_state (cfg : Config) (st : State S D F) (now : Nat) :
     let st' := (turn cfg st (.stop now)).1
     st'.lines.isEmpty = true ∧
@@ -322,10 +350,12 @@ theorem turn_stop_clears_state (cfg : Config) (st : State S D F) (now : Nat) :
     st'.pending.isEmpty = true ∧
     st'.clients.isEmpty = true ∧
     st'.rstates.isEmpty = true ∧
+    st'.jittering.isEmpty = true ∧
     st'.opening.isEmpty = true := by
   unfold turn
   dsimp only
-  generalize hfin : collectStopFinishes st.lines.toList st.clients.toList st.retries st.pending = fin
+  generalize hfin : collectStopFinishes st.lines.toList st.clients.toList st.retries st.pending
+    st.jittering.toList = fin
   rcases fin with ⟨finishes, clearedPrune⟩
   dsimp only
   let ctx1 : TurnCtx S D F := if clearedPrune then emit { st } .pruneFinished else { st }
@@ -339,7 +369,7 @@ theorem turn_stop_clears_state (cfg : Config) (st : State S D F) (now : Nat) :
       emit (emit ctx (.count p.1.call (.endedEmpty p.2))) (.fail p.1.onFail p.2))
       (fun _ _ => rfl) finishes ctx1).trans h1
   let ctx3 : TurnCtx S D F :=
-    { ctx2 with st := { ctx2.st with clients := {}, rstates := {}, opening := [], pending := #[] } }
+    { ctx2 with st := { ctx2.st with clients := {}, rstates := {}, jittering := {}, opening := [], pending := #[] } }
   let ctx4 := pushTodo ctx3 (.pool .close)
   let ctx5 := ctx2.st.opening.foldl (init := ctx4) fun ctx _ => pushTodo ctx (.pool .failed)
   have h5 := foldl_pushTodo_pool_only .failed ctx2.st.opening ctx4 ⟨rfl, rfl, rfl⟩
@@ -356,7 +386,7 @@ theorem turn_stop_clears_state (cfg : Config) (st : State S D F) (now : Nat) :
   change let st' := { (List.foldl (fun ctx x => emit ctx (Action.dropWire x.1 x.2.wire))
       { drain cfg now ctx5 with st := { (drain cfg now ctx5).st with lines := {}, sockets := {} } }
       (drain cfg now ctx5).st.lines.toList).st with
-      cancels := {}, moreReadable := #[], retries := #[], pending := #[] }; _
+      cancels := {}, moreReadable := #[], retries := #[], pending := #[], jittering := {} }; _
   rw [hdrop]
   rcases hdrain with ⟨hcli, hrs, hop⟩
   simp [hcli, hrs, hop]
