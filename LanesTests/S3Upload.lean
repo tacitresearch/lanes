@@ -280,8 +280,38 @@ def planTests : List (String × Bool) :=
       waves.map (·.length) == [3, 3, 1]
         && waves.flatten.map (·.number.val) == [1, 2, 3, 4, 5, 6, 7]) ]
 
+def contentRangeTests : List (String × Bool) :=
+  let matchOk (r : Range) (hdr : String) : Bool :=
+    match ContentRange.parse? hdr with
+    | some cr => r.matchesContentRange cr
+    | none => false
+  [ ("content-range: parses bytes first-last/total and bytes first-last/*, rejecting invalid bounds",
+      (match ContentRange.parse? "bytes 0-15/100" with
+        | some cr => cr.first == 0 && cr.last == 15 && cr.total == some 100 && cr.length == 16
+        | none => false)
+        && (match ContentRange.parse? "bytes 4-9/*" with
+          | some cr => cr.first == 4 && cr.last == 9 && cr.total == none && cr.length == 6
+          | none => false)
+        && (ContentRange.parse? "bytes 10-5/100").isNone
+        && (ContentRange.parse? "bytes 0-100/100").isNone
+        && (ContentRange.parse? "bytes */100").isNone
+        && (ContentRange.parse? "items 0-5/10").isNone),
+    ("content-range: matchesContentRange checks span (including EOF clamp), starting, and final ranges",
+      matchOk (.span 0 15 (by decide)) "bytes 0-15/100"
+        && matchOk (.span 0 15 (by decide)) "bytes 0-9/10"
+        && matchOk (.span 0 15 (by decide)) "bytes 0-15/*"
+        && !matchOk (.span 0 15 (by decide)) "bytes 1-16/100"
+        && !matchOk (.span 0 15 (by decide)) "bytes 0-14/100"
+        && !matchOk (.span 0 15 (by decide)) "bytes 0-14/*"
+        && matchOk (.starting 10) "bytes 10-19/20"
+        && !matchOk (.starting 10) "bytes 10-18/20"
+        && matchOk (.final 5) "bytes 15-19/20"
+        && matchOk (.final 50) "bytes 0-19/20"
+        && !matchOk (.final 5) "bytes 14-19/20") ]
+
 def tests : List (String × Bool) :=
   awsTests ++ vectorTests ++ partTests ++ checkTests ++ callTests ++ answerTests ++ planTests
+    ++ contentRangeTests
 
 /-! ## Forms against the fake S3 of the test kit -/
 
@@ -633,6 +663,79 @@ def parallelAndStreamTests : Async (List (String × Bool)) := do
     let preserved ← IO.FS.readBinFile existingPath
     let entries ← dir.readDir
     let leftoverTmp := entries.any fun e => e.fileName.startsWith "existing.bin.part."
+    -- 206 ranged download regressions: mismatched Content-Range interval, truncated chunked 206 body,
+    -- and Content-Length mismatch must all be rejected without committing or invoking onChunk on bad headers.
+    let serveRawOnce (rawResp : String) : Async Bucket := do
+      let srv ← TCP.Socket.Server.mk
+      srv.bind (.v4 ⟨.ofParts 127 0 0 1, 0⟩)
+      srv.listen 16
+      let port := (← srv.getSockName).port
+      background do
+        try
+          let client ← srv.accept
+          discard <| client.recv? 65536
+          client.send (bytes rawResp)
+          client.close
+        catch _ => pure ()
+        srv.close
+      return {
+        name := "videos", region := "us-east-1",
+        endpoint := { host := "127.0.0.1", port, scheme := .http, addressing := .path } }
+    let reqRange := some (Range.span 0 15 (by decide))
+    let badRangeBucket ← serveRawOnce
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 1-16/100\r\nContent-Length: 16\r\n\r\n0123456789abcdef"
+    let badRangeOutcome ← S3.downloadToFile badRangeBucket creds (key "bad-range") existingPath reqRange smallCfg
+    let badRangeStreamBucket ← serveRawOnce
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 1-16/100\r\nContent-Length: 16\r\n\r\n0123456789abcdef"
+    let badRangeChunksRef ← IO.mkRef 0
+    let badRangeStreamOutcome ← S3.downloadStream badRangeStreamBucket creds (key "bad-range")
+      (fun _ => badRangeChunksRef.modify (· + 1)) reqRange smallCfg
+    let badRangeChunks ← badRangeChunksRef.get
+    let trunc206Bucket ← serveRawOnce
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/100\r\nTransfer-Encoding: chunked\r\n\r\na\r\n0123456789\r\n0\r\n\r\n"
+    let trunc206Outcome ← S3.downloadToFile trunc206Bucket creds (key "trunc-206") existingPath reqRange smallCfg
+    let badCl206Bucket ← serveRawOnce
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/100\r\nContent-Length: 10\r\n\r\n0123456789"
+    let badClChunksRef ← IO.mkRef 0
+    let badCl206Outcome ← S3.downloadStream badCl206Bucket creds (key "bad-cl-206")
+      (fun _ => badClChunksRef.modify (· + 1)) reqRange smallCfg
+    let badClChunks ← badClChunksRef.get
+    let extra206Bucket ← serveRawOnce
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/100\r\nTransfer-Encoding: chunked\r\n\r\n12\r\n0123456789abcdef!!\r\n0\r\n\r\n"
+    let extra206Outcome ← S3.downloadToFile extra206Bucket creds (key "extra-206") existingPath reqRange smallCfg
+    let extra206StreamBucket ← serveRawOnce
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/100\r\nTransfer-Encoding: chunked\r\n\r\n12\r\n0123456789abcdef!!\r\n0\r\n\r\n"
+    let extra206StreamBytesRef ← IO.mkRef 0
+    let extra206StreamOutcome ← S3.downloadStream extra206StreamBucket creds (key "extra-206-stream")
+      (fun c => extra206StreamBytesRef.modify (· + c.size)) reqRange smallCfg
+    let extra206StreamBytes ← extra206StreamBytesRef.get
+    let extra206SplitBucket ← serveRawOnce
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/100\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n0123456789abcdef\r\n2\r\n!!\r\n0\r\n\r\n"
+    let extra206SplitBytesRef ← IO.mkRef 0
+    let extra206SplitOutcome ← S3.downloadStream extra206SplitBucket creds (key "extra-206-split")
+      (fun c => extra206SplitBytesRef.modify (· + c.size)) reqRange smallCfg
+    let extra206SplitBytes ← extra206SplitBytesRef.get
+    let dupCr206Bucket ← serveRawOnce
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/100\r\nContent-Range: bytes 0-15/100\r\nContent-Length: 16\r\n\r\n0123456789abcdef"
+    let dupCrChunksRef ← IO.mkRef 0
+    let dupCr206Outcome ← S3.downloadStream dupCr206Bucket creds (key "dup-cr-206")
+      (fun _ => dupCrChunksRef.modify (· + 1)) reqRange smallCfg
+    let dupCrChunks ← dupCrChunksRef.get
+    let unknownSuffixBucket ← serveRawOnce
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-11/*\r\nContent-Length: 2\r\n\r\nab"
+    let unknownSuffixChunksRef ← IO.mkRef 0
+    let unknownSuffixOutcome ← S3.downloadStream unknownSuffixBucket creds (key "unknown-suffix-206")
+      (fun _ => unknownSuffixChunksRef.modify (· + 1)) (some (Range.final 5)) smallCfg
+    let unknownSuffixChunks ← unknownSuffixChunksRef.get
+    let unknownStartBucket ← serveRawOnce
+      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-15/*\r\nContent-Length: 16\r\n\r\n0123456789abcdef"
+    let unknownStartChunksRef ← IO.mkRef 0
+    let unknownStartOutcome ← S3.downloadStream unknownStartBucket creds (key "unknown-start-206")
+      (fun _ => unknownStartChunksRef.modify (· + 1)) (some (Range.starting 0)) smallCfg
+    let unknownStartChunks ← unknownStartChunksRef.get
+    let preservedAfter206 ← IO.FS.readBinFile existingPath
+    let entriesAfter206 ← dir.readDir
+    let leftoverTmpAfter206 := entriesAfter206.any fun e => e.fileName.startsWith "existing.bin.part."
     -- Bounded interim 1xx head bytes: repeated 100 Continue past headLimit is rejected.
     let floodSrv ← TCP.Socket.Server.mk
     floodSrv.bind (.v4 ⟨.ofParts 127 0 0 1, 0⟩)
@@ -729,6 +832,46 @@ def parallelAndStreamTests : Async (List (String × Bool)) := do
           && missingOutcome == .answered .missing && !missingExists),
       ("s3 stream: downloadToFile preserves an existing destination file and cleans up its temp file on mid-transfer failure",
         cutOutcome == .unanswered .incomplete && preserved == sentinel && !leftoverTmp),
+      ("s3 stream: 206 ranged downloads reject mismatched Content-Range intervals, duplicate headers, unknown totals on open-ended ranges, Content-Length mismatches, and truncated/extra bodies without committing",
+        badRangeOutcome == .answered .unreadable
+          && badRangeStreamOutcome == .answered .unreadable && badRangeChunks == 0
+          && trunc206Outcome == .answered .unreadable
+          && badCl206Outcome == .answered .unreadable && badClChunks == 0
+          && extra206Outcome == .answered .unreadable
+          && extra206StreamOutcome == .answered .unreadable && extra206StreamBytes ≤ 16
+          && extra206SplitOutcome == .answered .unreadable && extra206SplitBytes ≤ 16
+          && dupCr206Outcome == .answered .unreadable && dupCrChunks == 0
+          && unknownSuffixOutcome == .answered .unreadable && unknownSuffixChunks == 0
+          && unknownStartOutcome == .answered .unreadable && unknownStartChunks == 0
+          && preservedAfter206 == sentinel && !leftoverTmpAfter206),
+      ("s3 range: ContentRange.parse? and Range.matchesContentRange validate bounds, clamping, and unknown totals",
+        (match ContentRange.parse? "bytes 0-15/16" with
+          | some cr => cr.first == 0 && cr.last == 15 && cr.total == some 16 && cr.length == 16
+              && (Range.span 0 15 (by decide)).matchesContentRange cr
+              && (Range.span 0 99 (by decide)).matchesContentRange cr
+              && (Range.starting 0).matchesContentRange cr
+              && (Range.final 16).matchesContentRange cr
+              && (Range.final 50).matchesContentRange cr
+              && !(Range.span 1 15 (by decide)).matchesContentRange cr
+              && !(Range.final 10).matchesContentRange cr
+          | none => false)
+        && (match ContentRange.parse? "bytes 0-15/*" with
+          | some cr => cr.total == none && cr.length == 16
+              && (Range.span 0 15 (by decide)).matchesContentRange cr
+              && !(Range.span 0 99 (by decide)).matchesContentRange cr
+              && !(Range.starting 0).matchesContentRange cr
+              && !(Range.final 16).matchesContentRange cr
+              && !(Range.final 15).matchesContentRange cr
+          | none => false)
+        && (match ContentRange.parse? "bytes 10-11/*" with
+          | some cr => cr.total == none && cr.length == 2
+              && !(Range.final 5).matchesContentRange cr
+              && !(Range.starting 10).matchesContentRange cr
+          | none => false)
+        && (ContentRange.parse? "bytes 10-5/20").isNone
+        && (ContentRange.parse? "bytes 0-20/20").isNone
+        && (ContentRange.parse? "bytes */100").isNone
+        && (ContentRange.parse? "items 0-5/10").isNone),
       ("s3 stream: exchangeStream rejects repeated 1xx interim heads exceeding headLimit",
         floodRes matches .error .incomplete),
       ("s3 stream: downloadStream delivers multiple chunks totaling the object size; missing source file fails uploadFile",

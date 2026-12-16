@@ -487,6 +487,6 @@ def Provider.discover (name issuer : String) (scopes : List String := ["openid",
     (requireHttps : Bool := true) : IO (Except Discovery.Refusal Provider) := do
   match ← SignIn.discover issuer http requireHttps userInfo with
   | .error why => return .error why
-  | .ok d => return d.toProvider name scopes userInfo
+  | .ok d => return d.provider name scopes userInfo
 
 end Lanes.OAuth

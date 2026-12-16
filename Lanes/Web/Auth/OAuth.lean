@@ -463,15 +463,6 @@ inductive UserInfoPolicy where
   | required
   deriving DecidableEq, Repr
 
-/-- The OpenID Connect provider a discovery document describes (without calling UserInfo; use
-`Discovery.toProvider` when configuring a `UserInfoPolicy`). When the document advertises
-`authorization_response_iss_parameter_supported: true` (RFC 9207 §3), the callback requires
-`iss == d.issuer`; otherwise it checks `iss` when present. -/
-def Discovery.provider (d : Discovery) (name : String) (scopes : List String := ["openid", "email"]) :
-    Provider :=
-  { name, authorize := d.authorize, token := d.token, scopes, source := .idToken [d.issuer] d.jwks,
-    issuerCheck := if d.issuerParamSupported then .required [d.issuer] else .ifPresent [d.issuer] }
-
 /-- A sign-in begun now under the random bytes `state`: the URL to send the browser to, and the
 value of the cookie that binds it to the browser; `none` when that cookie would pass
 `Auth.box_max` bytes. -/
@@ -824,31 +815,40 @@ def Refusal.describe : Refusal → String
   | .missingUserInfoEndpoint => "discovery document omits userinfo_endpoint"
 
 /-- Build a `Provider` from a `Discovery` document under an explicit `UserInfoPolicy`.
+When the document advertises `authorization_response_iss_parameter_supported: true` (RFC 9207 §3),
+the callback requires `iss == d.issuer`; otherwise it checks `iss` when present.
 Fails closed with `.missingUserInfoEndpoint` when `userInfo = .required` and `d.userinfo = none`. -/
-def toProvider (d : Discovery) (name : String) (scopes : List String := ["openid", "email"])
+def provider (d : Discovery) (name : String) (scopes : List String := ["openid", "email"])
     (userInfo : UserInfoPolicy := .ignore) : Except Refusal Provider :=
-  let base := d.provider name scopes
+  let base : Provider :=
+    { name, authorize := d.authorize, token := d.token, scopes,
+      source := .idToken [d.issuer] d.jwks,
+      issuerCheck := if d.issuerParamSupported then .required [d.issuer] else .ifPresent [d.issuer] }
   match userInfo, d.userinfo with
   | .ignore, _ => .ok base
   | .ifAdvertised, u => .ok { base with userinfo := u }
   | .required, some u => .ok { base with userinfo := some u }
   | .required, none => .error .missingUserInfoEndpoint
 
-theorem toProvider_ok_iff {d : Discovery} {name : String} {scopes : List String}
+theorem provider_ok_iff {d : Discovery} {name : String} {scopes : List String}
     {userInfo : UserInfoPolicy} {p : Provider} :
-    d.toProvider name scopes userInfo = .ok p ↔
+    d.provider name scopes userInfo = .ok p ↔
+      let base : Provider :=
+        { name, authorize := d.authorize, token := d.token, scopes,
+          source := .idToken [d.issuer] d.jwks,
+          issuerCheck := if d.issuerParamSupported then .required [d.issuer] else .ifPresent [d.issuer] }
       match userInfo with
-      | .ignore => p = d.provider name scopes
-      | .ifAdvertised => p = { d.provider name scopes with userinfo := d.userinfo }
-      | .required => ∃ u, d.userinfo = some u ∧ p = { d.provider name scopes with userinfo := some u } := by
-  unfold toProvider
+      | .ignore => p = base
+      | .ifAdvertised => p = { base with userinfo := d.userinfo }
+      | .required => ∃ u, d.userinfo = some u ∧ p = { base with userinfo := some u } := by
+  unfold provider
   cases userInfo with
-  | ignore => simp [eq_comm]
-  | ifAdvertised => simp [eq_comm]
+  | ignore => simp only [Except.ok.injEq]; exact eq_comm
+  | ifAdvertised => simp only [Except.ok.injEq]; exact eq_comm
   | required =>
     cases hu : d.userinfo with
     | none => simp
-    | some u => simp [eq_comm]
+    | some u => simp only [Except.ok.injEq, Option.some.injEq, exists_eq_left']; exact eq_comm
 
 /-- Parse a discovery document and validate it per OpenID Connect Discovery 1.0 §4.3:
 `doc.issuer == expectedIssuer` (exact string match, preventing mix-up attacks), every endpoint
