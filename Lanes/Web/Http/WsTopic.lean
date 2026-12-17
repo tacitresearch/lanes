@@ -99,7 +99,8 @@ inductive Action where
   | full (id : ReqId)
   deriving DecidableEq, Repr
 
-/-- Per-topic bounded ring and subscriber cursor table (`O(1)` lookup, upsert, and erase). -/
+/-- Per-topic bounded ring and subscriber cursor table (expected amortized `O(1)` hash-map lookup,
+upsert, and erase). -/
 structure Topic where
   headCursor : Int64
   floorCursor : Int64
@@ -115,22 +116,23 @@ def init (id : ReqId) (initCursor : Int64) : Topic where
   ring := []
   subs := ({} : Std.HashMap ReqId Int64).insert id initCursor
 
-/-- Look up subscriber `id`'s cursor in `O(1)`. -/
+/-- Look up subscriber `id`'s cursor (expected amortized `O(1)`). -/
 def subCursor? (t : Topic) (id : ReqId) : Option Int64 :=
   t.subs[id]?
 
-/-- Number of active subscribers on this topic in `O(1)`. -/
+/-- Number of active subscribers on this topic (`O(1)`). -/
 def subCount (t : Topic) : Nat :=
   t.subs.size
 
-/-- Whether this topic has no active subscribers in `O(1)`. -/
+/-- Whether this topic has no active subscribers (`O(1)`). -/
 def isEmpty (t : Topic) : Bool :=
   t.subs.isEmpty
 
 /-- Join an existing topic at `initCursor`.
 If `initCursor < t.floorCursor`, the subscriber's snapshot is behind the ring floor and cannot
 safely catch up, so `.lagged id` is emitted without subscribing. Otherwise any retained batches
-with `b.cursor > initCursor` are replayed immediately and `id`'s cursor is recorded. -/
+with `b.cursor > initCursor` are replayed immediately (linear in retained ring length) and `id`'s
+cursor is recorded in `subs` (expected amortized `O(1)`). -/
 def join (t : Topic) (id : ReqId) (initCursor : Int64) : Topic × List Action :=
   if initCursor < t.floorCursor then
     ({ t with subs := t.subs.erase id }, [.lagged id])
@@ -140,12 +142,12 @@ def join (t : Topic) (id : ReqId) (initCursor : Int64) : Topic × List Action :=
     let acts := toSend.map fun b => Action.push id b.cursor b.frames
     ({ t with subs := t.subs.insert id newCursor }, acts)
 
-/-- Remove subscriber `id` from the topic in `O(1)`. -/
+/-- Remove subscriber `id` from the topic (expected amortized `O(1)`). -/
 def leave (t : Topic) (id : ReqId) : Topic :=
   { t with subs := t.subs.erase id }
 
-/-- Advance subscriber `id`'s cursor to `max oldCursor cursor` in `O(1)` (never moving backwards;
-no-op if `id` is not subscribed). -/
+/-- Advance subscriber `id`'s cursor to `max oldCursor cursor` (expected amortized `O(1)`; never
+moving backwards; no-op if `id` is not subscribed). -/
 def advanceSub (t : Topic) (id : ReqId) (cursor : Int64) : Topic :=
   match t.subs[id]? with
   | none => t
