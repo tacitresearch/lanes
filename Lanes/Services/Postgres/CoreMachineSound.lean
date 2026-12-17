@@ -16,23 +16,21 @@ Soundness theorems directly on the production `Postgres.Core.turn` state machine
   closes the pool and clears all ten tracked collections; and `Event.start` on a closed core with
   no deferred `pending` work never retries, never requests jitter, and never dials or runs a wire.
 - **Cancellation & line retirement:**
-  `Event.cancel` with no matching waiting/active/queued/jittering work is a pure no-op; with no
-  waiting client, it drops every queued retry and pending step for `reqId` (other than
-  `advanceLine`) and marks active `jittering` jobs cancelled; `retire` and `Event.cancelStarted`
-  with `retireLine = true` mark lines non-poolable (`LineOf.poolable = false`); cancelled jobs
+  `Event.cancel` with no waiting client for `reqId` drops every queued retry and pending
+  `.start`/`.step`/`.ended` step for `reqId`; `retire` and `Event.cancelStarted` with
+  `retireLine = true` mark lines non-poolable (`LineOf.poolable = false`); cancelled jobs
   never request retry jitter (`Action.needJitter`) or enqueue retries.
 - **Line, dial, and wire signal lifecycle:**
-  `Event.dialed none` records pool failure without adding sockets/opening entries; `Event.dialed
-  (some ..)` allocates a fresh line id, registers its socket and opening entry, and emits
-  `Action.runWire`; `Event.wireDone` on a closed unopened line erases its socket without inserting
-  a phantom line or `moreReadable` entry; `handleSignal` ignores replies on idle lines or with
-  mismatched request numbers, erases opening entries on `.failed`, and checks in `.closed` lines
-  as non-reusable; `submitOnLine` on an unknown line id is a no-op.
+  `Event.dialed (some ..)` allocates a fresh line id, registers its socket and opening entry,
+  and emits `Action.runWire`; `Event.wireDone` with no signals and empty `pending` on a closed
+  unopened line erases its socket without inserting a phantom line; `handleSignal` ignores
+  replies on idle lines or with mismatched request numbers, erases opening entries on `.failed`,
+  and checks in `.closed` lines as non-reusable; `submitOnLine` on an unknown line id is a no-op.
 - **Deadlines & wakeup scheduling:**
   `collectStaleCancels`, `collectLateClients`, and `collectSlowLines` characterize exactly the
-  timed-out cancels, expired clients, and overdue lines; `nextRetryAt`, `nextCancelDeadline`, and
-  `nextDeadline` lower-bound every scheduled retry, cancel socket, waiting client, and active or
-  opening line; non-empty `moreReadable` or `pending` schedules an immediate wakeup (`wakeAt = some now`).
+  timed-out cancels, expired clients, and overdue lines; `nextRetryAt`, `nextCancelDeadline`,
+  and `wakeAt` lower-bound every scheduled retry and cancel-socket deadline; non-empty
+  `moreReadable` or `pending` schedules an immediate wakeup (`wakeAt = some now`).
 - **Local ID pool (`tryDrawLocalId`, `recordFetchedId`):**
   Cached IDs replay without mutating state; missing `Sql.Sequence` fails closed without mutation;
   drawing from an available lane returns `lane.next`, advances `lane.next` by 1, rotates the lane,
