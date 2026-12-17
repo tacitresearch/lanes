@@ -1201,8 +1201,66 @@ def topicRaceLive : Async (List (String × Bool)) := do
     ("websocket live topic race: concurrent topic poll during in-flight onMessage echo delivers row once", echoDedupOk),
     ("websocket live topic race: stale pollTopic callback after disconnect+rejoin does not corrupt recycled topic", recycleRaceOk) ]
 
+open Std Std.Async in
+/-- Live regression test for WebSocket 101 upgrade ordering (#1308):
+1. When a client pipelines a WebSocket text frame in the same TCP write as the HTTP Upgrade headers
+   and immediately sends a second frame, `onAttached` (`initialSend` `"welcome"`) runs before
+   `onMessage`, and the pipelined `rest` frame (`"first"`) is delivered before kernel-buffered bytes
+   (`"second"`).
+2. When a client pipelines the first half of a masked text frame with the HTTP Upgrade headers and
+   sends the remaining bytes separately, `rest` is fed before `wsPump` reads the remainder so the
+   frame is reassembled without stream corruption. -/
+def pipelinedUpgradeLive : Async (List (String × Bool)) := do
+  let pipeRouter : Http.Router Unit String Db.NoCmd :=
+    let sub : Http.SubRouter Unit String Db.NoCmd := {
+      name := "pipe"
+      auth := { origin := some "http://ws.test" }
+      endpoints := [
+        .ws "ord" (.get (.seg "ord")) .anon
+          (onConnect := fun _ => return .accept (0 : Nat) [.text "welcome"])
+          (onMessage := fun _ n msg =>
+            match msg with
+            | .text s => return .reply (n + 1) [.text s!"{n}:{s}"]
+            | .binary _ => return .close 1003 "text only")
+      ] }
+    Http.Router.of [sub.mount]
+  let mem ← Db.Memory.Database.new
+  let store := mem.store Unit String
+  let server ← Http.serve (Http.Site.serve pipeRouter store (fun c => nomatch c))
+    { port := 0, cores := 1, tick_ms := 20 }
+  let reqWire := WebSocket.upgradeWire "127.0.0.1" ["ord"] "dGhlIHNhbXBsZSBub25jZQ=="
+    [("Origin", "http://ws.test")]
+  let (twoFramesOk, splitFrameOk) ← try
+    -- Case 1: full frame pipelined with Upgrade headers + immediate second frame
+    let sock1 ← TCP.Socket.Client.mk
+    sock1.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+    sock1.send (reqWire ++ masked .text "first".toUTF8)
+    sock1.send (masked .text "second".toUTF8)
+    let (_, head1, texts1) ← recvTexts sock1 (·.length ≥ 3)
+    try sock1.shutdown catch _ => pure ()
+    -- Case 2: partial frame pipelined with Upgrade headers + rest of frame in second write
+    let sock2 ← TCP.Socket.Client.mk
+    sock2.connect (.v4 ⟨.ofParts 127 0 0 1, server.port⟩)
+    let wholeFrame := masked .text "split-frame-payload".toUTF8
+    let mid := wholeFrame.size / 2
+    sock2.send (reqWire ++ wholeFrame.extract 0 mid)
+    sock2.send (wholeFrame.extract mid wholeFrame.size)
+    let (_, head2, texts2) ← recvTexts sock2 (·.length ≥ 2)
+    try sock2.shutdown catch _ => pure ()
+    pure (head1.startsWith "HTTP/1.1 101" && texts1 == ["welcome", "0:first", "1:second"],
+      head2.startsWith "HTTP/1.1 101" && texts2 == ["welcome", "0:split-frame-payload"])
+  finally
+    server.stop
+    mem.close
+  return [
+    ("websocket live: pipelined frame with 101 Upgrade preserves onAttached -> rest -> wsPump order",
+      twoFramesOk),
+    ("websocket live: partial frame split across 101 Upgrade buffer and socket reassembles cleanly",
+      splitFrameOk) ]
+
 def live : Std.Async.Async (List (String × Bool)) :=
-  return (← echoLive) ++ (← configLive) ++ (← feedLive) ++ (← topicFanOutLive) ++ (← topicRaceLive)
+  return (← echoLive) ++ (← configLive) ++ (← feedLive) ++ (← topicFanOutLive)
+    ++ (← topicRaceLive) ++ (← pipelinedUpgradeLive)
 
 def tests : List (String × Bool) :=
   frameTests ++ sessionTests ++ crlfTests ++ endpointWsTests ++ wsFaultTests ++ feedWsTests ++

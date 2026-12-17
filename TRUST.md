@@ -274,7 +274,7 @@ Assumed of every C file (`native/`):
 `Lanes/Web/IO/Cores/Offload.lean`, 214 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 96 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 139 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 1033 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 1031 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 182 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 72 lines\
 `native/loop.c`, 556 lines
@@ -657,7 +657,7 @@ Assumed of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 437 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 438 lines
 
 Non-blocking `Loop`-backed PostgreSQL transport (`Wire`),
 shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band
