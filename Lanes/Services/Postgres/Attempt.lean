@@ -789,6 +789,36 @@ theorem next_commit (iso : Isolation) (m : Moment) (liveTables : List String)
     (LiveStage.commit (eff := eff) (S := S) (E := E) a spans version).next iso m liveTables
       trackChanges trackSpans .committed = .done (.committed (a, version, spans)) := rfl
 
+/-- A commit-coalesced final batch answered `batchCommitted` ends the attempt committed when
+its result rows validate and decode via `Sql.replyBatchCommitted` and `finish` succeeds. -/
+theorem next_batchCommit (iso : Isolation) (m : Moment) (liveTables : List String)
+    (trackChanges trackSpans : Bool)
+    (pairs : List (Sql.Op × Sql.Op)) (finish : List Sql.Result → Except String α)
+    (spans : List Span) (version : Option Version) (rss : List Rows)
+    {ress : List Sql.Result} {a : α}
+    (hdec : Sql.replyBatchCommitted (E := E) (A := α × Option Version × List Span)
+      (pairs.map (·.2)) (.batchCommitted rss) = .ok ress)
+    (hfin :
+      let zipped := (pairs.zip ress).map fun ((orig, execOp), res) => (orig, execOp, res)
+      let (projs, _, _, _) := foldSqlBatch false trackSpans none zipped
+      finish projs = .ok a) :
+    let zipped := (pairs.zip ress).map fun ((orig, execOp), res) => (orig, execOp, res)
+    let (_, _, _, newSps) := foldSqlBatch false trackSpans none zipped
+    (LiveStage.batchCommit (eff := eff) (S := S) (E := E) pairs finish spans version).next iso m
+      liveTables trackChanges trackSpans (.batchCommitted rss) =
+      .done (.committed (a, version, spans ++ newSps)) := by
+  simp only [next, hdec]
+  dsimp only at hfin ⊢
+  rw [hfin]
+
+/-- A commit-coalesced announcement answered `batchCommitted [r]` (one result set for the
+single `lanes_announced` insert) ends the attempt committed. -/
+theorem next_announce_commit (iso : Isolation) (m : Moment) (liveTables : List String)
+    (trackChanges trackSpans : Bool) (a : α) (spans : List Span) (version : Option Version)
+    (r : Rows) :
+    (LiveStage.announce (eff := eff) (S := S) (E := E) a spans version).next iso m liveTables
+      trackChanges trackSpans (.batchCommitted [r]) = .done (.committed (a, version, spans)) := rfl
+
 end LiveStage
 
 end Lanes.Postgres

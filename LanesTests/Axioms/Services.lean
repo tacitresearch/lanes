@@ -112,6 +112,8 @@ lanes_gate [
   Lanes.Postgres.LiveStage.next_open,
   Lanes.Postgres.LiveStage.next_committed,
   Lanes.Postgres.LiveStage.next_commit,
+  Lanes.Postgres.LiveStage.next_batchCommit,
+  Lanes.Postgres.LiveStage.next_announce_commit,
   Lanes.Postgres.LiveStage.advance_open,
   Lanes.Postgres.LiveStage.advance_committed,
   Lanes.Postgres.LiveStage.advance_begins,
