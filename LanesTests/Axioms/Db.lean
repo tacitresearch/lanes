@@ -402,7 +402,11 @@ lanes_gate [
   Lanes.Db.DbM.wp_frame,
   Lanes.Db.DbM.wp_frame_and,
   Lanes.Db.DbM.wp_preserves_disjoint,
-  Lanes.Db.DbM.preserves_of_writesOnly
+  Lanes.Db.DbM.preserves_of_writesOnly,
+  Lanes.Db.DbM.writesOnly_map,
+  Lanes.Db.DbM.writesOnly_both,
+  Lanes.Db.DbM.writesOnly_both3,
+  Lanes.Db.DbM.writesOnly_both4
 ]
 
 -- Lanes.Db.DbMStoreSound

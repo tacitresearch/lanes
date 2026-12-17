@@ -294,7 +294,7 @@ def replyTests : List (String × Bool) :=
         && c3.prepared.map (·.1) == ["SELECT 2", "SELECT 1"]
         && Conn.use lruCfg c3 (.statement stC) == .replace (Conn.statementName "SELECT 2") (Conn.statementName "SELECT 3")),
     ("postgres: Request.batch pipelines BEGIN + multiple statements in 1 RTT and returns batchRows",
-      let req := Request.batch (some .serializableReadOnly)
+      let req := Request.batch (.begin .serializableReadOnly)
         [{ sql := "SELECT 1" }, { sql := "SELECT 2" }]
       let (c, qActs) := Conn.submit cfg 7 req { phase := .ready }
       let wireReply :=
@@ -308,6 +308,46 @@ def replyTests : List (String × Bool) :=
             [{ columns := ["a"], rows := [[some "1"]], tag := "SELECT 1" },
              { columns := ["b"], rows := [[some "2"]], tag := "SELECT 1" }])]
         && c.status == .inTx),
+    ("postgres: Request.batch .beginCommit pipelines BEGIN + statements + COMMIT in 1 RTT and returns batchCommitted",
+      let req := Request.batch (.beginCommit .serializable)
+        [{ sql := "INSERT INTO t VALUES (1) RETURNING 1" }, { sql := "INSERT INTO t VALUES (2) RETURNING 1" }]
+      let (c, qActs) := Conn.submit cfg 8 req { phase := .ready }
+      let wireReply :=
+        [ Backend.parseComplete, .bindComplete, .commandComplete "BEGIN",
+          .parseComplete, .bindComplete, .rowDescription [{ name := "a", type := 23, size := 0, modifier := 0 }], .dataRow [some "1".toUTF8], .commandComplete "INSERT 0 1",
+          .parseComplete, .bindComplete, .rowDescription [{ name := "b", type := 23, size := 0, modifier := 0 }], .dataRow [some "1".toUTF8], .commandComplete "INSERT 0 1",
+          .parseComplete, .bindComplete, .commandComplete "COMMIT",
+          .readyForQuery .idle ].foldl (fun acc m => acc ++ m.encode) .empty
+      let (c, rActs) := Conn.step cfg c (.received wireReply)
+      (qActs matches [.query 8 _])
+        && rActs == [.reply 8 (.batchCommitted
+            [{ columns := ["a"], rows := [[some "1"]], tag := "INSERT 0 1" },
+             { columns := ["b"], rows := [[some "1"]], tag := "INSERT 0 1" }])]
+        && c.reusable),
+    ("postgres: Request.batch .commit on an idle connection is refused pre-send, and an unexpected COMMIT outcome is unknown (never rolledBack)",
+      let req := Request.batch .commit [{ sql := "INSERT INTO t VALUES (1)" }]
+      let idleConn : Conn := { phase := .ready, status := .idle }
+      let (cIdle, actsIdle) := Conn.submit cfg 9 req idleConn
+      let pUnexpected : Conn.Pending := {
+        id := 9, kind := .batchCommit, began := false,
+        completed := [{ tag := "COMMIT" }, { tag := "INSERT 0 1" }] }
+      let out := Conn.outcome cfg pUnexpected .idle .idle
+      actsIdle == [.reply 9 (.refused .invalid)]
+        && cIdle.queue.isEmpty
+        && out == .unknown
+        && out != .rolledBack),
+    ("postgres: committing Request.batch (.beginCommit and .commit) queued behind an in-flight BEGIN is refused pre-send with queue unchanged",
+      let (cBegun, beginActs) := Conn.submit cfg 10 (.begin .serializable) { phase := .ready, status := .idle }
+      let (cAfterBeginCommit, actsBC) :=
+        Conn.submit cfg 11 (.batch (.beginCommit .serializable) [{ sql := "INSERT INTO t VALUES (1)" }]) cBegun
+      let (cAfterCommit, actsC) :=
+        Conn.submit cfg 12 (.batch .commit [{ sql := "INSERT INTO t VALUES (2)" }]) cBegun
+      (beginActs matches [.query 10 _])
+        && !cBegun.queue.isEmpty
+        && actsBC == [.reply 11 (.refused .invalid)]
+        && cAfterBeginCommit.queue == cBegun.queue
+        && actsC == [.reply 12 (.refused .invalid)]
+        && cAfterCommit.queue == cBegun.queue),
     ("postgres: a pool of 10 with a runner of 1 gives 4 cores 3, 2, 2 and 2, and is refused for 10 cores or a runner of 0",
       (List.range 4).map (Postgres.coreSlice 10 1 4) == [3, 2, 2, 2]
         && Postgres.sliceProblem 10 1 9 == none && (Postgres.sliceProblem 10 1 10).isSome
@@ -342,7 +382,7 @@ def replyTests : List (String × Bool) :=
       let prepCfg : Conn.Config := { cfg with prepared_max := 4 }
       let st1 : Statement := { sql := "SELECT 1", prepare := true }
       let st2 : Statement := { sql := "SELECT 2", prepare := true }
-      let req := Request.batch (some .serializableReadOnly) [st1, st2]
+      let req := Request.batch (.begin .serializableReadOnly) [st1, st2]
       let c0 : Conn := { phase := .ready }
       let u1 := Conn.use prepCfg c0 req
       let (c1, _) := Conn.submit prepCfg 1 req c0
@@ -719,7 +759,7 @@ def psqlTests : IO (List (String × Bool)) := do
     && second (Script.exec .rollback *> Script.exec insert) == some true
   let stopUnknown := flag (Script.statement { sql := "INSERT INTO t VALUES (1)" }) == some true
     && flag (Script.exec .commit) == some true
-    && flag (Script.exec (.batch none [{ sql := "DELETE FROM t" }])) == some true
+    && flag (Script.exec (.batch .continueTx [{ sql := "DELETE FROM t" }])) == some true
     && flag (Script.exec (.begin .serializable)) == some false
     && flag (Script.exec .rollback) == some false
   -- Regression tests for CoreMachine fuel boundaries (drainLoop 255/256/260 local draws,

@@ -30,7 +30,11 @@ theorem run_of_not_wrote {eff : Effect} {β : Type} (t : DbM eff S E β) (m : Mo
   | moment k ih => exact ih m i db h hw
   | freshIdK _ k ih => exact ih (ids i) (i + 1) db h hw
   | read op k ih => exact ih (op.eval db) i db h hw
+  | readPure _ _ =>
+    simp only [DbM.run, Except.ok.injEq, Prod.mk.injEq] at h
+    exact h.2.1.symm
   | write _ _ _ => simp [wrote, DbM.wrote] at hw
+  | writePure _ _ => simp [wrote, DbM.wrote] at hw
   | bothK l r k ihl ihr ihk =>
     simp only [DbM.run] at h
     simp only [wrote, DbM.wrote, Bool.or_eq_false_iff] at hw
@@ -47,6 +51,21 @@ theorem run_of_not_wrote {eff : Effect} {β : Type} (t : DbM eff S E β) (m : Mo
         rcases rr with ⟨ar, db₂, i₂⟩
         simp only [hr] at h hwk
         exact (ihk (al, ar) i₂ db₂ h hwk).trans ((ihr i₁ db₁ hr hwr).trans (ihl i db hl hwl))
+  | bothPure l r f ihl ihr =>
+    simp only [DbM.run] at h
+    simp only [wrote, DbM.wrote, Bool.or_eq_false_iff] at hw
+    obtain ⟨hwl, hwrest⟩ := hw
+    cases hl : l.run m ids i db with
+    | error _ => simp [hl] at h
+    | ok rl =>
+      rcases rl with ⟨al, db₁, i₁⟩
+      simp only [hl] at h hwrest
+      cases hr : r.run m ids i₁ db₁ with
+      | error _ => simp [hr] at h
+      | ok rr =>
+        rcases rr with ⟨ar, db₂, i₂⟩
+        simp only [hr, Except.ok.injEq, Prod.mk.injEq] at h
+        exact h.2.1.symm.trans ((ihr i₁ db₁ hr hwrest).trans (ihl i db hl hwl))
 
 /-- What a task after a step saw: nothing, or what a task before it saw and at most one thing
 more, which if a live query's answer is of the database and the commits before the step. -/

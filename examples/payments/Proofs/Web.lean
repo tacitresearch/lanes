@@ -129,7 +129,7 @@ theorem orderStatus_shows (config : Config) (db : ShopDb) (order : OrderId) :
     exact List.mem_cons_of_mem _ (List.mem_cons_self ..)
   intro lb
   have hq : ∀ m, (statusQuery order).runQuery m db = .ok ((db.orders.get order).map (·.status)) :=
-    fun m => by simp [statusQuery, Db.DbM.runQuery_map, Except.map]
+    fun m => by simp [statusQuery, Db.DbM.runQuery_bind, Db.DbM.pure_eq]
   simp only [lb, orderStatus, HandlerM.run_bind, HandlerM.run_total, Workflow.Of.query_bind,
     Loopback.runProgram_query, Loopback.ofSchema_runQuery, Loopback.ofSchema_db]
   cases h : db.orders.get order <;> simp [hq, h, Except.mapError, Said.order]

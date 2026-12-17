@@ -69,6 +69,7 @@ private def scanAll (t : Db.Sql.Table) : Sql.Scan := { table := t, limit := Scan
 def ran (what : String) : Reply → Except String Rows
   | .rows r => .ok r
   | .batchRows _ => .error s!"{what}: unexpected batch reply"
+  | .batchCommitted _ => .error s!"{what}: committed, in the run's transaction"
   | .error fields => .error s!"{what}: refused, {Sql.sqlstate fields}"
   | .committed => .error s!"{what}: committed, in the run's transaction"
   | .rolledBack => .error s!"{what}: rolled back"

@@ -388,9 +388,10 @@ theorem close_refuses {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S 
     (accepts (E := E) cfg ref id now_s).run m' ids' i₂ db' = .ok (none, db', i₂) ∧
     (holder (E := E) (eff := .read) cfg ref id now_s).run m' ids' i₂ db' = .ok (none, db', i₂) := by
   unfold close at hclose
-  change ((ref.delete id).bind fun _ => DbM.pure ()).run m ids i db = _ at hclose
-  rw [DbM.run_bind] at hclose
-  simp only [TableRef.delete, TableRef.deleteOp, DbM.run, Except.ok.injEq, Prod.mk.injEq] at hclose
+  change (((fun _ => ()) <$> ref.delete id)).run m ids i db = _ at hclose
+  rw [DbM.run_map] at hclose
+  simp only [TableRef.delete, TableRef.deleteOp, DbM.run, Except.map, Except.ok.injEq,
+    Prod.mk.injEq] at hclose
   obtain ⟨-, rfl, -⟩ := hclose
   constructor
   · unfold accepts
@@ -635,16 +636,15 @@ theorem claim_once {S E : Type} [DbState S] (ref : TableRef S String SingleUseTo
   | none =>
     simp [hget, DbM.pure_eq, DbM.run] at hclaim
   | some row =>
-    rw [hget] at hclaim
-    dsimp only at hclaim
+    simp only [hget] at hclaim
     by_cases hpurp : row.purpose = purpose
     · simp only [hpurp, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hclaim
       by_cases hlt : now_s < row.expiresAt_s
       · simp only [hlt, ↓reduceIte] at hclaim
-        change (((ref.delete tokenHash).bind fun _ => DbM.pure ()).bind
+        change ((((fun _ => ()) <$> ref.delete tokenHash)).bind
           fun _ => DbM.pure (some row)).run m ids i db = _ at hclaim
-        rw [DbM.run_bind, DbM.run_bind] at hclaim
-        simp only [TableRef.delete, TableRef.deleteOp, DbM.run, Except.ok.injEq,
+        rw [DbM.run_bind, DbM.run_map] at hclaim
+        simp only [TableRef.delete, TableRef.deleteOp, DbM.run, Except.map, Except.ok.injEq,
           Prod.mk.injEq, Option.some.injEq] at hclaim
         obtain ⟨rfl, rfl, -⟩ := hclaim
         have hgone :
@@ -656,10 +656,10 @@ theorem claim_once {S E : Type} [DbState S] (ref : TableRef S String SingleUseTo
         rw [DbM.bind_eq, DbM.run_bind]
         simp [TableRef.get, TableRef.getOp, TableRef.get_set, DbM.pure_eq, DbM.run]
       · simp only [hlt, ↓reduceIte] at hclaim
-        change (((ref.delete tokenHash).bind fun _ => DbM.pure ()).bind
+        change ((((fun _ => ()) <$> ref.delete tokenHash)).bind
           fun _ => DbM.pure none).run m ids i db = _ at hclaim
-        rw [DbM.run_bind, DbM.run_bind] at hclaim
-        simp [TableRef.delete, TableRef.deleteOp, DbM.run] at hclaim
+        rw [DbM.run_bind, DbM.run_map] at hclaim
+        simp [TableRef.delete, TableRef.deleteOp, DbM.run, Except.map] at hclaim
     · simp [bne_iff_ne, hpurp, DbM.pure_eq, DbM.run] at hclaim
 
 /-- **Expired single-use tokens cannot be claimed (`DbM`).** When `tokenHash` is stored with
@@ -678,11 +678,11 @@ theorem claim_expired {S E : Type} [DbState S] (ref : TableRef S String SingleUs
   · refine ⟨db, ?_⟩
     simp [hpurp, DbM.pure_eq, DbM.run]
   · refine ⟨ref.setMap db ((ref.getMap db).deleteReturning tokenHash).2, ?_⟩
-    simp only [hpurp, hnotlt, ↓reduceIte]
-    change (((ref.delete tokenHash).bind fun _ => DbM.pure ()).bind
+    simp only [hpurp, hnotlt, ↓reduceIte, Bool.false_eq_true]
+    change ((((fun _ => ()) <$> ref.delete tokenHash)).bind
       fun _ => DbM.pure none).run m ids i db = _
-    rw [DbM.run_bind, DbM.run_bind]
-    simp [TableRef.delete, TableRef.deleteOp, DbM.run]
+    rw [DbM.run_bind, DbM.run_map]
+    simp [TableRef.delete, TableRef.deleteOp, DbM.run, Except.map]
 
 /-- **Unexpired single-use tokens survive pruning (`DbM`).** `pruneBefore ref cutoff_s` preserves
 every row with `cutoff_s ≤ row.expiresAt_s`. -/
@@ -717,7 +717,7 @@ theorem claim_writesOnly {S E : Type} [DbState S] (ref : TableRef S String Singl
     (tokenHash purpose : String) (now_s : Int64) :
     (claim (E := E) ref tokenHash purpose now_s).WritesOnly [⟨ref⟩] := by
   unfold claim
-  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  refine DbM.writesOnly_bind (TableRef.writesOnly_readPure _ _ _) ?_
   intro r
   cases r with
   | none => exact DbM.writesOnly_pure _ _
@@ -726,10 +726,10 @@ theorem claim_writesOnly {S E : Type} [DbState S] (ref : TableRef S String Singl
     split
     · exact DbM.writesOnly_pure _ _
     · split
-      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
-        exact DbM.writesOnly_bind (TableRef.writesOnly_delete ref tokenHash) (fun _ => DbM.writesOnly_pure _ _)
-      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
-        exact DbM.writesOnly_bind (TableRef.writesOnly_delete ref tokenHash) (fun _ => DbM.writesOnly_pure _ _)
+      · exact DbM.writesOnly_bind (DbM.writesOnly_map _ (TableRef.writesOnly_delete ref tokenHash))
+          (fun _ => DbM.writesOnly_pure _ _)
+      · exact DbM.writesOnly_bind (DbM.writesOnly_map _ (TableRef.writesOnly_delete ref tokenHash))
+          (fun _ => DbM.writesOnly_pure _ _)
 
 /-- `SingleUseTokens.pruneBefore` writes only through `ref`, leaving every disjoint table unchanged. -/
 theorem pruneBefore_writesOnly {S E : Type} [DbState S] (ref : TableRef S String SingleUseTokenRow)
@@ -1088,16 +1088,16 @@ theorem store_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × S
     (scope : Option String) (now_s : Int64) :
     (store (E := E) ref provider subject refreshTokenEnc accessTokenEnc expiresAt_s scope now_s).WritesOnly [⟨ref⟩] := by
   unfold store
-  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  refine DbM.writesOnly_bind (TableRef.writesOnly_readPure _ _ _) ?_
   intro prev
-  exact DbM.writesOnly_bind (TableRef.writesOnly_upsert ref _) (fun _ => DbM.writesOnly_pure _ _)
+  exact DbM.writesOnly_map _ (TableRef.writesOnly_upsert ref _)
 
 theorem claimRefresh_writesOnly {S E : Type} [DbState S]
     (ref : TableRef S (String × String) OAuthTokenRow)
     (provider subject : String) (now_s lease_s : Int64) :
     (claimRefresh (E := E) ref provider subject now_s lease_s).WritesOnly [⟨ref⟩] := by
   unfold claimRefresh
-  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  refine DbM.writesOnly_bind (TableRef.writesOnly_readPure _ _ _) ?_
   intro r
   cases r with
   | none => exact DbM.writesOnly_pure _ _
@@ -1107,15 +1107,15 @@ theorem claimRefresh_writesOnly {S E : Type} [DbState S]
     · exact DbM.writesOnly_pure _ _
     · split
       · exact DbM.writesOnly_pure _ _
-      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
-        exact DbM.writesOnly_bind (TableRef.writesOnly_replace ref _) (fun _ => DbM.writesOnly_pure _ _)
+      · exact DbM.writesOnly_bind (DbM.writesOnly_map _ (TableRef.writesOnly_replace ref _))
+          (fun _ => DbM.writesOnly_pure _ _)
 
 theorem releaseRefreshLease_writesOnly {S E : Type} [DbState S]
     (ref : TableRef S (String × String) OAuthTokenRow)
     (provider subject : String) (expectedVersion : Int64) :
     (releaseRefreshLease (E := E) ref provider subject expectedVersion).WritesOnly [⟨ref⟩] := by
   unfold releaseRefreshLease
-  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  refine DbM.writesOnly_bind (TableRef.writesOnly_readPure _ _ _) ?_
   intro r
   cases r with
   | none => exact DbM.writesOnly_pure _ _
@@ -1125,8 +1125,8 @@ theorem releaseRefreshLease_writesOnly {S E : Type} [DbState S]
     · exact DbM.writesOnly_pure _ _
     · split
       · exact DbM.writesOnly_pure _ _
-      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
-        exact DbM.writesOnly_bind (TableRef.writesOnly_replace ref _) (fun _ => DbM.writesOnly_pure _ _)
+      · exact DbM.writesOnly_bind (DbM.writesOnly_map _ (TableRef.writesOnly_replace ref _))
+          (fun _ => DbM.writesOnly_pure _ _)
 
 theorem rotate_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
     (provider subject : String) (expectedVersion : Int64)
@@ -1135,7 +1135,7 @@ theorem rotate_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × 
     (rotate (E := E) ref provider subject expectedVersion newAccessTokenEnc newExpiresAt_s
       rotatedRefreshTokenEnc newScope now_s).WritesOnly [⟨ref⟩] := by
   unfold rotate
-  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  refine DbM.writesOnly_bind (TableRef.writesOnly_readPure _ _ _) ?_
   intro r
   cases r with
   | none => exact DbM.writesOnly_pure _ _
@@ -1145,14 +1145,14 @@ theorem rotate_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × 
     · exact DbM.writesOnly_pure _ _
     · split
       · exact DbM.writesOnly_pure _ _
-      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
-        exact DbM.writesOnly_bind (TableRef.writesOnly_replace ref _) (fun _ => DbM.writesOnly_pure _ _)
+      · exact DbM.writesOnly_bind (DbM.writesOnly_map _ (TableRef.writesOnly_replace ref _))
+          (fun _ => DbM.writesOnly_pure _ _)
 
 theorem revoke_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
     (provider subject : String) (expectedVersion : Int64) (now_s : Int64) :
     (revoke (E := E) ref provider subject expectedVersion now_s).WritesOnly [⟨ref⟩] := by
   unfold revoke
-  refine DbM.writesOnly_bind (TableRef.writesOnly_read _ _) ?_
+  refine DbM.writesOnly_bind (TableRef.writesOnly_readPure _ _ _) ?_
   intro r
   cases r with
   | none => exact DbM.writesOnly_pure _ _
@@ -1162,8 +1162,8 @@ theorem revoke_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × 
     · exact DbM.writesOnly_pure _ _
     · split
       · exact DbM.writesOnly_pure _ _
-      · refine DbM.writesOnly_bind ?_ (fun _ => DbM.writesOnly_pure _ _)
-        exact DbM.writesOnly_bind (TableRef.writesOnly_replace ref _) (fun _ => DbM.writesOnly_pure _ _)
+      · exact DbM.writesOnly_bind (DbM.writesOnly_map _ (TableRef.writesOnly_replace ref _))
+          (fun _ => DbM.writesOnly_pure _ _)
 
 theorem delete_writesOnly {S E : Type} [DbState S] (ref : TableRef S (String × String) OAuthTokenRow)
     (provider subject : String) :

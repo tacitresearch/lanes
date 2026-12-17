@@ -506,7 +506,7 @@ def classify : Reply → Verdict
     else .error (sqlstate fields)
   | .unknown | .stale _ | .refused .notReady | .refused .busy => .dropped
   | .tooLarge | .refused .invalid => .error "54000"
-  | .batchRows _ | .committed | .rolledBack => .error ""
+  | .batchRows _ | .batchCommitted _ | .committed | .rolledBack => .error ""
 
 /-- The rows of a reply to a statement sent alone, outside an attempt; `none` for every other
 verdict, which the caller reports with the reply. -/
@@ -525,7 +525,7 @@ def committed {E A : Type} (a : A) : Reply → Attempt E A
     else .error (sqlstate fields)
   | .refused _ => .dropped
   | .unknown => .unknown
-  | .rows _ | .batchRows _ | .rolledBack | .tooLarge | .stale _ => .error ""
+  | .rows _ | .batchRows _ | .batchCommitted _ | .rolledBack | .tooLarge | .stale _ => .error ""
 
 /-- An attempt whose `COMMIT` was sent is tried again only when the server answered it with a
 conflict. -/
@@ -840,7 +840,28 @@ def replyBatch {E A : Type} (ops : List Sql.Op) (r : Reply) :
     else .error (.error (sqlstate fields))
   | .unknown | .stale _ | .refused .notReady | .refused .busy => .error .dropped
   | .tooLarge | .refused .invalid => .error (.error "54000")
-  | .rows _ | .committed | .rolledBack => .error (.error "")
+  | .rows _ | .batchCommitted _ | .committed | .rolledBack => .error (.error "")
+
+/-- Classify a `Reply` to a commit-coalesced `Request.batch _ _ true` of `ops`.
+Because `COMMIT` was pipelined in the same `Sync`, connection drops, `unavailable` SQLSTATEs,
+`tooLarge`, and unexpected replies return `.error .unknown` (never retried), whereas retryable
+SQL errors (`40001`/`40P01`/`23505`) and pre-send refusals (`refused`/`stale`) did not commit. -/
+def replyBatchCommitted {E A : Type} (ops : List Sql.Op) (r : Reply) :
+    Except (Attempt E A) (List Sql.Result) :=
+  match r with
+  | .batchCommitted rss =>
+    if rss.length != ops.length then .error .unknown
+    else
+      match (ops.zip rss).mapM (fun (o, rows) => sqlOpAnswer o rows) with
+      | some results => .ok results
+      | none => .error .unknown
+  | .error fields =>
+    if retryable (sqlstate fields) then .error .conflict
+    else if unavailable (sqlstate fields) then .error .unknown
+    else .error (.error (sqlstate fields))
+  | .refused .notReady | .refused .busy | .stale _ => .error .dropped
+  | .refused .invalid => .error (.error "54000")
+  | .unknown | .tooLarge | .rows _ | .batchRows _ | .committed | .rolledBack => .error .unknown
 
 /-! ## A value reads back from its parameter -/
 
@@ -958,7 +979,7 @@ def claimSkipLockedAttempt {E : Type} (table : Table) :
   | .refused .notReady | .refused .busy | .stale _ => .dropped
   | .refused .invalid => .error "54000"
   | .tooLarge | .unknown => .unknown
-  | .batchRows _ | .committed | .rolledBack => .error ""
+  | .batchRows _ | .batchCommitted _ | .committed | .rolledBack => .error ""
 
 /-- **An autocommit `claimSkipLockedStmt` is never retried after a possible commit**: `Retry.next`
 retries only on failures known to precede commit (`.refused .notReady`, `.refused .busy`, `.stale`,

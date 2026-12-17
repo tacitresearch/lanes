@@ -69,10 +69,12 @@ inductive ParityReq where
   | countOwner (owner : String)
   | scanInOwners (owners : List String)
   | scanNotes (owner : String)
+  | bothUpsert (a b : ParityItem)
   deriving DecidableEq, Repr
 
 inductive ParityAns where
   | bool (b : Bool)
+  | boolPair (a b : Bool)
   | opt (r : Option ParityItem)
   | rows (rs : List ParityItem)
   | nat (n : Nat)
@@ -107,6 +109,8 @@ def parityTxn : ParityReq → TxnM ParityItemsDb String ParityAns
     let rs ← ParityItemsDb.itemsRef.scanWhere (parity_items.col.owner.eq owner)
       (parity_items.col.score.asc ++ parity_items.col.id.asc) 10
     return .notes (rs.map (·.note))
+  | .bothUpsert a b =>
+    (fun (x, y) => .boolPair x y) <$> DbM.both (ParityItemsDb.itemsRef.upsert a) (ParityItemsDb.itemsRef.upsert b)
 
 def parityScript : List ParityReq :=
   let a1 : ParityItem := { id := 1, owner := "alice", score := 10, tag := "t1", note := some "first" }
@@ -137,11 +141,13 @@ def parityScript : List ParityReq :=
     .upsert { a2 with score := 25, note := some "upserted" },
     .upsert { id := 4, owner := "alice", score := 5, tag := "t3", note := none },
     .upsert { id := 4, owner := "alice", score := 5, tag := "t4", note := none },
+    .bothUpsert { id := 5, owner := "carol", score := 40, tag := "t5", note := some "p1" }
+                { id := 6, owner := "carol", score := 50, tag := "t6", note := some "p2" },
     .scanAsc "alice" none none 10,
     .delete 2,
     .delete 2,
     .countOwner "alice",
-    .getMany [1, 2, 3, 4] ]
+    .getMany [1, 2, 3, 4, 5, 6] ]
 
 def runScript (call : ParityReq → IO (Outcome String ParityAns)) : IO (List (Outcome String ParityAns)) :=
   parityScript.mapM call
@@ -150,6 +156,8 @@ def runScript (call : ParityReq → IO (Outcome String ParityAns)) : IO (List (O
 
 def postgresHardeningTests : List (String × Bool) :=
   let commitStage : Lanes.Postgres.LiveStage .write Unit String Unit := .commit () [] none
+  let batchCommitStage : Lanes.Postgres.LiveStage .write Unit String Unit :=
+    .batchCommit [(.get parity_items.table [.int 1], .get parity_items.table [.int 1])] (fun _ => .ok ()) [] none
   let rbStage : Lanes.Postgres.LiveStage .write Unit String Unit := .rollback (.aborted "x")
   let annStage : Lanes.Postgres.LiveStage .write Unit String Unit := .announce () [] none
   let opStage : Lanes.Postgres.LiveStage .write Unit String Unit :=
@@ -165,11 +173,12 @@ def postgresHardeningTests : List (String × Bool) :=
     [some "lanes_announced", some "changes", some "text", some "NO", none, some "UTF8"] ]
   let announcedKeys := compKeysGood ++ [[some "lanes_announced", some "xid"]]
   let pgIdxSql := Lanes.Postgres.Sql.indexesQuery.sql
-  [ ("postgres: LiveStage.stageError classifies IO failure during COMMIT as unknown",
-      commitStage.stageError == .unknown),
+  [ ("postgres: LiveStage.stageError classifies IO failure during COMMIT, batchCommit, and coalesced announce as unknown",
+      commitStage.stageError == .unknown
+        && batchCommitStage.stageError == .unknown
+        && annStage.stageError == .unknown),
     ("postgres: LiveStage.stageError preserves prior outcome during ROLLBACK and returns dropped otherwise",
       rbStage.stageError == .aborted "x"
-        && annStage.stageError == .dropped
         && opStage.stageError == .dropped),
     ("postgres: catalogDiff rejects reversed composite primary-key column order",
       Lanes.Postgres.Sql.catalogDiff [compTable] compCols compKeysGood == []

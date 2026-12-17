@@ -376,7 +376,7 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     DbM.both (w.get id1) (w.get id2)
   let frontierBatched :=
     match Lanes.Postgres.DbFrontier.collect { now_ms := 0, seed := 0 } pairQ with
-    | .batch ops _ => ops.length == 2
+    | .finalBatch ops _ | .batch ops _ => ops.length == 2
     | _ => false
   let readQ : QueryM WidgetDb String
       (Option Widget × List Widget × List Widget × Nat × Bool × Int64 × Option Int64 × Option Int64
@@ -465,6 +465,38 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
     (w.get id2 : QueryM WidgetDb String (Option Widget))
   let abortOk := abortRes == .aborted (.rejected 42)
     && (match afterAbort with | .ok (some row) => row.score == 35 | _ => false)
+  -- 5b. Pipelined writes in TxnM (`DbM.both` / `both3`) with 1-RTT tail COMMIT coalescing,
+  --     left-to-right read-after-write ordering, and atomic rollback on domain abort.
+  let pipeWriteTxn : TxnM WidgetDb String (Bool × Bool × Option Widget) :=
+    DbM.both3
+      (w.insert { id := 7001, tag := "pw1", score := 11, raw := .empty, note := some "p1" })
+      (w.insert { id := 7002, tag := "pw2", score := 22, raw := .empty, note := some "p2" })
+      (w.get 7001)
+  let pipeWriteRes ← PostgresLive.run db "pipeWrite" pipeWriteTxn
+  let pipeAbortTxn : TxnM WidgetDb WidgetErr Unit := do
+    let _ ← DbM.both
+      (w.patch 7001 (widgets.col.score.setCol 8888))
+      (w.patch 7002 (widgets.col.score.setCol 9999))
+    DbM.abort (.rejected 7)
+  let pipeAbortRes ← PostgresLive.run db "pipeAbort" pipeAbortTxn
+  let pipeLeftAbortTxn : TxnM WidgetDb WidgetErr (Unit × Bool) :=
+    DbM.both
+      (do
+        discard <| w.patch 7001 (widgets.col.score.setCol 7777)
+        DbM.abort (.rejected 8))
+      (w.patch 7002 (widgets.col.score.setCol 6666))
+  let pipeLeftAbortRes ← PostgresLive.run db "pipeLeftAbort" pipeLeftAbortTxn
+  let afterPipe ← PostgresLive.run db "afterPipe"
+    (DbM.both (w.get 7001) (w.get 7002) : QueryM WidgetDb String (Option Widget × Option Widget))
+  let pipeWriteOk :=
+    (match pipeWriteRes with
+      | .ok (true, true, some row1) => row1.score == 11 && row1.tag == "pw1"
+      | _ => false)
+    && pipeAbortRes == .aborted (.rejected 7)
+    && pipeLeftAbortRes == .aborted (.rejected 8)
+    && (match afterPipe with
+      | .ok (some r1, some r2) => r1.score == 11 && r2.score == 22
+      | _ => false)
   -- 7. freshId refill with Pool.Config.max = 1 and block = 2 does NOT deadlock + source = none fails closed!
   let pool1 ← Pool.new cfg { max := 1, waiting_max := 4 }
   let seqSmall : Sql.Sequence := { name := "lanes_widget_small_ids", block := 2 }
@@ -530,6 +562,8 @@ def dbmLive (cfg : Client.Config) : Async (List (String × Bool)) := do
       uniqOk),
     ("postgres dbm: typed abort E rolls back earlier writes and returns Outcome.aborted",
       abortOk),
+    ("postgres dbm: TxnM DbM.both/both3 write pipelining preserves left-to-right order and rolls back atomically on abort",
+      pipeWriteOk),
     ("postgres dbm: freshId refills across block boundaries with Pool.Config.max=1 without deadlock and fails closed when source=none",
       freshRefillOk),
     ("postgres dbm: concurrent freshId calls across block boundaries produce distinct positive IDs",

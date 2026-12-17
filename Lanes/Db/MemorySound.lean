@@ -38,6 +38,14 @@ theorem runDbMTracked_runViaSql {eff : Effect} {S E α : Type} [DbState S] (trac
         dsimp only
         rw [← ih v i db]
         cases runDbMTracked trackChanges moment ids (k v) i db <;> rfl
+  | readPure op f =>
+    simp only [runDbMTracked, DbM.runViaSql]
+    cases op.sql.exec db with
+    | error e => rfl
+    | ok res =>
+      obtain ⟨res, db₁⟩ := res
+      dsimp only
+      cases op.decode res <;> rfl
   | write _ op k ih =>
     simp only [runDbMTracked, DbM.runViaSql]
     cases op.sql.exec db with
@@ -51,6 +59,14 @@ theorem runDbMTracked_runViaSql {eff : Effect} {S E α : Type} [DbState S] (trac
         dsimp only
         rw [← ih v i db₁]
         cases runDbMTracked trackChanges moment ids (k v) i db₁ <;> rfl
+  | writePure _ op f =>
+    simp only [runDbMTracked, DbM.runViaSql]
+    cases op.sql.exec db with
+    | error e => rfl
+    | ok res =>
+      obtain ⟨res, db₁⟩ := res
+      dsimp only
+      cases op.decode res <;> rfl
   | bothK l r k ihl ihr ihk =>
     simp only [runDbMTracked, DbM.runViaSql]
     rw [← ihl i db]
@@ -67,6 +83,18 @@ theorem runDbMTracked_runViaSql {eff : Effect} {S E α : Type} [DbState S] (trac
         simp only [Except.map]
         rw [← ihk (a, b) i₂ db₂]
         cases runDbMTracked trackChanges moment ids (k (a, b)) i₂ db₂ <;> rfl
+  | bothPure l r f ihl ihr =>
+    simp only [runDbMTracked, DbM.runViaSql]
+    rw [← ihl i db]
+    cases runDbMTracked trackChanges moment ids l i db with
+    | error e => rfl
+    | ok p =>
+      obtain ⟨a, db₁, i₁, cs₁, sp₁⟩ := p
+      simp only [Except.map]
+      rw [← ihr i₁ db₁]
+      cases runDbMTracked trackChanges moment ids r i₁ db₁ with
+      | error e => rfl
+      | ok p => rfl
 
 namespace Held
 

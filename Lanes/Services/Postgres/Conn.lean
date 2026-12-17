@@ -47,14 +47,41 @@ structure Statement where
   prepare : Bool := false
   deriving DecidableEq, Repr, Hashable
 
+/-- Transaction boundary of a pipelined `Request.batch`, making opening and ending explicit at
+every call site instead of a positional boolean flag. -/
+inductive BatchTx where
+  /-- Continue an open transaction (`inTx → inTx`). -/
+  | continueTx
+  /-- Open a transaction at `isolation` and keep it open (`idle → inTx`). -/
+  | begin (isolation : Isolation)
+  /-- Continue an open transaction and append `COMMIT` (`inTx → idle`). -/
+  | commit
+  /-- Open a transaction at `isolation`, run the statements, and append `COMMIT` (`idle → idle`). -/
+  | beginCommit (isolation : Isolation)
+  deriving DecidableEq, Repr, Hashable
+
+namespace BatchTx
+
+def isolation? : BatchTx → Option Isolation
+  | .begin iso | .beginCommit iso => some iso
+  | .continueTx | .commit => none
+
+def commits : BatchTx → Bool
+  | .commit | .beginCommit _ => true
+  | .continueTx | .begin _ => false
+
+def opens (tx : BatchTx) : Bool := tx.isolation?.isSome
+
+end BatchTx
+
 inductive Request where
   | begin (isolation : Isolation)
   | statement (s : Statement)
   /-- `BEGIN` and the transaction's first statement, in one batch. -/
   | beginThen (isolation : Isolation) (first : Statement)
-  /-- Optional `BEGIN` followed by one or more statements ending with a single `Sync` (1-RTT
-  extended-query pipeline for `DbM.both`). -/
-  | batch (isolation : Option Isolation) (stmts : List Statement)
+  /-- One or more statements with explicit transaction boundary `tx`, ending with a single `Sync`
+  (1-RTT extended-query pipeline). -/
+  | batch (tx : BatchTx) (stmts : List Statement)
   | commit
   | rollback
   deriving DecidableEq, Repr, Hashable
@@ -72,14 +99,17 @@ inductive Refusal where
   | notReady
   /-- `inflight_max` requests are in flight. -/
   | busy
-  /-- It cannot be written: a NUL in the SQL, too many parameters, more than `message_max`. -/
+  /-- It cannot be written (NUL in SQL, too many parameters, > `message_max`) or violates the
+  connection's transaction state (e.g. `Request.batch .commit` outside a transaction). -/
   | invalid
   deriving DecidableEq, Repr, Hashable
 
 inductive Reply where
   | rows (rows : Rows)
-  /-- One `Rows` per statement in a `Request.batch`, in submission order. -/
+  /-- One `Rows` per statement in a non-committing `Request.batch`, in submission order. -/
   | batchRows (results : List Rows)
+  /-- One `Rows` per statement in a committing `Request.batch` that committed, in submission order. -/
+  | batchCommitted (results : List Rows)
   /-- The server's `ErrorResponse`; the SQLSTATE is the field of code `C`. -/
   | error (fields : List Field)
   /-- The server committed the transaction. -/
@@ -190,6 +220,7 @@ inductive Kind where
   | begin
   | statement
   | batch
+  | batchCommit
   | commit
   | rollback
   deriving DecidableEq, Repr, Hashable
@@ -197,7 +228,7 @@ inductive Kind where
 def Request.kind : Request → Kind
   | .begin _ => .begin
   | .statement _ | .beginThen .. => .statement
-  | .batch .. => .batch
+  | .batch tx _ => if tx.commits then .batchCommit else .batch
   | .commit => .commit
   | .rollback => .rollback
 
@@ -217,6 +248,8 @@ structure Pending where
   /-- Prepared statement name being evicted via `Close` before parsing a new one. -/
   closing : Option String := none
   named : Bool := false
+  /-- True if this `Request.batch` began a new transaction (`isolation.isSome`). -/
+  began : Bool := false
   /-- True while waiting for the leading `BEGIN` `CommandComplete` in a `Request.batch`. -/
   skipBegin : Bool := false
   /-- Completed statements of a `Request.batch`, newest first. -/
@@ -356,6 +389,9 @@ def Statement.messages (s : Statement) (u : Use := .once) : List Frontend :=
 def beginMessages (isolation : Isolation) : List Frontend :=
   [.parse "" (beginSql isolation) [], .bind "" "" [] [] [], .execute "" 0]
 
+def commitMessages : List Frontend :=
+  [.parse "" "COMMIT" [], .bind "" "" [] [] [], .execute "" 0]
+
 def batchStmtUse (names : List (Option String)) (prep : Option (Nat × String)) (i : Nat) : Use :=
   match prep with
   | some (idx, name) =>
@@ -364,10 +400,13 @@ def batchStmtUse (names : List (Option String)) (prep : Option (Nat × String)) 
   | none =>
     match names[i]? with | some (some n) => .prepared n | _ => .once
 
-def Request.messagesBatch (iso : Option Isolation) (stmts : List Statement)
+def Request.messagesBatch (tx : BatchTx) (stmts : List Statement)
     (names : List (Option String)) (prep : Option (Nat × String) := none) : List Frontend :=
   let body := (stmts.zipIdx).flatMap fun (s, i) => Statement.messages s (batchStmtUse names prep i)
-  (match iso with | some i => beginMessages i | none => []) ++ body ++ [.sync]
+  (match tx.isolation? with | some i => beginMessages i | none => [])
+    ++ body
+    ++ (if tx.commits then commitMessages else [])
+    ++ [.sync]
 
 def Request.messages (r : Request) (u : Use := .once) : List Frontend :=
   match r with
@@ -376,10 +415,10 @@ def Request.messages (r : Request) (u : Use := .once) : List Frontend :=
   | .rollback => [.query "ROLLBACK"]
   | .statement s => Statement.messages s u ++ [.sync]
   | .beginThen isolation first => beginMessages isolation ++ Statement.messages first u ++ [.sync]
-  | .batch iso stmts =>
+  | .batch tx stmts =>
     match u with
-    | .batch names prep => Request.messagesBatch iso stmts names prep
-    | _ => Request.messagesBatch iso stmts (stmts.map fun _ => none) none
+    | .batch names prep => Request.messagesBatch tx stmts names prep
+    | _ => Request.messagesBatch tx stmts (stmts.map fun _ => none) none
 
 def Request.statement? : Request → Option Statement
   | .statement s | .beginThen _ s => some s
@@ -473,6 +512,16 @@ def outcome (p : Pending) (before after : TxStatus) : Reply :=
     | .batch =>
       if p.suspended ∨ cfg.rows_max < p.count ∨ cfg.replyBytes_max < p.bytes then .tooLarge
       else .batchRows p.completed.reverse
+    | .batchCommit =>
+      if p.suspended ∨ cfg.rows_max < p.count ∨ cfg.replyBytes_max < p.bytes then .tooLarge
+      else
+        match p.completed with
+        | c :: rest =>
+          if c.tag = "COMMIT" ∧ (p.began = true ∧ before = .idle ∨ p.began = false ∧ before = .inTx)
+              ∧ after = .idle then .batchCommitted rest.reverse
+          else if c.tag = "COMMIT" ∧ after = .idle then .unknown
+          else .rolledBack
+        | [] => .rolledBack
     | .begin | .statement =>
       if p.suspended ∨ cfg.rows_max < p.count ∨ cfg.replyBytes_max < p.bytes then .tooLarge
       else .rows { columns := p.columns, rows := p.rows.reverse, tag := p.tag.getD "" }
@@ -528,7 +577,7 @@ def onReply (c : Conn) (p : Pending) (rest : List Pending) : Backend → Conn ×
       | none => fail c .protocol
   | .commandComplete tag =>
     let p' := match p.kind with
-      | .batch =>
+      | .batch | .batchCommit =>
         if p.skipBegin then
           { p with skipBegin := false, columns := [], rows := [], tag := none }
         else
@@ -712,18 +761,27 @@ def touchFor (r : Request) (u : Use) (prepared : List (String × String)) : List
     | none => prepared
   | _, _ => prepared
 
+/-- Whether a committing `Request.batch` is compatible with the connection's transaction state
+before sending any bytes to PostgreSQL: committing batches require an empty in-flight queue so
+the server's `TxStatus` is known with certainty (`.inTx` for `.commit`, `.idle` for `.beginCommit`). -/
+def txCompatible (c : Conn) (r : Request) : Bool :=
+  match r with
+  | .batch .commit _ => c.queue.isEmpty && c.status == .inTx
+  | .batch (.beginCommit _) _ => c.queue.isEmpty && c.status == .idle
+  | _ => true
+
 def submit (id : Nat) (r : Request) (c : Conn) : Conn × List Action :=
   if c.phase ≠ .ready then (c, [.reply id (.refused .notReady)])
   else if cfg.inflight_max ≤ c.queue.length then (c, [.reply id (.refused .busy)])
   else
     let u := use cfg c r
-    if !valid cfg r u then (c, [.reply id (.refused .invalid)])
+    if !txCompatible c r || !valid cfg r u then (c, [.reply id (.refused .invalid)])
     else
-      let skipBegin := match r with | .batch iso _ => iso.isSome | _ => false
+      let began := match r with | .batch tx _ => tx.opens | _ => false
       ({ c with prepared := touchFor r u c.prepared
                 queue := c.queue ++ [{ id, kind := Request.kind r, preparing := Request.preparing r u,
                                        closing := Request.closing r u, named := u.usesNamed,
-                                       skipBegin }] },
+                                       began, skipBegin := began }] },
         [.query id (Request.encode r u)])
 
 /-- The start-up message, pinning `client_encoding=UTF8` and `bytea_output=hex`. -/
