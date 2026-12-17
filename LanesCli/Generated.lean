@@ -156,8 +156,9 @@ def trustedPlan (root : System.FilePath) : IO Plan := do
 /-- The three categories of unproved code listed in `TRUST.md`:
 - `core`: core runtime IO, C bindings, OpenSSL FFI wrappers, `LanesReach` IO helpers, and the
   default PostgreSQL IO driver.
-- `pureUnproved`: pure Lean modules listed in `TRUST.md` (differentially tested against external
-  oracles or partially proved state machines, not IO or C).
+- `pureUnproved`: pure unproved Lean modules listed in `TRUST.md` (not IO or C; includes
+  syntax/types and a subset that are differentially tested against external oracles or partially
+  proved state machines).
 - `optional`: optional service adapters — SQLite, S3, and Redis (compiled and linked only when
   imported), plus SigV4, outbound HTTP client, OAuth/OIDC sign-in, and SMTP mail (imported by the
   umbrella `Lanes` module, exercised only when configured). -/
@@ -247,9 +248,9 @@ def formatStats (b : Breakdown) : String :=
   let rpad := fun (s : String) => String.ofList (List.replicate (w - s.length) ' ') ++ s
   "\n".intercalate [
     s!"{withCommas total.lines} lines across {total.files} files listed in TRUST.md",
-    s!"  core runtime & C:             {rpad cStr} lines ({b.core.files} files)",
-    s!"  pure (oracle/partial proof):  {rpad pStr} lines ({b.pureUnproved.files} files)",
-    s!"  optional service adapters:    {rpad oStr} lines ({b.optional.files} files)"
+    s!"  core runtime & C:          {rpad cStr} lines ({b.core.files} files)",
+    s!"  pure unproved Lean:        {rpad pStr} lines ({b.pureUnproved.files} files)",
+    s!"  optional service adapters: {rpad oStr} lines ({b.optional.files} files)"
   ]
 
 /-! ## The README's trusted-line total -/
@@ -265,7 +266,7 @@ def readmeTotalTail : String := " lines as `lake exe lanes stats` prints it"
 each bucket rounded to the nearest thousand. -/
 def formatReadmeBreakdown (b : Breakdown) : String :=
   s!" (roughly {withCommas (roundedTotal b.core.lines)} core runtime/C, "
-    ++ s!"{withCommas (roundedTotal b.pureUnproved.lines)} pure oracle-tested/state machines, and "
+    ++ s!"{withCommas (roundedTotal b.pureUnproved.lines)} pure unproved Lean, and "
     ++ s!"{withCommas (roundedTotal b.optional.lines)} optional service adapters)"
 
 /-- Strip a leading ` (roughly ...)` clause on the same line, if present. -/

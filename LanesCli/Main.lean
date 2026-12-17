@@ -40,8 +40,8 @@ Usage:
       kind (build, proof, check or test): the test driver's (`lake test -- --json`), or the
       build's failure when the driver did not build.
   lanes stats
-      Print the unproved line total and 3-bucket breakdown (core runtime & C, pure oracle/partial
-      proof, and optional service adapters) across files listed in TRUST.md.
+      Print the unproved line total and 3-bucket breakdown (core runtime & C, pure unproved Lean,
+      and optional service adapters) across files listed in TRUST.md.
   lanes receipt [--app <dir>]
       Print the application's receipt, which its SPEC.md holds: commands, migrations, routes,
       gated theorem statements without proofs, and the TRUST.md sections reached
