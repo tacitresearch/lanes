@@ -66,7 +66,7 @@ private structure TopicEntry where
 private structure ChangeTopicEntry where
   reqId : ReqId
   runChanges : ReqId → List Db.Change → (Option (List WebSocket.Message) → BaseIO Unit) → BaseIO Unit
-  deliver : Std.HashMap ReqId (Nat → List Db.Change → List WebSocket.Message → BaseIO Unit) := {}
+  deliver : Std.HashMap ReqId (Option (Nat × List Db.Change × List WebSocket.Message) → BaseIO Unit) := {}
   onLost : List WebSocket.Message
   inFlight : Bool := false
   pendingPoll : Bool := false
@@ -253,10 +253,14 @@ private def Shell.failClosedChangeTargets (sh : Shell S E Cmd C A) (key : WsTopi
         sh.cancelWs subId
         sh.place.wsPush subId (.close 1012 "lagged")
   else
+    let deliverMap := match (← sh.changeMeta.get)[key]? with
+      | some cur => cur.deliver
+      | none => {}
     let active ← sh.ws.get
     for subId in targets do
       if active.contains subId then
-        for m in onLost do sh.place.wsPush subId m.push
+        if let some deliverFn := deliverMap[subId]? then
+          deliverFn none
 
 /-- Run one shared single-flight `onChanges` query for `WsWatch.changes` topic `key` on this core.
 Snapshots the eligible subscriber `targets` at drain time so subscribers joining while `onChanges`
@@ -298,7 +302,7 @@ private partial def Shell.pollChangeTopic (sh : Shell S E Cmd C A) (key : WsTopi
         for subId in targets do
           if active.contains subId then
             if let some deliverFn := curEntry.deliver[subId]? then
-              deliverFn qGen cs frames
+              deliverFn (some (qGen, cs, frames))
       | none =>
         sh.failClosedChangeTargets key entry.onLost targets
       let repoll ← sh.changeMeta.modifyGet fun m =>
@@ -577,7 +581,9 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
           let minSafeGenRef ← IO.mkRef (0 : Nat)
           let pendingChangesRef ← IO.mkRef WsTopic.ChangeQueue.empty
           let catchupFuelRef ← IO.mkRef (4 : Nat)
+          let catchupEpochRef ← IO.mkRef (0 : Nat)
           let failClosedSelf : BaseIO Unit := do
+            catchupEpochRef.modify (· + 1)
             catchingUpRef.set false
             pendingChangesRef.set WsTopic.ChangeQueue.empty
             minSafeGenRef.set 0
@@ -592,10 +598,12 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
           let rec runCatchup : Nat → List Db.Change → BaseIO Unit
             | 0, _ => failClosedSelf
             | fuel + 1, cs => do
+              let myEp ← catchupEpochRef.modifyGet fun e => (e + 1, e + 1)
               catchingUpRef.set true
               catchupFuelRef.set fuel
               sh.driver.query id (name ++ ".catchup") (← sh.moment) (cw.onChanges cs) fun
                 | .ok (some frames) => do
+                  if (← catchupEpochRef.get) != myEp then return
                   if !(← sh.ws.get).contains id then
                     catchingUpRef.set false
                     pendingChangesRef.set WsTopic.ChangeQueue.empty
@@ -610,10 +618,12 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
                     catchingUpRef.set false
                   | .ready moreCs =>
                     runCatchup fuel moreCs
-                | .ok none | .aborted _ | .failed _ | .unknown _ =>
+                | .ok none | .aborted _ | .failed _ | .unknown _ => do
+                  if (← catchupEpochRef.get) != myEp then return
                   failClosedSelf
-          let deliverFrames : Nat → List Db.Change → List WebSocket.Message → BaseIO Unit :=
-            fun qGen cs frames => do
+          let deliverFrames : Option (Nat × List Db.Change × List WebSocket.Message) → BaseIO Unit
+            | none => failClosedSelf
+            | some (qGen, cs, frames) => do
               if ← catchingUpRef.get then
                 let q' ← pendingChangesRef.modifyGet fun q =>
                   let q1 := q.push sh.opts.wsTopics.changes_max (.commit (Db.Version.ofCount 0) cs)
@@ -640,7 +650,7 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
                 sh.driver.query reqId kind (← sh.moment) (cw.onChanges cs) fun
                   | .ok (some frames) => done (some frames)
                   | .ok none | .aborted _ | .failed _ | .unknown _ => done none
-              deliver := ({} : Std.HashMap ReqId (Nat → List Db.Change → List WebSocket.Message → BaseIO Unit)).insert id deliverFrames
+              deliver := ({} : Std.HashMap ReqId (Option (Nat × List Db.Change × List WebSocket.Message) → BaseIO Unit)).insert id deliverFrames
               onLost := cw.onLost }
             sh.changeMeta.modify fun m => m.insert key entry
           match outcome with
