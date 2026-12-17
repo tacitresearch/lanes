@@ -310,7 +310,7 @@ def pollTopic {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
         | .none | .perSocket _ => none
   -- Reconcile any subscriber in `hub` whose connection was removed or closed since the last poll.
   let hub0 := hub.topics.foldl (fun h (key, topic) =>
-    topic.subs.foldl (fun h' (subId, _) =>
+    topic.subs.fold (fun h' subId _ =>
       if activePairs.any (fun p => p.1 == key && p.2 == subId) then h'
       else (h'.leave key subId).1) h) hub
   let rec joinAll (hub : WsTopic.Hub)

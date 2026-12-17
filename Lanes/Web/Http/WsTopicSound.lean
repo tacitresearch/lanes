@@ -210,102 +210,263 @@ theorem ring_sorted (cfg : Config) (t : Topic) (rawBatches : List WsTopicBatch)
     hs.append hacc.2
   exact (evict_sorted cfg hcomb).2
 
-/-! ### `fanOut` lemmas for `no_duplicate_delivery` and `no_silent_drop` -/
+/-! ### `Std.HashMap` subscriber cursor theorems (`init`, `join`, `leave`, `advanceSub`) -/
+
+theorem subCursor?_init (id k : ReqId) (initCursor : Int64) :
+    (Topic.init id initCursor).subCursor? k = if k == id then some initCursor else none := by
+  by_cases h : k = id
+  · subst h; simp [Topic.init, subCursor?]
+  · have hne : id ≠ k := Ne.symm h
+    simp [Topic.init, subCursor?, h, hne]
+
+theorem subCursor?_leave (t : Topic) (id k : ReqId) :
+    (t.leave id).subCursor? k = if k == id then none else t.subCursor? k := by
+  by_cases h : k = id
+  · subst h; simp [leave, subCursor?]
+  · have hne : id ≠ k := Ne.symm h
+    simp [leave, subCursor?, h, Std.HashMap.getElem?_erase, hne]
+
+theorem subCursor?_advanceSub_self (t : Topic) (id : ReqId) (c cur : Int64)
+    (h : t.subCursor? id = some c) :
+    (t.advanceSub id cur).subCursor? id = some (if c < cur then cur else c) := by
+  unfold subCursor? at h
+  unfold advanceSub subCursor?
+  rw [h]
+  dsimp only
+  split
+  · simp
+  · exact h
+
+theorem subCursor?_advanceSub_ne (t : Topic) {id k : ReqId} (cur : Int64) (hne : k ≠ id) :
+    (t.advanceSub id cur).subCursor? k = t.subCursor? k := by
+  unfold advanceSub subCursor?
+  cases h : t.subs[id]? with
+  | none => rfl
+  | some c =>
+    dsimp only
+    split
+    · rw [Std.HashMap.getElem?_insert]
+      have hbeq : (id == k) = false := beq_false_of_ne (Ne.symm hne)
+      simp [hbeq]
+    · rfl
+
+theorem advanceSub_of_none (t : Topic) (id : ReqId) (cur : Int64)
+    (h : t.subCursor? id = none) :
+    t.advanceSub id cur = t := by
+  unfold subCursor? at h
+  unfold advanceSub
+  rw [h]
+
+theorem subCursor?_join_lagged (t : Topic) (id : ReqId) (initCursor : Int64)
+    (hlag : initCursor < t.floorCursor) :
+    (t.join id initCursor).1.subCursor? id = none ∧
+      (t.join id initCursor).2 = [.lagged id] := by
+  unfold join subCursor?
+  simp [hlag]
+
+theorem subCursor?_join_ok (t : Topic) (id : ReqId) (initCursor : Int64)
+    (hok : ¬ initCursor < t.floorCursor) :
+    ∃ newCur, initCursor ≤ newCur ∧ (t.join id initCursor).1.subCursor? id = some newCur := by
+  unfold join subCursor?
+  simp only [hok, ↓reduceIte, Std.HashMap.getElem?_insert, beq_self_eq_true]
+  cases hlast : (t.ring.filter (fun b => decide (initCursor < b.cursor))).getLast? with
+  | none => exact ⟨initCursor, Int64.le_refl _, rfl⟩
+  | some last =>
+    have hmem : last ∈ t.ring.filter (fun b => decide (initCursor < b.cursor)) :=
+      List.mem_of_getLast? hlast
+    have hlt : initCursor < last.cursor := by simpa using (List.mem_filter.mp hmem).2
+    exact ⟨last.cursor, Int64.le_of_lt hlt, rfl⟩
+
+theorem subCursor?_join_ne (t : Topic) {id k : ReqId} (initCursor : Int64) (hne : k ≠ id) :
+    (t.join id initCursor).1.subCursor? k = t.subCursor? k := by
+  have hbeq : (id == k) = false := beq_false_of_ne (Ne.symm hne)
+  unfold join subCursor?
+  split
+  · simp [Std.HashMap.getElem?_erase, hbeq]
+  · simp [Std.HashMap.getElem?_insert, hbeq]
+
+/-! ### `fanOut` lemmas for `no_duplicate_delivery`, `no_silent_drop`, and `no_duplicate_push_pairs` -/
+
+private theorem foldr_push_eq_map_append (id : ReqId) (bs : List WsTopicBatch) (acc : List Action) :
+    bs.foldr (fun b rest => Action.push id b.cursor b.frames :: rest) acc =
+      (bs.map fun b => Action.push id b.cursor b.frames) ++ acc := by
+  induction bs with
+  | nil => rfl
+  | cons b rest ih => simp [ih]
+
+private theorem toList_map_fst_nodup (m : Std.HashMap ReqId Int64) :
+    (m.toList.map Prod.fst).Nodup := by
+  have hdist := Std.HashMap.distinct_keys_toList (m := m)
+  rw [List.Nodup, List.pairwise_map]
+  exact hdist.imp fun hne heq => by simp [heq] at hne
+
+private theorem fanOut_foldl_getElem?_of_not_mem {floor : Int64} {ring : List WsTopicBatch}
+    (l : List (ReqId × Int64)) (m0 : Std.HashMap ReqId Int64) (acts0 : List Action)
+    {id : ReqId} (hnotmem : id ∉ l.map Prod.fst) :
+    (l.foldl (fun acc p => fanOutStep floor ring acc p.1 p.2) (m0, acts0)).1[id]? = m0[id]? := by
+  induction l generalizing m0 acts0 with
+  | nil => rfl
+  | cons p rest ih =>
+    rcases p with ⟨k, subCur⟩
+    simp only [List.map_cons, List.mem_cons, not_or] at hnotmem
+    simp only [List.foldl_cons]
+    rcases hnext : fanOutStep floor ring (m0, acts0) k subCur with ⟨m1, acts1⟩
+    rw [ih m1 acts1 hnotmem.2]
+    by_cases hlag : subCur < floor
+    · simp only [fanOutStep, hlag, ↓reduceIte, Prod.mk.injEq] at hnext
+      rw [← hnext.1]
+    · simp only [fanOutStep, hlag, ↓reduceIte, Prod.mk.injEq] at hnext
+      rw [← hnext.1, Std.HashMap.getElem?_insert]
+      have hbeq : (k == id) = false := beq_false_of_ne (Ne.symm hnotmem.1)
+      simp [hbeq]
+
+private theorem fanOut_foldl_acts_subset {floor : Int64} {ring : List WsTopicBatch}
+    (l : List (ReqId × Int64)) (m0 : Std.HashMap ReqId Int64) (acts0 : List Action)
+    {a : Action} (ha : a ∈ acts0) :
+    a ∈ (l.foldl (fun acc p => fanOutStep floor ring acc p.1 p.2) (m0, acts0)).2 := by
+  induction l generalizing m0 acts0 with
+  | nil => exact ha
+  | cons p rest ih =>
+    rcases p with ⟨k, subCur⟩
+    simp only [List.foldl_cons]
+    rcases hnext : fanOutStep floor ring (m0, acts0) k subCur with ⟨m1, acts1⟩
+    apply ih m1 acts1
+    by_cases hlag : subCur < floor
+    · simp only [fanOutStep, hlag, ↓reduceIte, Prod.mk.injEq] at hnext
+      rw [← hnext.2]
+      exact List.mem_cons_of_mem _ ha
+    · simp only [fanOutStep, hlag, ↓reduceIte, foldr_push_eq_map_append, Prod.mk.injEq] at hnext
+      rw [← hnext.2]
+      exact List.mem_append_right _ ha
+
+private theorem fanOut_foldl_push_mem {floor hi : Int64} {ring : List WsTopicBatch}
+    (hs : StrictlyBetween floor hi ring)
+    (l : List (ReqId × Int64)) (hnd : (l.map Prod.fst).Nodup)
+    (m0 : Std.HashMap ReqId Int64) (acts0 : List Action)
+    {id : ReqId} {c : Int64} {frames : List WebSocket.Message}
+    (hpush : Action.push id c frames ∈
+      (l.foldl (fun acc p => fanOutStep floor ring acc p.1 p.2) (m0, acts0)).2) :
+    Action.push id c frames ∈ acts0 ∨
+      ∃ oldCur newCur, (id, oldCur) ∈ l ∧ oldCur < c ∧
+        (l.foldl (fun acc p => fanOutStep floor ring acc p.1 p.2) (m0, acts0)).1[id]? = some newCur ∧
+        c ≤ newCur := by
+  induction l generalizing m0 acts0 with
+  | nil => exact Or.inl hpush
+  | cons p rest ih =>
+    rcases p with ⟨k, subCur⟩
+    simp only [List.map_cons, List.nodup_cons] at hnd
+    simp only [List.foldl_cons] at hpush ⊢
+    rcases hnext : fanOutStep floor ring (m0, acts0) k subCur with ⟨m1, acts1⟩
+    rw [hnext] at hpush
+    rcases ih hnd.2 m1 acts1 hpush with hstep | ⟨oldCur, newCur, hmem, hlt, hget, hle⟩
+    · by_cases hlag : subCur < floor
+      · simp only [fanOutStep, hlag, ↓reduceIte, Prod.mk.injEq] at hnext
+        rw [← hnext.2] at hstep
+        rcases List.mem_cons.mp hstep with h | h
+        · cases h
+        · exact Or.inl h
+      · simp only [fanOutStep, hlag, ↓reduceIte, foldr_push_eq_map_append, Prod.mk.injEq] at hnext
+        rw [← hnext.2] at hstep
+        rcases List.mem_append.mp hstep with hlocal | hold
+        · rw [List.mem_map] at hlocal
+          obtain ⟨b, hb, heq⟩ := hlocal
+          cases heq
+          have hb' := List.mem_filter.mp hb
+          have hlt : subCur < b.cursor := by simpa using hb'.2
+          have hfilt := hs.filter (fun x => decide (subCur < x.cursor))
+          have hne : (ring.filter (fun x => decide (subCur < x.cursor))) ≠ [] :=
+            List.ne_nil_of_mem hb
+          cases hlast : (ring.filter (fun x => decide (subCur < x.cursor))).getLast? with
+          | none =>
+            exfalso
+            exact hne (List.getLast?_eq_none_iff.mp hlast)
+          | some last =>
+            have hle : b.cursor ≤ last.cursor := hfilt.getLast_ge hb hlast
+            have hget : (rest.foldl (fun acc p => fanOutStep floor ring acc p.1 p.2) (m1, acts1)).1[id]? =
+                some last.cursor := by
+              rw [fanOut_foldl_getElem?_of_not_mem rest m1 acts1 hnd.1, ← hnext.1]
+              simp [hlast]
+            exact Or.inr ⟨subCur, last.cursor, List.mem_cons_self .., hlt, hget, hle⟩
+        · exact Or.inl hold
+    · exact Or.inr ⟨oldCur, newCur, List.mem_cons_of_mem _ hmem, hlt, hget, hle⟩
 
 theorem fanOut_push_mem {floor hi : Int64} {ring : List WsTopicBatch}
     (hs : StrictlyBetween floor hi ring)
-    (subs : List (ReqId × Int64)) {id : ReqId} {c : Int64} {frames : List WebSocket.Message}
+    (subs : Std.HashMap ReqId Int64) {id : ReqId} {c : Int64} {frames : List WebSocket.Message}
     (hpush : Action.push id c frames ∈ (fanOut floor ring subs).2) :
-    ∃ oldCur newCur, (id, oldCur) ∈ subs ∧ oldCur < c ∧
-      (id, newCur) ∈ (fanOut floor ring subs).1 ∧ c ≤ newCur := by
-  induction subs with
-  | nil => simp [fanOut] at hpush
-  | cons p rest ih =>
-    rcases p with ⟨k, subCur⟩
-    simp only [fanOut] at hpush ⊢
-    split at hpush
-    · rename_i hlag
-      simp only [hlag, ↓reduceIte]
-      rcases List.mem_cons.mp hpush with h | h
-      · cases h
-      · obtain ⟨oldCur, newCur, hmem, hlt, hmem', hle⟩ := ih h
-        exact ⟨oldCur, newCur, List.mem_cons_of_mem _ hmem, hlt, hmem', hle⟩
-    · rename_i hok
-      simp only [hok, ↓reduceIte]
-      rcases List.mem_append.mp hpush with hlocal | hrest
-      · rw [List.mem_map] at hlocal
-        obtain ⟨b, hb, heq⟩ := hlocal
-        cases heq
-        have hb' := List.mem_filter.mp hb
-        have hlt : subCur < b.cursor := by simpa using hb'.2
-        have hfilt := hs.filter (fun x => decide (subCur < x.cursor))
-        have hne : (ring.filter (fun x => decide (subCur < x.cursor))) ≠ [] :=
-          List.ne_nil_of_mem hb
-        cases hlast : (ring.filter (fun x => decide (subCur < x.cursor))).getLast? with
-        | none =>
-          exfalso
-          exact hne (List.getLast?_eq_none_iff.mp hlast)
-        | some last =>
-          have hle : b.cursor ≤ last.cursor := hfilt.getLast_ge hb hlast
-          exact ⟨subCur, last.cursor, List.mem_cons_self .., hlt,
-            by simp, hle⟩
-      · obtain ⟨oldCur, newCur, hmem, hlt, hmem', hle⟩ := ih hrest
-        exact ⟨oldCur, newCur, List.mem_cons_of_mem _ hmem, hlt,
-          List.mem_cons_of_mem _ hmem', hle⟩
+    ∃ oldCur newCur, subs[id]? = some oldCur ∧ oldCur < c ∧
+      (fanOut floor ring subs).1[id]? = some newCur ∧ c ≤ newCur := by
+  unfold fanOut at hpush ⊢
+  rw [Std.HashMap.fold_eq_foldl_toList] at hpush ⊢
+  rcases fanOut_foldl_push_mem hs subs.toList (toList_map_fst_nodup subs) _ [] hpush with hnil | h
+  · cases hnil
+  · obtain ⟨oldCur, newCur, hmem, hlt, hget, hle⟩ := h
+    rw [Std.HashMap.mem_toList_iff_getElem?_eq_some] at hmem
+    exact ⟨oldCur, newCur, hmem, hlt, hget, hle⟩
 
-theorem fanOut_no_silent_drop {floor : Int64} {ring : List WsTopicBatch}
-    (subs : List (ReqId × Int64)) {id : ReqId} {oldCur : Int64}
-    (hmem : (id, oldCur) ∈ subs)
-    (hnolag : Action.lagged id ∉ (fanOut floor ring subs).2) :
+private theorem fanOut_foldl_no_silent_drop {floor : Int64} {ring : List WsTopicBatch}
+    (l : List (ReqId × Int64)) (m0 : Std.HashMap ReqId Int64) (acts0 : List Action)
+    {id : ReqId} {oldCur : Int64}
+    (hmem : (id, oldCur) ∈ l)
+    (hnolag : Action.lagged id ∉
+      (l.foldl (fun acc p => fanOutStep floor ring acc p.1 p.2) (m0, acts0)).2) :
     ¬ oldCur < floor ∧
-      ∀ b ∈ ring, oldCur < b.cursor → Action.push id b.cursor b.frames ∈ (fanOut floor ring subs).2 := by
-  induction subs with
+      ∀ b ∈ ring, oldCur < b.cursor →
+        Action.push id b.cursor b.frames ∈
+          (l.foldl (fun acc p => fanOutStep floor ring acc p.1 p.2) (m0, acts0)).2 := by
+  induction l generalizing m0 acts0 with
   | nil => cases hmem
   | cons p rest ih =>
     rcases p with ⟨k, subCur⟩
-    simp only [fanOut] at hnolag ⊢
+    simp only [List.foldl_cons] at hnolag ⊢
     rcases List.mem_cons.mp hmem with heq | hrest
     · cases heq
-      split at hnolag
-      · exfalso; exact hnolag (List.mem_cons_self ..)
-      · rename_i hok
-        refine ⟨hok, fun b hb hlt => ?_⟩
-        simp only [hok, ↓reduceIte]
-        apply List.mem_append_left
-        rw [List.mem_map]
-        exact ⟨b, List.mem_filter.mpr ⟨hb, by simpa using hlt⟩, rfl⟩
-    · split at hnolag
-      · rename_i hlag
-        simp only [hlag, ↓reduceIte]
-        have hnolag' : Action.lagged id ∉ (fanOut floor ring rest).2 :=
-          fun h => hnolag (List.mem_cons_of_mem _ h)
-        have ⟨h1, h2⟩ := ih hrest hnolag'
-        exact ⟨h1, fun b hb hlt => List.mem_cons_of_mem _ (h2 b hb hlt)⟩
-      · rename_i hok
-        simp only [hok, ↓reduceIte]
-        have hnolag' : Action.lagged id ∉ (fanOut floor ring rest).2 :=
-          fun h => hnolag (List.mem_append_right _ h)
-        have ⟨h1, h2⟩ := ih hrest hnolag'
-        exact ⟨h1, fun b hb hlt => List.mem_append_right _ (h2 b hb hlt)⟩
+      by_cases hlag : oldCur < floor
+      · exfalso
+        apply hnolag
+        have hstep : Action.lagged id ∈ (fanOutStep floor ring (m0, acts0) id oldCur).2 := by
+          simp [fanOutStep, hlag]
+        exact fanOut_foldl_acts_subset rest _ _ hstep
+      · refine ⟨hlag, fun b hb hlt => ?_⟩
+        have hstep : Action.push id b.cursor b.frames ∈ (fanOutStep floor ring (m0, acts0) id oldCur).2 := by
+          simp only [fanOutStep, hlag, ↓reduceIte, foldr_push_eq_map_append]
+          apply List.mem_append_left
+          rw [List.mem_map]
+          exact ⟨b, List.mem_filter.mpr ⟨hb, by simpa using hlt⟩, rfl⟩
+        exact fanOut_foldl_acts_subset rest _ _ hstep
+    · exact ih _ _ hrest hnolag
+
+theorem fanOut_no_silent_drop {floor : Int64} {ring : List WsTopicBatch}
+    (subs : Std.HashMap ReqId Int64) {id : ReqId} {oldCur : Int64}
+    (hmem : subs[id]? = some oldCur)
+    (hnolag : Action.lagged id ∉ (fanOut floor ring subs).2) :
+    ¬ oldCur < floor ∧
+      ∀ b ∈ ring, oldCur < b.cursor → Action.push id b.cursor b.frames ∈ (fanOut floor ring subs).2 := by
+  unfold fanOut at hnolag ⊢
+  rw [Std.HashMap.fold_eq_foldl_toList] at hnolag ⊢
+  have hmem' : (id, oldCur) ∈ subs.toList :=
+    Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hmem
+  exact fanOut_foldl_no_silent_drop subs.toList _ [] hmem' hnolag
 
 /-- **No duplicate delivery**: every `.push id c frames` emitted by `Topic.applyPoll` has
-`oldCur < c` for a subscriber `(id, oldCur) ∈ t.subs`, and advances that subscriber's cursor
+`oldCur < c` for a subscriber `t.subs[id]? = some oldCur`, and advances that subscriber's cursor
 in the resulting topic to `newCur ≥ c` (strictly above `oldCur`). -/
 theorem no_duplicate_delivery (cfg : Config) (t : Topic) (rawBatches : List WsTopicBatch)
     (hs : RingSorted t) {id : ReqId} {c : Int64} {frames : List WebSocket.Message}
     (hpush : Action.push id c frames ∈ (t.applyPoll cfg rawBatches).2) :
-    ∃ oldCur newCur, (id, oldCur) ∈ t.subs ∧ oldCur < c ∧
-      (id, newCur) ∈ (t.applyPoll cfg rawBatches).1.subs ∧ c ≤ newCur := by
+    ∃ oldCur newCur, t.subs[id]? = some oldCur ∧ oldCur < c ∧
+      (t.applyPoll cfg rawBatches).1.subs[id]? = some newCur ∧ c ≤ newCur := by
   have hsorted' : RingSorted (t.applyPoll cfg rawBatches).1 := ring_sorted cfg t rawBatches hs
   unfold applyPoll at hpush ⊢
   exact fanOut_push_mem hsorted' t.subs hpush
 
-/-- **No silent drop**: if `(id, oldCur) ∈ t.subs` and `Topic.applyPoll` does not emit `.lagged id`,
-then for every accepted batch `b` (in `(acceptBatches t.headCursor (rawBatches.take cfg.batch_max)).2`)
-with `oldCur < b.cursor`, `Action.push id b.cursor b.frames` is emitted. -/
+/-- **No silent drop**: if `t.subs[id]? = some oldCur` and `Topic.applyPoll` does not emit
+`.lagged id`, then for every accepted batch `b` (in
+`(acceptBatches t.headCursor (rawBatches.take cfg.batch_max)).2`) with `oldCur < b.cursor`,
+`Action.push id b.cursor b.frames` is emitted. -/
 theorem no_silent_drop (cfg : Config) (t : Topic) (rawBatches : List WsTopicBatch)
     (hs : RingSorted t) {id : ReqId} {oldCur : Int64}
-    (hmem : (id, oldCur) ∈ t.subs)
+    (hmem : t.subs[id]? = some oldCur)
     (hnolag : Action.lagged id ∉ (t.applyPoll cfg rawBatches).2)
     {b : WsTopicBatch}
     (hb : b ∈ (acceptBatches t.headCursor (rawBatches.take cfg.batch_max)).2)
@@ -327,11 +488,7 @@ theorem no_silent_drop (cfg : Config) (t : Topic) (rawBatches : List WsTopicBatc
   have hkept := evict_keeps_above_floor cfg hcomb (List.mem_append_right _ hb) hgt
   exact hsend b hkept hlt
 
-/-! ### Subscriber uniqueness (`SubsNodup`) and unique `(subscriber, cursor)` push pairs -/
-
-/-- Subscriber uniqueness invariant: each `ReqId` appears at most once in `t.subs`. -/
-def SubsNodup (t : Topic) : Prop :=
-  (t.subs.map Prod.fst).Nodup
+/-! ### Unique `(subscriber, cursor)` push pairs -/
 
 /-- All `(subscriber, cursor)` pairs emitted as `.push` actions. -/
 def pushedPairs (acts : List Action) : List (ReqId × Int64) :=
@@ -345,138 +502,6 @@ def pushedPairs (acts : List Action) : List (ReqId × Int64) :=
 @[simp] theorem pushedPairs_append (a b : List Action) :
     pushedPairs (a ++ b) = pushedPairs a ++ pushedPairs b := by
   simp [pushedPairs, List.filterMap_append]
-
-private theorem mem_eraseSub_fst {id k : ReqId} {subs : List (ReqId × Int64)}
-    (h : k ∈ (eraseSub id subs).map Prod.fst) : k ∈ subs.map Prod.fst ∧ k ≠ id := by
-  induction subs with
-  | nil => simp [eraseSub] at h
-  | cons p rest ih =>
-    rcases p with ⟨x, c⟩
-    simp only [eraseSub] at h
-    split at h
-    · rename_i heq
-      have ⟨hm, hne⟩ := ih h
-      exact ⟨List.mem_cons_of_mem _ hm, hne⟩
-    · rename_i hne
-      simp only [List.map_cons, List.mem_cons] at h ⊢
-      rcases h with rfl | hrest
-      · exact ⟨Or.inl rfl, by simpa using hne⟩
-      · have ⟨hm, hne'⟩ := ih hrest
-        exact ⟨Or.inr hm, hne'⟩
-
-private theorem eraseSub_nodup (id : ReqId) {subs : List (ReqId × Int64)}
-    (h : (subs.map Prod.fst).Nodup) : ((eraseSub id subs).map Prod.fst).Nodup := by
-  induction subs with
-  | nil => simp [eraseSub]
-  | cons p rest ih =>
-    rcases p with ⟨x, c⟩
-    simp only [List.map_cons, List.nodup_cons] at h
-    simp only [eraseSub]
-    split
-    · exact ih h.2
-    · simp only [List.map_cons, List.nodup_cons]
-      exact ⟨fun hm => h.1 (mem_eraseSub_fst hm).1, ih h.2⟩
-
-private theorem mem_upsertSub_fst {id k : ReqId} {cur : Int64} {subs : List (ReqId × Int64)}
-    (h : k ∈ (upsertSub id cur subs).map Prod.fst) : k = id ∨ k ∈ subs.map Prod.fst := by
-  induction subs with
-  | nil =>
-    simp [upsertSub] at h
-    exact Or.inl h
-  | cons p rest ih =>
-    rcases p with ⟨x, c⟩
-    simp only [upsertSub] at h
-    split at h
-    · exact Or.inr h
-    · simp only [List.map_cons, List.mem_cons] at h ⊢
-      rcases h with rfl | hrest
-      · exact Or.inr (Or.inl rfl)
-      · rcases ih hrest with rfl | hm
-        · exact Or.inl rfl
-        · exact Or.inr (Or.inr hm)
-
-private theorem upsertSub_nodup (id : ReqId) (cur : Int64) {subs : List (ReqId × Int64)}
-    (h : (subs.map Prod.fst).Nodup) : ((upsertSub id cur subs).map Prod.fst).Nodup := by
-  induction subs with
-  | nil => simp [upsertSub]
-  | cons p rest ih =>
-    rcases p with ⟨x, c⟩
-    simp only [List.map_cons, List.nodup_cons] at h
-    simp only [upsertSub]
-    split
-    · simp only [List.map_cons, List.nodup_cons]
-      exact h
-    · rename_i hne
-      simp only [List.map_cons, List.nodup_cons]
-      refine ⟨fun hm => ?_, ih h.2⟩
-      rcases mem_upsertSub_fst hm with heq | hmem
-      · exact hne (by simpa using heq)
-      · exact h.1 hmem
-
-private theorem advanceSubList_map_fst (id : ReqId) (cur : Int64) (subs : List (ReqId × Int64)) :
-    (advanceSubList id cur subs).map Prod.fst = subs.map Prod.fst := by
-  induction subs with
-  | nil => rfl
-  | cons p rest ih =>
-    rcases p with ⟨x, c⟩
-    simp only [advanceSubList]
-    split <;> simp [ih]
-
-private theorem mem_fanOut_subs_fst {floor : Int64} {ring : List WsTopicBatch}
-    {subs : List (ReqId × Int64)} {k : ReqId}
-    (h : k ∈ (fanOut floor ring subs).1.map Prod.fst) : k ∈ subs.map Prod.fst := by
-  induction subs with
-  | nil => simp [fanOut] at h
-  | cons p rest ih =>
-    rcases p with ⟨x, c⟩
-    simp only [fanOut] at h
-    split at h
-    · exact List.mem_cons_of_mem _ (ih h)
-    · simp only [List.map_cons, List.mem_cons] at h ⊢
-      rcases h with rfl | hrest
-      · exact Or.inl rfl
-      · exact Or.inr (ih hrest)
-
-private theorem fanOut_subs_nodup (floor : Int64) (ring : List WsTopicBatch)
-    {subs : List (ReqId × Int64)} (h : (subs.map Prod.fst).Nodup) :
-    ((fanOut floor ring subs).1.map Prod.fst).Nodup := by
-  induction subs with
-  | nil => simp [fanOut]
-  | cons p rest ih =>
-    rcases p with ⟨x, c⟩
-    simp only [List.map_cons, List.nodup_cons] at h
-    simp only [fanOut]
-    split
-    · exact ih h.2
-    · simp only [List.map_cons, List.nodup_cons]
-      exact ⟨fun hm => h.1 (mem_fanOut_subs_fst hm), ih h.2⟩
-
-theorem init_subsNodup (id : ReqId) (initCursor : Int64) :
-    SubsNodup (Topic.init id initCursor) := by
-  simp [SubsNodup, Topic.init]
-
-theorem join_subsNodup (t : Topic) (id : ReqId) (initCursor : Int64) (h : SubsNodup t) :
-    SubsNodup (t.join id initCursor).1 := by
-  unfold join SubsNodup at *
-  split
-  · exact eraseSub_nodup id h
-  · exact upsertSub_nodup id _ h
-
-theorem leave_subsNodup (t : Topic) (id : ReqId) (h : SubsNodup t) :
-    SubsNodup (t.leave id) :=
-  eraseSub_nodup id h
-
-theorem advanceSub_subsNodup (t : Topic) (id : ReqId) (cur : Int64) (h : SubsNodup t) :
-    SubsNodup (t.advanceSub id cur) := by
-  unfold advanceSub SubsNodup at *
-  rw [advanceSubList_map_fst]
-  exact h
-
-theorem applyPoll_subsNodup (cfg : Config) (t : Topic) (rawBatches : List WsTopicBatch)
-    (h : SubsNodup t) :
-    SubsNodup (t.applyPoll cfg rawBatches).1 := by
-  unfold applyPoll SubsNodup at *
-  exact fanOut_subs_nodup _ _ h
 
 private theorem cursors_nodup {lo hi : Int64} {bs : List WsTopicBatch}
     (hs : StrictlyBetween lo hi bs) : (bs.map (·.cursor)).Nodup := by
@@ -501,59 +526,66 @@ private theorem pushedPairs_map_push (id : ReqId) (bs : List WsTopicBatch) :
     simp only [pushedPairs, List.map_cons, List.filterMap_cons] at ih ⊢
     exact congrArg _ ih
 
-private theorem mem_fanOut_pushedPairs_fst {floor : Int64} {ring : List WsTopicBatch}
-    {subs : List (ReqId × Int64)} {k : ReqId} {c : Int64}
-    (h : (k, c) ∈ pushedPairs (fanOut floor ring subs).2) : k ∈ subs.map Prod.fst := by
-  induction subs with
-  | nil => simp [fanOut] at h
-  | cons p rest ih =>
-    rcases p with ⟨x, subCur⟩
-    simp only [fanOut] at h
-    split at h
-    · simp only [pushedPairs_cons_lagged] at h
-      exact List.mem_cons_of_mem _ (ih h)
-    · simp only [pushedPairs_append, pushedPairs_map_push, List.mem_append, List.mem_map] at h
-      rcases h with ⟨b, _, heq⟩ | hrest
-      · cases heq
-        exact List.mem_cons_self ..
-      · exact List.mem_cons_of_mem _ (ih hrest)
-
-private theorem fanOut_pushedPairs_nodup {floor hi : Int64} {ring : List WsTopicBatch}
-    (hs : StrictlyBetween floor hi ring) {subs : List (ReqId × Int64)}
-    (hnd : (subs.map Prod.fst).Nodup) :
-    (pushedPairs (fanOut floor ring subs).2).Nodup := by
-  induction subs with
-  | nil => simp [fanOut]
+private theorem fanOut_foldl_pushedPairs_nodup {floor hi : Int64} {ring : List WsTopicBatch}
+    (hs : StrictlyBetween floor hi ring)
+    (l : List (ReqId × Int64)) (hnd : (l.map Prod.fst).Nodup)
+    (m0 : Std.HashMap ReqId Int64) (acts0 : List Action)
+    (hacts : (pushedPairs acts0).Nodup)
+    (hdisj : ∀ k c, (k, c) ∈ pushedPairs acts0 → k ∉ l.map Prod.fst) :
+    (pushedPairs (l.foldl (fun acc p => fanOutStep floor ring acc p.1 p.2) (m0, acts0)).2).Nodup := by
+  induction l generalizing m0 acts0 with
+  | nil => exact hacts
   | cons p rest ih =>
     rcases p with ⟨id, subCur⟩
     simp only [List.map_cons, List.nodup_cons] at hnd
-    simp only [fanOut]
+    simp only [List.foldl_cons, fanOutStep]
     split
-    · simp only [pushedPairs_cons_lagged]
-      exact ih hnd.2
-    · simp only [pushedPairs_append, pushedPairs_map_push]
-      rw [List.nodup_append]
-      refine ⟨?_, ih hnd.2, ?_⟩
-      · have hfilt := cursors_nodup (hs.filter (fun b => decide (subCur < b.cursor)))
-        have hmap : ((ring.filter (fun b => decide (subCur < b.cursor))).map fun b => (id, b.cursor)) =
-            ((ring.filter (fun b => decide (subCur < b.cursor))).map (·.cursor)).map (fun c => (id, c)) := by
-          rw [List.map_map]; rfl
-        rw [hmap]
-        exact List.pairwise_map.mpr (hfilt.imp fun hne heq => hne (Prod.mk.inj heq).2)
-      · intro a ha b hb heq
-        subst heq
-        rw [List.mem_map] at ha
-        obtain ⟨x, _, rfl⟩ := ha
-        exact hnd.1 (mem_fanOut_pushedPairs_fst hb)
+    · apply ih hnd.2 m0 _
+      · simpa using hacts
+      · intro k c hmem hrest
+        simp only [pushedPairs_cons_lagged] at hmem
+        exact hdisj k c hmem (List.mem_cons_of_mem _ hrest)
+    · rw [foldr_push_eq_map_append]
+      apply ih hnd.2 _ _
+      · rw [pushedPairs_append, pushedPairs_map_push, List.nodup_append]
+        refine ⟨?_, hacts, ?_⟩
+        · have hfilt := cursors_nodup (hs.filter (fun b => decide (subCur < b.cursor)))
+          have hmap : ((ring.filter (fun b => decide (subCur < b.cursor))).map fun b => (id, b.cursor)) =
+              ((ring.filter (fun b => decide (subCur < b.cursor))).map (·.cursor)).map (fun c => (id, c)) := by
+            rw [List.map_map]; rfl
+          rw [hmap]
+          exact List.pairwise_map.mpr (hfilt.imp fun hne heq => hne (Prod.mk.inj heq).2)
+        · intro a ha b hb heq
+          subst heq
+          rw [List.mem_map] at ha
+          obtain ⟨x, _, rfl⟩ := ha
+          exact hdisj id x.cursor hb (List.mem_cons_self ..)
+      · intro k c hmem hrest
+        rw [pushedPairs_append, pushedPairs_map_push, List.mem_append] at hmem
+        rcases hmem with hlocal | hold
+        · rw [List.mem_map] at hlocal
+          obtain ⟨x, _, heq⟩ := hlocal
+          cases heq
+          exact hnd.1 hrest
+        · exact hdisj k c hold (List.mem_cons_of_mem _ hrest)
 
-/-- **Unique `(subscriber, cursor)` delivery**: under `RingSorted t` and `SubsNodup t`,
-`Topic.applyPoll` never emits two `.push` actions with the same `(subscriber, cursor)` pair. -/
+private theorem fanOut_pushedPairs_nodup {floor hi : Int64} {ring : List WsTopicBatch}
+    (hs : StrictlyBetween floor hi ring) (subs : Std.HashMap ReqId Int64) :
+    (pushedPairs (fanOut floor ring subs).2).Nodup := by
+  unfold fanOut
+  rw [Std.HashMap.fold_eq_foldl_toList]
+  exact fanOut_foldl_pushedPairs_nodup hs subs.toList (toList_map_fst_nodup subs) _ []
+    (by simp) (by simp)
+
+/-- **Unique `(subscriber, cursor)` delivery**: under `RingSorted t`, `Topic.applyPoll` never
+emits two `.push` actions with the same `(subscriber, cursor)` pair (subscriber key uniqueness is
+enforced structurally by `Std.HashMap`). -/
 theorem no_duplicate_push_pairs (cfg : Config) (t : Topic) (rawBatches : List WsTopicBatch)
-    (hs : RingSorted t) (hnd : SubsNodup t) :
+    (hs : RingSorted t) :
     (pushedPairs (t.applyPoll cfg rawBatches).2).Nodup := by
   have hsorted' : RingSorted (t.applyPoll cfg rawBatches).1 := ring_sorted cfg t rawBatches hs
   unfold applyPoll at hsorted' ⊢
-  exact fanOut_pushedPairs_nodup hsorted' hnd
+  exact fanOut_pushedPairs_nodup hsorted' t.subs
 
 end Topic
 
@@ -651,12 +683,15 @@ theorem applyPoll_topics_bounded (cfg : Config) (h : Hub) (key : TopicKey)
 
 /-- **Last subscriber cleanup**: when `id` is the only subscriber on topic `key`, `Hub.leave`
 erases `key` from the hub and reports `erased = true`. -/
-theorem leave_last_erases (h : Hub) (key : TopicKey) (t : Topic) (id : ReqId) (c : Int64)
-    (hfind : h.topic? key = some t) (honly : t.subs = [(id, c)]) :
+theorem leave_last_erases (h : Hub) (key : TopicKey) (t : Topic) (id : ReqId)
+    (hfind : h.topic? key = some t) (honly : t.subs.size = 1) (hmem : id ∈ t.subs) :
     (h.leave key id).2 = true ∧ (h.leave key id).1.topic? key = none := by
   unfold leave
   rw [hfind]
-  simp only [Topic.leave, honly, Topic.eraseSub, beq_self_eq_true, ↓reduceIte, List.isEmpty_nil]
+  have hempty : (t.subs.erase id).isEmpty = true := by
+    rw [Std.HashMap.isEmpty_eq_size_eq_zero, Std.HashMap.size_erase]
+    simp [hmem, honly]
+  simp only [Topic.leave, hempty, ↓reduceIte]
   refine ⟨trivial, ?_⟩
   unfold topic?
   simp [eraseTopic_find?_none]

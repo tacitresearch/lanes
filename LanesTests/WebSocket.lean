@@ -402,12 +402,39 @@ def wsTopicUnitTests : List (String × Bool) :=
   let (h4, hj4) := h3.join { cfg with topics_max := 1 } keyB 2 0
   let hubOk := hj1.isEmpty && hj2 == [.full 2] && erased && (h3.topic? keyA).isNone
     && hj4.isEmpty && (h4.topic? keyB).isSome
+  -- 7. Scale sanity (2,500 subscribers): O(1) join, advanceSub, lookup, fanOut, and leave.
+  let nSubs : Nat := 2500
+  let ts0 := (List.range (nSubs - 1)).foldl (fun t i => (t.join (i + 1) 0).1) (Topic.init 0 0)
+  let ts1 := (List.range nSubs).foldl (fun t i =>
+    if i % 2 == 0 then t.advanceSub i 2 else t) ts0
+  -- Non-regressing advanceSub on subscriber 0 (2 -> 1 stays 2)
+  let ts1 := ts1.advanceSub 0 1
+  let (ts2, actsScale) := ts1.applyPoll { cfg with ring_max := 16, ringBytes_max := 10000 }
+    [b 1 "m1", b 2 "m2", b 3 "m3"]
+  let ts3 := (List.range (nSubs / 2)).foldl (fun t i => t.leave i) ts2
+  let ts4 := (List.range (nSubs / 2)).foldl (fun t i => t.leave (i + nSubs / 2)) ts3
+  let scaleOk := ts0.subCount == nSubs
+    && ts1.subCursor? 0 == some 2
+    && ts1.subCursor? 1 == some 0
+    && ts1.subCursor? 2498 == some 2
+    && ts1.subCursor? 2499 == some 0
+    && ts1.subCursor? nSubs == none
+    && actsScale.length == (nSubs / 2) * 1 + (nSubs / 2) * 3
+    && ts2.subCount == nSubs
+    && ts2.subCursor? 0 == some 3
+    && ts2.subCursor? 2499 == some 3
+    && ts3.subCount == nSubs / 2
+    && ts3.subCursor? 0 == none
+    && ts3.subCursor? (nSubs / 2 - 1) == none
+    && ts3.subCursor? (nSubs / 2) == some 3
+    && ts4.isEmpty && ts4.subCount == 0
   [ ("ws topic: monotonicity filters stale and out-of-order batches", monoOk),
     ("ws topic: MVCC snapshot skew replays only > initCursor and skips already-seen cursors", skewOk),
     ("ws topic: ring_max eviction advances floorCursor and emits lagged (1012)", lagCountOk),
     ("ws topic: ringBytes_max eviction bounds payload bytes and emits lagged", bytesOk),
     ("ws topic: ringFrames_max bounds empty-frame count at and one past bound", framesOk),
-    ("ws topic: Hub enforces topics_max (1013) and erases topic when last subscriber leaves", hubOk) ]
+    ("ws topic: Hub enforces topics_max (1013) and erases topic when last subscriber leaves", hubOk),
+    ("ws topic: 2,500-subscriber HashMap join/advanceSub/fanOut/leave scale check", scaleOk) ]
 
 /-- Multi-room topic-watched feed router: `GET /topic/:room` subscribes to `room` using
 `WsWatch.topic`, coalescing `poll` per `(endpoint, room)` and deduplicating `onMessage` via `cursorOf`. -/
@@ -530,7 +557,7 @@ def loopbackTopicTests : List (String × Bool) :=
   let (hubR2, _, _, rQEmpty) := lbR2.pollTopic {} hubR1 []
   let removeOk := rQ == 1
     && rFrames.map texts == [["1:gamma:after-drop"], ["1:gamma:after-drop"]]
-    && (hubR1.topic? ("topicFeed", "gamma")).map (·.subs.length) == some 2
+    && (hubR1.topic? ("topicFeed", "gamma")).map (·.subs.size) == some 2
     && rQEmpty == 0
     && (hubR2.topic? ("topicFeed", "gamma")).isNone
   [ ("ws loopback pollTopic: 10 sockets on 1 topic run 1 DB query and dedup sender's onMessage", fanOutOk),
