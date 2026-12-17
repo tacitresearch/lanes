@@ -1,4 +1,5 @@
 """Exercise the real C++ terminate path in a disposable child, without crashing the test runner."""
+import os
 from pathlib import Path
 import platform
 import subprocess
@@ -68,7 +69,31 @@ class ResourcesTest(unittest.TestCase):
                 "-c", str(src), "-o", str(obj),
             ], cwd=ROOT, check=True)
             subprocess.run(["leanc", str(obj), "-o", str(exe)], cwd=ROOT, check=True)
-            result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
+            result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+            # The prior handler must run even if the log consumer stalls or exits.
+            reader, writer = os.pipe()
+            try:
+                os.set_blocking(writer, False)
+                for chunk in (b"x" * 4096, b"x"):
+                    try:
+                        while True:
+                            os.write(writer, chunk)
+                    except BlockingIOError:
+                        pass
+                os.set_blocking(writer, True)
+                full = subprocess.run([str(exe)], stderr=writer, timeout=5)
+                self.assertEqual(full.returncode, 42)
+                self.assertTrue(os.get_blocking(writer))
+            finally:
+                os.close(reader)
+                os.close(writer)
+            reader, writer = os.pipe()
+            os.close(reader)
+            try:
+                closed = subprocess.run([str(exe)], stderr=writer, timeout=5)
+                self.assertEqual(closed.returncode, 42)
+            finally:
+                os.close(writer)
         self.assertEqual(result.returncode, 42, result.stderr)
         self.assertEqual(result.stderr.count("lanes: native termination"), 1)
         self.assertRegex(result.stderr, r"lanes: process_threads=[1-9][0-9]*")

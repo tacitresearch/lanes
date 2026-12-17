@@ -13,6 +13,7 @@ C++ termination. The latter must work without Lean, its executor or its logger.
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -148,12 +149,31 @@ void append(void *ctx, const char *name, const char *help, uint64_t n) {
 // Use compiler atomics so host libstdc++ assertion helpers aren't needed by leanc.
 std::terminate_handler previous = nullptr;
 pthread_once_t installed = PTHREAD_ONCE_INIT;
-void report() noexcept {
-    static bool reporting = false;
-    if (__atomic_test_and_set(&reporting, __ATOMIC_RELAXED)) abort();
-    dprintf(STDERR_FILENO, "lanes: native termination pid=%ld\n", (long)getpid());
+// A stalled log collector must not hold up termination. Do one bounded write
+// per line and restore the shared file status flags before chaining.
+template <typename... Args>
+bool line(const char *fmt, Args... args) {
+    char buf[512];
+    int size = snprintf(buf, sizeof buf, fmt, args...);
+    if (size <= 0 || static_cast<size_t>(size) >= sizeof buf) return false;
+    int flags = fcntl(STDERR_FILENO, F_GETFL);
+    if (flags < 0) return false;
+    bool change = !(flags & O_NONBLOCK);
+    if (change && fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK) < 0) return false;
+    ssize_t written = write(STDERR_FILENO, buf, static_cast<size_t>(size));
+    if (change) (void)fcntl(STDERR_FILENO, F_SETFL, flags);
+    return written == size;
+}
+
+void diagnostics() {
+    // A closed pipe must not bypass the previous handler on this dying thread.
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGPIPE);
+    if (pthread_sigmask(SIG_BLOCK, &mask, nullptr) != 0) return;
+    if (!line("lanes: native termination pid=%ld\n", (long)getpid())) return;
     snapshot([](void *, const char *name, const char *, uint64_t n) {
-        dprintf(STDERR_FILENO, "lanes: %s=%llu\n", name, (unsigned long long)n);
+        line("lanes: %s=%llu\n", name, (unsigned long long)n);
     }, nullptr);
 #if defined(__APPLE__) || defined(__GLIBC__)
     void *frames[48];
@@ -163,11 +183,17 @@ void report() noexcept {
         if (!dladdr(frames[i], &info) || !info.dli_fname) continue;
         const char *base = strrchr(info.dli_fname, '/');
         auto offset = (uintptr_t)frames[i] - (uintptr_t)info.dli_fbase;
-        dprintf(STDERR_FILENO, "lanes: frame=%d %.128s+0x%llx %.240s\n", i,
+        if (!line("lanes: frame=%d %.128s+0x%llx %.240s\n", i,
             base ? base+1 : info.dli_fname, (unsigned long long)offset,
-            info.dli_sname ? info.dli_sname : "");
+            info.dli_sname ? info.dli_sname : "")) break;
     }
 #endif
+}
+
+void report() noexcept {
+    static bool reporting = false;
+    if (__atomic_test_and_set(&reporting, __ATOMIC_RELAXED)) abort();
+    diagnostics();
     if (auto handler = __atomic_load_n(&previous, __ATOMIC_ACQUIRE)) handler();
     abort();
 }
