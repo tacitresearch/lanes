@@ -297,20 +297,40 @@ lanes_gate [
 
 -- Lanes.Services.Postgres.EngineStateSound
 lanes_gate [
+  Lanes.Postgres.clampWaitMs_toNat,
   Lanes.Postgres.clampWaitMs_le,
+  Lanes.Postgres.literalAddress?_ipv4,
+  Lanes.Postgres.literalAddress?_ipv6,
+  Lanes.Postgres.literalAddress?_name,
   Lanes.Postgres.ResolverMap.lookupAndInc_positive,
+  Lanes.Postgres.ResolverMap.lookupAndInc_hit,
+  Lanes.Postgres.ResolverMap.lookupAndInc_miss,
   Lanes.Postgres.ResolverMap.insertOrInc_positive,
+  Lanes.Postgres.ResolverMap.insertOrInc_fresh,
+  Lanes.Postgres.ResolverMap.insertOrInc_hit,
   Lanes.Postgres.ResolverMap.decAndCheckLast_positive,
   Lanes.Postgres.ResolverMap.decAndCheckLast_true_erases,
+  Lanes.Postgres.ResolverMap.decAndCheckLast_last,
+  Lanes.Postgres.ResolverMap.decAndCheckLast_dec,
+  Lanes.Postgres.ResolverMap.decAndCheckLast_mismatch,
+  Lanes.Postgres.ResolverMap.decAndCheckLast_absent,
+  Lanes.Postgres.Wire.markClosed_spec,
+  Lanes.Postgres.Wire.startLine_init,
+  Lanes.Postgres.Wire.submitStep_next,
   Lanes.Postgres.Wire.stepOpened_any,
   Lanes.Postgres.Wire.stepOpened_probing,
+  Lanes.Postgres.Wire.stepReply_none_deliver,
   Lanes.Postgres.Wire.stepReply_probe_accepts,
   Lanes.Postgres.Wire.stepReply_probe_rejects,
+  Lanes.Postgres.Wire.stepReply_probe_ne,
   Lanes.Postgres.Wire.stepClose_opened,
   Lanes.Postgres.Wire.stepClose_redial,
   Lanes.Postgres.Wire.stepClose_failed,
   Lanes.Postgres.Wire.stepClose_stopped,
-  Lanes.Postgres.Wire.classifyShake_failed
+  Lanes.Postgres.Wire.classifyShake_failed,
+  Lanes.Postgres.Wire.classifyShake_non_failed,
+  Lanes.Postgres.Wire.allowedTimeoutMs_opened,
+  Lanes.Postgres.Wire.allowedTimeoutMs_unopened
 ]
 
 -- Lanes.Services.Postgres.CoreMachine
