@@ -548,15 +548,23 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
           sh.place.wsPush id (.close 1013 "topics full")
         | some outcome =>
           let catchingUpRef ← IO.mkRef false
-          let pendingChangeFramesRef ← IO.mkRef ([] : List (List WebSocket.Message))
+          let pendingChangeFramesRef ← IO.mkRef (([], 0, 0) : List (List WebSocket.Message) × Nat × Nat)
           let deliverFrames : List WebSocket.Message → BaseIO Unit := fun frames => do
             if ← catchingUpRef.get then
-              let q ← pendingChangeFramesRef.modifyGet fun qs =>
-                let qs' := qs ++ [frames]
-                (qs', qs')
-              if q.length > sh.opts.wsTopics.ring_max then
+              let addFrames := frames.length
+              let addBytes := frames.foldl (fun acc m => acc + WsTopic.messageBytes m) 0
+              let overflow ← pendingChangeFramesRef.modifyGet fun (qs, fc, bc) =>
+                let nextBatches := qs.length + 1
+                let nextFrames := fc + addFrames
+                let nextBytes := bc + addBytes
+                if nextBatches > sh.opts.wsTopics.ring_max ||
+                    nextFrames > sh.opts.wsTopics.ringFrames_max ||
+                    nextBytes > sh.opts.wsTopics.ringBytes_max then
+                  (true, ([], 0, 0))
+                else
+                  (false, (qs ++ [frames], nextFrames, nextBytes))
+              if overflow then
                 catchingUpRef.set false
-                pendingChangeFramesRef.set []
                 sh.leaveChangeTopic key id
                 sh.ws.modify (·.erase id)
                 sh.cancelWs id
@@ -597,14 +605,14 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
             sh.driver.query id (name ++ ".catchup") (← sh.moment) (cw.onChanges catchupCs) fun
               | .ok (some frames) => do
                 catchingUpRef.set false
-                let deferred ← pendingChangeFramesRef.modifyGet fun qs => (qs, [])
+                let (deferred, _, _) ← pendingChangeFramesRef.modifyGet fun s => (s, ([], 0, 0))
                 if (← sh.ws.get).contains id then
                   for m in frames do sh.place.wsPush id m.push
                   for batch in deferred do
                     for m in batch do sh.place.wsPush id m.push
               | .ok none | .aborted _ | .failed _ | .unknown _ => do
                 catchingUpRef.set false
-                pendingChangeFramesRef.set []
+                pendingChangeFramesRef.set ([], 0, 0)
                 if (← sh.ws.get).contains id then
                   if cw.onLost.isEmpty then
                     sh.leaveChangeTopic key id
