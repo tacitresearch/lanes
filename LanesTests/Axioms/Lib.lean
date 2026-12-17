@@ -264,7 +264,13 @@ lanes_gate [
 -- Lanes.Lib.RateLimit.Table
 lanes_gate [
   Lanes.RateLimit.Table.size_allow_le,
-  Lanes.RateLimit.Table.allowed_le
+  Lanes.RateLimit.Table.allowed_le,
+  Lanes.RateLimit.shardConfig_bucket,
+  Lanes.RateLimit.shardConfig_keys_max_le,
+  Lanes.RateLimit.shardConfig_keys_max_zero,
+  Lanes.RateLimit.shardConfig_keys_max_pos,
+  Lanes.RateLimit.Table.shard_size_allow_le,
+  Lanes.RateLimit.Table.shard_allowed_le
 ]
 
 -- Lanes.Lib.Time.Civil
