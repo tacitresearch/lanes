@@ -14,7 +14,8 @@ Every service rests on four pure abstractions: (1) bidirectional `Http.Route` va
    `/metrics` are answered ahead of the gate. Every other request is admitted with a deadline or
    refused `503` when `pending_max` is full.
 3. **Pure routing & policy (`Http.Serving.step`, `Lanes/Web/Http/Router/Serving.lean`):** Top-level
-   rate limits (`RateLimitPolicy.forCore`) run before body/form preparation
+   rate limits (shared 64-shard cross-core table via `RateLimit.shardConfig` and
+   `Serving.Effect.checkLimit`) run before body/form preparation
    (`Http.Router.prepareRequest`), followed by `/_lanes/live` handling, sub-router rate limits, and
    `Http.Router.decide` — parsing typed paths/queries and enforcing body size, CORS, authentication
    (`Auth.Verified`), authorization (`AuthScheme.resolve` / `AuthResolver`), and CSRF to produce an

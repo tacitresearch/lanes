@@ -332,4 +332,69 @@ theorem allowed_le [LawfulBEq κ] (c : Config) (k : κ) (tab : Table κ) (reqs :
 
 end Table
 
+/-- Number of independent lock-striped shards in a cross-core rate-limit table. -/
+def shardCount : Nat := 64
+
+/-- Deterministic shard index in `[0, shardCount)` for a key. -/
+def shardOf {K : Type} [Hashable K] (key : K) : Fin shardCount :=
+  ⟨(hash key).toNat % shardCount, Nat.mod_lt _ (by decide)⟩
+
+/-- Per-shard table configuration: divides only `keys_max` across `shardCount` shards (clamping
+non-zero `keys_max` to at least 1), leaving `bucket` (`burst`, `count`, `period_ms`) exact. -/
+def shardConfig (cfg : Table.Config) : Table.Config :=
+  { cfg with keys_max := if cfg.keys_max == 0 then 0 else max 1 (cfg.keys_max / shardCount) }
+
+/-- `shardConfig` preserves the exact configured token-bucket parameters (`burst`, `count`,
+`period_ms`). -/
+@[simp] theorem shardConfig_bucket (cfg : Table.Config) :
+    (shardConfig cfg).bucket = cfg.bucket := rfl
+
+/-- `shardConfig` never raises `keys_max` above the configured limit. -/
+theorem shardConfig_keys_max_le (cfg : Table.Config) :
+    (shardConfig cfg).keys_max ≤ cfg.keys_max := by
+  unfold shardConfig shardCount
+  dsimp only
+  split
+  · exact Nat.zero_le _
+  · rename_i h
+    have hpos : 0 < cfg.keys_max := by
+      simp only [beq_iff_eq] at h
+      omega
+    have hdiv : cfg.keys_max / 64 ≤ cfg.keys_max := Nat.div_le_self _ _
+    omega
+
+/-- `shardConfig` preserves `keys_max = 0` (fail-closed zero capacity). -/
+theorem shardConfig_keys_max_zero (cfg : Table.Config) (h : cfg.keys_max = 0) :
+    (shardConfig cfg).keys_max = 0 := by
+  simp [shardConfig, h]
+
+/-- `shardConfig` keeps at least 1 key slot per shard whenever `0 < cfg.keys_max`. -/
+theorem shardConfig_keys_max_pos (cfg : Table.Config) (h : 0 < cfg.keys_max) :
+    1 ≤ (shardConfig cfg).keys_max := by
+  unfold shardConfig
+  have hne : (cfg.keys_max == 0) = false := by
+    simp only [beq_eq_false_iff_ne]
+    omega
+  simp only [hne, Bool.false_eq_true, ↓reduceIte]
+  exact Nat.le_max_left _ _
+
+/-- Each shard under `shardConfig cfg` never holds more than `(shardConfig cfg).keys_max`
+buckets. -/
+theorem Table.shard_size_allow_le {κ : Type} [BEq κ] [Hashable κ] [LawfulBEq κ]
+    (cfg : Table.Config) {tab : Table κ} (h : tab.buckets.size ≤ (shardConfig cfg).keys_max)
+    (k : κ) (t n : Nat) :
+    (Table.allow (shardConfig cfg) tab k t n).2.buckets.size ≤ (shardConfig cfg).keys_max :=
+  Table.size_allow_le (shardConfig cfg) h k t n
+
+/-- A key routed to its shard under `shardConfig cfg` is bounded by the exact configured
+`cfg.bucket` (`burst`, `count`, `period_ms`). -/
+theorem Table.shard_allowed_le {κ : Type} [BEq κ] [Hashable κ] [LawfulBEq κ]
+    (cfg : Table.Config) (k : κ) (tab : Table κ) (reqs : List (κ × Nat × Nat))
+    (hs : reqs.Pairwise (fun a b => a.2.1 ≤ b.2.1)) (t0 w : Nat)
+    (hw : ∀ r ∈ reqs, t0 ≤ r.2.1 ∧ r.2.1 ≤ t0 + w) :
+    (Table.allowed (shardConfig cfg) k tab reqs * cfg.bucket.period_ms : Int) ≤
+      cfg.bucket.cap + cfg.bucket.count * w :=
+  Table.allowed_le (shardConfig cfg) k tab reqs hs t0 w hw
+
 end Lanes.RateLimit
+

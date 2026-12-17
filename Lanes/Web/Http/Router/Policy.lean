@@ -257,19 +257,6 @@ def RateLimitPolicy.check (rl : RateLimitPolicy) (proxy : TrustedProxyConfig)
     let (ok, tab') := RateLimit.Table.allow rl.config tab key req.arrived_ms rl.cost
     if ok then (none, tab') else (some (rl.onLimited req), tab')
 
-/-- Divide `rl` across `cores` independent per-core tables (`1/N` refill rate via `period_ms * n`,
-`1/N` burst and `keys_max` clamped to `max 1` when non-zero) so multi-core servers keep the
-configured total rate without cross-core locking. -/
-def RateLimitPolicy.forCore (rl : RateLimitPolicy) (cores : Nat) : RateLimitPolicy :=
-  let n := max 1 cores
-  let b := rl.config.bucket
-  let burst := if b.burst == 0 then 0 else max 1 (b.burst / n)
-  let keys_max := if rl.config.keys_max == 0 then 0 else max 1 (rl.config.keys_max / n)
-  { rl with
-    config := { rl.config with
-      bucket := { b with burst, period_ms := b.period_ms * n }
-      keys_max } }
-
 /-- Default `405 Method Not Allowed` response with `Allow` header and `Accept` negotiation. -/
 def defaultMethodNotAllowed (allowed : List Method) (req : Request) : Response :=
   let allow := ", ".intercalate (allowed.map Method.wireName)

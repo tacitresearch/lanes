@@ -1032,11 +1032,47 @@ def linearCopiesChecks : List (String × Bool) :=
   [ ("conn: Conn.receive avoids eager compaction while pos * 2 < buffer.size", lazyOk),
     ("websocket: Session.fragments linearly chunks 32 KiB into 32 frames preserving payload", fragsOk) ]
 
+/-- Live 4-core regression test for cross-core 64-shard rate limiting (#1316): a per-IP limit of
+`burst := 3, count := 1, period_ms := 200` on `cores := 4` allows all 3 rapid requests (not 1),
+refuses the 4th immediately with 429 across cores, and refills after ~250ms (not 800ms). -/
+def shardedRateLimitMultiCore : IO (List (String × Bool)) := do
+  let rl : RateLimitPolicy := {
+    config := { bucket := { burst := 3, count := 1, period_ms := 200 }, keys_max := 256, sweep_ms := 60000 }
+    keyOf := fun info _ => info.clientIp.map Ip.print }
+  let sub : SubRouter Db.Sql.Schema String (Db.TxnM Db.Sql.Schema String) Unit := {
+    name := "sharded"
+    endpoints := [
+      Endpoint.read "ping" (.get (.seg "ping")) .anon
+        (fun _ => return Response.text "ok")
+        (policy := some { csrf := false, securityHeaders := false })
+    ]
+  }
+  let mem ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
+  let router : Router Db.Sql.Schema String (Db.TxnM Db.Sql.Schema String) :=
+    Router.of [sub.mount] (rateLimit := some rl)
+  let server ← Http.serve (Site.serve router (mem.store Db.Sql.Schema String) id)
+    { port := 0, cores := 4, offload_max := 0 }
+  let port := server.port
+  stopOnThrow server do
+    let r1 ← Client.fetch port { method := .get, path := ["ping"] }
+    let r2 ← Client.fetch port { method := .get, path := ["ping"] }
+    let r3 ← Client.fetch port { method := .get, path := ["ping"] }
+    let r4 ← Client.fetch port { method := .get, path := ["ping"] }
+    IO.sleep 250
+    let r5 ← Client.fetch port { method := .get, path := ["ping"] }
+    server.stop.block
+    return [
+      ("cores: 4-core sharded rate limit preserves exact burst=3, enforces shared 429 on 4th, and refills at period_ms=200 (#1316)",
+        r1.status == 200 && r2.status == 200 && r3.status == 200
+          && r4.status == 429
+          && r5.status == 200) ]
+
 def live : IO (List (String × Bool)) :=
   return loopEventBounds ++ linearCopiesChecks ++ (← loopEdgeCases) ++ (← gated) ++ (← spread)
     ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore) ++ (← haltedGate)
     ++ (← expiredCleanup) ++ (← placed) ++ (← unstarted)
     ++ (← driverCancelOn504) ++ (← shutdownAndHaltOrder) ++ (← scalingReuseAndLogRing)
     ++ (← acceptBurst) ++ (← ownListenersBound) ++ (← appServeLive) ++ (← f2LiveRegressions)
+    ++ (← shardedRateLimitMultiCore)
 
 end LanesTests.CoresLive

@@ -51,12 +51,21 @@ def Lost.response : Lost → Response
   | .expired => timedOut
   | .refused => busy
 
+/-- Which shared rate-limit table a `Serving.Effect.checkLimit` checks. -/
+inductive LimitTarget where
+  | top
+  | mount (subRouter : String)
+  deriving DecidableEq, Repr
+
+/-- A request paused waiting for a cross-core sharded rate-limit check (`Effect.checkLimit`). -/
+inductive PendingLimit where
+  | top (request : Request) (policy : RateLimitPolicy)
+  | mount (prepared : Request) (subCors : Option Cors.Config) (policy : RateLimitPolicy)
+
 /-- What a core needs to decide. -/
 structure Config (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) where
   router : Router S E Cmd C A
-  /-- The server's cores, among which each rate limit is divided. -/
-  cores : Nat
   /-- `/_lanes/live` is served. -/
   live : Bool
   /-- A subscription's work checks the session in IO, so it runs off the core. -/
@@ -76,9 +85,8 @@ abbrev Ask (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
 
 /-- What a core holds between steps. -/
 structure State where
-  top : RateLimit.Table String := {}
-  /-- Each mounted router's rate limit, by its mount key. -/
-  mounts : Std.HashMap String (RateLimit.Table String) := {}
+  /-- Requests waiting for a cross-core rate-limit check to return `.limitChecked`. -/
+  limiting : Std.HashMap ReqId PendingLimit := {}
   /-- The requests whose programs run, with the route name each is counted under. -/
   running : Std.HashMap ReqId (Request × String) := {}
   /-- The streams answers opened that are still written, by the id their request entered with. -/
@@ -88,6 +96,8 @@ inductive Input (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) where
   /-- The gate admitted `request` under `id`. -/
   | request (id : ReqId) (request : Request)
+  /-- The cross-core sharded rate-limit check for `id` answered `allowed`. -/
+  | limitChecked (id : ReqId) (allowed : Bool)
   /-- An ask of the program of `id` was answered: `next` is what follows. -/
   | resumed (id : ReqId) (next : Serving.RouteM S E Cmd C A)
   /-- The connection asks for part `index` of the stream of `id`. -/
@@ -110,6 +120,10 @@ inductive Effect (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) where
   /-- Answer `id` at the gate. -/
   | answer (id : ReqId) (response : Response)
+  /-- Check the shared 64-shard rate-limit table `target` for `key` at `now_ms` with `cost` under
+  `cfg` (`RateLimit.shardConfig`), and immediately feed back `limitChecked id allowed`. -/
+  | checkLimit (id : ReqId) (target : LimitTarget) (cfg : RateLimit.Table.Config)
+      (key : String) (now_ms cost : Nat)
   /-- Ask the store or the world `ask` for the program of `id`, off the core if `offCore`, and
   give back `resumed id (k answer)`. -/
   | ask {γ : Type} (id : ReqId) (ask : Ask S E Cmd C A γ) (k : γ → Serving.RouteM S E Cmd C A)
@@ -168,58 +182,76 @@ def run (watches : Bool) (s : State) (id : ReqId) :
     | .inl result => finish s id result
     | .inr ⟨_, ask, k⟩ => (s, [.ask id ask k (offCore ask)])
 
-/-- The answer of a rate limit that refuses `request`, if `policy` refuses it. -/
-def limited (cfg : Config S E Cmd C A) (policy : RateLimitPolicy) (table : RateLimit.Table String)
-    (request : Request) : Option Response × RateLimit.Table String :=
-  (policy.forCore cfg.cores).check cfg.router.proxy table request
-
-/-- A request the gate admitted: checked against the top-level rate limit first, then a live
-subscription, the live stream, its preflight, or script, then normalized via `Router.prepareRequest`
-before route matching, sub-router rate-limit refusal, or the matched route's program. -/
-def enter (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request) :
+/-- What happens after the top-level rate limit (if any) allows `request`: `/_lanes/live`
+subscription, stream, preflight, or script, then `Router.prepareRequest`, route matching,
+sub-router rate-limit check (`.checkLimit`), or running the matched route's program. -/
+def afterTop (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request) :
     State × List (Effect S E Cmd C A) :=
-  let (top?, top) := match cfg.router.rateLimit with
-    | some policy => limited cfg policy s.top request
-    | none => (none, s.top)
-  let s := { s with top }
-  match top? with
-  | some response => (s, [.answer id (Cors.applyOpt cfg.router.cors request response)])
+  if cfg.live && Live.isSubRequest request then
+    ({ s with running := s.running.insert id (request, "/live") },
+      [.subscribe id request cfg.liveOffCore])
+  else if cfg.live && request.method == .get && request.path == Live.streamPath then
+    ({ s with streams := s.streams.insert id .live },
+      [.answer id (Cors.applyOpt cfg.router.cors request (Response.events []))])
+  else match (if cfg.live && request.method == .options && request.path == Live.streamPath then
+      cfg.router.cors.bind (·.preflight? request) else none) with
+  | some response => (s, [.answer id response])
   | none =>
-    if cfg.live && Live.isSubRequest request then
-      ({ s with running := s.running.insert id (request, "/live") },
-        [.subscribe id request cfg.liveOffCore])
-    else if cfg.live && request.method == .get && request.path == Live.streamPath then
-      ({ s with streams := s.streams.insert id .live },
-        [.answer id (Cors.applyOpt cfg.router.cors request (Response.events []))])
-    else match (if cfg.live && request.method == .options && request.path == Live.streamPath then
-        cfg.router.cors.bind (·.preflight? request) else none) with
+    match (if cfg.live then cfg.script request else none) with
     | some response => (s, [.answer id response])
     | none =>
-      match (if cfg.live then cfg.script request else none) with
-      | some response => (s, [.answer id response])
-      | none =>
-        let request := Router.prepareRequest request
-        let routed := cfg.router.route request
-        let (mounted?, s) := match routed.endpoint with
-          | some ep =>
-            match ep.rateLimit with
-            | some policy =>
-              let key := ep.subRouter
-              let (refused?, table) := limited cfg policy (s.mounts[key]?.getD {}) request
-              (refused?.map (Cors.applyOpt ep.cors request),
-                { s with mounts := s.mounts.insert key table })
-            | none => (none, s)
-          | none => (none, s)
-        match mounted? with
-        | some response => (s, [.answer id (Cors.applyOpt cfg.router.cors request response)])
+      let request := Router.prepareRequest request
+      let routed := cfg.router.route request
+      match routed.endpoint with
+      | some ep =>
+        match ep.rateLimit with
+        | some policy =>
+          match policy.keyOf (request.resolveClient cfg.router.proxy) request with
+          | some key =>
+            ({ s with limiting := s.limiting.insert id (.mount request ep.cors policy) },
+              [.checkLimit id (.mount ep.subRouter) (RateLimit.shardConfig policy.config)
+                key request.arrived_ms policy.cost])
+          | none =>
+            run cfg.watches { s with running := s.running.insert id (request, ep.name) } id routed.program
         | none =>
-          let kind := (routed.endpoint.map (·.name)).getD "query"
-          run cfg.watches { s with running := s.running.insert id (request, kind) } id routed.program
+          run cfg.watches { s with running := s.running.insert id (request, ep.name) } id routed.program
+      | none =>
+        run cfg.watches { s with running := s.running.insert id (request, "query") } id routed.program
+
+/-- A request the gate admitted: checked against the top-level rate limit first (via `.checkLimit`),
+then `afterTop`. -/
+def enter (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request) :
+    State × List (Effect S E Cmd C A) :=
+  match cfg.router.rateLimit with
+  | some policy =>
+    match policy.keyOf (request.resolveClient cfg.router.proxy) request with
+    | some key =>
+      ({ s with limiting := s.limiting.insert id (.top request policy) },
+        [.checkLimit id .top (RateLimit.shardConfig policy.config)
+          key request.arrived_ms policy.cost])
+    | none => afterTop cfg s id request
+  | none => afterTop cfg s id request
 
 /-- What a core does about one thing that happened. -/
 def step (cfg : Config S E Cmd C A) (s : State) : Input S E Cmd C A →
     State × List (Effect S E Cmd C A)
   | .request id request => enter cfg s id request
+  | .limitChecked id allowed =>
+    match s.limiting[id]? with
+    | none => (s, [])
+    | some (.top request policy) =>
+      let s := { s with limiting := s.limiting.erase id }
+      if allowed then afterTop cfg s id request
+      else (s, [.answer id (Cors.applyOpt cfg.router.cors request (policy.onLimited request))])
+    | some (.mount prepared subCors policy) =>
+      let s := { s with limiting := s.limiting.erase id }
+      if allowed then
+        let routed := cfg.router.route prepared
+        let kind := (routed.endpoint.map (·.name)).getD "query"
+        run cfg.watches { s with running := s.running.insert id (prepared, kind) } id routed.program
+      else
+        (s, [.answer id (Cors.applyOpt cfg.router.cors prepared
+          (Cors.applyOpt subCors prepared (policy.onLimited prepared)))])
   | .resumed id next => if s.running.contains id then run cfg.watches s id next else (s, [])
   | .subscribed id response =>
     match s.running[id]? with
@@ -253,10 +285,11 @@ def step (cfg : Config S E Cmd C A) (s : State) : Input S E Cmd C A →
     if s.streams.contains id then ({ s with streams := s.streams.erase id }, [.release id])
     else (s, [])
   | .cancel id =>
+    let s := { s with limiting := s.limiting.erase id }
     if s.running.contains id then ({ s with running := s.running.erase id }, [.release id])
     else (s, [])
   | .stop =>
-    ({ s with running := {}, streams := {} },
+    ({ s with limiting := {}, running := {}, streams := {} },
       (s.running.keys ++ s.streams.keys).map .release)
 
 end Lanes.Http.Serving
