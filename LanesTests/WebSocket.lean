@@ -1741,10 +1741,82 @@ def changesEdgeCasesLive : Async (List (String × Bool)) := do
     srv3.stop
     mem3.close
 
+  -- 4. Existing-topic join: subscriber B catches up privately without duplicating subscriber A
+  let mem4 ← Db.Memory.Database.new
+  let .ok () ← mem4.declareSchema FeedDb.schema
+    | mem4.close; return [("wsChanges live edge cases: schema4", false)]
+  let store4 := mem4.store FeedDb String [lanes_ws_feed.table.name]
+  let baseBackend4 := store4.backend.mapCmd fun c => (Lanes.CmdKind.cmdKind c, feedHandler.run c)
+  let holdNextConnect4 ← IO.mkRef false
+  let heldConnect4 ← IO.mkRef (none : Option (BaseIO Unit))
+  let releaseConnect4 ← IO.mkRef false
+  let holdingBackend4 : Db.Backend FeedDb String FeedCmd := {
+    State := baseBackend4.State
+    openCore := baseBackend4.openCore
+    driver := fun h =>
+      let d := baseBackend4.driver h
+      { d with
+        tick := do
+          d.tick
+          if ← releaseConnect4.get then
+            if let some resume ← heldConnect4.modifyGet fun r => (r, none) then
+              resume
+        query := fun id kind m q k => do
+          if kind == "changesReplay" then
+            if ← holdNextConnect4.modifyGet fun b => (b, false) then
+              d.query id kind m q fun outcome => do
+                heldConnect4.set (some (k outcome))
+            else
+              d.query id kind m q k
+          else
+            d.query id kind m q k } }
+  let srv4 ← Http.serve
+    (Http.Site.serveBackend replayRouter holdingBackend4
+      (opts := { announcements := some mem4.announcements }))
+    { port := 0, cores := 1, tick_ms := 10 }
+  let noDupExistingOk ← try
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["replay"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", "http://ws.test")]
+    -- Connect subscriber A first (creates the topic)
+    let sockA ← TCP.Socket.Client.mk
+    sockA.connect (.v4 ⟨.ofParts 127 0 0 1, srv4.port⟩)
+    sockA.send reqWire
+    let (bufA0, headA, _) ← recvTexts sockA (fun _ => true)
+    Async.sleep 40
+    -- Now arm hold for subscriber B's onConnect
+    holdNextConnect4.set true
+    let sockB ← TCP.Socket.Client.mk
+    sockB.connect (.v4 ⟨.ofParts 127 0 0 1, srv4.port⟩)
+    sockB.send reqWire
+    for _ in [0:50] do
+      if (← heldConnect4.get).isSome then break
+      Async.sleep 10
+    -- Commit row 1 while B's onConnect is held: A receives it via shared pollChangeTopic
+    let _ ← Lanes.block (store4.txn "row1" (← Moment.read) (postRow "while-B-connecting"))
+    let (bufA1, _, textsA1) ← recvTexts sockA (·.length ≥ 1) bufA0
+    -- Release B: B joins existing topic and catches up row 1 privately (MUST NOT duplicate A!)
+    releaseConnect4.set true
+    let (bufB1, headB, textsB1) ← recvTexts sockB (·.length ≥ 1)
+    -- Commit row 2: both A and B receive row 2
+    let _ ← Lanes.block (store4.txn "row2" (← Moment.read) (postRow "after-B-joined"))
+    let (_, _, textsA2) ← recvTexts sockA (·.length ≥ 2) bufA1
+    let (_, _, textsB2) ← recvTexts sockB (·.length ≥ 2) bufB1
+    try sockA.shutdown catch _ => pure ()
+    try sockB.shutdown catch _ => pure ()
+    pure (headA.startsWith "HTTP/1.1 101" && headB.startsWith "HTTP/1.1 101"
+      && textsA1 == ["live:1:while-B-connecting"]
+      && textsB1 == ["live:1:while-B-connecting"]
+      && textsA2 == ["live:1:while-B-connecting", "live:2:after-B-joined"]
+      && textsB2 == ["live:1:while-B-connecting", "live:2:after-B-joined"])
+  finally
+    srv4.stop
+    mem4.close
+
   return [
     ("websocket wsChanges live: commit announced between onConnect and wsAttached is replayed (0 missed)", replayOk),
     ("websocket wsChanges live: opts.announcements = none fails closed immediately with 1012", noAnnOk),
-    ("websocket wsChanges live: shared topics_max enforces combined budget across .topic and .changes hubs", sharedCapOk) ]
+    ("websocket wsChanges live: shared topics_max enforces combined budget across .topic and .changes hubs", sharedCapOk),
+    ("websocket wsChanges live: joining existing topic catches up privately without duplicating existing subscriber", noDupExistingOk) ]
 
 def live : Std.Async.Async (List (String × Bool)) :=
   return (← echoLive) ++ (← configLive) ++ (← feedLive) ++ (← topicFanOutLive)

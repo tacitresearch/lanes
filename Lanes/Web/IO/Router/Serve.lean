@@ -42,19 +42,22 @@ private structure TopicEntry where
 private structure ChangeTopicEntry where
   reqId : ReqId
   runChanges : ReqId → List Db.Change → (Option (List WebSocket.Message) → BaseIO Unit) → BaseIO Unit
+  deliver : Std.HashMap ReqId (List WebSocket.Message → BaseIO Unit) := {}
   onLost : List WebSocket.Message
   inFlight : Bool := false
   pendingPoll : Bool := false
 
 /-- Per-core `WsTopic.ChangeHub` paired with a bounded recent-announcement history ring
-(capped at `WsTopic.Config.ring_max`) under one mutex so `onConnect` → `wsAttached` replay
-is atomic and race-free. -/
+(capped at `WsTopic.Config.ring_max`) and per-topic `drainedEpochs` under one mutex so
+`onConnect` → `wsAttached` replay and drain-time target snapshotting are atomic and race-free. -/
 private structure CoreChanges where
   hub : WsTopic.ChangeHub := {}
   epoch : Nat := 0
   /-- Oldest announcement epoch retained in `history` (inclusive), or `epoch + 1` if empty. -/
   oldest : Nat := 1
   history : Array (Nat × Db.Heard) := #[]
+  /-- Highest announcement epoch already drained by each active topic's shared `pollChangeTopic`. -/
+  drainedEpochs : Std.HashMap WsTopic.TopicKey Nat := {}
 
 private def CoreChanges.pushTopic (cap : Nat) (hub : WsTopic.ChangeHub) (key : WsTopic.TopicKey)
     (hs : Array Db.Heard) : WsTopic.ChangeHub :=
@@ -200,39 +203,40 @@ private def Shell.leaveChangeTopic (sh : Shell S E Cmd C A) (key : WsTopic.Topic
   let erased ← sh.wsChanges.atomically do
     let st ← get
     let (hub', erased) := st.hub.leave key id
-    set { st with hub := hub' }
+    let drained' := if erased then st.drainedEpochs.erase key else st.drainedEpochs
+    set { st with hub := hub', drainedEpochs := drained' }
     return erased
   if erased then
     if let some entry ← sh.changeMeta.modifyGet fun m => (m[key]?, m.erase key) then
       sh.driver.cancel entry.reqId
-
-private def Shell.failClosedChangeTopic (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey)
-    (entry : ChangeTopicEntry) : BaseIO Unit := do
-  if entry.onLost.isEmpty then
-    let evicted ← sh.wsChanges.atomically do
-      let st ← get
-      let (hub', ids) := st.hub.evictAll key
-      set { st with hub := hub' }
-      return ids
-    if let some m ← sh.changeMeta.modifyGet fun mp =>
-      match mp[key]? with
-      | some cur => if cur.reqId == entry.reqId then (some cur, mp.erase key) else (none, mp)
-      | none => (none, mp) then
-      sh.driver.cancel m.reqId
-    for subId in evicted do
-      sh.ws.modify (·.erase subId)
-      sh.cancelWs subId
-      sh.place.wsPush subId (.close 1012 "lagged")
   else
-    let subs ← sh.wsChanges.atomically do
-      return (← get).hub.subIds key
-    let active ← sh.ws.get
-    for subId in subs do
-      if active.contains subId then
-        for m in entry.onLost do
-          sh.place.wsPush subId m.push
+    sh.changeMeta.modify fun m =>
+      match m[key]? with
+      | some entry => m.insert key { entry with deliver := entry.deliver.erase id }
+      | none => m
 
-/-- Run one shared single-flight `onChanges` query for `WsWatch.changes` topic `key` on this core. -/
+private def Shell.failClosedChangeTargets (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey)
+    (onLost : List WebSocket.Message) (targets : List ReqId) : BaseIO Unit := do
+  if onLost.isEmpty then
+    for subId in targets do
+      if (← sh.ws.get).contains subId then
+        sh.leaveChangeTopic key subId
+        sh.ws.modify (·.erase subId)
+        sh.cancelWs subId
+        sh.place.wsPush subId (.close 1012 "lagged")
+  else
+    let deliverMap := match (← sh.changeMeta.get)[key]? with
+      | some cur => cur.deliver
+      | none => {}
+    let active ← sh.ws.get
+    for subId in targets do
+      if active.contains subId then
+        if let some deliverFn := deliverMap[subId]? then
+          deliverFn onLost
+
+/-- Run one shared single-flight `onChanges` query for `WsWatch.changes` topic `key` on this core.
+Snapshots the eligible subscriber `targets` at drain time so subscribers joining while `onChanges`
+is in flight never receive older row values after their newer `onConnect` snapshot. -/
 private partial def Shell.pollChangeTopic (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey) :
     BaseIO Unit := do
   let some entry := (← sh.changeMeta.get)[key]? | return
@@ -242,15 +246,17 @@ private partial def Shell.pollChangeTopic (sh : Shell S E Cmd C A) (key : WsTopi
       | some cur => m.insert key { cur with pendingPoll := true }
       | none => m
     return
-  let drained ← sh.wsChanges.atomically do
+  let (drained, targets) ← sh.wsChanges.atomically do
     let st ← get
     let (hub', q) := st.hub.drain key
-    set { st with hub := hub' }
-    return q
+    let targets := hub'.subIds key
+    let drained' := if (hub'.topic? key).isSome then st.drainedEpochs.insert key st.epoch else st.drainedEpochs
+    set { st with hub := hub', drainedEpochs := drained' }
+    return (q, targets)
   match drained with
   | .ready [] => return
   | .lost =>
-    sh.failClosedChangeTopic key entry
+    sh.failClosedChangeTargets key entry.onLost targets
     return
   | .ready cs =>
     sh.changeMeta.modify fun m =>
@@ -258,20 +264,17 @@ private partial def Shell.pollChangeTopic (sh : Shell S E Cmd C A) (key : WsTopi
       | some cur => m.insert key { cur with inFlight := true, pendingPoll := false }
       | none => m
     entry.runChanges entry.reqId cs fun frames? => do
-      match (← sh.changeMeta.get)[key]? with
-      | some cur => if cur.reqId != entry.reqId then return
-      | none => return
+      let some curEntry := (← sh.changeMeta.get)[key]? | return
+      if curEntry.reqId != entry.reqId then return
       match frames? with
       | some frames =>
-        let subs ← sh.wsChanges.atomically do
-          return (← get).hub.subIds key
         let active ← sh.ws.get
-        for subId in subs do
+        for subId in targets do
           if active.contains subId then
-            for m in frames do
-              sh.place.wsPush subId m.push
+            if let some deliverFn := curEntry.deliver[subId]? then
+              deliverFn frames
       | none =>
-        sh.failClosedChangeTopic key entry
+        sh.failClosedChangeTargets key entry.onLost targets
       let repoll ← sh.changeMeta.modifyGet fun m =>
         match m[key]? with
         | some cur =>
@@ -490,37 +493,80 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
         let cursorCount := (← sh.wsTopics.get).topics.length
         let cfgForChanges := { sh.opts.wsTopics with
           topics_max := sh.opts.wsTopics.topics_max - cursorCount }
-        let (accepted, needPoll) ← sh.wsChanges.atomically do
+        let joinRes ← sh.wsChanges.atomically do
           let st ← get
+          let existed := (st.hub.topic? key).isSome
           let (hub', ok) := st.hub.join cfgForChanges key id
           if !ok then
-            return (false, false)
-          let mut hubFinal := hub'
-          let mut replayed := false
-          match connectEpoch with
-          | none =>
-            -- Fail closed if no connect watermark was captured
-            hubFinal := CoreChanges.pushTopic sh.opts.wsTopics.changes_max hubFinal key
-              #[.lost (Db.Version.ofCount 0)]
-            replayed := true
-          | some cEp =>
-            if st.epoch > cEp then
-              if cEp + 1 < st.oldest then
-                -- Watermark fell behind the retained history ring: fail closed
-                hubFinal := CoreChanges.pushTopic sh.opts.wsTopics.changes_max hubFinal key
-                  #[.lost (Db.Version.ofCount 0)]
-                replayed := true
-              else
-                let missed := st.history.filterMap fun (ep, h) =>
-                  if ep > cEp then some h else none
-                if !missed.isEmpty then
-                  hubFinal := CoreChanges.pushTopic sh.opts.wsTopics.changes_max hubFinal key missed
+            return (none : Option (Sum Bool WsTopic.ChangeQueue))
+          if !existed then
+            -- First subscriber on this core: replay `ep > connectEpoch` into the new topic's queue
+            let mut hubFinal := hub'
+            let mut replayed := false
+            let mut initDrained := st.epoch
+            match connectEpoch with
+            | none =>
+              hubFinal := CoreChanges.pushTopic sh.opts.wsTopics.changes_max hubFinal key
+                #[.lost (Db.Version.ofCount 0)]
+              replayed := true
+            | some cEp =>
+              initDrained := cEp
+              if st.epoch > cEp then
+                if cEp + 1 < st.oldest then
+                  hubFinal := CoreChanges.pushTopic sh.opts.wsTopics.changes_max hubFinal key
+                    #[.lost (Db.Version.ofCount 0)]
                   replayed := true
-          set { st with hub := hubFinal }
-          return (true, replayed)
-        if accepted then
+                else
+                  let missed := st.history.filterMap fun (ep, h) =>
+                    if ep > cEp then some h else none
+                  if !missed.isEmpty then
+                    hubFinal := CoreChanges.pushTopic sh.opts.wsTopics.changes_max hubFinal key missed
+                    replayed := true
+            set { st with hub := hubFinal, drainedEpochs := st.drainedEpochs.insert key initDrained }
+            return some (.inl replayed)
+          else
+            -- Existing topic: DO NOT push into shared ChangeQueue; compute subscriber-private catch-up
+            -- covering `connectEpoch < ep ≤ drainedEp` only.
+            let drainedEp := (st.drainedEpochs[key]?).getD st.epoch
+            let catchup : WsTopic.ChangeQueue := match connectEpoch with
+              | none => .lost
+              | some cEp =>
+                if drainedEp > cEp then
+                  if cEp + 1 < st.oldest then .lost
+                  else
+                    st.history.foldl (fun q (ep, h) =>
+                      if ep > cEp && ep ≤ drainedEp then q.push sh.opts.wsTopics.changes_max h
+                      else q) WsTopic.ChangeQueue.empty
+                else
+                  .ready []
+            set { st with hub := hub' }
+            return some (.inr catchup)
+        match joinRes with
+        | none =>
+          sh.ws.modify (·.erase id)
+          sh.cancelWs id
+          sh.place.wsPush id (.close 1013 "topics full")
+        | some outcome =>
+          let catchingUpRef ← IO.mkRef false
+          let pendingChangeFramesRef ← IO.mkRef ([] : List (List WebSocket.Message))
+          let deliverFrames : List WebSocket.Message → BaseIO Unit := fun frames => do
+            if ← catchingUpRef.get then
+              let q ← pendingChangeFramesRef.modifyGet fun qs =>
+                let qs' := qs ++ [frames]
+                (qs', qs')
+              if q.length > sh.opts.wsTopics.ring_max then
+                catchingUpRef.set false
+                pendingChangeFramesRef.set []
+                sh.leaveChangeTopic key id
+                sh.ws.modify (·.erase id)
+                sh.cancelWs id
+                sh.place.wsPush id (.close 1012 "lagged")
+            else
+              for m in frames do sh.place.wsPush id m.push
           match (← sh.changeMeta.get)[key]? with
-          | some _ => pure ()
+          | some entry =>
+            sh.changeMeta.modify fun m =>
+              m.insert key { entry with deliver := entry.deliver.insert id deliverFrames }
           | none =>
             let topicReqId ← sh.allocTopicReqId
             let kind := name ++ ".watch"
@@ -530,14 +576,43 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
                 sh.driver.query reqId kind (← sh.moment) (cw.onChanges cs) fun
                   | .ok (some frames) => done (some frames)
                   | .ok none | .aborted _ | .failed _ | .unknown _ => done none
+              deliver := ({} : Std.HashMap ReqId (List WebSocket.Message → BaseIO Unit)).insert id deliverFrames
               onLost := cw.onLost }
             sh.changeMeta.modify fun m => m.insert key entry
-          if needPoll then
-            sh.pollChangeTopic key
-        else
-          sh.ws.modify (·.erase id)
-          sh.cancelWs id
-          sh.place.wsPush id (.close 1013 "topics full")
+          match outcome with
+          | .inl needPoll =>
+            if needPoll then
+              sh.pollChangeTopic key
+          | .inr (.ready []) => pure ()
+          | .inr .lost =>
+            if cw.onLost.isEmpty then
+              sh.leaveChangeTopic key id
+              sh.ws.modify (·.erase id)
+              sh.cancelWs id
+              sh.place.wsPush id (.close 1012 "lagged")
+            else
+              for m in cw.onLost do sh.place.wsPush id m.push
+          | .inr (.ready catchupCs) =>
+            catchingUpRef.set true
+            sh.driver.query id (name ++ ".catchup") (← sh.moment) (cw.onChanges catchupCs) fun
+              | .ok (some frames) => do
+                catchingUpRef.set false
+                let deferred ← pendingChangeFramesRef.modifyGet fun qs => (qs, [])
+                if (← sh.ws.get).contains id then
+                  for m in frames do sh.place.wsPush id m.push
+                  for batch in deferred do
+                    for m in batch do sh.place.wsPush id m.push
+              | .ok none | .aborted _ | .failed _ | .unknown _ => do
+                catchingUpRef.set false
+                pendingChangeFramesRef.set []
+                if (← sh.ws.get).contains id then
+                  if cw.onLost.isEmpty then
+                    sh.leaveChangeTopic key id
+                    sh.ws.modify (·.erase id)
+                    sh.cancelWs id
+                    sh.place.wsPush id (.close 1012 "lagged")
+                  else
+                    for m in cw.onLost do sh.place.wsPush id m.push
   return { onAttached, deliver, pollWatch, onClosed }
 
 mutual
@@ -758,7 +833,7 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
               let oldest' := match hist'[0]? with
                 | some (e, _) => e
                 | none => ep' + 1
-              set ({
+              set ({ st with
                 hub := st.hub.pushAll opts.wsTopics h
                 epoch := ep'
                 oldest := oldest'
