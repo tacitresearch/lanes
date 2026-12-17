@@ -59,6 +59,14 @@ Each entry names its files with their line counts, which `lake exe lanes lint --
 - **Assumed:** what the tests do not show and a reader takes on faith.
 - **Not tested:** the gaps.
 
+`lake exe lanes stats` prints the total across all files listed below, broken down into three
+buckets: **core runtime & C** (IO shell, C bindings, OpenSSL FFI wrappers, `LanesReach` IO helpers,
+and the default PostgreSQL IO driver), **pure (oracle/partial proof)** (pure Lean modules
+differentially tested against external oracles or partially proved state machines), and **optional
+service adapters** (SQLite, S3, and Redis are compiled and linked only when imported; SigV4, the
+outbound HTTP client, SMTP mail, and OAuth/OIDC sign-in are imported by the umbrella `Lanes` module
+and are functionally optional, exercised only by apps that configure them).
+
 Assumed of every entry below that performs IO: it performs what its pure module decides, in order
 and unchanged, and reports each event when it happened. Pure modules and tests are found from the
 code, and theorems from the claims below.

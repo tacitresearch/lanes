@@ -8,10 +8,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 
 Text that is derived from other files, so that no one types it and two branches never edit it
 by hand: the line counts in `TRUST.md` (`` `path.lean`, N lines `` or `` `path.c`, N lines ``),
-from the files, and the README's trusted-line total, the number `lanes stats` prints rounded to
-the nearest thousand.
+from the files, and the README's trusted-line total and 3-bucket breakdown, the numbers
+`lanes stats` prints rounded to the nearest thousand.
 
-Every line written is about one file, except the README's total: it is the one total over the
+Every line written is about one file, except the README's summary: it is the one total over the
 repository that a committed file holds. It is rounded so that most changes to trusted files leave
 it as it is; two branches that both move it are merged by running `lanes lint --fix`.
 
@@ -151,23 +151,136 @@ def trustedPlan (root : System.FilePath) : IO Plan := do
     s!"{"; ".intercalate wrong}: run `lake exe lanes lint --fix`"
   return { edits, problems := problems.reverse }
 
+/-! ## Breakdown of trusted lines by bucket -/
+
+/-- The three categories of unproved code listed in `TRUST.md`:
+- `core`: core runtime IO, C bindings, OpenSSL FFI wrappers, `LanesReach` IO helpers, and the
+  default PostgreSQL IO driver.
+- `pureUnproved`: pure Lean modules listed in `TRUST.md` (differentially tested against external
+  oracles or partially proved state machines, not IO or C).
+- `optional`: optional service adapters — SQLite, S3, and Redis (compiled and linked only when
+  imported), plus SigV4, outbound HTTP client, OAuth/OIDC sign-in, and SMTP mail (imported by the
+  umbrella `Lanes` module, exercised only when configured). -/
+inductive Bucket where
+  | core
+  | pureUnproved
+  | optional
+  deriving Repr, DecidableEq
+
+/-- C FFI wrapper modules in `Lanes/Lib/Crypto/` that live outside an `IO/` directory. -/
+private def cryptoFfiWrappers : List String :=
+  [ "Lanes/Lib/Crypto/Native.lean",
+    "Lanes/Lib/Crypto/Aead.lean",
+    "Lanes/Lib/Crypto/Pbkdf2.lean",
+    "Lanes/Lib/Crypto/Random.lean",
+    "Lanes/Lib/Crypto/Verify.lean" ]
+
+/-- Classify a `TRUST.md` source path into its TCB bucket. -/
+def classify (path : String) : Bucket :=
+  if path == "native/sqlite.c"
+      || path.startsWith "Lanes/Services/Sqlite/"
+      || path.startsWith "Lanes/Services/S3/"
+      || path.startsWith "Lanes/Services/Redis/"
+      || path.startsWith "Lanes/Services/Oidc/"
+      || path == "Lanes/Web/IO/SigV4.lean"
+      || path == "Lanes/Web/IO/Client.lean"
+      || path == "Lanes/Web/IO/SignIn.lean"
+      || path == "Lanes/Web/IO/Mail.lean" then
+    .optional
+  else if path.endsWith ".lean"
+      && !path.startsWith "LanesReach/"
+      && !(path.splitOn "/").contains "IO"
+      && !cryptoFfiWrappers.contains path then
+    .pureUnproved
+  else
+    .core
+
+/-- File and line counts for one TCB bucket. -/
+structure BucketCount where
+  files : Nat := 0
+  lines : Nat := 0
+  deriving Repr, DecidableEq
+
+/-- Unproved TCB counts split by `Bucket`. -/
+structure Breakdown where
+  core : BucketCount := {}
+  pureUnproved : BucketCount := {}
+  optional : BucketCount := {}
+  deriving Repr, DecidableEq
+
+def Breakdown.add (b : Breakdown) (bucket : Bucket) (lines : Nat) : Breakdown :=
+  match bucket with
+  | .core => { b with core := { files := b.core.files + 1, lines := b.core.lines + lines } }
+  | .pureUnproved =>
+      { b with pureUnproved := { files := b.pureUnproved.files + 1, lines := b.pureUnproved.lines + lines } }
+  | .optional =>
+      { b with optional := { files := b.optional.files + 1, lines := b.optional.lines + lines } }
+
+def Breakdown.total (b : Breakdown) : BucketCount :=
+  { files := b.core.files + b.pureUnproved.files + b.optional.files
+    lines := b.core.lines + b.pureUnproved.lines + b.optional.lines }
+
+/-- The trusted files `TRUST.md` counts, split by `Bucket`, with their lines as the files have them now. -/
+def trustedBreakdown (root : System.FilePath) : IO Breakdown := do
+  let some trusted ← readIfExists (root / "TRUST.md") | return {}
+  let paths := (trustedSizes trusted).map (·.1) |>.eraseDups
+  let mut breakdown : Breakdown := {}
+  for path in paths do
+    let lines ← match ← readIfExists (root / path) with
+      | some text => pure (lineCount text)
+      | none => pure 0
+    breakdown := breakdown.add (classify path) lines
+  return breakdown
+
 /-- The trusted files `TRUST.md` counts, and their lines as the files have them now. -/
 def trustedTotal (root : System.FilePath) : IO (Nat × Nat) := do
-  let some trusted ← readIfExists (root / "TRUST.md") | return (0, 0)
-  let paths := (trustedSizes trusted).map (·.1) |>.eraseDups
-  let mut total := 0
-  for path in paths do
-    if let some text ← readIfExists (root / path) then total := total + lineCount text
-  return (paths.length, total)
+  let t := (← trustedBreakdown root).total
+  return (t.files, t.lines)
+
+/-- Format the `lanes stats` summary and 3-bucket breakdown. -/
+def formatStats (b : Breakdown) : String :=
+  let total := b.total
+  let cStr := withCommas b.core.lines
+  let pStr := withCommas b.pureUnproved.lines
+  let oStr := withCommas b.optional.lines
+  let w := max cStr.length (max pStr.length oStr.length)
+  let rpad := fun (s : String) => String.ofList (List.replicate (w - s.length) ' ') ++ s
+  "\n".intercalate [
+    s!"{withCommas total.lines} lines across {total.files} files listed in TRUST.md",
+    s!"  core runtime & C:             {rpad cStr} lines ({b.core.files} files)",
+    s!"  pure (oracle/partial proof):  {rpad pStr} lines ({b.pureUnproved.files} files)",
+    s!"  optional service adapters:    {rpad oStr} lines ({b.optional.files} files)"
+  ]
 
 /-! ## The README's trusted-line total -/
+
+/-- `n` to the nearest thousand, half up. -/
+def roundedTotal (n : Nat) : Nat :=
+  (n + 500) / 1000 * 1000
 
 /-- What follows the total in the README's sentence that gives it, on the total's line. -/
 def readmeTotalTail : String := " lines as `lake exe lanes stats` prints it"
 
-/-- `readme` with the number before each `readmeTotalTail` written as `total`, and the numbers
-it held there. -/
-def rewriteReadmeTotal (readme : String) (total : Nat) : String × List String :=
+/-- The parenthetical 3-bucket breakdown appended after `readmeTotalTail` in `README.md`, with
+each bucket rounded to the nearest thousand. -/
+def formatReadmeBreakdown (b : Breakdown) : String :=
+  s!" (roughly {withCommas (roundedTotal b.core.lines)} core runtime/C, "
+    ++ s!"{withCommas (roundedTotal b.pureUnproved.lines)} pure oracle-tested/state machines, and "
+    ++ s!"{withCommas (roundedTotal b.optional.lines)} optional service adapters)"
+
+/-- Strip a leading ` (roughly ...)` clause on the same line, if present. -/
+private def stripBreakdown (after : String) : String :=
+  if after.startsWith " (roughly " then
+    let line := (after.splitOn "\n").headD ""
+    match line.splitOn ")" with
+    | head :: _ :: _ => (after.drop (head.length + 1)).toString
+    | _ => after
+  else after
+
+/-- `readme` with the number before each `readmeTotalTail` written as `roundedTotal b.total.lines`
+and the parenthetical 3-bucket breakdown right after it updated from `b`, along with the numbers
+it previously held before `readmeTotalTail`. -/
+def rewriteReadmeTotal (readme : String) (b : Breakdown) : String × List String :=
   let parts := readme.splitOn readmeTotalTail
   let n := parts.length - 1
   let numeral := fun (c : Char) => c.isDigit || c == ','
@@ -175,24 +288,33 @@ def rewriteReadmeTotal (readme : String) (total : Nat) : String × List String :
     let cs := part.toList.reverse
     (String.ofList (cs.dropWhile numeral).reverse, String.ofList (cs.takeWhile numeral).reverse)
   let pieces := (parts.take n).map cut
-  (readmeTotalTail.intercalate (pieces.map (·.1 ++ withCommas total) ++ parts.drop n),
-    pieces.map (·.2))
-
-/-- `n` to the nearest thousand, half up. -/
-def roundedTotal (n : Nat) : Nat :=
-  (n + 500) / 1000 * 1000
+  let totalStr := withCommas (roundedTotal b.total.lines)
+  let breakdownStr := formatReadmeBreakdown b
+  let rebuilt :=
+    match parts with
+    | [] => ""
+    | [only] => only
+    | first :: rest =>
+      let (p0, _) := cut first
+      let tails := rest.dropLast.map fun seg =>
+        let (segPrefix, _) := cut seg
+        breakdownStr ++ stripBreakdown segPrefix ++ totalStr
+      let last := breakdownStr ++ stripBreakdown (rest.getLastD "")
+      readmeTotalTail.intercalate ((p0 ++ totalStr) :: tails ++ [last])
+  (rebuilt, pieces.map (·.2))
 
 def readmePlan (root : System.FilePath) : IO Plan := do
   let some readme ← readIfExists (root / "README.md") | return {}
-  let total := (← trustedTotal root).2
-  let (rewritten, held) := rewriteReadmeTotal readme (roundedTotal total)
+  let breakdown ← trustedBreakdown root
+  let total := breakdown.total.lines
+  let (rewritten, held) := rewriteReadmeTotal readme breakdown
   if held.isEmpty then
     if occursIn "`lake exe lanes stats`".toUTF8 readme.toUTF8 then
       return { problems := [("README.md", 1, "unproved-total",
         s!"`lake exe lanes stats` is named with no total before it: write `N{readmeTotalTail}` on one line")] }
     return {}
   let edits ← writeIfChanged root "README.md" rewritten "unproved-total"
-    s!"the README gives {", ".intercalate held} trusted lines, and `lanes stats` counts {withCommas total}, about {withCommas (roundedTotal total)}: run `lake exe lanes lint --fix`"
+    s!"the README gives {", ".intercalate held} trusted lines (or a stale breakdown), and `lanes stats` counts {withCommas total}, about {withCommas (roundedTotal total)}{formatReadmeBreakdown breakdown}: run `lake exe lanes lint --fix`"
   return { edits }
 
 /-! ## Applying a plan -/

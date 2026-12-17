@@ -24,9 +24,9 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   and checksum.
 - `unproved-size`: a file that `TRUST.md` lists as `` `path`, N lines `` has `N`
   lines, so trusted code cannot grow without the list changing; `--fix` rewrites the counts.
-- `unproved-total`: the number before `` lines as `lake exe lanes stats` prints it `` in
-  `README.md` is the trusted lines `lanes stats` counts, to the nearest thousand; `--fix`
-  rewrites it. A README that names
+- `unproved-total`: the total and 3-bucket breakdown around `` lines as `lake exe lanes stats` prints it `` in
+  `README.md` match what `lanes stats` counts, each rounded to the nearest thousand; `--fix`
+  rewrites them. A README that names
   `lake exe lanes stats` with no total before it, on one line, is a finding.
 - `layering`: files that import Mathlib or CSLib (which an application may use for
   its own proofs, and Lanes does not) or a proof module (`Lanes.Proofs`,
