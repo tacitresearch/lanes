@@ -40,7 +40,8 @@ Usage:
       kind (build, proof, check or test): the test driver's (`lake test -- --json`), or the
       build's failure when the driver did not build.
   lanes stats
-      Print the total no committed file holds: unproved lines (IO, C and listed pure modules).
+      Print the unproved line total and 3-bucket breakdown (core runtime & C, pure unproved Lean,
+      and optional service adapters) across files listed in TRUST.md.
   lanes receipt [--app <dir>]
       Print the application's receipt, which its SPEC.md holds: commands, migrations, routes,
       gated theorem statements without proofs, and the TRUST.md sections reached
@@ -50,10 +51,10 @@ Usage:
       migrations (including `-- lanes: no-transaction` directives for CONCURRENTLY).
 "
 
-/-- The total no committed file holds, since it would change with every item. -/
+/-- The total and 3-bucket breakdown no committed file holds, since it changes with every item. -/
 def stats (root : System.FilePath) : IO UInt32 := do
-  let (files, lines) ← Generated.trustedTotal root
-  IO.println s!"- Unproved code (TRUST.md): {Generated.withCommas lines} lines in {files} files"
+  let breakdown ← Generated.trustedBreakdown root
+  IO.println (Generated.formatStats breakdown)
   return 0
 
 /-- `lake test -- --json`, whose driver prints the results as JSON, on its last line that starts

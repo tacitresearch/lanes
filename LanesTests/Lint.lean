@@ -49,35 +49,68 @@ def totalTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "Shell.lean" (lines 2600)
   discard <| lint root { fix := true }
   let says := fun (n : String) => s!"Trusted: about {n} lines as `lake exe lanes stats` prints it.\n"
+  let saysFull := fun (n : String) (b : Generated.Breakdown) =>
+    s!"Trusted: about {n} lines as `lake exe lanes stats` prints it{Generated.formatReadmeBreakdown b}.\n"
   write root "README.md" (says "2,600")
   let stale ← lint root
   let fixed ← lint root { fix := true }
   let readme ← read root "README.md"
   let again ← lint root { fix := true }
+  let b2600 : Generated.Breakdown := { pureUnproved := { files := 1, lines := 2600 } }
   write root "Shell.lean" (lines 3400)
   discard <| lint root { fix := true }
   let near ← read root "README.md"
   write root "Shell.lean" (lines 3500)
   let grown ← lint root { fix := true }
   let readmeGrown ← read root "README.md"
+  let b3500 : Generated.Breakdown := { pureUnproved := { files := 1, lines := 3500 } }
   let wrapped := "Trusted: about 4,000 lines as `lake exe lanes stats`\nprints it.\n"
   write root "README.md" wrapped
   let broken ← lint root { fix := true }
+  let sample : Generated.Breakdown :=
+    { core := { files := 45, lines := 9507 }
+      pureUnproved := { files := 9, lines := 3993 }
+      optional := { files := 14, lines := 3747 } }
+  let (rwOnce, heldOnce) := Generated.rewriteReadmeTotal (s!"a {says "7"}b {says ""}") sample
+  let (rwTwice, _) := Generated.rewriteReadmeTotal rwOnce sample
+  let expectedRw := s!"a {saysFull "17,000" sample}b {saysFull "17,000" sample}"
   return [
     ("lint unproved-total: a README total that is not what `lanes stats` counts, to the nearest thousand, is reported",
       rules stale == ["unproved-total"]),
-    ("lint unproved-total: --fix writes the rounded count, and a second run changes nothing",
-      fixed.findings.isEmpty && readme == says "3,000" && again.fixed.isEmpty && again.findings.isEmpty),
+    ("lint unproved-total: --fix writes the rounded count and breakdown, and a second run changes nothing",
+      fixed.findings.isEmpty && readme == saysFull "3,000" b2600 && again.fixed.isEmpty && again.findings.isEmpty),
     ("lint unproved-total: a change that keeps the nearest thousand leaves the total, and one past it moves it",
-      near == says "3,000" && grown.findings.isEmpty && readmeGrown == says "4,000"),
+      near == saysFull "3,000" b2600 && grown.findings.isEmpty && readmeGrown == saysFull "4,000" b3500),
     ("lint unproved-total: a total its sentence no longer gives on one line is a finding --fix cannot repair",
       rules broken == ["unproved-total"] && broken.fixed.isEmpty),
-    ("lint unproved-total: the number before the sentence is replaced, and what it held is told",
-      Generated.rewriteReadmeTotal (s!"a {says "7"}b {says ""}") 1587
-        == (s!"a {says "1,587"}b {says "1,587"}", ["7", ""])),
+    ("lint unproved-total: rewriteReadmeTotal replaces the total and breakdown and is idempotent",
+      rwOnce == expectedRw && heldOnce == ["7", ""] && rwTwice == rwOnce),
     ("lint unproved-total: totals round to the nearest thousand, half up",
       [0, 499, 500, 10979, 11091, 11499, 11500].map Generated.roundedTotal
-        == [0, 0, 1000, 11000, 11000, 11000, 12000])]
+        == [0, 0, 1000, 11000, 11000, 11000, 12000]),
+    ("stats classify: partitions core, pureUnproved, and optional paths accurately",
+      Generated.classify "Lanes/Services/Sqlite/Sql.lean" == .optional
+        && Generated.classify "native/sqlite.c" == .optional
+        && Generated.classify "Lanes/Services/S3/IO/Client.lean" == .optional
+        && Generated.classify "Lanes/Services/Redis/IO/Client.lean" == .optional
+        && Generated.classify "Lanes/Web/IO/SigV4.lean" == .optional
+        && Generated.classify "Lanes/Web/IO/Client.lean" == .optional
+        && Generated.classify "Lanes/Web/IO/SignIn.lean" == .optional
+        && Generated.classify "Lanes/Web/IO/Mail.lean" == .optional
+        && Generated.classify "Lanes/Services/Postgres/Sql.lean" == .pureUnproved
+        && Generated.classify "Lanes/Web/LiveState.lean" == .pureUnproved
+        && Generated.classify "LanesReach/Import.lean" == .core
+        && Generated.classify "Lanes/Web/CoresTypes.lean" == .core
+        && Generated.classify "Lanes/Lib/Crypto/Native.lean" == .core
+        && Generated.classify "Lanes/Lib/Crypto/Aead.lean" == .core
+        && Generated.classify "native/loop.c" == .core
+        && Generated.classify "native/ossl_abi.h" == .core
+        && Generated.classify "Lanes/Web/IO/Cores.lean" == .core
+        && Generated.classify "Lanes/Services/Postgres/IO/Engine.lean" == .core),
+    ("stats Breakdown.total: equals the sum of all three buckets",
+      sample.total == { files := 68, lines := 17247 }
+        && (({} : Generated.Breakdown).add .core 10 |>.add .pureUnproved 20 |>.add .optional 30).total
+          == { files := 3, lines := 60 })]
 
 def citing : String :=
   "See `Lanes/A.lean`, `Lanes/{A,B}.lean` and `Lanes/`.\n"
