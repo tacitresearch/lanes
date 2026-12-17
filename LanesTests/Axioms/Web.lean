@@ -938,6 +938,7 @@ lanes_gate [
   Lanes.Http.WsTopic.Topic.subCursor?_leave,
   Lanes.Http.WsTopic.Topic.subCursor?_advanceSub_self,
   Lanes.Http.WsTopic.Topic.subCursor?_advanceSub_ne,
+  Lanes.Http.WsTopic.Topic.advanceSub_of_none,
   Lanes.Http.WsTopic.Topic.subCursor?_join_lagged,
   Lanes.Http.WsTopic.Topic.subCursor?_join_ok,
   Lanes.Http.WsTopic.Topic.subCursor?_join_ne,

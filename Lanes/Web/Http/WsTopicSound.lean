@@ -250,6 +250,13 @@ theorem subCursor?_advanceSub_ne (t : Topic) {id k : ReqId} (cur : Int64) (hne :
       simp [hbeq]
     · rfl
 
+theorem advanceSub_of_none (t : Topic) (id : ReqId) (cur : Int64)
+    (h : t.subCursor? id = none) :
+    t.advanceSub id cur = t := by
+  unfold subCursor? at h
+  unfold advanceSub
+  rw [h]
+
 theorem subCursor?_join_lagged (t : Topic) (id : ReqId) (initCursor : Int64)
     (hlag : initCursor < t.floorCursor) :
     (t.join id initCursor).1.subCursor? id = none ∧
