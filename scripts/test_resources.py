@@ -34,6 +34,9 @@ static void check_readings() {
     number(save, &values, "18446744073709551615 kB", "", "", 1024);
     assert(values.count == 3);
 
+    number(save, &values, "18446744073709551615", "", "");
+    assert(values.count == 4 && values.last == UINT64_MAX);
+
     char buf[4];
     assert(!read_small("/proc/self/status", buf, sizeof buf));
 }

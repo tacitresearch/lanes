@@ -9,8 +9,6 @@ C++ termination. The latter must work without Lean, its executor or its logger.
 #define _GNU_SOURCE
 #endif
 #include <lean/lean.h>
-#include <atomic>
-#include <errno.h>
 #include <exception>
 #include <fcntl.h>
 #include <limits.h>
@@ -55,10 +53,15 @@ void number(Sample emit, void *ctx, const char *text, const char *name,
             const char *help, uint64_t scale = 1) {
     while (*text == ' ' || *text == '\t') ++text;
     if (*text < '0' || *text > '9') return; // Includes unlimited ("max").
-    char *end = nullptr;
-    errno = 0;
-    uint64_t n = strtoull(text, &end, 10);
-    if (errno || n > UINT64_MAX / scale) return;
+    // Lean's Linux sysroot may predate the host libc's C23 strtoull symbol.
+    const char *end = text;
+    uint64_t n = 0;
+    do {
+        unsigned digit = *end++ - '0';
+        if (n > (UINT64_MAX - digit) / 10) return;
+        n = n * 10 + digit;
+    } while (*end >= '0' && *end <= '9');
+    if (n > UINT64_MAX / scale) return;
     while (*end == ' ' || *end == '\t') ++end;
     if (scale == 1024) {
         if (strncmp(end, "kB", 2)) return;
@@ -142,11 +145,12 @@ void append(void *ctx, const char *name, const char *help, uint64_t n) {
 
 // This runs in std::terminate, never in a signal handler. Keep the existing
 // runtime's exception message and exit semantics. A second failure must not recurse.
-std::atomic<std::terminate_handler> previous{nullptr};
+// Use compiler atomics so host libstdc++ assertion helpers aren't needed by leanc.
+std::terminate_handler previous = nullptr;
 pthread_once_t installed = PTHREAD_ONCE_INIT;
 void report() noexcept {
-    static std::atomic_flag reporting = ATOMIC_FLAG_INIT;
-    if (reporting.test_and_set()) abort();
+    static bool reporting = false;
+    if (__atomic_test_and_set(&reporting, __ATOMIC_RELAXED)) abort();
     dprintf(STDERR_FILENO, "lanes: native termination pid=%ld\n", (long)getpid());
     snapshot([](void *, const char *name, const char *, uint64_t n) {
         dprintf(STDERR_FILENO, "lanes: %s=%llu\n", name, (unsigned long long)n);
@@ -164,11 +168,11 @@ void report() noexcept {
             info.dli_sname ? info.dli_sname : "");
     }
 #endif
-    if (auto handler = previous.load()) handler();
+    if (auto handler = __atomic_load_n(&previous, __ATOMIC_ACQUIRE)) handler();
     abort();
 }
 void install() {
-    previous.store(std::set_terminate(report));
+    __atomic_store_n(&previous, std::set_terminate(report), __ATOMIC_RELEASE);
 }
 } // namespace
 
