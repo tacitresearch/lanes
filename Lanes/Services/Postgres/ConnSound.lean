@@ -376,7 +376,9 @@ theorem outcome_committed {p : Pending} {before after : TxStatus}
       split at h
       · cases h
       · split at h
-        · split at h <;> cases h
+        · split at h
+          · cases h
+          · split at h <;> cases h
         · cases h
 
 /-- `batchCommitted rs` is the outcome only of a `batchCommit` the server answered with a final
@@ -409,7 +411,7 @@ theorem outcome_batchCommitted {p : Pending} {before after : TxStatus} {rs : Lis
           · rename_i hcond
             cases h
             exact ⟨rfl, herr, hns, hcond.2.2, hcond.2.1, c, rest, rfl, hcond.1, rfl⟩
-          · cases h
+          · split at h <;> cases h
     | commit =>
       simp only [hk] at h
       split at h <;> cases h
@@ -417,6 +419,34 @@ theorem outcome_batchCommitted {p : Pending} {before after : TxStatus} {rs : Lis
     | batch | begin | statement =>
       simp only [hk] at h
       split at h <;> cases h
+
+/-- A `batchCommit` whose trailing `COMMIT` succeeded cleanly on the wire (`c.tag = "COMMIT"`,
+`after = .idle`, no error) is never misclassified as `.rolledBack`, even if `before` did not match
+`p.began` (in which case it returns `.unknown`). -/
+theorem outcome_batchCommit_ne_rolledBack_of_commit {p : Pending} {before after : TxStatus}
+    {c : Rows} {rest : List Rows}
+    (hk : p.kind = .batchCommit) (herr : p.error = none)
+    (hcomp : p.completed = c :: rest) (htag : c.tag = "COMMIT") (hafter : after = .idle) :
+    outcome cfg p before after ≠ .rolledBack := by
+  unfold outcome
+  simp only [herr, hk, hcomp]
+  split
+  · simp
+  · split
+    · simp
+    · rename_i hnot
+      have hcond : c.tag = "COMMIT" ∧ after = .idle := ⟨htag, hafter⟩
+      simp [hcond]
+
+/-- Submitting `Request.batch .commit` on an idle-queue connection that is not inside a transaction
+is refused locally with `.refused .invalid` before any bytes are written to PostgreSQL. -/
+theorem submit_batchCommit_idle_refused (id : Nat) (stmts : List Statement) {c : Conn}
+    (hready : c.phase = .ready) (hroom : c.queue.length < cfg.inflight_max)
+    (hempty : c.queue = []) (hstatus : c.status ≠ .inTx) :
+    submit cfg id (.batch .commit stmts) c = (c, [.reply id (.refused .invalid)]) := by
+  have hcompat : txCompatible c (.batch .commit stmts) = false := by
+    simp [txCompatible, hempty, hstatus]
+  simp [submit, hready, Nat.not_le.mpr hroom, hcompat]
 
 theorem not_mem_fail_committed {c : Conn} {why : Closing} {id : Nat} :
     .reply id .committed ∉ (fail c why).2 := by
@@ -598,7 +628,7 @@ theorem step_query (c : Conn) (e : Event) {id : Nat} {b : ByteArray}
         · rename_i hready _ hvalid
           simp only [List.mem_singleton, Action.query.injEq] at h
           obtain ⟨rfl, rfl⟩ := h
-          exact ⟨Classical.not_not.mp hready, r, rfl, rfl, by simpa using hvalid⟩
+          exact ⟨Classical.not_not.mp hready, r, rfl, rfl, (by simpa using hvalid : _ ∧ _).2⟩
   | received bytes =>
     simp only [step] at h
     split at h
@@ -668,29 +698,29 @@ theorem statement_ends (s : Statement) (u : Use) :
     · simp at hm
   all_goals subst h; rfl
 
-theorem messagesBatch_ends (iso : Option Isolation) (stmts : List Statement)
-    (names : List (Option String)) (prep : Option (Nat × String) := none) (commit : Bool := false) :
-    ∃ batch last, Request.messagesBatch iso stmts names prep commit = batch ++ [last] ∧ Frontend.ends last = true
+theorem messagesBatch_ends (tx : BatchTx) (stmts : List Statement)
+    (names : List (Option String)) (prep : Option (Nat × String) := none) :
+    ∃ batch last, Request.messagesBatch tx stmts names prep = batch ++ [last] ∧ Frontend.ends last = true
       ∧ ∀ m ∈ batch, Frontend.ends m = false := by
-  refine ⟨(match iso with | some i => beginMessages i | none => [])
+  refine ⟨(match tx.isolation? with | some i => beginMessages i | none => [])
       ++ (stmts.zipIdx).flatMap (fun (s, i) => Statement.messages s (batchStmtUse names prep i))
-      ++ (if commit then commitMessages else []),
+      ++ (if tx.commits then commitMessages else []),
       .sync, rfl, rfl, ?_⟩
   intro m hm
   rcases List.mem_append.mp hm with h | h
   · rcases List.mem_append.mp h with h | h
-    · cases iso with
-      | none => simp at h
+    · cases h_iso : tx.isolation? with
+      | none => simp [h_iso] at h
       | some i =>
-        simp only [beginMessages, List.mem_cons, List.not_mem_nil, or_false] at h
+        simp only [h_iso, beginMessages, List.mem_cons, List.not_mem_nil, or_false] at h
         rcases h with h | h | h <;> subst h <;> rfl
     · rw [List.mem_flatMap] at h
       obtain ⟨⟨s, i⟩, _, hmem⟩ := h
       exact statement_ends s (batchStmtUse names prep i) m hmem
-  · cases commit with
-    | false => simp at h
+  · cases h_com : tx.commits with
+    | false => simp [h_com] at h
     | true =>
-      simp only [↓reduceIte, commitMessages, List.mem_cons, List.not_mem_nil, or_false] at h
+      simp only [h_com, ↓reduceIte, commitMessages, List.mem_cons, List.not_mem_nil, or_false] at h
       rcases h with h | h | h <;> subst h <;> rfl
 
 /-- The last of a request's messages is the only one the server answers with `ReadyForQuery`,
@@ -710,10 +740,10 @@ theorem messages_ends (r : Request) (u : Use) :
     · simp only [beginMessages, List.mem_cons, List.not_mem_nil, or_false] at h
       rcases h with h | h | h <;> subst h <;> rfl
     · exact statement_ends first u m h
-  | batch iso stmts commit =>
+  | batch tx stmts =>
     cases u with
-    | batch names prep => exact messagesBatch_ends iso stmts names prep commit
-    | _ => exact messagesBatch_ends iso stmts (stmts.map fun _ => none) none commit
+    | batch names prep => exact messagesBatch_ends tx stmts names prep
+    | _ => exact messagesBatch_ends tx stmts (stmts.map fun _ => none) none
 
 /-- A `BEGIN` sent with a statement is `BEGIN`'s `Parse`, `Bind` and `Execute`, then the
 statement as it is sent alone, with its one `Sync`. -/
@@ -846,19 +876,19 @@ theorem use_batch_prepare {c : Conn} {r : Request} {names : List (Option String)
             · cases h
         · cases h
 
-private theorem parses_messagesBatch_none (iso : Option Isolation) (stmts : List Statement)
-    (names : List (Option String)) (commit : Bool := false) :
-    ∀ p ∈ parses (Request.messagesBatch iso stmts names none commit), p.1 = "" := by
+private theorem parses_messagesBatch_none (tx : BatchTx) (stmts : List Statement)
+    (names : List (Option String)) :
+    ∀ p ∈ parses (Request.messagesBatch tx stmts names none), p.1 = "" := by
   intro p hp
   simp only [Request.messagesBatch, parses, List.mem_filterMap] at hp
   obtain ⟨m, hm, hpm⟩ := hp
   rcases List.mem_append.mp hm with hm | hm
   · rcases List.mem_append.mp hm with hm | hc
     · rcases List.mem_append.mp hm with h1 | h2
-      · cases iso with
-        | none => simp at h1
+      · cases h_iso : tx.isolation? with
+        | none => simp [h_iso] at h1
         | some i =>
-          simp only [beginMessages, List.mem_cons, List.not_mem_nil, or_false] at h1
+          simp only [h_iso, beginMessages, List.mem_cons, List.not_mem_nil, or_false] at h1
           rcases h1 with rfl | rfl | rfl <;> simp at hpm
           rw [← hpm]
       · rw [List.mem_flatMap] at h2
@@ -878,10 +908,10 @@ private theorem parses_messagesBatch_none (iso : Option Isolation) (stmts : List
           | some n =>
             simp [hn, Statement.messages, Use.evict?, Use.parses, Use.name] at hsm
             rcases hsm with rfl | rfl | rfl <;> simp at hpm
-    · cases commit with
-      | false => simp at hc
+    · cases h_com : tx.commits with
+      | false => simp [h_com] at hc
       | true =>
-        simp only [↓reduceIte, commitMessages, List.mem_cons, List.not_mem_nil, or_false] at hc
+        simp only [h_com, ↓reduceIte, commitMessages, List.mem_cons, List.not_mem_nil, or_false] at hc
         rcases hc with rfl | rfl | rfl <;> simp at hpm
         rw [← hpm]
   · simp at hm; subst hm; simp at hpm
@@ -902,18 +932,18 @@ theorem preparing_use {r : Request} {u : Use} (h : (Request.preparing r u).isSom
   | replace evict name => exact .inr (.inl ⟨evict, name, rfl⟩)
   | once =>
     cases r with
-    | batch iso stmts commit =>
+    | batch tx stmts =>
       simp only [Request.preparing, Request.messages] at h
-      rw [findIdx?_none_of_all_empty (parses_messagesBatch_none iso stmts _ commit)] at h
+      rw [findIdx?_none_of_all_empty (parses_messagesBatch_none tx stmts _)] at h
       simp at h
     | begin _ | commit | rollback | statement _ | beginThen _ _ =>
       simp [Request.preparing, Request.messages, Statement.messages, beginMessages, parses,
         Use.evict?, Use.parses, Use.name, List.findIdx?_cons] at h
   | prepared name =>
     cases r with
-    | batch iso stmts commit =>
+    | batch tx stmts =>
       simp only [Request.preparing, Request.messages] at h
-      rw [findIdx?_none_of_all_empty (parses_messagesBatch_none iso stmts _ commit)] at h
+      rw [findIdx?_none_of_all_empty (parses_messagesBatch_none tx stmts _)] at h
       simp at h
     | begin _ | commit | rollback | statement _ | beginThen _ _ =>
       simp [Request.preparing, Request.messages, Statement.messages, beginMessages, parses,
@@ -1110,7 +1140,7 @@ theorem touchFor_length (r : Request) (u : Use) (l : List (String × String)) :
     (touchFor r u l).length = l.length := by
   unfold touchFor
   split
-  · rename_i stmts _ names _
+  · rename_i stmts names _
     generalize stmts.zip names = pairs
     induction pairs generalizing l with
     | nil => rfl
@@ -1128,7 +1158,7 @@ theorem touchFor_mem (r : Request) (u : Use) (l : List (String × String)) {p : 
     (hp : p ∈ touchFor r u l) : p ∈ l := by
   unfold touchFor at hp
   split at hp
-  · rename_i stmts _ names _
+  · rename_i stmts names _
     generalize stmts.zip names = pairs at hp
     induction pairs generalizing l with
     | nil => exact hp
@@ -1216,7 +1246,7 @@ theorem step_room (c : Conn) (e : Event) (h : Room cfg c) : Room cfg (step cfg c
         · exact h
         · obtain ⟨h1, h2, h3⟩ := h
           let u := use cfg c r
-          let began := match r with | .batch iso _ _ => iso.isSome | _ => false
+          let began := match r with | .batch tx _ => tx.opens | _ => false
           let p : Pending := { id := i, kind := Request.kind r, preparing := Request.preparing r u,
                                closing := Request.closing r u, named := u.usesNamed,
                                began, skipBegin := began }

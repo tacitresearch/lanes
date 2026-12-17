@@ -301,7 +301,7 @@ def tricky : List Change :=
 /-- What a `LiveStage` attempt announces before its `COMMIT`, given `replies` in turn. -/
 def announced (iso : Isolation) (liveTables : List String) :
     LiveStage.Step .write PgLiveDb String Unit → List Reply → Option String
-  | .send (.batch none [st] true) (.announce ..), _ => some ((st.params[0]?.join).getD st.sql)
+  | .send (.batch .commit [st]) (.announce ..), _ => some ((st.params[0]?.join).getD st.sql)
   | .send _ stage, r :: rest => announced iso liveTables (stage.next iso {} liveTables true false r) rest
   | _, _ => none
 

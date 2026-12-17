@@ -52,15 +52,15 @@ outside a transaction (`inTx` false), which commits by itself. A script cut off 
 request in flight is told `unknown`, never `failed`; one cut off inside its transaction, before
 its `COMMIT`, has changed nothing. -/
 def scriptMayCommit (inTx : Bool) : Request → Bool
-  | .commit | .batch _ _ true => true
-  | .statement _ | .batch none _ false => !inTx
-  | .begin _ | .beginThen .. | .batch (some _) _ false | .rollback => false
+  | .commit | .batch .commit _ | .batch (.beginCommit _) _ => true
+  | .statement _ | .batch .continueTx _ => !inTx
+  | .begin _ | .beginThen .. | .batch (.begin _) _ | .rollback => false
 
 /-- Whether a script is inside a transaction once `request` is sent. -/
 def scriptInTx (inTx : Bool) : Request → Bool
-  | .begin _ | .beginThen .. | .batch (some _) _ false => true
-  | .commit | .rollback | .batch _ _ true => false
-  | .statement _ | .batch none _ false => inTx
+  | .begin _ | .beginThen .. | .batch (.begin _) _ => true
+  | .commit | .rollback | .batch .commit _ | .batch (.beginCommit _) _ => false
+  | .statement _ | .batch .continueTx _ => inTx
 
 /-- A script as the type-erased steps of one attempt: its answer is delivered once `CallFlow`
 says the call is done. -/

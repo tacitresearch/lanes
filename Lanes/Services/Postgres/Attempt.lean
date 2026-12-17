@@ -323,7 +323,7 @@ def sendOps {eff : Effect} {S E α : Type} [DbState S] (iso : Isolation) (inTx :
       else .beginThen iso (Sql.sqlOpStatement execOp)
     .send req (.single orig execOp resume slot changed seen spans version)
   | _ :: _ :: _ =>
-    let req := .batch (if inTx then none else some iso) (pairs.map fun (_, e) => Sql.sqlOpStatement e)
+    let req := .batch (if inTx then .continueTx else .begin iso) (pairs.map fun (_, e) => Sql.sqlOpStatement e)
     .send req (.batch pairs resume slot changed seen spans version)
 
 /-- Send a terminal batch coalesced with `COMMIT` (and `BEGIN` if not yet `inTx`) in 1 RTT. -/
@@ -333,8 +333,8 @@ def sendFinalOps {eff : Effect} {S E α : Type} [DbState S] (iso : Isolation) (i
   match pairs with
   | [] => stopped inTx (.error "")
   | _ :: _ =>
-    let req := .batch (if inTx then none else some iso)
-      (pairs.map fun (_, e) => Sql.sqlOpStatement e) true
+    let req := .batch (if inTx then .commit else .beginCommit iso)
+      (pairs.map fun (_, e) => Sql.sqlOpStatement e)
     .send req (.batchCommit pairs finish spans version)
 
 def canCoalesceCommit (trackChanges : Bool) (liveTables : List String)
@@ -350,7 +350,7 @@ def advance {eff : Effect} {S E α : Type} [DbState S] (iso : Isolation) (m : Mo
     if !inTx then .done (.committed (a, version, spans))
     else
       match if trackChanges then Live.announcement liveTables changed else none with
-      | some stmt => .send (.batch none [stmt] true) (.announce a spans version)
+      | some stmt => .send (.batch .commit [stmt]) (.announce a spans version)
       | none => .send .commit (.commit a spans version)
   | .done (.error e) => stopped inTx (.aborted e)
   | .needId k => .needId slot k inTx changed seen spans version
@@ -450,7 +450,7 @@ def Step.Open {eff : Effect} {S E α : Type} [DbState S] : Step eff S E α → P
 /-- The request opens a transaction at `iso`. -/
 def Begins (iso : Isolation) : Request → Prop
   | .beginThen i _ => i = iso
-  | .batch i _ _ => i = some iso
+  | .batch tx _ => tx.isolation? = some iso
   | .begin _ | .statement _ | .commit | .rollback => False
 
 variable {eff : Effect} {S E α : Type} [DbState S]

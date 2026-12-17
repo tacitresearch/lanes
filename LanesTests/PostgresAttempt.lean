@@ -70,7 +70,7 @@ def Machine.model {eff : Effect} {α : Type} (mc : Machine eff α) : Check.Machi
 
 def begins (iso : Isolation) : Request → Bool
   | .beginThen i _ => i == iso
-  | .batch i _ _ => i == some iso
+  | .batch tx _ => tx.isolation? == some iso
   | .begin _ | .statement _ | .commit | .rollback => false
 
 def props {eff : Effect} {α : Type} (mc : Machine eff α) : List (Property (List Nat)) :=
@@ -113,7 +113,7 @@ def write := Check.search writes.model (props writes ++ [
   .sometimes "an abort of the domain is rolled back" fun path =>
     (writes.walk path).step matches .send .rollback (.rollback (.aborted _)),
   .sometimes "a write is announced coalesced with its COMMIT" fun path =>
-    (writes.walk path).step matches .send (.batch none [_] true) (.announce ..),
+    (writes.walk path).step matches .send (.batch .commit [_]) (.announce ..),
   .sometimes "an id is asked for inside the transaction" fun path =>
     (writes.walk path).step matches .needId _ _ true .. ])
 
@@ -197,16 +197,16 @@ def tests : List (String × Bool) :=
       (PgLiveDb.notesRef.upsert { id := 3, body := "c" })
   let stepWrite3 := LiveStage.begin (isolationOf .write) {} [] write3
   let write3Is1Rtt := match stepWrite3 with
-    | .send (.batch (some .serializable) stmts true) (.batchCommit pairs _ _ _) =>
+    | .send (.batch (.beginCommit .serializable) stmts) (.batchCommit pairs _ _ _) =>
       stmts.length == 3 && pairs.length == 3
     | _ => false
   let stepRtw1 := LiveStage.begin (isolationOf .write) {} [] readThenWrite2Rtt
   let rtwIs2Rtt := match stepRtw1 with
-    | .send (.batch (some .serializable) stmts1 false) stage1 =>
+    | .send (.batch (.begin .serializable) stmts1) stage1 =>
       stmts1.length == 2 &&
         match stage1.next (isolationOf .write) {} [] false false
             (.batchRows [{ rows := [] }, { rows := [] }]) with
-        | .send (.batch none stmts2 true) (.batchCommit _ _ _ _) => stmts2.length == 2
+        | .send (.batch .commit stmts2) (.batchCommit _ _ _ _) => stmts2.length == 2
         | _ => false
     | _ => false
   [ (s!"postgres attempt: a write ends committed only by COMMIT's reply, under every reply ({write.states} states)",
