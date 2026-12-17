@@ -761,14 +761,14 @@ def touchFor (r : Request) (u : Use) (prepared : List (String × String)) : List
     | none => prepared
   | _, _ => prepared
 
-/-- Whether a committing `Request.batch` is compatible with an idle queue's known transaction
-state before sending any bytes to PostgreSQL. -/
+/-- Whether a committing `Request.batch` is compatible with the connection's transaction state
+before sending any bytes to PostgreSQL: committing batches require an empty in-flight queue so
+the server's `TxStatus` is known with certainty (`.inTx` for `.commit`, `.idle` for `.beginCommit`). -/
 def txCompatible (c : Conn) (r : Request) : Bool :=
-  if !c.queue.isEmpty then true
-  else match r with
-    | .batch .commit _ => c.status == .inTx
-    | .batch (.beginCommit _) _ => c.status == .idle
-    | _ => true
+  match r with
+  | .batch .commit _ => c.queue.isEmpty && c.status == .inTx
+  | .batch (.beginCommit _) _ => c.queue.isEmpty && c.status == .idle
+  | _ => true
 
 def submit (id : Nat) (r : Request) (c : Conn) : Conn × List Action :=
   if c.phase ≠ .ready then (c, [.reply id (.refused .notReady)])

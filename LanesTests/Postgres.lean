@@ -336,6 +336,18 @@ def replyTests : List (String × Bool) :=
         && cIdle.queue.isEmpty
         && out == .unknown
         && out != .rolledBack),
+    ("postgres: committing Request.batch (.beginCommit and .commit) queued behind an in-flight BEGIN is refused pre-send with queue unchanged",
+      let (cBegun, beginActs) := Conn.submit cfg 10 (.begin .serializable) { phase := .ready, status := .idle }
+      let (cAfterBeginCommit, actsBC) :=
+        Conn.submit cfg 11 (.batch (.beginCommit .serializable) [{ sql := "INSERT INTO t VALUES (1)" }]) cBegun
+      let (cAfterCommit, actsC) :=
+        Conn.submit cfg 12 (.batch .commit [{ sql := "INSERT INTO t VALUES (2)" }]) cBegun
+      (beginActs matches [.query 10 _])
+        && !cBegun.queue.isEmpty
+        && actsBC == [.reply 11 (.refused .invalid)]
+        && cAfterBeginCommit.queue == cBegun.queue
+        && actsC == [.reply 12 (.refused .invalid)]
+        && cAfterCommit.queue == cBegun.queue),
     ("postgres: a pool of 10 with a runner of 1 gives 4 cores 3, 2, 2 and 2, and is refused for 10 cores or a runner of 0",
       (List.range 4).map (Postgres.coreSlice 10 1 4) == [3, 2, 2, 2]
         && Postgres.sliceProblem 10 1 9 == none && (Postgres.sliceProblem 10 1 10).isSome

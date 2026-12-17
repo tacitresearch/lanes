@@ -438,14 +438,29 @@ theorem outcome_batchCommit_ne_rolledBack_of_commit {p : Pending} {before after 
       have hcond : c.tag = "COMMIT" ∧ after = .idle := ⟨htag, hafter⟩
       simp [hcond]
 
-/-- Submitting `Request.batch .commit` on an idle-queue connection that is not inside a transaction
-is refused locally with `.refused .invalid` before any bytes are written to PostgreSQL. -/
+/-- Submitting `Request.batch .commit` when the connection is not inside a transaction is refused
+locally with `.refused .invalid` before any bytes are written to PostgreSQL. -/
 theorem submit_batchCommit_idle_refused (id : Nat) (stmts : List Statement) {c : Conn}
     (hready : c.phase = .ready) (hroom : c.queue.length < cfg.inflight_max)
-    (hempty : c.queue = []) (hstatus : c.status ≠ .inTx) :
+    (hstatus : c.status ≠ .inTx) :
     submit cfg id (.batch .commit stmts) c = (c, [.reply id (.refused .invalid)]) := by
   have hcompat : txCompatible c (.batch .commit stmts) = false := by
-    simp [txCompatible, hempty, hstatus]
+    simp [txCompatible, hstatus]
+  simp [submit, hready, Nat.not_le.mpr hroom, hcompat]
+
+/-- Submitting any committing `Request.batch` (`.commit` or `.beginCommit`) while earlier requests
+are still in flight (`c.queue ≠ []`) is refused locally with `.refused .invalid` before any bytes
+are written to PostgreSQL. -/
+theorem submit_batchCommit_nonempty_refused (id : Nat) {tx : BatchTx} (htx : tx.commits = true)
+    (stmts : List Statement) {c : Conn}
+    (hready : c.phase = .ready) (hroom : c.queue.length < cfg.inflight_max)
+    (hne : c.queue ≠ []) :
+    submit cfg id (.batch tx stmts) c = (c, [.reply id (.refused .invalid)]) := by
+  have hcompat : txCompatible c (.batch tx stmts) = false := by
+    cases tx with
+    | commit => simp [txCompatible, hne]
+    | beginCommit _ => simp [txCompatible, hne]
+    | continueTx | begin _ => simp [BatchTx.commits] at htx
   simp [submit, hready, Nat.not_le.mpr hroom, hcompat]
 
 theorem not_mem_fail_committed {c : Conn} {why : Closing} {id : Nat} :

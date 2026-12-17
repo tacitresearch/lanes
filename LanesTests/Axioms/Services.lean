@@ -38,6 +38,7 @@ lanes_gate [
   Lanes.Postgres.Conn.outcome_batchCommitted,
   Lanes.Postgres.Conn.outcome_batchCommit_ne_rolledBack_of_commit,
   Lanes.Postgres.Conn.submit_batchCommit_idle_refused,
+  Lanes.Postgres.Conn.submit_batchCommit_nonempty_refused,
   Lanes.Postgres.Conn.step_committed,
   Lanes.Postgres.Conn.step_query,
   Lanes.Postgres.Conn.valid_decode,
