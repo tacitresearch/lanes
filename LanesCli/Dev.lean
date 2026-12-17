@@ -24,8 +24,7 @@ it does. The loop (`run`) only looks, sleeps, builds and starts.
   the executable is (its `exeName`, the system's extension). Its own write of `lake-manifest.json`,
   at the first build of an application, is no change to build again (`afterBuild`). When it fails,
   Lake's output is printed and nothing is served until the next change: an old build answering
-  would look like the new one working. Stopping first also lets the build replace the binary on
-  Windows, which cannot replace a file that runs.
+  would look like the new one working.
 - **An application that exits** by itself is started again after `Config.backoffMs`, doubled at
   each exit up to `Config.backoffMaxMs`; after `Config.exitsMax` exits with no change between, it
   is left stopped until the next change. An exit while a change waits to be built is said at once,
@@ -227,7 +226,7 @@ def snapshot (cfg : Config) (root : System.FilePath) : IO (Except String Snapsho
 go, so a second ends `lanes dev` at once, as `Lanes.awaitStopSignal` does. -/
 def catchStop : IO (IO.Ref Bool) := do
   let flag ← IO.mkRef false
-  let wanted := if System.Platform.isWindows then [Std.Async.Signal.sigint] else [.sigterm, .sigint]
+  let wanted : List Std.Async.Signal := [.sigterm, .sigint]
   let waiters ← wanted.mapM (Std.Async.Signal.Waiter.mk · false)
   for waiter in waiters do
     discard <| IO.mapTask (t := ← waiter.wait) fun
@@ -242,7 +241,6 @@ abbrev Child := IO.Process.Child {}
 /-- Stop a child: SIGTERM, `Config.stopMs` to exit, then kill. -/
 def stop {io : IO.Process.StdioConfig} (cfg : Config) (child : IO.Process.Child io) : IO Unit := do
   if (← child.tryWait).isSome then return
-  -- SIGTERM, or on Windows, where there is none, termination.
   child.kill (force := false)
   let deadline := (← IO.monoMsNow) + cfg.stopMs
   while (← child.tryWait).isNone do
@@ -369,7 +367,7 @@ def parentWatch (lakeEnv : Bool) (parent : UInt64) (command : Option String) : P
   else if lakeEnv && parent == 1 then .gone
   else .none
 
-/-- The command of the process `pid`, as `ps` says it; `none` without `ps` (Windows). -/
+/-- The command of the process `pid`, as `ps` says it; `none` if `ps` fails. -/
 def commandOf (pid : UInt64) : IO (Option String) := do
   let out ← try IO.Process.output { cmd := "ps", args := #["-o", "comm=", "-p", toString pid] }
     catch _ => return none

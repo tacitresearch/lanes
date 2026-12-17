@@ -19,7 +19,7 @@ public import Lanes.Services.Postgres.Settings
 
 namespace Lanes.Postgres
 
-/-- Clamp a millisecond duration for `Loop.wait` (`epoll_wait`/`kevent`/`wepoll` signed 32-bit ms). -/
+/-- Clamp a millisecond duration for `Loop.wait` (`epoll_wait`/`kevent` signed 32-bit ms). -/
 def clampWaitMs (ms : Nat) : UInt32 :=
   (min ms 2147483647).toUInt32
 

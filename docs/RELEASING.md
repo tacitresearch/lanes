@@ -56,8 +56,8 @@ the line stays experimental. `lanes lint` does not check this yet.
    (`git tag -s vX.Y.Z -m "Lanes X.Y.Z"`) or annotated (`git tag -a`), and push the tag.
 6. Make a GitHub Release from the tag with those notes:
    `gh release create vX.Y.Z --verify-tag --title "Lanes X.Y.Z" --notes-file <notes>`.
-7. Check that `.github/workflows/release.yml` succeeds on all three platforms (Linux, macOS,
-   Windows): publishing the GitHub Release triggers it to build the public libraries and `lanes`
+7. Check that `.github/workflows/release.yml` succeeds on both platforms (Linux and macOS):
+   publishing the GitHub Release triggers it to build the public libraries and `lanes`
    CLI and upload platform-specific Lake build archives (`lanes-<target>.tar.gz`) via
    `lake upload`. With `preferReleaseBuild := true` in `lakefile.lean`, downstream apps requiring
    the release tag download the matching archive automatically (re-run the workflow via

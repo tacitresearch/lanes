@@ -18,10 +18,10 @@ replicas lives in the database (`SERIALIZABLE`) or encrypted client cookies.
 
 ## Supported platforms
 
-- **Linux and macOS** are primary development and production platforms (full pure, PostgreSQL,
-  SQLite, TLS, and Redis suites run in CI).
-- **Windows (`wepoll`) is experimental** (pure suite + live HTTP/SSE smoke test in CI). Deploy
-  production services on Linux containers.
+- **Linux and macOS** are the supported development and production platforms (full pure,
+  PostgreSQL, SQLite, TLS, and Redis suites run in CI). Deploy production services on Linux
+  containers.
+- **Windows:** Native Windows is not supported; run Lanes inside **WSL2** (Linux).
 
 ## Container image
 

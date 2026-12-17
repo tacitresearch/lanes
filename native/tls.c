@@ -17,14 +17,8 @@ OpenSSL. Arguments are borrowed.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <wincrypt.h>
-#else
 #include <pthread.h>
 #include <sys/stat.h>
-#endif
 #include <lean/lean.h>
 #include "ossl_abi.h"
 
@@ -42,80 +36,10 @@ static void lanes_tls_register(void) {
     lanes_tls_identity_class = lean_register_external_class(lanes_tls_identity_free, lanes_tls_each);
 }
 
-#ifdef _WIN32
-static INIT_ONCE lanes_tls_once = INIT_ONCE_STATIC_INIT;
-static BOOL CALLBACK lanes_tls_register_win(PINIT_ONCE o, PVOID p, PVOID *c) {
-    (void)o; (void)p; (void)c;
-    lanes_tls_register();
-    return TRUE;
-}
-static void lanes_tls_init_once(void) {
-    InitOnceExecuteOnce(&lanes_tls_once, lanes_tls_register_win, NULL, NULL);
-}
-
-static int lanes_tls_windows_root_usable(PCCERT_CONTEXT cert) {
-    if (!cert || !cert->pCertInfo || !(cert->dwCertEncodingType & X509_ASN_ENCODING)) return 0;
-    if (CertVerifyTimeValidity(NULL, cert->pCertInfo) != 0) return 0;
-#ifdef CERT_DISALLOWED_FILETIME_PROP_ID
-    DWORD disallowed_cb = 0;
-    if (CertGetCertificateContextProperty(cert, CERT_DISALLOWED_FILETIME_PROP_ID, NULL, &disallowed_cb))
-        return 0;
-#endif
-    DWORD cb = 0;
-    SetLastError(0);
-    if (!CertGetEnhancedKeyUsage(cert, 0, NULL, &cb))
-        return GetLastError() == (DWORD)CRYPT_E_NOT_FOUND;
-    if (cb < sizeof(CERT_ENHKEY_USAGE)) return 0;
-    unsigned char stack_buf[1024];
-    unsigned char *buf = cb <= sizeof stack_buf ? stack_buf : malloc(cb);
-    if (!buf) return 0;
-    PCERT_ENHKEY_USAGE usage = (PCERT_ENHKEY_USAGE)buf;
-    int usable = 0;
-    SetLastError(0);
-    if (CertGetEnhancedKeyUsage(cert, 0, usage, &cb)) {
-        if (usage->cUsageIdentifier == 0) {
-            usable = GetLastError() == (DWORD)CRYPT_E_NOT_FOUND;
-        } else {
-            for (DWORD i = 0; i < usage->cUsageIdentifier; i++) {
-                const char *oid = usage->rgpszUsageIdentifier[i];
-                if (oid && (strcmp(oid, szOID_PKIX_KP_SERVER_AUTH) == 0
-                            || strcmp(oid, "2.5.29.37.0") == 0)) {
-                    usable = 1;
-                    break;
-                }
-            }
-        }
-    }
-    if (buf != stack_buf) free(buf);
-    return usable;
-}
-
-static int lanes_tls_load_windows_roots(SSL_CTX *ctx) {
-    X509_STORE *store = SSL_CTX_get_cert_store(ctx);
-    if (!store) return 0;
-    HCERTSTORE sys = CertOpenSystemStoreA(0, "ROOT");
-    if (!sys) return 0;
-    PCCERT_CONTEXT cert = NULL;
-    int loaded = 0;
-    while ((cert = CertEnumCertificatesInStore(sys, cert)) != NULL) {
-        if (!lanes_tls_windows_root_usable(cert)) continue;
-        const unsigned char *p = cert->pbCertEncoded;
-        X509 *x = d2i_X509(NULL, &p, (long)cert->cbCertEncoded);
-        if (x) {
-            if (X509_STORE_add_cert(store, x) == 1) loaded++;
-            else ERR_clear_error();
-            X509_free(x);
-        }
-    }
-    CertCloseStore(sys, 0);
-    return loaded > 0;
-}
-#else
 static pthread_once_t lanes_tls_once = PTHREAD_ONCE_INIT;
 static void lanes_tls_init_once(void) {
     pthread_once(&lanes_tls_once, lanes_tls_register);
 }
-#endif
 
 static int lanes_tls_has_nul(b_lean_obj_arg s) {
     size_t size = lean_string_size(s);
@@ -133,16 +57,6 @@ LEAN_EXPORT lean_obj_res lanes_tls_file_stamp(b_lean_obj_arg path_obj) {
     if (lanes_tls_has_nul(path_obj)) return lean_io_result_mk_ok(lean_box(0));
     const char *path = lean_string_cstr(path_obj);
     uint64_t fields[5] = { 0, 0, 0, 0, 0 };
-#ifdef _WIN32
-    if (path[0] == '\0')
-        return lanes_tls_some(lean_alloc_sarray(1, 0, 0));
-    WIN32_FILE_ATTRIBUTE_DATA info;
-    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &info))
-        return lean_io_result_mk_ok(lean_box(0));
-    fields[0] = ((uint64_t)info.nFileSizeHigh << 32) | (uint64_t)info.nFileSizeLow;
-    fields[1] = ((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32)
-              | (uint64_t)info.ftLastWriteTime.dwLowDateTime;
-#else
     struct stat st;
     if (stat(path, &st) != 0)
         return lean_io_result_mk_ok(lean_box(0));
@@ -156,24 +70,18 @@ LEAN_EXPORT lean_obj_res lanes_tls_file_stamp(b_lean_obj_arg path_obj) {
 #endif
     fields[3] = (uint64_t)st.st_dev;
     fields[4] = (uint64_t)st.st_ino;
-#endif
     lean_object *bytes = lean_alloc_sarray(1, sizeof fields, sizeof fields);
     memcpy(lean_sarray_cptr(bytes), fields, sizeof fields);
     return lanes_tls_some(bytes);
 }
 
-/* POSIX `stat(2)` file mode (`st_mode`, following symlinks); `none` on Windows or failure. */
+/* POSIX `stat(2)` file mode (`st_mode`, following symlinks); `none` on failure. */
 LEAN_EXPORT lean_obj_res lanes_file_mode(b_lean_obj_arg path_obj) {
-#ifdef _WIN32
-    (void)path_obj;
-    return lean_io_result_mk_ok(lean_box(0));
-#else
     if (lanes_tls_has_nul(path_obj)) return lean_io_result_mk_ok(lean_box(0));
     struct stat st;
     if (stat(lean_string_cstr(path_obj), &st) != 0)
         return lean_io_result_mk_ok(lean_box(0));
     return lanes_tls_some(lean_box_uint32((uint32_t)st.st_mode));
-#endif
 }
 
 /* OpenSSL's reason, and why the certificate was refused if it was. */
@@ -190,8 +98,8 @@ static lean_obj_res lanes_tls_error(SSL *ssl, const char *what) {
 
 static lean_obj_res lanes_tls_unit(void) { return lean_io_result_mk_ok(lean_box(0)); }
 
-/* The certificates of the PEM file `trust` (or Windows' ROOT store when `trust` is empty on
-   Windows), for client sessions to share. Caching lives in Lean (`Lanes/Lib/Net/IO/Tls.lean`). */
+/* The certificates of the PEM file `trust`, for client sessions to share. Caching lives in Lean
+   (`Lanes/Lib/Net/IO/Tls.lean`). */
 LEAN_EXPORT lean_obj_res lanes_tls_trusted(b_lean_obj_arg trust) {
     lanes_tls_init_once();
     ERR_clear_error();
@@ -201,12 +109,7 @@ LEAN_EXPORT lean_obj_res lanes_tls_trusted(b_lean_obj_arg trust) {
     int loaded = 0;
     if (ctx && SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, NULL)) {
         SSL_CTX_set_options(ctx, SSL_OP_NO_RENEGOTIATION);
-#ifdef _WIN32
-        loaded = path[0] == '\0' ? lanes_tls_load_windows_roots(ctx)
-                                 : SSL_CTX_load_verify_locations(ctx, path, NULL) == 1;
-#else
         loaded = SSL_CTX_load_verify_locations(ctx, path, NULL) == 1;
-#endif
     }
     if (!loaded) {
         if (ctx) SSL_CTX_free(ctx);

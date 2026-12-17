@@ -64,7 +64,7 @@ opaque pin (index : UInt32) : BaseIO Bool
 @[extern "lanes_loop_listen"]
 opaque listen (ipv4 : UInt32) (port : UInt16) (backlog : UInt32) : BaseIO UInt32
 
-/-- Whether this platform supports `SO_REUSEPORT` (true on Linux/macOS/BSD, false on Windows). -/
+/-- Whether this platform supports `SO_REUSEPORT` (Linux/macOS/BSD). -/
 @[extern "lanes_loop_supports_reuseport"]
 opaque supportsReusePort : BaseIO Bool
 

@@ -44,7 +44,6 @@ def Env.io : Env IO where
       | .ok i => pure (some i)
       | .error _ => pure none
     let some info := info? | return none
-    if System.Platform.isWindows then return some (if info.type == .file then 0o100600 else 0o777)
     if let some m ← Tls.fileMode path then return some m
     return some (if info.type == .file then 0o100777 else 0o777)
 

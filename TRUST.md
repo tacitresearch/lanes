@@ -109,8 +109,8 @@ Assumed of every C file (`native/`):
 
 ### TLS
 
-`native/tls.c`, 419 lines\
-`Lanes/Lib/Net/IO/Tls.lean`, 246 lines
+`native/tls.c`, 322 lines\
+`Lanes/Lib/Net/IO/Tls.lean`, 245 lines
 
 - **Does:** The C binds OpenSSL's TLS and `stat(2)` helpers (`fileMode` and `fileStamp`). A
   session does no IO: it is fed the bytes that arrived and gives the bytes to send.
@@ -199,7 +199,7 @@ Assumed of every C file (`native/`):
 
 ### SQLite's binding
 
-`native/sqlite.c`, 363 lines\
+`native/sqlite.c`, 346 lines\
 `Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
 `Lanes/Services/Sqlite/IO/Session.lean`, 101 lines
 
@@ -255,26 +255,12 @@ Assumed of every C file (`native/`):
   `sqlite3.h` in it have the checksums above. The files were first taken from the same archive
   in the npm package `sqlite3` 6.0.1.
 
-### wepoll
-
-`native/wepoll/wepoll.c`, third-party: wepoll v1.5.8, SHA-256 `b89a91fa9b3b665c6d6cfaac807ed17831202187738284eb5a08514c2b4eaa3c`\
-`native/wepoll/wepoll.h`, third-party: wepoll v1.5.8, SHA-256 `20aa8653cea63caf6f234f278f5681288cd3c5c27aeab6961151b362bf5e47e1`
-
-- **Does:** `wepoll` (BSD-2-Clause, `native/wepoll/LICENSE`), an IOCP-backed `epoll` drop-in for
-  Windows, vendored as released at tag `v1.5.8` (commit `0598a791bf9cbbf480793d778930fc635b044980`)
-  and not counted in the line total. Compiled and linked only on Windows (`target wepoll` in
-  `lakefile.lean`). `lake test` checks both files against these checksums.
-- **Status (experimental):** Windows (`wepoll`) support is **experimental**. CI builds Lanes on
-  Windows and runs the pure test suite plus a live HTTP/SSE smoke test; PostgreSQL, TLS, and SQLite
-  live suites are tested on Linux and macOS.
-- **Assumed:** `wepoll` reports socket readiness via Windows IOCP as its `epoll_*` API specifies.
-
 ## Web and runtime IO
 
 ### The server on loops
 
 `Lanes/Web/CoresTypes.lean`, 146 lines\
-`Lanes/Web/IO/Cores.lean`, 258 lines\
+`Lanes/Web/IO/Cores.lean`, 256 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
 `Lanes/Web/IO/Cores/Offload.lean`, 214 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 96 lines\
@@ -282,12 +268,12 @@ Assumed of every C file (`native/`):
 `Lanes/Web/IO/Cores/Loop.lean`, 1033 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 182 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 72 lines\
-`native/loop.c`, 1283 lines
+`native/loop.c`, 556 lines
 
 - **Does:** `Http.serve` serves a `Site` on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts: typed `Router`s (`Http.Site.serve`), whose core does what
-  `Serving.step` decides, and pure request handlers (`Http.Site.respond`). The C binds non-blocking TCP sockets, their readiness (epoll, kqueue, or
-  experimental wepoll/IOCP on Windows) and a wake pipe. The Lean does what `Acceptor.next`,
+  `Serving.step` decides, and pure request handlers (`Http.Site.respond`). The C binds non-blocking
+  TCP sockets, their readiness (epoll on Linux, kqueue on BSD/macOS) and a wake pipe. The Lean does what `Acceptor.next`,
   `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`, `Gate.Pending.admit`,
   `Gate.Pending.receive`, `Gate.Pending.expire`, `Gate.Pending.stop`, `Router.decide`, `Ops.front`,
   `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions return, and reads and ends a
@@ -662,7 +648,7 @@ Assumed of every C file (`native/`):
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Engine.lean`, 438 lines
+`Lanes/Services/Postgres/IO/Engine.lean`, 437 lines
 
 Non-blocking `Loop`-backed PostgreSQL transport (`Wire`),
 shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-band

@@ -74,7 +74,7 @@ page in the API docs (<https://tacitresearch.github.io/lanes/Lanes.html>):
 | Layer / Lake target | Directories & entrypoints | Role |
 | :--- | :--- | :--- |
 | `lib` (`LanesLib`) | `Lanes/Data/`, `Lanes/Lib/`, `native/` | `lanes_data`, codecs, URLs/IPs, rate limits, env, OpenSSL/OS C bindings |
-| `runtime` (`LanesRuntime`) | `Lanes/Runtime/`, `native/loop.c` | `Offload` queue/cancellation model and `Runner` epoll/kqueue/wepoll loop |
+| `runtime` (`LanesRuntime`) | `Lanes/Runtime/`, `native/loop.c` | `Offload` queue/cancellation model and `Runner` epoll/kqueue loop |
 | `db` (`LanesDb`) | `Lanes/Db/` (core) | `TableMap`, `DbM` (`QueryM`/`TxnM`), `Sql.Op`, `Migration`, `Footprint`, `Live`, `Memory` |
 | `web` (`LanesWeb`) | `Lanes/Web/` (core) | `Http` wire/conn/gate/router/loopback, `Html`, `Auth`, `SigV4`, per-core `Cores` |
 | `ext` & `lanes` (`Lanes`) | `Lanes/Db/{AppWrites,Jobs,Lease,Idempotency,Prune}.lean`, `Lanes/Web/Auth/OAuth.lean`, `Lanes/Web/IO/{App,SignIn}.lean`, `Lanes.lean` | Closed `App.Writes`, outbox/leases/keys, OAuth/OIDC sign-in, `App.run`, production umbrella |

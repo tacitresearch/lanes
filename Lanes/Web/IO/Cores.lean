@@ -18,8 +18,8 @@ Facade for the per-core HTTP/TLS/SSE server (`serve`, `Site`, `Site.respond`). C
 - `Cores/LogRing.lean` — non-blocking bounded access-log ring flushed on a background thread
 - `Cores/Offload.lean` — bounded FIFO offload pool with lazy workers & per-call cancellation
 - `Cores/Types.lean` — mutable shared core runtime state (`Feed`, `Shared`, `count`)
-- `Cores/Acceptor.lean` — `Acceptor` and optional `SO_REUSEPORT` listener setup (Windows-safe)
-- `Cores/Loop.lean` — per-core epoll/kqueue/wepoll loop, single gate + `TimerQueue`, push-SSE wakes
+- `Cores/Acceptor.lean` — `Acceptor` and optional `SO_REUSEPORT` listener setup
+- `Cores/Loop.lean` — per-core epoll/kqueue loop, single gate + `TimerQueue`, push-SSE wakes
 -/
 
 public section
@@ -46,14 +46,12 @@ private def reloadOnHangup (reload : IO Unit) (hup : Signal.Waiter) (next : Asyn
 
 /-- `act`, with `reload`, if there is one, run at each SIGHUP meanwhile. -/
 def onHangup (reload : Option (IO Unit)) (act : Async Unit) : Async Unit := do
-  if System.Platform.isWindows then act
-  else
-    let some reload := reload | act
-    let hup ← Signal.Waiter.mk .sighup true
-    let first ← hup.wait
-    background (reloadOnHangup reload hup first)
-    try act
-    finally hup.stop
+  let some reload := reload | act
+  let hup ← Signal.Waiter.mk .sighup true
+  let first ← hup.wait
+  background (reloadOnHangup reload hup first)
+  try act
+  finally hup.stop
 
 /-- What an application started: what each core serves, made on the core's thread. -/
 structure Site.Started where
