@@ -88,9 +88,16 @@ theorem insertOrInc_fresh (name : String) (mkFresh : Nat → R) {st : ResolverMa
     (hnone : st.2[name]? = none) :
     (insertOrInc name mkFresh st).1 = (mkFresh st.1, false) ∧
     (insertOrInc name mkFresh st).2.1 = st.1 + 1 ∧
-    (insertOrInc name mkFresh st).2.2[name]? = some (mkFresh st.1, 1) := by
+    (insertOrInc name mkFresh st).2.2[name]? = some (mkFresh st.1, 1) ∧
+    ∀ k, k ≠ name → (insertOrInc name mkFresh st).2.2[k]? = st.2[k]? := by
   rcases st with ⟨next, m⟩
-  simp [insertOrInc, hnone]
+  refine ⟨by simp [insertOrInc, hnone], by simp [insertOrInc, hnone],
+    by simp [insertOrInc, hnone], ?_⟩
+  intro k hk
+  simp only [insertOrInc, hnone, Std.HashMap.getElem?_insert]
+  have hne : (name == k) = false := by
+    simpa [beq_iff_eq] using Ne.symm hk
+  simp [hne]
 
 theorem decAndCheckLast_positive (name : String) (idOf : R → Nat) (targetId : Nat)
     {st : ResolverMap R} (h : Positive st) :
@@ -151,19 +158,49 @@ theorem insertOrInc_hit (name : String) (mkFresh : Nat → R) {st : ResolverMap 
     {r : R} {refs : Nat} (h : st.2[name]? = some (r, refs)) :
     (insertOrInc name mkFresh st).1 = (r, true) ∧
     (insertOrInc name mkFresh st).2.1 = st.1 ∧
-    (insertOrInc name mkFresh st).2.2[name]? = some (r, refs + 1) := by
+    (insertOrInc name mkFresh st).2.2[name]? = some (r, refs + 1) ∧
+    ∀ k, k ≠ name → (insertOrInc name mkFresh st).2.2[k]? = st.2[k]? := by
   rcases st with ⟨next, m⟩
-  simp [insertOrInc, h]
+  refine ⟨by simp [insertOrInc, h], by simp [insertOrInc, h], by simp [insertOrInc, h], ?_⟩
+  intro k hk
+  simp only [insertOrInc, h, Std.HashMap.getElem?_insert]
+  have hne : (name == k) = false := by
+    simpa [beq_iff_eq] using Ne.symm hk
+  simp [hne]
+
+theorem decAndCheckLast_last (name : String) (idOf : R → Nat) (targetId : Nat)
+    {st : ResolverMap R} {cur : R} {refs : Nat}
+    (h : st.2[name]? = some (cur, refs)) (hid : idOf cur = targetId) (hle : refs ≤ 1) :
+    (decAndCheckLast name idOf targetId st).1 = true ∧
+    (decAndCheckLast name idOf targetId st).2.1 = st.1 ∧
+    (decAndCheckLast name idOf targetId st).2.2[name]? = none ∧
+    ∀ k, k ≠ name → (decAndCheckLast name idOf targetId st).2.2[k]? = st.2[k]? := by
+  rcases st with ⟨next, m⟩
+  refine ⟨by simp [decAndCheckLast, h, hid, hle], by simp [decAndCheckLast, h, hid, hle],
+    by simp [decAndCheckLast, h, hid, hle], ?_⟩
+  intro k hk
+  simp only [decAndCheckLast, h, hid, beq_self_eq_true, ↓reduceIte, hle, Std.HashMap.getElem?_erase]
+  have hne : (name == k) = false := by
+    simpa [beq_iff_eq] using Ne.symm hk
+  simp [hne]
 
 theorem decAndCheckLast_dec (name : String) (idOf : R → Nat) (targetId : Nat)
     {st : ResolverMap R} {cur : R} {refs : Nat}
     (h : st.2[name]? = some (cur, refs)) (hid : idOf cur = targetId) (hgt : 1 < refs) :
     (decAndCheckLast name idOf targetId st).1 = false ∧
     (decAndCheckLast name idOf targetId st).2.1 = st.1 ∧
-    (decAndCheckLast name idOf targetId st).2.2[name]? = some (cur, refs - 1) := by
+    (decAndCheckLast name idOf targetId st).2.2[name]? = some (cur, refs - 1) ∧
+    ∀ k, k ≠ name → (decAndCheckLast name idOf targetId st).2.2[k]? = st.2[k]? := by
   rcases st with ⟨next, m⟩
   have hnotle : ¬ refs ≤ 1 := by omega
-  simp [decAndCheckLast, h, hid, hnotle]
+  refine ⟨by simp [decAndCheckLast, h, hid, hnotle], by simp [decAndCheckLast, h, hid, hnotle],
+    by simp [decAndCheckLast, h, hid, hnotle], ?_⟩
+  intro k hk
+  simp only [decAndCheckLast, h, hid, beq_self_eq_true, ↓reduceIte, hnotle,
+    Std.HashMap.getElem?_insert]
+  have hne : (name == k) = false := by
+    simpa [beq_iff_eq] using Ne.symm hk
+  simp [hne]
 
 theorem decAndCheckLast_mismatch (name : String) (idOf : R → Nat) (targetId : Nat)
     {st : ResolverMap R} {cur : R} {refs : Nat}

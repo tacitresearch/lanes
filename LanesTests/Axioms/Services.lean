@@ -310,6 +310,7 @@ lanes_gate [
   Lanes.Postgres.ResolverMap.insertOrInc_hit,
   Lanes.Postgres.ResolverMap.decAndCheckLast_positive,
   Lanes.Postgres.ResolverMap.decAndCheckLast_true_erases,
+  Lanes.Postgres.ResolverMap.decAndCheckLast_last,
   Lanes.Postgres.ResolverMap.decAndCheckLast_dec,
   Lanes.Postgres.ResolverMap.decAndCheckLast_mismatch,
   Lanes.Postgres.ResolverMap.decAndCheckLast_absent,
