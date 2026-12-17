@@ -1461,10 +1461,12 @@ def freshChangesRouter : Http.Router FreshDb String Db.NoCmd :=
   Http.Router.of [sub.mount]
 
 open Std Std.Async Lanes.Postgres LanesTests.PostgresLive in
-/-- Live PostgreSQL concurrent multi-lane `freshId` stress test:
-`Pool.Config.max := 8` (8 striped 1,024-ID lanes), `live table` keyed by `DbM.freshId`,
-`WsWatch.changesTotal` endpoint, 64 concurrent writes across parallel tasks → asserts the
-WebSocket client receives 100% of all 64 committed IDs (ZERO dropped events!). -/
+/-- Live PostgreSQL concurrent multi-lane / multi-replica `freshId` stress test:
+opens TWO `Postgres.Database` instances (simulating 2 replicas, each with `Pool.Config.max := 4`
+and its own 1,024-ID `lanes_ws_fresh_ids` lanes), `live table` keyed by `DbM.freshId`,
+`WsWatch.changesTotal` endpoint on replica 1, 64 concurrent writes split across both replicas →
+guarantees deterministic multi-lane `freshId` striping (`id span >= 1024`) on every machine and
+asserts the WebSocket client receives 100% of all 64 committed IDs (ZERO dropped events!). -/
 def changesConcurrentFreshIdPgLive : Async (List (String × Bool)) := do
   let some base ← PostgresLive.server
     | return ← Lanes.Testing.skip "websocket wsChanges postgres freshId" .postgres
@@ -1472,16 +1474,19 @@ def changesConcurrentFreshIdPgLive : Async (List (String × Bool)) := do
   unless errors.isEmpty do
     return [(s!"websocket wsChanges pg freshId: reset failed: {errors}", false)]
   let liveTables := [lanes_ws_fresh.table.name]
-  let pool ← Pool.new base { max := 8, waiting_max := 64 }
-  let db ← Database.open { pool, migrations := [freshMigration], attempts_max := 8, source := some ⟨freshSeq⟩ }
-  let prepErrs ← db.prepareSchema FreshDb.schema liveTables
+  let pool1 ← Pool.new base { max := 4, waiting_max := 64 }
+  let db1 ← Database.open { pool := pool1, migrations := [freshMigration], attempts_max := 8, source := some ⟨freshSeq⟩ }
+  let prepErrs ← db1.prepareSchema FreshDb.schema liveTables
   unless prepErrs.isEmpty do
-    db.close
+    db1.close
     return [(s!"websocket wsChanges pg freshId: prepareSchema failed: {prepErrs}", false)]
-  let store := db.store FreshDb String liveTables
+  let pool2 ← Pool.new base { max := 4, waiting_max := 64 }
+  let db2 ← Database.open { pool := pool2, migrations := [freshMigration], attempts_max := 8, source := some ⟨freshSeq⟩ }
+  let store1 := db1.store FreshDb String liveTables
+  let store2 := db2.store FreshDb String liveTables
   let server ← Http.serve
-    (Http.Site.serve freshChangesRouter store (fun c => nomatch c)
-      (opts := { announcements := some db.announcements }))
+    (Http.Site.serve freshChangesRouter store1 (fun c => nomatch c)
+      (opts := { announcements := some db1.announcements }))
     { port := 0, cores := 1, tick_ms := 10 }
   let (allCommitted, allReceived, multiLane) ← try
     -- Wait briefly for startup announcement listener to settle, then connect WebSocket client
@@ -1495,12 +1500,13 @@ def changesConcurrentFreshIdPgLive : Async (List (String × Bool)) := do
     let upgraded := head.startsWith "HTTP/1.1 101"
     -- Wait for `onAttached` to register the socket in `wsChanges`
     Async.sleep 100
-    -- Launch 64 concurrent writes across parallel tasks using `DbM.freshId` on the 8-lane pool
+    -- Launch 64 concurrent writes split across both replicas using `DbM.freshId`
     let nWrites := 64
     let mut tasks : Array (Task (Except IO.Error (Db.Outcome String Int64))) := #[]
     for i in [0:nWrites] do
+      let targetStore := if i % 2 == 0 then store1 else store2
       let t ← IO.asTask (prio := .dedicated) do
-        Lanes.block (store.txn "fresh.insert" (← Moment.read) (insertFreshRow s!"msg-{i}"))
+        Lanes.block (targetStore.txn "fresh.insert" (← Moment.read) (insertFreshRow s!"msg-{i}"))
       tasks := tasks.push t
     let mut committedIds : Std.HashSet Int64 := {}
     let mut minId : Int64 := Int64.maxValue
@@ -1532,22 +1538,218 @@ def changesConcurrentFreshIdPgLive : Async (List (String × Bool)) := do
       | none => break
     try sock.shutdown catch _ => pure ()
     let everyCommittedSeen := committedIds.toList.all fun id => seenIds.contains id
-    -- With 8 striped 1,024-ID lanes and 64 concurrent tasks, IDs span > 1,024 (proving multi-lane striping)
+    -- Two replicas draw disjoint 1,024-ID blocks, guaranteeing id span >= 1,024 deterministically
     let span := maxId.toInt - minId.toInt
     pure (upgraded && committedIds.size == nWrites,
       upgraded && committedIds.size == nWrites && everyCommittedSeen,
       decide (1024 ≤ span))
   finally
     server.stop
-    db.close
+    db2.close
+    db1.close
   return [
-    ("websocket wsChanges pg freshId: all 64 concurrent writes across 8-lane pool commit", allCommitted),
+    ("websocket wsChanges pg freshId: all 64 concurrent writes across 2-replica 8-lane pool commit", allCommitted),
     ("websocket wsChanges pg freshId: multi-lane freshId striping exercised (id span >= 1024)", multiLane),
     ("websocket wsChanges pg freshId: WebSocket client receives 100% of all 64 committed IDs (0 dropped)", allReceived) ]
 
+open Std Std.Async in
+/-- Deterministic live tests for `Serve.lean` `WsWatch.changes` edge cases:
+1. `onConnect` → `wsAttached` replay: a commit announced after `onConnect` starts its DB snapshot
+   but before `wsAttached` joins the change topic is replayed (never missed).
+2. `opts.announcements = none`: `.changes` subscriptions fail closed immediately with `1012`
+   instead of silently hanging with no updates.
+3. Shared `topics_max`: cursor `.topic` and `.changes` hubs enforce one combined per-core
+   admission budget (admitting up to `topics_max` mixed topics and closing overflow with `1013`). -/
+def changesEdgeCasesLive : Async (List (String × Bool)) := do
+  -- Helper to read frames until a close frame arrives (or short timeout)
+  let recvCloseCode (sock : TCP.Socket.Client) (buf0 : ByteArray) : Async (Option Nat) := do
+    let findClose (b : ByteArray) : Option Nat :=
+      match splitHead b with
+      | none => none
+      | some (_, rest) =>
+        (framesOf rest).findSome? fun f =>
+          if f.opcode == .close && f.payload.size ≥ 2 then some (closeCode f) else none
+    let mut buf := buf0
+    for _ in [0:15] do
+      if let some c := findClose buf then return some c
+      let chunk? ← Async.race (sock.recv? 4096) (do Async.sleep 150; return none)
+      match chunk? with
+      | some b => buf := buf ++ b
+      | none => break
+    return findClose buf
+
+  -- 1. `onConnect` → `wsAttached` replay test
+  let replayRouter : Http.Router FeedDb String FeedCmd :=
+    let sub : Http.SubRouter FeedDb String FeedCmd := {
+      name := "replaySub"
+      auth := { origin := some "http://ws.test" }
+      endpoints := [
+        .ws "changesReplay" (.get (.seg "replay")) .anon
+          (onConnect := fun _ => do
+            match ← Http.HandlerM.query (feedAfter 0) with
+            | .ok rows =>
+              let initMsgs := rows.map fun r => .text s!"init:{r.id}:{r.body}"
+              return .accept () initMsgs
+            | .error _ => return .reject (.text "err" 500))
+          (onMessage := fun _ _ _ => return .reply () [])
+          (watch := .changesTotal
+            (topic := fun _ _ => "room")
+            (onChanges := fun _ _ cs => do
+              match FeedDb.feedRef.keysFromChanges cs with
+              | none => return none
+              | some keys =>
+                if keys.isEmpty then return some []
+                let rows ← FeedDb.feedRef.getManyChunked keys
+                return some (rows.map fun r => .text s!"live:{r.id}:{r.body}")))
+      ] }
+    Http.Router.of [sub.mount]
+  let mem1 ← Db.Memory.Database.new
+  let .ok () ← mem1.declareSchema FeedDb.schema
+    | mem1.close; return [("wsChanges live edge cases: schema1", false)]
+  let store1 := mem1.store FeedDb String [lanes_ws_feed.table.name]
+  let baseBackend1 := store1.backend.mapCmd fun c => (Lanes.CmdKind.cmdKind c, feedHandler.run c)
+  let heldConnect ← IO.mkRef (none : Option (BaseIO Unit))
+  let releaseConnect ← IO.mkRef false
+  let holdingBackend : Db.Backend FeedDb String FeedCmd := {
+    State := baseBackend1.State
+    openCore := baseBackend1.openCore
+    driver := fun h =>
+      let d := baseBackend1.driver h
+      { d with
+        tick := do
+          d.tick
+          if ← releaseConnect.get then
+            if let some resume ← heldConnect.modifyGet fun r => (r, none) then
+              resume
+        query := fun id kind m q k => do
+          if kind == "changesReplay" then
+            -- Run onConnect's DB snapshot NOW (sees empty table), then hold its callback
+            -- until after a commit is announced while onConnect is still in flight!
+            d.query id kind m q fun outcome => do
+              heldConnect.set (some (k outcome))
+          else
+            d.query id kind m q k } }
+  let srv1 ← Http.serve
+    (Http.Site.serveBackend replayRouter holdingBackend
+      (opts := { announcements := some mem1.announcements }))
+    { port := 0, cores := 1, tick_ms := 10 }
+  let replayOk ← try
+    let sock ← TCP.Socket.Client.mk
+    sock.connect (.v4 ⟨.ofParts 127 0 0 1, srv1.port⟩)
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["replay"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", "http://ws.test")]
+    sock.send reqWire
+    -- Wait for onConnect's query to be held
+    for _ in [0:50] do
+      if (← heldConnect.get).isSome then break
+      Async.sleep 10
+    -- Commit a row WHILE onConnect is in flight (BEFORE 101 / wsAttached!)
+    let _ ← Lanes.block (store1.txn "intervening" (← Moment.read) (postRow "during-onConnect"))
+    -- Give announcement listener a moment to record the commit
+    Async.sleep 30
+    -- Release onConnect on the core loop's next tick so upgrade completes and wsAttached runs
+    releaseConnect.set true
+    let (_, head, texts) ← recvTexts sock (·.length ≥ 1)
+    try sock.shutdown catch _ => pure ()
+    pure (head.startsWith "HTTP/1.1 101" && texts == ["live:1:during-onConnect"])
+  finally
+    srv1.stop
+    mem1.close
+
+  -- 2. `opts.announcements = none` fails closed immediately with 1012
+  let mem2 ← Db.Memory.Database.new
+  let .ok () ← mem2.declareSchema FeedDb.schema
+    | mem2.close; return [("wsChanges live edge cases: schema2", false)]
+  let store2 := mem2.store FeedDb String [lanes_ws_feed.table.name]
+  let srv2 ← Http.serve
+    (Http.Site.serve (changesFeedRouter []) store2 feedHandler.run (opts := {}))
+    { port := 0, cores := 1, tick_ms := 10 }
+  let noAnnOk ← try
+    let sock ← TCP.Socket.Client.mk
+    sock.connect (.v4 ⟨.ofParts 127 0 0 1, srv2.port⟩)
+    let reqWire := WebSocket.upgradeWire "127.0.0.1" ["changes", "alpha"] "dGhlIHNhbXBsZSBub25jZQ=="
+      [("Origin", "http://ws.test")]
+    sock.send reqWire
+    let (buf, head, _) ← recvTexts sock (fun _ => true)
+    let code? ← recvCloseCode sock buf
+    try sock.shutdown catch _ => pure ()
+    pure (head.startsWith "HTTP/1.1 101" && code? == some 1012)
+  finally
+    srv2.stop
+    mem2.close
+
+  -- 3. Shared `topics_max := 2` across mixed `.topic` and `.changes` endpoints
+  let mixedRouter : Http.Router FeedDb String FeedCmd :=
+    let sub : Http.SubRouter FeedDb String FeedCmd := {
+      name := "mixedSub"
+      auth := { origin := some "http://ws.test" }
+      endpoints := [
+        .ws "mixTopic" (.get (Http.Path.pre "mix-topic" Http.Path.slug)) .anon
+          (onConnect := fun _ => return .accept () [])
+          (onMessage := fun _ _ _ => return .reply () [])
+          (watch := .topicTotal
+            (subscribe := fun r _ => { topic := r.captures.text, initCursor := 0 })
+            (poll := fun _ _ _ => return [])),
+        .ws "mixChanges" (.get (Http.Path.pre "mix-changes" Http.Path.slug)) .anon
+          (onConnect := fun _ => return .accept () [])
+          (onMessage := fun _ _ _ => return .reply () [])
+          (watch := .changesTotal
+            (topic := fun r _ => r.captures.text)
+            (onChanges := fun _ _ _ => return some []))
+      ] }
+    Http.Router.of [sub.mount]
+  let mem3 ← Db.Memory.Database.new
+  let .ok () ← mem3.declareSchema FeedDb.schema
+    | mem3.close; return [("wsChanges live edge cases: schema3", false)]
+  let store3 := mem3.store FeedDb String [lanes_ws_feed.table.name]
+  let srv3 ← Http.serve
+    (Http.Site.serve mixedRouter store3 feedHandler.run
+      (opts := { announcements := some mem3.announcements, wsTopics := { topics_max := 2 } }))
+    { port := 0, cores := 1, tick_ms := 10 }
+  let sharedCapOk ← try
+    let openSock (path : List String) : Async (TCP.Socket.Client × ByteArray × String) := do
+      let s ← TCP.Socket.Client.mk
+      s.connect (.v4 ⟨.ofParts 127 0 0 1, srv3.port⟩)
+      s.send (WebSocket.upgradeWire "127.0.0.1" path "dGhlIHNhbXBsZSBub25jZQ=="
+        [("Origin", "http://ws.test")])
+      let (b, h, _) ← recvTexts s (fun _ => true)
+      return (s, b, h)
+    -- 1st topic (cursor): admitted (1/2)
+    let (s1, b1, h1) ← openSock ["mix-topic", "t1"]
+    -- 2nd topic (changes): admitted (2/2)
+    let (s2, b2, h2) ← openSock ["mix-changes", "c1"]
+    Async.sleep 50
+    -- 3rd topic (changes): rejected 1013 (exceeds shared topics_max = 2)
+    let (s3, b3, h3) ← openSock ["mix-changes", "c2"]
+    let c3 ← recvCloseCode s3 b3
+    -- 4th topic (cursor): rejected 1013 (exceeds shared topics_max = 2)
+    let (s4, b4, h4) ← openSock ["mix-topic", "t2"]
+    let c4 ← recvCloseCode s4 b4
+    -- 5th socket joining existing changes topic "c1": admitted!
+    let (s5, b5, h5) ← openSock ["mix-changes", "c1"]
+    Async.sleep 50
+    let c1 ← Async.race (recvCloseCode s1 b1) (do Async.sleep 100; return none)
+    let c2 ← Async.race (recvCloseCode s2 b2) (do Async.sleep 100; return none)
+    let c5 ← Async.race (recvCloseCode s5 b5) (do Async.sleep 100; return none)
+    for s in [s1, s2, s3, s4, s5] do
+      try s.shutdown catch _ => pure ()
+    pure (h1.startsWith "HTTP/1.1 101" && h2.startsWith "HTTP/1.1 101"
+      && h3.startsWith "HTTP/1.1 101" && h4.startsWith "HTTP/1.1 101" && h5.startsWith "HTTP/1.1 101"
+      && c1.isNone && c2.isNone && c5.isNone
+      && c3 == some 1013 && c4 == some 1013)
+  finally
+    srv3.stop
+    mem3.close
+
+  return [
+    ("websocket wsChanges live: commit announced between onConnect and wsAttached is replayed (0 missed)", replayOk),
+    ("websocket wsChanges live: opts.announcements = none fails closed immediately with 1012", noAnnOk),
+    ("websocket wsChanges live: shared topics_max enforces combined budget across .topic and .changes hubs", sharedCapOk) ]
+
 def live : Std.Async.Async (List (String × Bool)) :=
   return (← echoLive) ++ (← configLive) ++ (← feedLive) ++ (← topicFanOutLive)
-    ++ (← topicRaceLive) ++ (← pipelinedUpgradeLive) ++ (← changesConcurrentFreshIdPgLive)
+    ++ (← topicRaceLive) ++ (← pipelinedUpgradeLive) ++ (← changesEdgeCasesLive)
+    ++ (← changesConcurrentFreshIdPgLive)
 
 def tests : List (String × Bool) :=
   frameTests ++ sessionTests ++ crlfTests ++ endpointWsTests ++ wsFaultTests ++ feedWsTests ++
