@@ -149,32 +149,34 @@ void append(void *ctx, const char *name, const char *help, uint64_t n) {
 // Use compiler atomics so host libstdc++ assertion helpers aren't needed by leanc.
 std::terminate_handler previous = nullptr;
 pthread_once_t installed = PTHREAD_ONCE_INIT;
-// A stalled log collector must not hold up termination. Do one bounded write
-// per line and restore the shared file status flags before chaining.
+
+// Never change flags shared with a parent process. Linux can reopen a pipe
+// with independent flags. A dup (including Darwin /dev/fd) cannot.
+int diagnostic_fd() {
+    int flags = fcntl(STDERR_FILENO, F_GETFL);
+    if (flags < 0 || (flags & O_ACCMODE) == O_RDONLY) return -1;
+    if ((flags & O_NONBLOCK) || lseek(STDERR_FILENO, 0, SEEK_CUR) >= 0)
+        return STDERR_FILENO; // Preserve the current offset for redirected files.
+#ifdef __linux__
+    return open("/proc/self/fd/2", O_WRONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+#else
+    return -1;
+#endif
+}
+
 template <typename... Args>
-bool line(const char *fmt, Args... args) {
+bool line(int fd, const char *fmt, Args... args) {
     char buf[512];
     int size = snprintf(buf, sizeof buf, fmt, args...);
     if (size <= 0 || static_cast<size_t>(size) >= sizeof buf) return false;
-    int flags = fcntl(STDERR_FILENO, F_GETFL);
-    if (flags < 0) return false;
-    bool change = !(flags & O_NONBLOCK);
-    if (change && fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK) < 0) return false;
-    ssize_t written = write(STDERR_FILENO, buf, static_cast<size_t>(size));
-    if (change) (void)fcntl(STDERR_FILENO, F_SETFL, flags);
-    return written == size;
+    return write(fd, buf, static_cast<size_t>(size)) == size;
 }
 
-void diagnostics() {
-    // A closed pipe must not bypass the previous handler on this dying thread.
-    sigset_t mask;
-    sigemptyset(&mask);
-    sigaddset(&mask, SIGPIPE);
-    if (pthread_sigmask(SIG_BLOCK, &mask, nullptr) != 0) return;
-    if (!line("lanes: native termination pid=%ld\n", (long)getpid())) return;
-    snapshot([](void *, const char *name, const char *, uint64_t n) {
-        line("lanes: %s=%llu\n", name, (unsigned long long)n);
-    }, nullptr);
+void diagnostics(int fd) {
+    if (!line(fd, "lanes: native termination pid=%ld\n", (long)getpid())) return;
+    snapshot([](void *ctx, const char *name, const char *, uint64_t n) {
+        line(*static_cast<int *>(ctx), "lanes: %s=%llu\n", name, (unsigned long long)n);
+    }, &fd);
 #if defined(__APPLE__) || defined(__GLIBC__)
     void *frames[48];
     int count = backtrace(frames, 48);
@@ -183,7 +185,7 @@ void diagnostics() {
         if (!dladdr(frames[i], &info) || !info.dli_fname) continue;
         const char *base = strrchr(info.dli_fname, '/');
         auto offset = (uintptr_t)frames[i] - (uintptr_t)info.dli_fbase;
-        if (!line("lanes: frame=%d %.128s+0x%llx %.240s\n", i,
+        if (!line(fd, "lanes: frame=%d %.128s+0x%llx %.240s\n", i,
             base ? base+1 : info.dli_fname, (unsigned long long)offset,
             info.dli_sname ? info.dli_sname : "")) break;
     }
@@ -193,7 +195,16 @@ void diagnostics() {
 void report() noexcept {
     static bool reporting = false;
     if (__atomic_test_and_set(&reporting, __ATOMIC_RELAXED)) abort();
-    diagnostics();
+    // Block SIGPIPE only on the dying thread, so even a closed log pipe
+    // cannot bypass the previous handler.
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGPIPE);
+    if (pthread_sigmask(SIG_BLOCK, &mask, nullptr) == 0) {
+        int fd = diagnostic_fd();
+        if (fd >= 0) diagnostics(fd);
+        if (fd >= 0 && fd != STDERR_FILENO) close(fd);
+    }
     if (auto handler = __atomic_load_n(&previous, __ATOMIC_ACQUIRE)) handler();
     abort();
 }

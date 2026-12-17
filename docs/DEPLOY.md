@@ -207,8 +207,10 @@ reads procfs and the current unified cgroup under `/sys/fs/cgroup`. macOS report
 
 Serving via `App.run` installs a process-wide C++ termination reporter before opening the store.
 It writes a resource snapshot and, on glibc Linux and macOS, up to 48 native frames to stderr,
-then calls the previous terminate handler. The reporter uses nonblocking writes and can drop
-diagnostics when the log pipe fills or closes. It cannot report an OS kill, a failure before installation
+then calls the previous terminate handler. Diagnostics can be dropped if stderr fills or closes.
+Use a regular file or nonblocking pipe. Linux can also reopen a blocking pipe through procfs
+with independent nonblocking flags. macOS skips blocking pipes and terminals.
+The reporter cannot report an OS kill, a failure before installation
 or every fatal signal. Keep stderr private and retain the exact unstripped executable and debug
 symbols for each build. For a Linux PIE executable, look up a logged module offset with
 `addr2line -Cf -e ./app 0xOFFSET`.

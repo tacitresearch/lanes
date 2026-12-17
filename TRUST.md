@@ -280,7 +280,7 @@ Assumed of every C file (`native/`):
 `Lanes/Lib/Net/IO/Loop.lean`, 182 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 72 lines\
 `Lanes/Runtime/IO/Resources.lean`, 39 lines\
-`native/resources.cpp`, 214 lines\
+`native/resources.cpp`, 225 lines\
 `native/loop.c`, 566 lines
 
 - **Does:** `Http.serve` serves a `Site` on threads, each on a CPU of its own with a loop over its

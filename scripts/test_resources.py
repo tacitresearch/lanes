@@ -69,7 +69,20 @@ class ResourcesTest(unittest.TestCase):
                 "-c", str(src), "-o", str(obj),
             ], cwd=ROOT, check=True)
             subprocess.run(["leanc", str(obj), "-o", str(exe)], cwd=ROOT, check=True)
-            result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+            with tempfile.TemporaryFile() as log:
+                result = subprocess.run([str(exe)], stderr=log, timeout=30)
+                log.seek(0)
+                report = log.read().decode()
+            reader, writer = os.pipe()
+            with os.fdopen(reader, "rb", buffering=0) as pipe:
+                with os.fdopen(writer, "wb", buffering=0) as log:
+                    # Only Linux can independently reopen blocking pipes via procfs.
+                    blocking = sys.platform == "linux"
+                    os.set_blocking(writer, blocking)
+                    normal = subprocess.run([str(exe)], stderr=log, timeout=5)
+                    self.assertEqual(normal.returncode, 42)
+                    self.assertEqual(os.get_blocking(writer), blocking)
+                self.assertIn(b"lanes: native termination", pipe.read(512))
             # The prior handler must run even if the log consumer stalls or exits.
             reader, writer = os.pipe()
             try:
@@ -94,10 +107,10 @@ class ResourcesTest(unittest.TestCase):
                 self.assertEqual(closed.returncode, 42)
             finally:
                 os.close(writer)
-        self.assertEqual(result.returncode, 42, result.stderr)
-        self.assertEqual(result.stderr.count("lanes: native termination"), 1)
-        self.assertRegex(result.stderr, r"lanes: process_threads=[1-9][0-9]*")
-        self.assertRegex(result.stderr, r"lanes: process_virtual_memory_bytes=[1-9][0-9]*")
+        self.assertEqual(result.returncode, 42, report)
+        self.assertEqual(report.count("lanes: native termination"), 1)
+        self.assertRegex(report, r"lanes: process_threads=[1-9][0-9]*")
+        self.assertRegex(report, r"lanes: process_virtual_memory_bytes=[1-9][0-9]*")
         if sys.platform == "darwin" or platform.libc_ver()[0] == "glibc":
-            self.assertIn("lanes: frame=0 ", result.stderr)
-        self.assertNotIn(work, result.stderr)
+            self.assertIn("lanes: frame=0 ", report)
+        self.assertNotIn(work, report)
