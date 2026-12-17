@@ -977,23 +977,19 @@ the store `main` chooses.
 
 ### Unproved runtime and PostgreSQL state-machine modules
 
-`Lanes/Services/Postgres/CoreMachine.lean`, 926 lines\
 `Lanes/Services/Postgres/EngineState.lean`, 214 lines\
 `Lanes/Web/LiveState.lean`, 633 lines
 
-- **Does:** Pure state structures and step transitions extracted from the PostgreSQL core driver
-  (`Core.turn`), PostgreSQL engine loop (`Wire`), and live-route server hub (`IO/` shells).
-- **Assumed:** Partial lemmas cover `Core.turn` stop cleanup, cancel retirement, cancelled-job
-  no-retry, `moreReadable` immediate wakeup, and fail-closed `tryDrawLocalId`
-  (`Lanes/Services/Postgres/CoreMachineSound.lean`), `ResolverMap` positive refcounts, `Wire`
-  failover/probe step helpers, and selected `StreamTable` guards
-  (`Lanes/Services/Postgres/EngineStateSound.lean`, `Lanes/Web/LiveStateSound.lean`), but full
-  post-state `WellFormed` invariants (heap ordering, `revokeSession`,
-  `attachSub`/`removeSub`/`expireCandidates`) are not yet proved; they are exercised by
-  `LanesTests/Sim/Postgres.lean`, `LanesTests/PostgresStore.lean`, `LanesTests/PostgresCores.lean`,
-  and `LanesTests/LiveServe.lean`.
-- **Not tested:** Formal invariants over arbitrary interleavings of `CoreMachine`, `EngineState`,
-  and `LiveState` transitions.
+- **Does:** Pure state structures and step transitions extracted from the PostgreSQL engine loop
+  (`Wire`) and live-route server hub (`IO/` shells).
+- **Assumed:** Partial lemmas cover `ResolverMap` positive refcounts, `Wire` failover/probe step
+  helpers, and selected `StreamTable` guards (`Lanes/Services/Postgres/EngineStateSound.lean`,
+  `Lanes/Web/LiveStateSound.lean`), but full post-state `WellFormed` invariants (heap ordering,
+  `revokeSession`, `attachSub`/`removeSub`/`expireCandidates`) are not yet proved; they are
+  exercised by `LanesTests/Sim/Postgres.lean`, `LanesTests/PostgresStore.lean`,
+  `LanesTests/PostgresCores.lean`, and `LanesTests/LiveServe.lean`.
+- **Not tested:** Formal invariants over arbitrary interleavings of `EngineState` and `LiveState`
+  transitions.
 
 ### What pure code decides is not listed
 
@@ -1341,6 +1337,7 @@ No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]
 - A `Postgres.Database`'s runner holds `runner_max` of its pool's `max` connections and each of `cores` HTTP loops a slice of the rest, the slices differing by at most one (by `Postgres.coreSlice`'s definition, not proved), and together they hold `max`; a runner given none, or a server whose loops would get none, refuses to start and says why. A pool raised by `Postgres.fitMax`, as `Postgres.App.store` opens it, always splits, with a runner of at least one. proved: `Lanes.Postgres.slices_sum`, `Lanes.Postgres.coreSlice_pos`, `Lanes.Postgres.sliceProblem_fitMax`. tested: `LanesTests/Postgres.lean` (the slices of 10 with a runner of 1 on 4 cores), `LanesTests/PostgresCores.lean` (a runner of 0, and a server of more loops than connections, refused). rests on: "The typed store's driver"
 - limit: A loop's slice is fixed at start: a call waits for its own loop's connections while another loop's are idle.
 - A pool told `close` (`Pool.Shell.close`: the pools of the Redis client, of SQLite and of the HTTP client; `Postgres.Database.close`: PostgreSQL's pool on the database's runner) refuses each client waiting and closes each idle connection; from then on, whatever its IO tells it, it hands out and opens nothing (proved), and refuses who asks and closes a connection that opens or is handed back (checked). proved: `Lanes.Pool.close_closed`, `Lanes.Pool.closed_quiet`. model-checked: `LanesTests/PostgresPool.lean`, with the pool closed at any moment: every client is answered once, and every connection not in a client's hands is closed. tested: `LanesTests/PostgresPool.lean`, a `Pool.Shell` closed with a connection idle, one out and one being opened, and PostgreSQL's pool closed with one being opened; `LanesTests/PostgresCores.lean`, PostgreSQL's pool closed with a connection idle, and with one out and a client waiting. rests on: "The PostgreSQL client's IO", "A deadline, resolver, and connection pool on network work"
+- The pure on-loop PostgreSQL driver state machine (`Postgres.Core.turn` in `Lanes/Services/Postgres/CoreMachine.lean`) preserves `st.pool.size ≤ cfg.policy.max`, `st.pool.waiting.length ≤ cfg.policy.waiting_max`, and `st.pool.closed = true` across every `Event`, never emits `Action.dial` once closed, closes the pool and clears all ten tracked collections on `Event.stop`, and on `Event.start` while closed with empty `pending` never retries, never adds to `jittering`, and never emits `Action.dial`, `Action.runWire`, or `Action.needJitter`; cancellation drops queued `.start`/`.step`/`.ended` retries and `pending` items for `reqId` (when no client waits for `reqId`), marks retired lines non-poolable (`LineOf.poolable = false`), and ensures cancelled jobs never enqueue retries or emit `Action.needJitter`; `handleSignal` ignores replies on idle lines or with mismatched request numbers, checks in `.closed` lines as non-reusable, and removes opening entries on `.failed`; `Event.dialed (some ..)` registers a fresh line and emits `Action.runWire`, `Event.wireDone` with no signals on a closed unopened wire erases its socket without inserting a phantom line, and `submitOnLine` on an unknown line id is a no-op; `collectStaleCancels`, `collectLateClients`, and `collectSlowLines` characterize overdue cancels, clients, and lines exactly, while `wakeAt` wakes immediately when `moreReadable` or `pending` is non-empty and otherwise no later than any scheduled retry or cancel deadline; and `tryDrawLocalId` / `recordFetchedId` replay cached IDs without mutation, fail closed when no `Sql.Sequence` is configured, draw and advance `lane.next` by 1 from a populated supply while recording for replay, request a fetch on an empty supply without mutation, and refill on fetch. proved: `Lanes.Postgres.Core.wakeAt_moreReadable_immediate`, `Lanes.Postgres.Core.wakeAt_pending_immediate`, `Lanes.Postgres.Core.tryDrawLocalId_no_source_fails_closed`, `Lanes.Postgres.Core.applyDecision_done_retries`, `Lanes.Postgres.Core.ended_cancelled_no_retry`, `Lanes.Postgres.Core.endedWithJitter_cancelled_no_retry`, `Lanes.Postgres.Core.retryJitter_after_stop_noop`, `Lanes.Postgres.Core.retryJitter_cancelled_no_retry`, `Lanes.Postgres.Core.turn_cancelStarted_retires_line`, `Lanes.Postgres.Core.turn_stop_clears_state`, `Lanes.Postgres.Core.tryDrawLocalId_cached`, `Lanes.Postgres.Core.tryDrawLocalId_draws_one`, `Lanes.Postgres.Core.tryDrawLocalId_empty_requests_fetch`, `Lanes.Postgres.Core.recordFetchedId_records_and_refills`, `Lanes.Postgres.Core.turn_pool_size_le`, `Lanes.Postgres.Core.turn_pool_waiting_le`, `Lanes.Postgres.Core.turn_closed_stays_closed`, `Lanes.Postgres.Core.turn_stop_closes_pool`, `Lanes.Postgres.Core.turn_closed_no_dial`, `Lanes.Postgres.Core.turn_start_closed_no_retry_no_dial`, `Lanes.Postgres.Core.submitOnLine_unknown_noop`, `Lanes.Postgres.Core.handleSignal_reply_idle_noop`, `Lanes.Postgres.Core.handleSignal_reply_mismatch_noop`, `Lanes.Postgres.Core.handleSignal_closed_checkins_nonreusable`, `Lanes.Postgres.Core.handleSignal_failed_erases_opening`, `Lanes.Postgres.Core.turn_dialed_some_opens`, `Lanes.Postgres.Core.turn_wireDone_closed_unopened_erases_socket`, `Lanes.Postgres.Core.retire_marks_non_poolable`, `Lanes.Postgres.Core.turn_cancel_drops_queued`, `Lanes.Postgres.Core.collectStaleCancels_mem`, `Lanes.Postgres.Core.collectLateClients_mem`, `Lanes.Postgres.Core.collectSlowLines_mem`, `Lanes.Postgres.Core.nextRetryAt_le`, `Lanes.Postgres.Core.nextCancelDeadline_le`, `Lanes.Postgres.Core.wakeAt_le_retry`, `Lanes.Postgres.Core.wakeAt_le_cancel`. tested: `LanesTests/Sim/Postgres.lean`, `LanesTests/PostgresStore.lean`, `LanesTests/PostgresCores.lean`. rests on: "The typed store's driver"
 - limit: Without channel binding, SCRAM shows that the server knows the password, not that it is the server meant.
 
 ## The typed store
