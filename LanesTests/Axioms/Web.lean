@@ -982,7 +982,7 @@ lanes_gate [
   Lanes.Mail.Transport.httpJson?_carries_key
 ]
 
--- Lanes.Web.LiveStateSound (complete)
+-- Lanes.Web.LiveStateSound
 lanes_gate [
   Lanes.Http.Live.StreamTable.startKey_given,
   Lanes.Http.Live.StreamTable.takeOut_absent_noop,
