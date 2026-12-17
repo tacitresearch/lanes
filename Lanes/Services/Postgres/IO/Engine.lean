@@ -390,6 +390,7 @@ def ready (watch : UInt32 → BaseIO Bool) (close : UInt32 → BaseIO Unit) (now
       | .conn, _ | .session, _ =>
         let tls := if Dial.route line.phase == .session then line.session else none
         let want := min (line.conn.room line.cfg) 65536
+        if want == 0 then break
         let got ← Channel.read line.socket tls want.toUSize net.read
         match ← writeRaw line (← Channel.pending tls) net with
         | some l => line := l

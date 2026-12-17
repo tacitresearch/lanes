@@ -93,7 +93,6 @@ inductive Work where
   | gate (answer : ReqId × Response)
   | wsPush (id : ReqId) (payload : WebSocket.Session.Push)
   | wsAnswer (id : ReqId) (index : Nat) (verdict : WebSocket.Session.Verdict)
-  | wsRest (id : ReqId) (rest : ByteArray)
 
 /-- What one core has. Each reference but `shared`'s is made on the core's thread and never
 leaves it. -/
@@ -595,7 +594,9 @@ def answer (core : Core) (who : Who) (reply : who.kind.Answer) : BaseIO Unit := 
     | .pull _, _ => pure (none, none)) who.kind reply
   let unopened : BaseIO Unit := do
     if let some id := opened then core.served.closed id
-    if let some (id, _) := upgrade? then core.served.wsClosed id
+    if let some (id, _) := upgrade? then
+      core.wsConfigs.modify (·.erase id)
+      core.served.wsClosed id
   match ← take core.slots who.handle.socket with
   | .http line =>
     if line.use != who.handle.gen then
@@ -614,10 +615,13 @@ def answer (core : Core) (who : Who) (reply : who.kind.Answer) : BaseIO Unit := 
         readable := line.readable, hungUp := line.hungUp, ended := line.ended }
       core.wsConns.modify (·.insert id ⟨who.handle.socket, line.use⟩)
       let wsLine ← core.wsReact who.handle.socket wsLine (.attached .empty)
-      core.wsSettle who.handle.socket (← core.wsPump who.handle.socket wsLine)
+      if wsLine.closing then
+        core.wsSettle who.handle.socket wsLine
+        return
       core.served.wsAttached id
-      if !rest.isEmpty then
-        core.work.modify (·.push (.wsRest id rest))
+      let wsLine ← if rest.isEmpty then pure wsLine
+        else core.wsReact who.handle.socket wsLine (.received rest)
+      core.wsSettle who.handle.socket (← core.wsPump who.handle.socket wsLine)
       return
     let line := match opened with
       | some id => { line with heads := line.heads.enter line.conn.written who.seq id }
@@ -694,6 +698,7 @@ def received (core : Core) (answer : ReqId × Response) : BaseIO Unit := do
 
 /-- Expire a gate request (`504`) and immediately cancel its in-flight backend/offload work (#323). -/
 def expire (core : Core) (id : ReqId) : BaseIO Unit := do
+  core.wsConfigs.modify (·.erase id)
   core.served.cancel id
   let acts ← core.pending.modifyGet fun pending =>
     let (pending, acts) := Gate.Pending.expire (α := ReqId × Request) pending id
@@ -750,17 +755,6 @@ def drain (core : Core) : BaseIO Unit := do
       | .gate a => core.received a
       | .wsPush id payload => core.wsPushExec id payload
       | .wsAnswer id index verdict => core.wsAnswerExec id index verdict
-      | .wsRest id rest => do
-        let some handle := (← core.wsConns.get)[id]? | pure ()
-        match ← take core.slots handle.socket with
-        | .ws line =>
-          if line.use != handle.gen then put core.slots handle.socket (.ws line)
-          else
-            let line ← core.wsReact handle.socket line (.received rest)
-            core.wsSettle handle.socket (← core.wsPump handle.socket line)
-        | .free => put core.slots handle.socket .free
-        | .http line => put core.slots handle.socket (.http line)
-        | .store => put core.slots handle.socket .store
 
 def ready (core : Core) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   if socket == core.feed then return ← core.fed
@@ -831,6 +825,7 @@ private def halt (core : Core) : BaseIO Unit := do
     (acts, pending)
   discard <| core.perform acts
   core.deadlines.set .empty
+  core.wsConfigs.set {}
   for (id, waiter) in waiters do
     core.served.cancel id
     waiter busy
@@ -903,7 +898,8 @@ def stepOnce (core : Core) (events : ByteArray) (tickAt : Nat) : BaseIO Turn := 
   let now ← core.now_ms.get
   let behindWake := (← core.served.wakeAt).getD tickAt
   let timerWake := (← core.deadlines.get).nextDue?.getD tickAt
-  let wakeAt := min behindWake timerWake
+  let callWake := (← core.callDeadlines.get).nextDue?.getD tickAt
+  let wakeAt := min (min behindWake timerWake) callWake
   let wait := if again.isEmpty then min (wakeAt - now) (tickAt - now) else 0
   let events ← core.net.wait core.loop events (clampUInt32 wait)
   core.clock
@@ -918,8 +914,10 @@ def stepOnce (core : Core) (events : ByteArray) (tickAt : Nat) : BaseIO Turn := 
   let now ← core.now_ms.get
   let wakeAt ← core.served.wakeAt
   let deadlines ← core.deadlines.get
+  let callDeadlines ← core.callDeadlines.get
   let mut tickAt := tickAt
-  if tickAt ≤ now || wakeAt.any (· ≤ now) || deadlines.nextDue?.any (· ≤ now) then
+  if tickAt ≤ now || wakeAt.any (· ≤ now) || deadlines.nextDue?.any (· ≤ now)
+      || callDeadlines.nextDue?.any (· ≤ now) then
     core.tick
     core.drain
     tickAt := now + core.config.tick_ms

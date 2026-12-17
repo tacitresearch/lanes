@@ -295,7 +295,44 @@ def jobQueueBounds : IO (List (String × Bool)) := do
     ("offload: JobQueue enforces maxWorkers spawn cap and queue capacity bound",
       q.cap == 3 && q.maxWorkers == 2 && a1 && a2 && a3 && !a4 && s == 2) ]
 
+/-- An offload call deadline wakes `Core.stepOnce` promptly (via `callDeadlines.nextDue?`) even
+when `tick_ms` is large (5 s) and no gate deadline is armed (the HTTP request already answered). -/
+def callDeadlineWake : IO (List (String × Bool)) := do
+  let held ← IO.Promise.new
+  let expired ← IO.Promise.new
+  let site : Site := {
+    start := fun _ _ => return {
+      core := fun place => return {
+        enter := fun id _ => do
+          place.answer (id, .text "ok\n" 200)
+          discard <| place.offloadCancellable
+            (do discard <| IO.wait held.result?)
+            (fun out =>
+              let isExpired := match out with | .expired => true | _ => false
+              expired.resolve isExpired)
+        pull := fun _ _ _ _ => pure .finish
+        closed := fun _ => pure ()
+        cancel := fun _ => pure ()
+        ready := fun _ _ => pure ()
+        tick := pure ()
+        wakeAt := pure none
+        stop := pure () } } }
+  let server ← Http.serve site
+    { port := 0, cores := 1, offload_max := 2, tick_ms := 5000, gate := { requestTimeout_ms := 100 } }
+  let port := server.port
+  stopOnThrow server (release := held.resolve ()) do
+    let before ← IO.monoMsNow
+    let answer ← (get port "go").toBaseIO
+    let got ← IO.wait expired.result?
+    let took ← IO.monoMsNow
+    held.resolve ()
+    server.stop.block
+    return [
+      ("offload: callDeadlines wakes Core.stepOnce promptly (< 1 s) even with tick_ms := 5000",
+        says answer 200 "ok\n" && got == some true && took - before < 1000) ]
+
 def live : IO (List (String × Bool)) :=
-  return (← jobQueueBounds) ++ (← blocking) ++ (← stopping) ++ (← woken) ++ (← overdue) ++ (← across) ++ (← pooled)
+  return (← jobQueueBounds) ++ (← blocking) ++ (← stopping) ++ (← woken) ++ (← overdue)
+    ++ (← across) ++ (← pooled) ++ (← callDeadlineWake)
 
 end LanesTests.CoresOffload
