@@ -50,6 +50,24 @@ def getMany {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V
     DbM eff Db E (List V) :=
   .readPure ⟨t.getManyOp ks, .of_table t (t.getMany_sql_sound ks)⟩ (fun x => x)
 
+/-- Fetch rows for `ks` in chunks of at most `Sql.Scan.in_max` (512) keys per SQL `= ANY($1)`
+query, preserving `ks` order and returning the exact same rows as `getMany`. Use this when a batch
+(for example from `TableRef.keysFromChanges` during a high-throughput burst) may exceed
+`Sql.Scan.in_max`. -/
+def getManyChunked {eff : Effect} {E : Type} [BEq K] [LawfulBEq K] (t : TableRef Db K V)
+    (ks : List K) : DbM eff Db E (List V) :=
+  match ks with
+  | [] => pure []
+  | k :: rest => do
+    let head ← t.getMany ((k :: rest).take Sql.Scan.in_max)
+    let tail ← t.getManyChunked ((k :: rest).drop Sql.Scan.in_max)
+    pure (head ++ tail)
+termination_by ks.length
+decreasing_by
+  simp only [List.length_drop, List.length_cons]
+  have hin : 0 < Sql.Scan.in_max := by decide
+  omega
+
 def countWhere {eff : Effect} {E : Type} (t : TableRef Db K V) (w : WhereClause t.codec) :
     DbM eff Db E Nat :=
   .readPure ⟨t.countWhereOp w, .of_table t (t.countWhere_sql_sound w)⟩ (fun x => x)

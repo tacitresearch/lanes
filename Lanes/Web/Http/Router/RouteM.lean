@@ -311,11 +311,20 @@ structure WsTopicWatch (S : Type) [DbState S] (E : Type) (State : Type) where
   advance : State → Int64 → State := fun s _ => s
   cursorOf : State → Option Int64 := fun _ => none
 
+/-- Compiled announcement-driven watch specification stored inside a `WsWatchProgram`.
+`onChanges` and `onLost` depend only on `(env, topic)` — never on the caller's identity or HTTP
+request (`Endpoint.ws_changes_independent`). -/
+structure WsChangesWatch (S : Type) [DbState S] (E : Type) where
+  topic : String
+  onChanges : List Db.Change → QueryM S E (Option (List WebSocket.Message))
+  onLost : List WebSocket.Message := []
+
 /-- How an accepted `WsProgram` watches for database updates. -/
 inductive WsWatchProgram (S : Type) [DbState S] (E : Type) (State : Type) where
   | none
   | perSocket (watch : State → QueryM S E (State × List WebSocket.Message))
   | topic (watch : WsTopicWatch S E State)
+  | changes (watch : WsChangesWatch S E)
 
 /-- Type-erased stateless WebSocket session program returned once an upgrade is accepted. -/
 structure WsProgram (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)

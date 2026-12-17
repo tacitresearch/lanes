@@ -464,7 +464,13 @@ lanes_gate [
   Lanes.Db.TableRef.wpTotalFresh_insertFresh_of_free,
   Lanes.Db.TableRef.insertFresh_never_collides,
   Lanes.Db.TableRef.insertFresh_never_collides_sql,
-  Lanes.Db.TableRef.writesOnly_insertFresh
+  Lanes.Db.TableRef.writesOnly_insertFresh,
+  Lanes.Db.TableRef.wpGen_getManyChunked,
+  Lanes.Db.TableRef.keysFromChanges_nil,
+  Lanes.Db.TableRef.keysFromChanges_other,
+  Lanes.Db.TableRef.keysFromChanges_ofRow,
+  Lanes.Db.TableRef.keysFromChanges_ofKey,
+  Lanes.Db.TableRef.keysFromChanges_coarsened
 ]
 
 -- Lanes.Db.Memory

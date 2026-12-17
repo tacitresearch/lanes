@@ -257,7 +257,13 @@ def ws {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β σ C A : Ty
                     initCursor := sub.initCursor
                     poll := poll r.env sub.topic
                     advance
-                    cursorOf } }
+                    cursorOf }
+                | .changes topicFn onChanges onLost =>
+                  let t := topicFn r init
+                  .changes {
+                    topic := t
+                    onChanges := onChanges r.env t
+                    onLost := onLost r.env t } }
           | .error fault => .response ((fault.after e).response formatErr ctx.request)
     | .ok _, .error msg => .done (.response (formatErr ctx.request 400 msg))
     | .error (st, msg), _ => .done (.response (formatErr ctx.request st msg))

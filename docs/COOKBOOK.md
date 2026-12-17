@@ -121,12 +121,14 @@ end MyApp
 ```
 
 Common `TableRef` operations (`Lanes.Db.DbM`):
-- By key: `get`, `getMany`, `contains`, `insert`, `upsert`, `upsert_`, `replace`, `patch`,
-  `modify`, `delete`, `delete_`.
+- By key: `get`, `getMany`, `getManyChunked`, `contains`, `insert`, `upsert`, `upsert_`, `replace`,
+  `patch`, `modify`, `delete`, `delete_`.
 - Filtered: `scanWhere`, `scanKeyset`, `countWhere`, `existsWhere`, `sumWhere`, `minWhere`,
   `maxWhere`, `updateWhere`, `deleteWhere`.
-- Use `TableRef.modify` for read-modify-write on one key, `DbM.freshId` for sequence IDs, and
-  `DbM.both` to pipeline two independent queries in one round trip.
+- Use `TableRef.modify` for read-modify-write on one key, `DbM.freshId` for unique surrogate IDs
+  (striped across `pool.max` 1,024-ID lanes — **not** monotonic, so never use `DbM.freshId` as a
+  `WHERE id > cursor` stream cursor; use `Http.WsWatch.changes` + `TableRef.keysFromChanges` for
+  concurrent event streams), and `DbM.both` to pipeline two independent queries in one round trip.
 
 ---
 
@@ -244,7 +246,8 @@ def router (s : Settings) : Http.Router AppDb AppError Cmd :=
 - `.read` takes a `ReadHandlerM` — its type rules out issuing any `Cmd`.
 - For read-only queries that cannot abort (`QueryM AppDb Empty α`), use `Http.HandlerM.total` (or
   `Http.HandlerM.liveTotal` for live pages), `Db.QueryM.ofTotal` / `Db.DbM.ofTotal` (instead of
-  `.mapError nofun`), and `Http.WsWatch.perSocketTotal` / `Http.WsWatch.topicTotal` on WebSockets.
+  `.mapError nofun`), and `Http.WsWatch.perSocketTotal` / `Http.WsWatch.topicTotal` /
+  `Http.WsWatch.changesTotal` on WebSockets.
 - Handlers receive one record (`r.captures`, `r.params`, `r.me`, `r.env`, `r.csrf`, `r.request`).
 - Unhashed `Http.Static.Asset.ofBytes` / `Http.Static.Asset.ofText` default to
   `Cache-Control: no-cache` (revalidating via their automatic SHA-256 ETag → `304`); call

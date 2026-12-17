@@ -109,7 +109,13 @@ theorem Endpoint.ws_resultCommandsHold {S E : Type} [DbState S] {Cmd : Type → 
                         let sub := subscribe r init
                         .topic {
                           topic := sub.topic, initCursor := sub.initCursor
-                          poll := poll r.env sub.topic, advance, cursorOf } }
+                          poll := poll r.env sub.topic, advance, cursorOf }
+                      | .changes topicFn onChanges onLost =>
+                        let t := topicFn r init
+                        .changes {
+                          topic := t
+                          onChanges := onChanges r.env t
+                          onLost := onLost r.env t } }
                 | .error fault => .response ((fault.after e).response fmt ctx.request)) := by
           intro e p
           induction p generalizing e with
@@ -180,6 +186,67 @@ theorem Endpoint.ws_topic_poll_independent {S E : Type} [DbState S] {Cmd : Type 
           initCursor := (subscribe { ctx₂ with captures := a₂, params := b₂, me := cap₂ } init₂).initCursor
           poll := poll env topic
           advance, cursorOf } })) := by
+  constructor
+  · simp only [Endpoint.ws, hroute₁, Option.map_some]
+    refine ⟨_, rfl, ?_⟩
+    simp only [hcap₁, hcheck₁, HandlerM.run, HandlerM.bindFrom, Pure.pure, HandlerM.mk,
+      Db.Workflow.Of.mapCmd, henv₁, htopic₁]
+  · simp only [Endpoint.ws, hroute₂, Option.map_some]
+    refine ⟨_, rfl, ?_⟩
+    simp only [hcap₂, hcheck₂, HandlerM.run, HandlerM.bindFrom, Pure.pure, HandlerM.mk,
+      Db.Workflow.Of.mapCmd, henv₂, htopic₂]
+
+/-- **Announcement-driven watch independence**: for any `Endpoint.ws` using `WsWatch.changes`,
+the compiled `WsChangesWatch.onChanges` query and `WsChangesWatch.onLost` frames depend only on
+`(ctx.env, topic)` — never on the caller's identity (`r.me`), HTTP request (`r.request`), captures,
+query parameters, or initial socket state. Two connections that subscribe to the same `topic` under
+the same `env` therefore always share the exact same `onChanges` query and `onLost` frames. -/
+theorem Endpoint.ws_changes_independent {S E : Type} [DbState S] {Cmd : Type → Type v}
+    {U Env α β σ C A : Type}
+    (name : String) (route : Route α β) (access : Access U)
+    (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A (WsStep σ))
+    (topicFn : In U Env α β access → σ → String)
+    (onChanges : Env → String → List Db.Change → QueryM S E (Option (List WebSocket.Message)))
+    (onLost : Env → String → List WebSocket.Message)
+    (policy : Option RoutePolicy) (config : WebSocket.Session.Config)
+    (hmethod : route.method = .get)
+    (env : Env) (topic : String)
+    (req₁ req₂ : Request) (a₁ a₂ : α) (b₁ b₂ : β)
+    (fmt : Request → Nat → String → Response)
+    (ctx₁ ctx₂ : Ctx Env) (auth₁ auth₂ : Option (AuthenticatedAs U))
+    (cap₁ cap₂ : access.Cap) (key₁ key₂ : String)
+    (init₁ init₂ : σ) (send₁ send₂ : List WebSocket.Message) (proto₁ proto₂ : Option String)
+    (henv₁ : ctx₁.env = env) (henv₂ : ctx₂.env = env)
+    (hroute₁ : route.match? req₁ = some (a₁, .ok b₁))
+    (hroute₂ : route.match? req₂ = some (a₂, .ok b₂))
+    (hcap₁ : access.resolve auth₁ = .ok cap₁)
+    (hcap₂ : access.resolve auth₂ = .ok cap₂)
+    (hcheck₁ : WebSocket.check ctx₁.request = .ok key₁)
+    (hcheck₂ : WebSocket.check ctx₂.request = .ok key₂)
+    (htopic₁ : topicFn { ctx₁ with captures := a₁, params := b₁, me := cap₁ } init₁ = topic)
+    (htopic₂ : topicFn { ctx₂ with captures := a₂, params := b₂, me := cap₂ } init₂ = topic) :
+    let ep := Endpoint.ws name route access
+      (fun _ => pure (.accept init₁ send₁ proto₁))
+      onMessage (.changes topicFn onChanges onLost) policy config hmethod
+    let ep₂ := Endpoint.ws name route access
+      (fun _ => pure (.accept init₂ send₂ proto₂))
+      onMessage (.changes topicFn onChanges onLost) policy config hmethod
+    (∃ fn₁, ep.match? req₁ = some fn₁ ∧
+      fn₁ fmt ctx₁ auth₁ = .done (.ws {
+        name, State := σ, init := init₁, initialSend := send₁, protocol := proto₁, config
+        onMessage := onMessage { ctx₁ with captures := a₁, params := b₁, me := cap₁ }
+        watch := .changes {
+          topic
+          onChanges := onChanges env topic
+          onLost := onLost env topic } })) ∧
+    (∃ fn₂, ep₂.match? req₂ = some fn₂ ∧
+      fn₂ fmt ctx₂ auth₂ = .done (.ws {
+        name, State := σ, init := init₂, initialSend := send₂, protocol := proto₂, config
+        onMessage := onMessage { ctx₂ with captures := a₂, params := b₂, me := cap₂ }
+        watch := .changes {
+          topic
+          onChanges := onChanges env topic
+          onLost := onLost env topic } })) := by
   constructor
   · simp only [Endpoint.ws, hroute₁, Option.map_some]
     refine ⟨_, rfl, ?_⟩

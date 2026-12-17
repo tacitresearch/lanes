@@ -926,7 +926,8 @@ lanes_gate [
   Lanes.Http.checkWsOrigin_cross_origin_false,
   Lanes.Http.checkWsOrigin_same_origin_true,
   Lanes.Http.Endpoint.ws_resultCommandsHold,
-  Lanes.Http.Endpoint.ws_topic_poll_independent
+  Lanes.Http.Endpoint.ws_topic_poll_independent,
+  Lanes.Http.Endpoint.ws_changes_independent
 ]
 
 -- Lanes.Web.Http.WsTopicSound
@@ -949,6 +950,15 @@ lanes_gate [
   Lanes.Http.WsTopic.Hub.leave_topics_bounded,
   Lanes.Http.WsTopic.Hub.applyPoll_topics_bounded,
   Lanes.Http.WsTopic.Hub.leave_last_erases,
+  Lanes.Http.WsTopic.ChangeQueue.push_bounded,
+  Lanes.Http.WsTopic.ChangeQueue.push_lost_sticky,
+  Lanes.Http.WsTopic.ChangeQueue.push_heard_lost,
+  Lanes.Http.WsTopic.ChangeQueue.push_over_lost,
+  Lanes.Http.WsTopic.ChangeQueue.push_commit_mem,
+  Lanes.Http.WsTopic.ChangeHub.join_topics_bounded,
+  Lanes.Http.WsTopic.ChangeHub.leave_topics_bounded,
+  Lanes.Http.WsTopic.ChangeHub.pushAll_topics_bounded,
+  Lanes.Http.WsTopic.ChangeHub.leave_last_erases,
   Lanes.Http.Router.commands_allowed_all
 ]
 

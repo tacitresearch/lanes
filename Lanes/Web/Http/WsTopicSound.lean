@@ -698,4 +698,143 @@ theorem leave_last_erases (h : Hub) (key : TopicKey) (t : Topic) (id : ReqId)
 
 end Hub
 
+/-! ### `ChangeQueue` and `ChangeHub` soundness -/
+
+namespace ChangeQueue
+
+/-- `ChangeQueue.push` preserves `Bounded cap`. -/
+theorem push_bounded (cap : Nat) (q : ChangeQueue) (h : Db.Heard) (hb : q.Bounded cap) :
+    (q.push cap h).Bounded cap := by
+  cases q with
+  | lost => simp [push, Bounded]
+  | ready cur =>
+    cases h with
+    | lost _ => simp [push, Bounded]
+    | commit _ cs =>
+      unfold push
+      split
+      · next hle =>
+        simp only [Bounded, List.length_append]
+        exact hle
+      · simp [Bounded]
+
+/-- `.lost` is sticky: pushing any announcement onto `.lost` stays `.lost`. -/
+@[simp] theorem push_lost_sticky (cap : Nat) (h : Db.Heard) :
+    ChangeQueue.lost.push cap h = .lost := rfl
+
+/-- Any `Db.Heard.lost` event fails closed to `.lost`. -/
+@[simp] theorem push_heard_lost (cap : Nat) (q : ChangeQueue) (v : Db.Version) :
+    q.push cap (.lost v) = .lost := by
+  cases q <;> rfl
+
+/-- Pushing a commit whose combined length exceeds `cap` fails closed to `.lost`. -/
+theorem push_over_lost (cap : Nat) (cur : List Db.Change) (v : Db.Version) (cs : List Db.Change)
+    (hover : cur.length + cs.length > cap) :
+    (ChangeQueue.ready cur).push cap (.commit v cs) = .lost := by
+  have hnot : ¬ (cur.length + cs.length ≤ cap) := by omega
+  simp [push, hnot]
+
+/-- Pushing a commit within `cap` preserves every previously queued and newly committed change
+in order. -/
+theorem push_commit_mem (cap : Nat) (cur : List Db.Change) (v : Db.Version) (cs : List Db.Change)
+    (hle : cur.length + cs.length ≤ cap) :
+    (ChangeQueue.ready cur).push cap (.commit v cs) = .ready (cur ++ cs) := by
+  simp [push, hle]
+
+end ChangeQueue
+
+namespace ChangeHub
+
+private theorem upsertTopic_length_of_mem {key : TopicKey} {t : ChangeTopic}
+    {ts : List (TopicKey × ChangeTopic)}
+    (hmem : (ts.find? (fun p => p.1 == key)).isSome = true) :
+    (upsertTopic key t ts).length = ts.length := by
+  induction ts with
+  | nil => simp at hmem
+  | cons hd tl ih =>
+    rcases hd with ⟨k, old⟩
+    simp only [upsertTopic, List.find?_cons] at hmem ⊢
+    cases hk : (k == key)
+    · simp only [hk, Bool.false_eq_true, ↓reduceIte, List.length_cons] at hmem ⊢
+      exact congrArg (· + 1) (ih hmem)
+    · simp
+
+private theorem eraseTopic_length_le (key : TopicKey) (ts : List (TopicKey × ChangeTopic)) :
+    (eraseTopic key ts).length ≤ ts.length := by
+  induction ts with
+  | nil => exact Nat.le_refl 0
+  | cons hd tl ih =>
+    rcases hd with ⟨k, old⟩
+    simp only [eraseTopic]
+    split
+    · exact Nat.le_trans ih (Nat.le_succ _)
+    · simp only [List.length_cons]; omega
+
+private theorem eraseTopic_find?_none (key : TopicKey) (ts : List (TopicKey × ChangeTopic)) :
+    (eraseTopic key ts).find? (fun p => p.1 == key) = none := by
+  induction ts with
+  | nil => rfl
+  | cons hd tl ih =>
+    rcases hd with ⟨k, old⟩
+    simp only [eraseTopic]
+    cases hk : (k == key)
+    · simp [hk, ih]
+    · simp [ih]
+
+/-- `ChangeHub.join` preserves `h.topics.length ≤ cfg.topics_max`. -/
+theorem join_topics_bounded (cfg : Config) (h : ChangeHub) (key : TopicKey) (id : ReqId)
+    (hb : h.topics.length ≤ cfg.topics_max) :
+    (h.join cfg key id).1.topics.length ≤ cfg.topics_max := by
+  unfold join topic?
+  cases hfind : h.topics.find? (fun p => p.1 == key) with
+  | none =>
+    simp only [Option.map_none]
+    split
+    · exact hb
+    · next hnot =>
+      simp only [List.length_cons]
+      omega
+  | some p =>
+    simp only [Option.map_some]
+    have hisSome : (h.topics.find? (fun p => p.1 == key)).isSome = true := by simp [hfind]
+    rw [upsertTopic_length_of_mem hisSome]
+    exact hb
+
+/-- `ChangeHub.leave` preserves `h.topics.length ≤ cfg.topics_max`. -/
+theorem leave_topics_bounded (cfg : Config) (h : ChangeHub) (key : TopicKey) (id : ReqId)
+    (hb : h.topics.length ≤ cfg.topics_max) :
+    (h.leave key id).1.topics.length ≤ cfg.topics_max := by
+  unfold leave topic?
+  cases hfind : h.topics.find? (fun p => p.1 == key) with
+  | none => exact hb
+  | some p =>
+    simp only [Option.map_some]
+    split
+    · exact Nat.le_trans (eraseTopic_length_le key h.topics) hb
+    · have hisSome : (h.topics.find? (fun p => p.1 == key)).isSome = true := by simp [hfind]
+      rw [upsertTopic_length_of_mem hisSome]
+      exact hb
+
+/-- `ChangeHub.pushAll` preserves `h.topics.length ≤ cfg.topics_max`. -/
+theorem pushAll_topics_bounded (cfg : Config) (h : ChangeHub) (heard : Db.Heard)
+    (hb : h.topics.length ≤ cfg.topics_max) :
+    (h.pushAll cfg heard).topics.length ≤ cfg.topics_max := by
+  simp [pushAll, hb]
+
+/-- Leaving the last subscriber on `key` erases `key` from the hub and reports `erased = true`. -/
+theorem leave_last_erases (h : ChangeHub) (key : TopicKey) (t : ChangeTopic) (id : ReqId)
+    (hfind : h.topic? key = some t) (honly : t.subs.size = 1) (hmem : id ∈ t.subs) :
+    (h.leave key id).2 = true ∧ (h.leave key id).1.topic? key = none := by
+  unfold leave
+  rw [hfind]
+  have hempty : (t.subs.erase id).isEmpty = true := by
+    rw [Std.HashMap.isEmpty_eq_size_eq_zero, Std.HashMap.size_erase]
+    simp [hmem, honly]
+  simp only [hempty, ↓reduceIte]
+  refine ⟨trivial, ?_⟩
+  unfold topic?
+  simp [eraseTopic_find?_none]
+
+end ChangeHub
+
 end Lanes.Http.WsTopic

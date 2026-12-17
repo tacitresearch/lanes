@@ -392,7 +392,8 @@ It has three parts and a cursor type of the application's choosing, kept per soc
   `.close code reason`.
 - `watch` (`Http.WsWatch`, default `.none`) is how one client's change reaches the others:
   - `Http.WsWatch.perSocket` (or `Http.WsWatch.perSocketTotal` for a total `QueryM S Empty`): a read-only query run once per open socket per round (`O(sockets)` DB queries).
-  - `Http.WsWatch.topic` (or `Http.WsWatch.topicTotal` for a total `QueryM S Empty` poll): a shared read-only `poll` query run **once per active `(endpoint, topic)` per core** (`O(topics)` DB queries), fanning out cursor-stamped `Http.WsTopicBatch` frames in RAM to every socket subscribed to that topic.
+  - `Http.WsWatch.topic` (or `Http.WsWatch.topicTotal` for a total `QueryM S Empty` poll): a shared read-only `poll` query run **once per active `(endpoint, topic)` per core** (`O(topics)` DB queries), fanning out cursor-stamped `Http.WsTopicBatch` frames in RAM to every socket subscribed to that topic. Only safe when the cursor is a true serialized per-topic monotonic key (never `DbM.freshId`).
+  - `Http.WsWatch.changes` (or `Http.WsWatch.changesTotal` for a total `QueryM S Empty`): a snapshot-safe announcement-driven topic watch whose steady-state fan-out runs **once per active `(endpoint, topic)` per core** (`O(topics)` DB queries; a subscriber joining an already-active topic after commits landed between `onConnect` and attachment runs a bounded subscriber-private catch-up query or fails closed with `onLost` / `1012 "lagged"`). Receives committed `List Db.Change` entries directly from `lanes_announced` (immune to striped `DbM.freshId` lanes and PostgreSQL MVCC commit reordering), extracts exact primary keys with `TableRef.keysFromChanges`, fetches committed rows with `TableRef.getMany` / `TableRef.getManyChunked`, and fans out frames in RAM.
 
 ```lean
 .ws "feed" (.get (.seg "feed")) .anon
@@ -426,8 +427,41 @@ row another socket committed just before is not skipped; when that read fails it
 and `watch` sends the rows. A post whose outcome is unknown may have committed, so it is not
 answered "not posted": `watch` sends the row if it did. Each socket is sent each row once.
 
-**Coalesced topic watches (`Http.WsWatch.topic`).** When many sockets watch the same shared stream
-(for example a chat room or collaborative canvas), use `Http.WsWatch.topic`:
+**Snapshot-safe announcement-driven watches (`Http.WsWatch.changes`).** For concurrent `live table`
+event streams — especially tables keyed by `DbM.freshId` — use `Http.WsWatch.changes` (or
+`Http.WsWatch.changesTotal`):
+
+> **Warning (`DbM.freshId` is unique, NOT monotonic):** `DbM.freshId` intentionally stripes
+> allocations across `pool.max` separate 1,024-ID lanes to eliminate PostgreSQL `SERIALIZABLE`
+> B-tree rightmost-page contention, and PostgreSQL MVCC commits concurrent transactions out of
+> sequence order (`id = 101` committing before `id = 100`). Never use `DbM.freshId` as a
+> `WHERE id > cursor` keyset cursor under concurrent writes — lower-ID rows from other lanes or
+> late-committing transactions will be permanently skipped. Use `Http.WsWatch.changes` instead.
+
+- `topic : In U Env α β access → σ → String` chooses the topic name from the authenticated upgrade
+  request and `onConnect` state. Topics are namespaced per `(endpointName, topic)` on each core.
+- `onChanges : Env → String → List Db.Change → QueryM S E (Option (List WebSocket.Message))`
+  receives the committed `Db.Change` entries broadcast from `opts.announcements` (`lanes_announced`)
+  for all commits that happened while the topic was active on that core. Use
+  `TableRef.keysFromChanges` to extract exact primary keys for your `live table` (returning `none`
+  if any matching change was coarsened past `Postgres.Live.changes_max`) and `TableRef.getMany` /
+  `TableRef.getManyChunked` to load the committed rows. By type `onChanges` and `onLost` receive
+  only `(env, topic)` and never `r.me` or `r.request` (`Http.Endpoint.ws_changes_independent`).
+- `onLost : Env → String → List WebSocket.Message` (optional, default `[]`) specifies resync frames
+  to send when changes are lost (`Db.Heard.lost`, queue overflow past
+  `Http.WsTopic.Config.changes_max`, `onChanges` returning `none` on table-level coarsening, or a
+  query failure/abort). When `onLost` is empty, the runtime fails closed by closing subscribers on
+  that topic with `1012 "lagged"` so clients reconnect from `onConnect` rather than silently
+  dropping events.
+- **Bounds (`Http.WsTopic.Config`, on `Http.RouterOptions.wsTopics`):** each core keeps at most
+  `topics_max` (1,024) active topics (overflow joins close with `1013 "topics full"`) and buffers at
+  most `changes_max` (2,048) `Db.Change` entries per active topic before failing closed to `.lost`.
+  A newly created topic starts with an empty queue so a prior startup `Db.Heard.lost` never
+  spuriously fails a later subscriber.
+
+**Coalesced cursor-ring topic watches (`Http.WsWatch.topic`).** When many sockets watch a shared
+stream that has a **true serialized per-topic monotonic cursor** (not `DbM.freshId` and not
+concurrently committed out-of-order sequences), use `Http.WsWatch.topic`:
 
 - `subscribe : In U Env α β access → σ → Http.WsSubscription` chooses the topic name (`topic`) and
   initial cursor (`initCursor`) from the authenticated upgrade request and `onConnect` state. Topics
@@ -446,12 +480,11 @@ answered "not posted": `watch` sends the row if it did. Each socket is sent each
   to that cursor has been delivered to the socket (such as a post-commit query returning all rows
   `> prevCursor`). If `onMessage` only echoes its own inserted row without reading concurrent
   writers' rows, leave `cursorOf := fun _ => none` so the topic poll delivers every row in order.
-- **Per-core coalescing & MVCC skew.** Each core runs one single-flight `poll` query per active
+- **Per-core coalescing & replay.** Each core runs one single-flight `poll` query per active
   `(endpoint, topic)` on each announcement round (and at least once a second while any socket is
   open), using a synthetic per-core `ReqId` so disconnecting one socket never cancels the shared
   query. When the last subscriber leaves a topic, the topic is erased and its query is cancelled.
-  Subscribers joining at `initCursor` replay only retained batches with `cursor > initCursor`,
-  avoiding duplicates or missed rows across MVCC snapshot skew.
+  Subscribers joining at `initCursor` replay only retained batches with `cursor > initCursor`.
 - **Bounds (`Http.WsTopic.Config`, on `Http.RouterOptions.wsTopics`):** each core keeps at most
   `topics_max` (1,024) active topics; a new topic past the cap closes the joining socket with
   `1013 "topics full"`. Each topic retains at most `ring_max` (256) batches, `ringBytes_max`
@@ -464,19 +497,20 @@ Before `onConnect`, a request that is not a valid RFC 6455 upgrade is refused, a
 browser's upgrade from another origin (`403`): with no origin configured, an upgrade that carries
 an `Origin` header or a cookie is refused.
 
-**When `watch` runs.** Each core runs `perSocket` watch queries and active `topic` watch queries
-when the store announces a commit, and at least once a second while it holds any socket. A socket
-or topic whose query is still in flight is marked and runs once more when it finishes, so rounds do
-not queue up. Write `watch` / `poll` as a query on an index from the cursor (`feedAfter cursor`),
-not a read of the whole table.
+**When `watch` runs.** Each core runs `perSocket` watch queries, active `topic` watch queries, and
+active `changes` watch queries when the store announces a commit (and `perSocket`/`topic` at least
+once a second while it holds any socket). A socket or topic whose query is still in flight is marked
+and runs once more when it finishes, so rounds do not queue up. Write `watch` / `poll` as an indexed
+query (or `TableRef.keysFromChanges` + `TableRef.getManyChunked` for `.changes`), not a read of the
+whole table.
 
 **Session bounds** (`WebSocket.Session.Config`, the `.ws` endpoint's `config`, `{}` unless given):
 a frame is at most `frame_max` bytes (64 KiB), the bytes waiting to be written to one socket at
 most `outbox_max` (4 MiB), and a message with no room closes the socket `1008`. A quiet peer is
 pinged after `ping_ms` (20 s) and closed after `idle_ms` (60 s).
 
-**Limits.** Cursors and topic rings live in memory and are lost on restart: a client that
-reconnects starts from `onConnect`. Topic coalescing is per core (`O(topics × cores)` queries per
-round). Authentication and session revocation are checked at the WebSocket upgrade (`onConnect`),
+**Limits.** Cursors, topic rings, and change queues live in memory and are lost on restart: a client
+that reconnects starts from `onConnect`. Topic coalescing is per core (`O(topics × cores)` queries
+per round). Authentication and session revocation are checked at the WebSocket upgrade (`onConnect`),
 not re-checked mid-socket on pushed topic frames. There is no WebSocket client in Lanes and no
 compression (permessage-deflate). `TRUST.md` has the claims and the rest of the limits.
