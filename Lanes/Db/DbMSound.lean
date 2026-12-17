@@ -1328,6 +1328,31 @@ variable {Db K V : Type} [DbState Db]
     (t.getMany (eff := eff) (E := E) ks).wpGen fresh postOk postErr m db ↔
       postOk ((t.getMap db).getMany ks) db := .rfl
 
+@[simp, db_wp_simps] theorem wpGen_getManyChunked {eff : Effect} {E : Type} [BEq K] [LawfulBEq K]
+    (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (ks : List K)
+    (postOk : List V → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
+    (t.getManyChunked (eff := eff) (E := E) ks).wpGen fresh postOk postErr m db ↔
+      postOk ((t.getMap db).getMany ks) db := by
+  cases ks with
+  | nil =>
+    rw [TableRef.getManyChunked]
+    simp only [Pure.pure, DbM.wpGen_pure, TableMap.getMany, List.filterMap_nil]
+  | cons k rest =>
+    rw [TableRef.getManyChunked]
+    simp only [Bind.bind, Pure.pure, DbM.wpGen_bind, wpGen_getMany, DbM.wpGen_pure]
+    rw [wpGen_getManyChunked fresh t ((k :: rest).drop Sql.Scan.in_max)]
+    have happ : (t.getMap db).getMany ((k :: rest).take Sql.Scan.in_max) ++
+        (t.getMap db).getMany ((k :: rest).drop Sql.Scan.in_max) =
+        (t.getMap db).getMany (k :: rest) := by
+      simp only [TableMap.getMany]
+      rw [← List.filterMap_append, List.take_append_drop]
+    simp only [happ]
+termination_by ks.length
+decreasing_by
+  simp only [List.length_drop, List.length_cons]
+  have hin : 0 < Sql.Scan.in_max := by decide
+  omega
+
 @[simp, db_wp_simps] theorem wpGen_countWhere {eff : Effect} {E : Type}
     (fresh : Int64 → Db → Prop) (t : TableRef Db K V) (w : WhereClause t.codec)
     (postOk : Nat → Db → Prop) (postErr : E → Prop) (m : Moment) (db : Db) :
@@ -2868,5 +2893,91 @@ theorem TableRef.insertFresh_never_collides_sql {Db K V E : Type} [DbState Db] [
   simp only [Bool.false_eq_true, ↓reduceIte] at hsim
   obtain ⟨raw', hsql, hstores'⟩ := hsim
   exact ⟨raw', hsql, hstores', hget, hkeys'⟩
+
+/-! ### `TableRef.keysFromChanges` soundness -/
+
+private theorem range_mapM_eq_some_take (row : Sql.Row) :
+    ∀ (k : Nat), k ≤ row.length →
+      (List.range k).mapM (fun idx => some (row.getD idx .null)) = some (row.take k)
+  | 0, _ => by simp
+  | k + 1, hk => by
+    rw [List.range_succ, List.mapM_append, range_mapM_eq_some_take row k (by omega)]
+    simp only [List.mapM_cons, List.mapM_nil, bind, Option.bind_some, Pure.pure,
+      List.take_add_one, List.getElem?_eq_getElem (by omega : k < row.length), Option.toList_some,
+      List.getD_eq_getElem?_getD, Option.getD_some]
+
+private theorem ofRow_cell_lt (t : Sql.Table) (row : Sql.Row) {idx : Nat}
+    (hidx : idx < t.key) (hlen : idx < row.length) :
+    (Change.ofRow t row).cell idx = some (row.getD idx .null) := by
+  have hnamed : t.named idx = true := by simp [Sql.Table.named, hidx]
+  simp [Change.ofRow, Change.cell, List.getD_eq_getElem?_getD, hlen, hnamed]
+
+private theorem ofKey_cell_lt (t : Sql.Table) (key : Sql.Row) {idx : Nat}
+    (hlen : idx < key.length) :
+    (Change.ofKey t key).cell idx = some (key.getD idx .null) := by
+  simp [Change.ofKey, Change.cell, List.getD_eq_getElem?_getD, hlen]
+
+private theorem range_mapM_congr {α : Type} {f g : Nat → Option α} :
+    ∀ (n : Nat), (∀ i < n, f i = g i) → (List.range n).mapM f = (List.range n).mapM g
+  | 0, _ => rfl
+  | n + 1, h => by
+    rw [List.range_succ, List.mapM_append, List.mapM_append,
+      range_mapM_congr n (fun i hi => h i (by omega))]
+    simp [h n (by omega)]
+
+@[simp] theorem TableRef.keysFromChanges_nil {Db K V : Type} [DbState Db]
+    (t : TableRef Db K V) :
+    t.keysFromChanges [] = some [] := rfl
+
+theorem TableRef.keysFromChanges_other {Db K V : Type} [DbState Db]
+    (t : TableRef Db K V) (c : Change) (cs : List Change) (hne : c.table ≠ t.table.name) :
+    t.keysFromChanges (c :: cs) = t.keysFromChanges cs := by
+  have hbeq : (c.table == t.table.name) = false := beq_eq_false_iff_ne.mpr hne
+  simp [TableRef.keysFromChanges, hbeq]
+
+theorem TableRef.keysFromChanges_ofRow {Db K V : Type} [DbState Db]
+    (t : TableRef Db K V) (v : V) (hlen : t.table.key ≤ (t.codec.toRow v).length) :
+    t.keysFromChanges [Change.ofRow t.table (t.codec.toRow v)] = some [t.codec.keyOf v] := by
+  have hmap : (List.range t.table.key).mapM (fun idx => (Change.ofRow t.table (t.codec.toRow v)).cell idx) =
+      some ((t.codec.toRow v).take t.table.key) := by
+    rw [range_mapM_congr t.table.key (fun idx hidx => ofRow_cell_lt t.table (t.codec.toRow v) hidx (by omega))]
+    exact range_mapM_eq_some_take (t.codec.toRow v) t.table.key hlen
+  have hkey : (t.codec.toRow v).take t.table.key = t.codec.encodeKey (t.codec.keyOf v) :=
+    (t.codec.encodeKey_keyOf v).symm
+  simp only [TableRef.keysFromChanges, Change.ofRow, List.filter_cons, beq_self_eq_true, ↓reduceIte,
+    List.filter_nil, List.mapM_cons, List.mapM_nil]
+  change (do let keyRow ← (List.range t.table.key).mapM fun idx => (Change.ofRow t.table (t.codec.toRow v)).cell idx
+             t.codec.decodeKey keyRow) >>= (fun a => some [a]) = some [t.codec.keyOf v]
+  rw [hmap]
+  simp [hkey, t.codec.decodeKey_encodeKey]
+
+theorem TableRef.keysFromChanges_ofKey {Db K V : Type} [DbState Db]
+    (t : TableRef Db K V) (k : K) (hlen : (t.codec.encodeKey k).length = t.table.key) :
+    t.keysFromChanges [Change.ofKey t.table (t.codec.encodeKey k)] = some [k] := by
+  have hmap : (List.range t.table.key).mapM (fun idx => (Change.ofKey t.table (t.codec.encodeKey k)).cell idx) =
+      some ((t.codec.encodeKey k).take t.table.key) := by
+    rw [range_mapM_congr t.table.key (fun idx hidx => ofKey_cell_lt t.table (t.codec.encodeKey k) (by omega))]
+    exact range_mapM_eq_some_take (t.codec.encodeKey k) t.table.key (by omega)
+  have htake : (t.codec.encodeKey k).take t.table.key = t.codec.encodeKey k :=
+    List.take_of_length_le (by omega)
+  simp only [TableRef.keysFromChanges, Change.ofKey, List.filter_cons, beq_self_eq_true, ↓reduceIte,
+    List.filter_nil, List.mapM_cons, List.mapM_nil]
+  change (do let keyRow ← (List.range t.table.key).mapM fun idx => (Change.ofKey t.table (t.codec.encodeKey k)).cell idx
+             t.codec.decodeKey keyRow) >>= (fun a => some [a]) = some [k]
+  rw [hmap, htake]
+  simp [t.codec.decodeKey_encodeKey]
+
+theorem TableRef.keysFromChanges_coarsened {Db K V : Type} [DbState Db]
+    (t : TableRef Db K V) (c : Change) (cs : List Change)
+    (htbl : c.table = t.table.name) (hcells : c.cells = []) (hkey : 0 < t.table.key) :
+    t.keysFromChanges (c :: cs) = none := by
+  have hrange : ∃ rest, List.range t.table.key = 0 :: rest := by
+    cases hk : t.table.key with
+    | zero => omega
+    | succ n =>
+      exact ⟨_, List.range_succ_eq_map⟩
+  obtain ⟨rest, hrest⟩ := hrange
+  have hcell0 : c.cell 0 = none := by simp [Change.cell, hcells]
+  simp [TableRef.keysFromChanges, htbl, hrest, hcell0]
 
 end Lanes.Db

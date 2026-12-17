@@ -7,6 +7,7 @@ module
 public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Router.Run
 public import Lanes.Web.Http.Router.Serving
+import Std.Sync.Mutex
 
 /-! Serving a `Router` on per-core event loops (`Site.serveBackend`, `Site.serve`): the shell that performs what `Serving.step` decides. -/
 
@@ -36,6 +37,15 @@ private structure TopicEntry where
   inFlight : Bool := false
   pendingPoll : Bool := false
 
+/-- Per-core IO entry for one active announcement-driven `WsWatch.changes` topic
+`(endpoint, topic)`, kept in `Type 0` like `TopicEntry`. -/
+private structure ChangeTopicEntry where
+  reqId : ReqId
+  runChanges : ReqId → List Db.Change → (Option (List WebSocket.Message) → BaseIO Unit) → BaseIO Unit
+  onLost : List WebSocket.Message
+  inFlight : Bool := false
+  pendingPoll : Bool := false
+
 /-- What a core of a router server holds in IO beside `Serving.State`: its store driver, the work
 it sent off the core by request, the sources of the streams it holds, and active WebSocket cursors. -/
 private structure Shell (S E : Type) [DbState S] (Cmd : Type → Type v) (C A : Type) where
@@ -55,6 +65,11 @@ private structure Shell (S E : Type) [DbState S] (Cmd : Type → Type v) (C A : 
   wsTopics : IO.Ref WsTopic.Hub
   /-- Per-topic synthetic `ReqId`, `poll` runner, subscriber delivery callbacks, and single-flight flags. -/
   topicMeta : IO.Ref (Std.HashMap WsTopic.TopicKey TopicEntry)
+  /-- Pure bounded change hub for `WsWatch.changes` subscriptions on this core, shared with the
+  announcement listener thread via `Std.Mutex`. -/
+  wsChanges : Std.Mutex WsTopic.ChangeHub
+  /-- Per-topic synthetic `ReqId`, `onChanges` runner, `onLost` frames, and single-flight flags. -/
+  changeMeta : IO.Ref (Std.HashMap WsTopic.TopicKey ChangeTopicEntry)
   /-- Monotonic counter for synthetic per-core topic `ReqId`s disjoint from socket `ReqId`s. -/
   nextTopicId : IO.Ref Nat
   /-- Monotonic announcement counter bumped by `opts.announcements` to trigger WS `watch` queries. -/
@@ -160,6 +175,98 @@ private partial def Shell.pollTopic (sh : Shell S E Cmd C A) (key : WsTopic.Topi
     if repoll then
       sh.pollTopic key
 
+private def Shell.leaveChangeTopic (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey) (id : ReqId) :
+    BaseIO Unit := do
+  let erased ← sh.wsChanges.atomically do
+    let hub ← get
+    let (hub', erased) := hub.leave key id
+    set hub'
+    return erased
+  if erased then
+    if let some entry ← sh.changeMeta.modifyGet fun m => (m[key]?, m.erase key) then
+      sh.driver.cancel entry.reqId
+
+private def Shell.failClosedChangeTopic (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey)
+    (entry : ChangeTopicEntry) : BaseIO Unit := do
+  if entry.onLost.isEmpty then
+    let evicted ← sh.wsChanges.atomically do
+      let hub ← get
+      let (hub', ids) := hub.evictAll key
+      set hub'
+      return ids
+    if let some m ← sh.changeMeta.modifyGet fun mp =>
+      match mp[key]? with
+      | some cur => if cur.reqId == entry.reqId then (some cur, mp.erase key) else (none, mp)
+      | none => (none, mp) then
+      sh.driver.cancel m.reqId
+    for subId in evicted do
+      sh.ws.modify (·.erase subId)
+      sh.cancelWs subId
+      sh.place.wsPush subId (.close 1012 "lagged")
+  else
+    let subs ← sh.wsChanges.atomically do
+      return (← get).subIds key
+    let active ← sh.ws.get
+    for subId in subs do
+      if active.contains subId then
+        for m in entry.onLost do
+          sh.place.wsPush subId m.push
+
+/-- Run one shared single-flight `onChanges` query for `WsWatch.changes` topic `key` on this core. -/
+private partial def Shell.pollChangeTopic (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey) :
+    BaseIO Unit := do
+  let some entry := (← sh.changeMeta.get)[key]? | return
+  if entry.inFlight then
+    sh.changeMeta.modify fun m =>
+      match m[key]? with
+      | some cur => m.insert key { cur with pendingPoll := true }
+      | none => m
+    return
+  let drained ← sh.wsChanges.atomically do
+    let hub ← get
+    let (hub', q) := hub.drain key
+    set hub'
+    return q
+  match drained with
+  | .ready [] => return
+  | .lost =>
+    sh.failClosedChangeTopic key entry
+    return
+  | .ready cs =>
+    sh.changeMeta.modify fun m =>
+      match m[key]? with
+      | some cur => m.insert key { cur with inFlight := true, pendingPoll := false }
+      | none => m
+    entry.runChanges entry.reqId cs fun frames? => do
+      match (← sh.changeMeta.get)[key]? with
+      | some cur => if cur.reqId != entry.reqId then return
+      | none => return
+      match frames? with
+      | some frames =>
+        let subs ← sh.wsChanges.atomically do
+          return (← get).subIds key
+        let active ← sh.ws.get
+        for subId in subs do
+          if active.contains subId then
+            for m in frames do
+              sh.place.wsPush subId m.push
+      | none =>
+        sh.failClosedChangeTopic key entry
+      let repoll ← sh.changeMeta.modifyGet fun m =>
+        match m[key]? with
+        | some cur =>
+          if cur.reqId == entry.reqId then
+            (cur.pendingPoll, m.insert key { cur with inFlight := false, pendingPoll := false })
+          else
+            (false, m)
+        | none => (false, m)
+      let hasMore ← sh.wsChanges.atomically do
+        match (← get).topic? key with
+        | some t => return !t.queue.isEmpty
+        | none => return false
+      if repoll || hasMore then
+        sh.pollChangeTopic key
+
 /-- Run `work` off the core for `id`, cancellable until it is told. -/
 private def Shell.offload {γ : Type} (sh : Shell S E Cmd C A) (id : ReqId) (work : IO γ)
     (told : Except Serving.Lost γ → BaseIO Unit) : BaseIO Unit := do
@@ -215,8 +322,10 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
   let pendingTopicBatchesRef ← IO.mkRef ([] : List WsTopicBatch)
   let onClosed : BaseIO Unit := do
     pendingTopicBatchesRef.set []
-    if let .topic tw := wsProg.watch then
-      sh.leaveTopic (name, tw.topic) id
+    match wsProg.watch with
+    | .topic tw => sh.leaveTopic (name, tw.topic) id
+    | .changes cw => sh.leaveChangeTopic (name, cw.topic) id
+    | .none | .perSocket _ => pure ()
   let rec runTurn (task : Option (Nat × WebSocket.Message)) : BaseIO Unit := do
     let finishTurn : BaseIO Unit := do
       if !(← sh.ws.get).contains id then
@@ -273,7 +382,7 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
               if let some c := tw.cursorOf st then
                 sh.wsTopics.modify fun hub => hub.advanceSub (name, tw.topic) id c
               pure st
-            | .none | .perSocket _ => pure nextState
+            | .none | .perSocket _ | .changes _ => pure nextState
           stateRef.set finalState
           sh.place.wsAnswer id index .ok
           sh.wsEpoch.modify (· + 1)
@@ -346,6 +455,31 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
             deliver := ({} : Std.HashMap ReqId (WsTopicBatch → BaseIO Unit)).insert id deliverBatch }
           sh.topicMeta.modify fun m => m.insert key entry
       sh.performTopicActions key acts
+    if let .changes cw := wsProg.watch then
+      let key : WsTopic.TopicKey := (name, cw.topic)
+      let accepted ← sh.wsChanges.atomically do
+        let hub ← get
+        let (hub', ok) := hub.join sh.opts.wsTopics key id
+        set hub'
+        return ok
+      if accepted then
+        match (← sh.changeMeta.get)[key]? with
+        | some _ => pure ()
+        | none =>
+          let topicReqId ← sh.allocTopicReqId
+          let kind := name ++ ".watch"
+          let entry : ChangeTopicEntry := {
+            reqId := topicReqId
+            runChanges := fun reqId cs done => do
+              sh.driver.query reqId kind (← sh.moment) (cw.onChanges cs) fun
+                | .ok (some frames) => done (some frames)
+                | .ok none | .aborted _ | .failed _ | .unknown _ => done none
+            onLost := cw.onLost }
+          sh.changeMeta.modify fun m => m.insert key entry
+      else
+        sh.ws.modify (·.erase id)
+        sh.cancelWs id
+        sh.place.wsPush id (.close 1013 "topics full")
   return { onAttached, deliver, pollWatch, onClosed }
 
 mutual
@@ -491,6 +625,9 @@ private def Shell.pollWsWatches (sh : Shell S E Cmd C A) : BaseIO Unit := do
   let topicKeys := (← sh.topicMeta.get).toList.map (·.1)
   for key in topicKeys do
     sh.pollTopic key
+  let changeKeys := (← sh.changeMeta.get).toList.map (·.1)
+  for key in changeKeys do
+    sh.pollChangeTopic key
 
 private def Shell.wsAttached (sh : Shell S E Cmd C A) (id : ReqId) : BaseIO Unit := do
   if let some slot := (← sh.ws.get)[id]? then
@@ -542,8 +679,14 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
       | some _, none | none, some _ | none, none => pure none
     if let some runner := live then runner.attachWake wake
     let wsEpoch ← IO.mkRef 0
+    let coreChangeHubs ← Std.Mutex.new (#[] : Array (Std.Mutex WsTopic.ChangeHub))
     let stopWsListen : BaseIO Unit ← match opts.announcements with
-      | some heard => heard.listen fun _ => wsEpoch.modify (· + 1)
+      | some heard =>
+        heard.listen fun h => do
+          let hubs ← coreChangeHubs.atomically get
+          for hubMu in hubs do
+            hubMu.atomically (modify fun hub => hub.pushAll opts.wsTopics h)
+          wsEpoch.modify (· + 1)
       | none => pure (pure ())
     return {
       prepare := Router.lowercaseHeaders
@@ -553,6 +696,8 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
         if let some runner := live then runner.stop
       core := fun place => do
         let driver := backend.driver (← backend.openCore place.toLoopPlace)
+        let wsChanges ← Std.Mutex.new ({} : WsTopic.ChangeHub)
+        coreChangeHubs.atomically (modify (·.push wsChanges))
         let sh : Shell S E Cmd C A := {
           cfg := { router, cores := place.cores, live := live.isSome
                    liveOffCore := live.any (·.checkSession.isSome)
@@ -560,6 +705,7 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
           driver, opts, live, place
           state := ← IO.mkRef {}, away := ← IO.mkRef {}, sources := ← IO.mkRef {}
           ws := ← IO.mkRef {}, wsTopics := ← IO.mkRef {}, topicMeta := ← IO.mkRef {}
+          wsChanges, changeMeta := ← IO.mkRef {}
           nextTopicId := ← IO.mkRef 0, wsEpoch, lastWsEpoch := ← IO.mkRef 0
           lastWsPollMs := ← IO.mkRef (← place.now_ms) }
         return {
@@ -591,6 +737,10 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
               sh.driver.cancel entry.reqId
             sh.topicMeta.set {}
             sh.wsTopics.set {}
+            for (_, entry) in (← sh.changeMeta.get).toList do
+              sh.driver.cancel entry.reqId
+            sh.changeMeta.set {}
+            sh.wsChanges.atomically (set ({} : WsTopic.ChangeHub))
             sh.ws.set {}
             discard <| sh.feed .stop
             driver.stop } }

@@ -8,6 +8,7 @@ public import Lanes.Data.Int64
 public import Lanes.Data.Moment
 public import Lanes.Db.Retry
 public import Lanes.Db.Columns
+public import Lanes.Db.Footprint
 public import Lanes.Db.TableMap
 
 /-!
@@ -1287,6 +1288,17 @@ theorem keyed_of_stores (t : TableRef Db K V) {raw : Sql.State} {db : Db}
 theorem Keyed.get [BEq K] [LawfulBEq K] {t : TableRef Db K V} {db : Db} (h : t.Keyed db)
     {k : K} {v : V} (hg : (t.getMap db).get k = some v) : t.codec.keyOf v = k :=
   (TableMap.everyEntry_iff_get _ _).mp h k v hg
+
+/-- Extract the primary keys of every change in `cs` that targets table `t`, in order.
+Changes targeting other tables are ignored. If any change targeting `t` is missing a primary-key
+cell (for example table-level coarsening past `Live.changes_max` or a `deleteWhere`/`updateWhere`
+without `RETURNING`) or fails `t.codec.decodeKey`, returns `none` (fail-closed) so callers can
+resync rather than silently dropping a key. -/
+def keysFromChanges (t : TableRef Db K V) (cs : List Change) : Option (List K) :=
+  let matching := cs.filter fun c => c.table == t.table.name
+  matching.mapM fun c => do
+    let keyRow ← (List.range t.table.key).mapM fun idx => c.cell idx
+    t.codec.decodeKey keyRow
 
 /-- **Every stored state is keyed**: `keyed_of_stores` without naming the raw database. -/
 theorem keyed_of_stored (t : TableRef Db K V) {db : Db} (h : DbState.Stored db) : t.Keyed db :=

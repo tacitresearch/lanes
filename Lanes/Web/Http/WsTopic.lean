@@ -5,22 +5,33 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std.Data.HashMap
+public import Lanes.Db.Store
 public import Lanes.Runtime.LoopPlace
 public import Lanes.Web.Http.WebSocket
 
 /-!
-# Bounded WebSocket topic fan-out machine (`WsTopic`)
+# Bounded WebSocket topic fan-out machines (`WsTopic`)
 
-Pure, bounded, cursor-stamped pub/sub state machine for coalescing shared WebSocket watch queries
-per `(endpoint, topic)` on each core (`O(topics)` DB queries instead of `O(sockets)`).
+Pure, bounded per-core pub/sub state machines for coalescing shared WebSocket watch queries per
+`(endpoint, topic)` on each core (`O(topics)` DB queries instead of `O(sockets)`):
 
-Each `WsTopicBatch` carries a strictly monotonic `cursor : Int64` and its `frames`. Subscribers
-joining at `initCursor` replay only batches with `b.cursor > initCursor`, solving MVCC snapshot
-skew cleanly without duplicates or missed rows. A ring buffer bounded by both `ring_max` (batches)
-and `ringBytes_max` (payload bytes) advances `floorCursor` on eviction; any subscriber whose cursor
-falls behind `floorCursor` is emitted as `.lagged` (runtime closes `1012 "lagged"`). Active topics
-are bounded by `topics_max`; new topics past the cap emit `.full` (runtime closes `1013 "topics
-full"`).
+1. **Cursor-stamped ring (`Topic`, `Hub`)** for `WsWatch.topic`: each `WsTopicBatch` carries a
+   strictly monotonic `cursor : Int64` and its `frames`. Subscribers joining at `initCursor` replay
+   only retained batches with `b.cursor > initCursor`. A ring buffer bounded by `ring_max`
+   (batches), `ringBytes_max` (payload bytes), and `ringFrames_max` (frames) advances `floorCursor`
+   on eviction; any subscriber whose cursor falls behind `floorCursor` is emitted as `.lagged`
+   (runtime closes `1012 "lagged"`). Active topics are bounded by `topics_max`; new topics past the
+   cap emit `.full` (runtime closes `1013 "topics full"`).
+   **Important:** cursor polling (`WHERE id > cursor`) is only safe on tables with a true
+   serialized per-topic monotonic cursor. `DbM.freshId` is unique, **not** monotonic (it stripes
+   allocations across `pool.max` 1,024-ID lanes), and PostgreSQL MVCC commits concurrent
+   transactions out of sequence order. For concurrent `live table` streams keyed by `DbM.freshId`,
+   use `WsWatch.changes` + `TableRef.keysFromChanges` instead.
+
+2. **Announcement-driven queue (`ChangeQueue`, `ChangeHub`)** for `WsWatch.changes`: buffers
+   snapshot-safe `Db.Heard` commit announcements (`Db.Change` lists) per active `(endpoint, topic)`
+   bounded by `changes_max` and `topics_max`, failing closed to `.lost` on `Db.Heard.lost` or
+   overflow so no committed change is silently dropped.
 
 Soundness theorems are proved in `Lanes/Web/Http/WsTopicSound.lean`.
 -/
@@ -84,6 +95,9 @@ structure Config where
   ringBytes_max : Nat := 4 * 1024 * 1024
   /-- Maximum total WebSocket frames (including empty frames) retained in one topic ring. -/
   ringFrames_max : Nat := 4096
+  /-- Maximum queued `Db.Change` entries per active `WsWatch.changes` topic before failing closed
+  to `.lost`. -/
+  changes_max : Nat := 2048
   deriving DecidableEq, Repr
 
 /-- Namespaced topic key `(endpointName, topicName)` per core. -/
@@ -276,6 +290,131 @@ def applyPoll (cfg : Config) (h : Hub) (key : TopicKey) (rawBatches : List WsTop
     ({ topics := topics' }, acts)
 
 end Hub
+
+/-! ### Bounded announcement-driven change queue (`ChangeQueue`, `ChangeHub`) -/
+
+/-- Bounded fail-closed queue of committed `Db.Change` entries for one active `WsWatch.changes`
+topic on a core. Any `Db.Heard.lost` event or overflow past `Config.changes_max` transitions
+stickily to `.lost`, instructing the runtime to deliver `onLost` or close `1012 "lagged"` rather
+than silently dropping committed changes. -/
+inductive ChangeQueue where
+  | ready (changes : List Db.Change)
+  | lost
+  deriving DecidableEq, Repr
+
+namespace ChangeQueue
+
+def empty : ChangeQueue := .ready []
+
+def Bounded (cap : Nat) : ChangeQueue → Prop
+  | .ready cs => cs.length ≤ cap
+  | .lost => True
+
+/-- Push one `Db.Heard` announcement into `q` under bound `cap`. Fails closed to `.lost` on
+previous loss, `Heard.lost`, or overflow (`cur.length + cs.length > cap`). -/
+def push (cap : Nat) (q : ChangeQueue) (h : Db.Heard) : ChangeQueue :=
+  match q, h with
+  | .lost, _ => .lost
+  | _, .lost _ => .lost
+  | .ready cur, .commit _ cs =>
+    if cur.length + cs.length ≤ cap then
+      .ready (cur ++ cs)
+    else
+      .lost
+
+/-- Atomically take the queued state and reset to `.ready []`. -/
+def drain (q : ChangeQueue) : ChangeQueue × ChangeQueue :=
+  (q, .ready [])
+
+def isEmpty : ChangeQueue → Bool
+  | .ready [] => true
+  | .ready (_ :: _) => false
+  | .lost => false
+
+end ChangeQueue
+
+/-- Per-topic bounded `ChangeQueue` and subscriber set for one active `WsWatch.changes` topic. -/
+structure ChangeTopic where
+  queue : ChangeQueue := .empty
+  subs : Std.HashMap ReqId Unit := {}
+
+/-- Per-core table of active `WsWatch.changes` topics bounded by `Config.topics_max`. -/
+structure ChangeHub where
+  topics : List (TopicKey × ChangeTopic) := []
+
+namespace ChangeHub
+
+def empty : ChangeHub := {}
+
+def topic? (h : ChangeHub) (key : TopicKey) : Option ChangeTopic :=
+  (h.topics.find? (fun p => p.1 == key)).map (·.2)
+
+def upsertTopic (key : TopicKey) (t : ChangeTopic) :
+    List (TopicKey × ChangeTopic) → List (TopicKey × ChangeTopic)
+  | [] => [(key, t)]
+  | (k, old) :: rest =>
+    if k == key then (k, t) :: rest
+    else (k, old) :: upsertTopic key t rest
+
+def eraseTopic (key : TopicKey) :
+    List (TopicKey × ChangeTopic) → List (TopicKey × ChangeTopic)
+  | [] => []
+  | (k, old) :: rest =>
+    if k == key then eraseTopic key rest
+    else (k, old) :: eraseTopic key rest
+
+/-- Join subscriber `id` to `key`, respecting `cfg.topics_max`. Returns `(hub', accepted)`.
+A newly created topic starts with `ChangeQueue.empty` so prior startup `Heard.lost` events never
+spuriously fail a later subscriber. -/
+def join (cfg : Config) (h : ChangeHub) (key : TopicKey) (id : ReqId) : ChangeHub × Bool :=
+  match h.topic? key with
+  | some t =>
+    ({ topics := upsertTopic key { t with subs := t.subs.insert id () } h.topics }, true)
+  | none =>
+    if h.topics.length ≥ cfg.topics_max then
+      (h, false)
+    else
+      let t : ChangeTopic := { queue := .empty, subs := ({} : Std.HashMap ReqId Unit).insert id () }
+      ({ topics := (key, t) :: h.topics }, true)
+
+/-- Remove subscriber `id` from `key`. Returns `(hub', erased)` where `erased = true` iff the
+topic had no remaining subscribers and was removed from the hub. -/
+def leave (h : ChangeHub) (key : TopicKey) (id : ReqId) : ChangeHub × Bool :=
+  match h.topic? key with
+  | none => (h, false)
+  | some t =>
+    let subs' := t.subs.erase id
+    if subs'.isEmpty then
+      ({ topics := eraseTopic key h.topics }, true)
+    else
+      ({ topics := upsertTopic key { t with subs := subs' } h.topics }, false)
+
+/-- Push one `Db.Heard` announcement into every active topic's `ChangeQueue`. -/
+def pushAll (cfg : Config) (h : ChangeHub) (heard : Db.Heard) : ChangeHub :=
+  { topics := h.topics.map fun (k, t) =>
+      (k, { t with queue := t.queue.push cfg.changes_max heard }) }
+
+/-- Drain `key`'s `ChangeQueue`, resetting it to `.ready []`. -/
+def drain (h : ChangeHub) (key : TopicKey) : ChangeHub × ChangeQueue :=
+  match h.topic? key with
+  | none => (h, .empty)
+  | some t =>
+    let (drained, reset) := t.queue.drain
+    ({ topics := upsertTopic key { t with queue := reset } h.topics }, drained)
+
+/-- Active subscriber IDs on `key`. -/
+def subIds (h : ChangeHub) (key : TopicKey) : List ReqId :=
+  match h.topic? key with
+  | none => []
+  | some t => t.subs.toList.map (·.1)
+
+/-- Evict all subscribers on `key` and remove the topic from `h`. -/
+def evictAll (h : ChangeHub) (key : TopicKey) : ChangeHub × List ReqId :=
+  match h.topic? key with
+  | none => (h, [])
+  | some t => ({ topics := eraseTopic key h.topics }, t.subs.toList.map (·.1))
+
+end ChangeHub
 
 end WsTopic
 

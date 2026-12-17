@@ -55,7 +55,20 @@ structure WsSubscription where
   delivered prefix** — i.e., only advance `cursorOf` when every row up to that cursor has been
   delivered to the socket (such as a post-commit query returning all rows `> prevCursor`); if
   `onMessage` only echoes its own inserted row without reading concurrent writers' rows, leave
-  `cursorOf := fun _ => none` so the topic poll delivers every row in order. -/
+  `cursorOf := fun _ => none` so the topic poll delivers every row in order.
+  **Note:** cursor-based polling (`WHERE id > cursor`) is only safe on tables with a true
+  serialized per-topic monotonic cursor. `DbM.freshId` is unique, **not** monotonic (striped
+  across `pool.max` 1,024-ID lanes), and PostgreSQL MVCC commits concurrent sequences out of
+  order. For concurrent `live table` event streams keyed by `DbM.freshId`, use `.changes` instead;
+- `.changes`: snapshot-safe announcement-driven topic watch coalesced once per `(endpoint, topic)`
+  per core (`O(topics)` DB queries). Receives committed `List Db.Change` entries directly from
+  `lanes_announced` (immune to striped `DbM.freshId` lanes and MVCC commit reordering) and uses
+  `TableRef.keysFromChanges` + `TableRef.getMany` / `TableRef.getManyChunked` to fetch committed
+  rows. `onChanges` and `onLost` depend only on `(env, topic)` and never `r.me` or `r.request`
+  (`Endpoint.ws_changes_independent`). Returning `none` from `onChanges` (e.g., on table-level
+  coarsening), encountering `Db.Heard.lost`, overflowing `WsTopic.Config.changes_max`, or hitting a
+  query failure/abort fails closed by delivering `onLost` frames (if non-empty) or closing
+  subscribers with `1012 "lagged"`. -/
 inductive WsWatch (S : Type) [DbState S] (E U Env α β : Type) (access : Access U) (σ : Type) where
   | none
   | perSocket (watch : In U Env α β access → σ → QueryM S E (σ × List WebSocket.Message))
@@ -64,6 +77,10 @@ inductive WsWatch (S : Type) [DbState S] (E U Env α β : Type) (access : Access
       (poll : Env → String → Int64 → QueryM S E (List WsTopicBatch))
       (advance : σ → Int64 → σ := fun s _ => s)
       (cursorOf : σ → Option Int64 := fun _ => none)
+  | changes
+      (topic : In U Env α β access → σ → String)
+      (onChanges : Env → String → List Db.Change → QueryM S E (Option (List WebSocket.Message)))
+      (onLost : Env → String → List WebSocket.Message := fun _ _ => [])
 
 namespace WsWatch
 
@@ -81,6 +98,14 @@ def topicTotal {S E U Env α β : Type} [DbState S] {access : Access U} {σ : Ty
     (cursorOf : σ → Option Int64 := fun _ => Option.none) :
     WsWatch S E U Env α β access σ :=
   .topic subscribe (fun env t c => (poll env t c).ofTotal) advance cursorOf
+
+/-- Announcement-driven topic watch driven by a total query (`QueryM S Empty`, cannot abort). -/
+def changesTotal {S E U Env α β : Type} [DbState S] {access : Access U} {σ : Type}
+    (topic : In U Env α β access → σ → String)
+    (onChanges : Env → String → List Db.Change → QueryM S Empty (Option (List WebSocket.Message)))
+    (onLost : Env → String → List WebSocket.Message := fun _ _ => []) :
+    WsWatch S E U Env α β access σ :=
+  .changes topic (fun env t cs => (onChanges env t cs).ofTotal) onLost
 
 end WsWatch
 
