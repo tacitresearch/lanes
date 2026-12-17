@@ -207,6 +207,10 @@ LEAN_EXPORT uint8_t lanes_loop_pin(uint32_t index) {
 #endif
 }
 
+static int loop_backlog(uint32_t backlog) {
+    return backlog > (uint32_t)INT_MAX ? INT_MAX : (int)backlog;
+}
+
 static uint32_t loop_listen_sock(const struct sockaddr *addr, socklen_t addrlen, int family,
                                  uint32_t backlog) {
     int fd = loop_socket(family);
@@ -218,7 +222,7 @@ static uint32_t loop_listen_sock(const struct sockaddr *addr, socklen_t addrlen,
     }
     if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) != 0
         || bind(fd, addr, addrlen) != 0
-        || listen(fd, (int)backlog) != 0
+        || listen(fd, loop_backlog(backlog)) != 0
         || loop_prepare(fd) != 0) {
         close(fd);
         return LOOP_FAILED;
@@ -250,7 +254,7 @@ LEAN_EXPORT uint32_t lanes_loop_listen_reuseport(uint32_t ipv4, uint16_t port, u
     if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) != 0
         || setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) != 0
         || bind(fd, (const struct sockaddr *)&a, sizeof a) != 0
-        || listen(fd, (int)backlog) != 0
+        || listen(fd, loop_backlog(backlog)) != 0
         || loop_prepare(fd) != 0) {
         close(fd);
         return LOOP_FAILED;
@@ -435,20 +439,22 @@ LEAN_EXPORT uint8_t lanes_loop_add(uint32_t loop, uint32_t fd) {
         EV_SET(&changes[1], fd, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, NULL);
         count = 2;
     }
-    return kevent((int)loop, changes, count, NULL, 0, NULL) == 0;
+    int r;
+    do { r = kevent((int)loop, changes, count, NULL, 0, NULL); } while (r < 0 && errno == EINTR);
+    return r == 0;
 #endif
 }
 
 /* No more is written to the socket: its peer reads the end after what was written. */
 LEAN_EXPORT lean_obj_res lanes_loop_shutdown(uint32_t fd) {
-    if (fd == 0 || fd == LOOP_FAILED) return lean_box(0);
+    if (fd == 0 || fd > (uint32_t)INT_MAX) return lean_box(0);
     shutdown((int)fd, SHUT_WR);
     return lean_box(0);
 }
 
 /* Closing a socket takes it out of its loop. */
 LEAN_EXPORT lean_obj_res lanes_loop_close(uint32_t fd) {
-    if (fd == 0 || fd == LOOP_FAILED) return lean_box(0);
+    if (fd == 0 || fd > (uint32_t)INT_MAX) return lean_box(0);
     close((int)fd);
     return lean_box(0);
 }
@@ -461,6 +467,10 @@ LEAN_EXPORT lean_obj_res lanes_loop_wait(uint32_t loop, lean_obj_arg events, uin
     if (!lean_is_exclusive(events) || lean_sarray_capacity(events) < 8 * LOOP_EVENTS) {
         lean_dec(events);
         events = lean_alloc_sarray(1, 0, 8 * LOOP_EVENTS);
+    }
+    if (loop > (uint32_t)INT_MAX) {
+        lean_sarray_set_size(events, 0);
+        return events;
     }
     uint8_t *out = lean_sarray_cptr(events);
     uint64_t deadline = timeout_ms > 0 ? loop_now_ms() + timeout_ms : 0;

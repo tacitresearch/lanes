@@ -98,6 +98,13 @@ static lean_obj_res lanes_tls_error(SSL *ssl, const char *what) {
 
 static lean_obj_res lanes_tls_unit(void) { return lean_io_result_mk_ok(lean_box(0)); }
 
+#define LANES_TLS_BIO_MAX (4u * 1024u * 1024u)
+
+static const char LANES_TLS12_CIPHERS[] =
+    "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:"
+    "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"
+    "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305";
+
 /* The certificates of the PEM file `trust`, for client sessions to share. Caching lives in Lean
    (`Lanes/Lib/Net/IO/Tls.lean`). */
 LEAN_EXPORT lean_obj_res lanes_tls_trusted(b_lean_obj_arg trust) {
@@ -107,7 +114,8 @@ LEAN_EXPORT lean_obj_res lanes_tls_trusted(b_lean_obj_arg trust) {
     const char *path = lean_string_cstr(trust);
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     int loaded = 0;
-    if (ctx && SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, NULL)) {
+    if (ctx && SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, NULL)
+        && SSL_CTX_set_cipher_list(ctx, LANES_TLS12_CIPHERS) == 1) {
         SSL_CTX_set_options(ctx, SSL_OP_NO_RENEGOTIATION);
         loaded = SSL_CTX_load_verify_locations(ctx, path, NULL) == 1;
     }
@@ -191,10 +199,7 @@ LEAN_EXPORT lean_obj_res lanes_tls_identity(b_lean_obj_arg chain, b_lean_obj_arg
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     if (ctx) SSL_CTX_set_default_passwd_cb(ctx, lanes_tls_no_password);
     if (!ctx || !SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, NULL)
-        || SSL_CTX_set_cipher_list(ctx,
-               "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:"
-               "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"
-               "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305") != 1
+        || SSL_CTX_set_cipher_list(ctx, LANES_TLS12_CIPHERS) != 1
         || SSL_CTX_use_certificate_chain_file(ctx, lean_string_cstr(chain)) != 1
         || SSL_CTX_use_PrivateKey_file(ctx, lean_string_cstr(key), SSL_FILETYPE_PEM) != 1
         || SSL_CTX_check_private_key(ctx) != 1) {
@@ -226,9 +231,11 @@ LEAN_EXPORT lean_obj_res lanes_tls_accept(b_lean_obj_arg identity) {
 LEAN_EXPORT lean_obj_res lanes_tls_feed(b_lean_obj_arg tls, b_lean_obj_arg bytes) {
     SSL *ssl = lean_get_external_data(tls);
     size_t size = lean_sarray_size(bytes);
+    BIO *rbio = SSL_get_rbio(ssl);
+    size_t pending = BIO_ctrl_pending(rbio);
     ERR_clear_error();
-    if (size > INT_MAX || (size != 0
-            && BIO_write(SSL_get_rbio(ssl), lean_sarray_cptr(bytes), (int)size) != (int)size))
+    if (size > LANES_TLS_BIO_MAX || pending > LANES_TLS_BIO_MAX - size
+        || (size != 0 && BIO_write(rbio, lean_sarray_cptr(bytes), (int)size) != (int)size))
         return lanes_tls_error(ssl, "feed");
     return lanes_tls_unit();
 }
@@ -307,6 +314,7 @@ LEAN_EXPORT lean_obj_res lanes_tls_peer(b_lean_obj_arg tls) {
     lean_object *bytes = lean_alloc_sarray(1, 0, size > 0 ? (size_t)size : 0);
     unsigned char *out = lean_sarray_cptr(bytes);
     if (size > 0 && i2d_X509(cert, &out) == size) lean_to_sarray(bytes)->m_size = (size_t)size;
+    else if (cert) ERR_clear_error();
     if (cert) X509_free(cert);
     return lean_io_result_mk_ok(bytes);
 }

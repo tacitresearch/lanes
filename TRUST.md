@@ -93,7 +93,7 @@ Assumed of every C file (`native/`):
 
 ### The C
 
-`native/ossl_abi.h`, 167 lines\
+`native/ossl_abi.h`, 163 lines\
 `native/lanes.c`, 114 lines\
 `Lanes/Lib/Crypto/Native.lean`, 111 lines\
 `Lanes/Lib/Crypto/Pbkdf2.lean`, 66 lines
@@ -118,11 +118,12 @@ Assumed of every C file (`native/`):
 
 ### TLS
 
-`native/tls.c`, 322 lines\
+`native/tls.c`, 330 lines\
 `Lanes/Lib/Net/IO/Tls.lean`, 245 lines
 
 - **Does:** The C binds OpenSSL's TLS and `stat(2)` helpers (`fileMode` and `fileStamp`). A
-  session does no IO: it is fed the bytes that arrived and gives the bytes to send.
+  session does no IO: it is fed the bytes that arrived (with its receive BIO capped at 4 MiB,
+  `LANES_TLS_BIO_MAX`, failing closed when exceeded) and gives the bytes to send.
 - **Assumed, server sessions:**
   - An identity is the certificate chain and an unencrypted private key, read once from two
     PEM files. OpenSSL verifies that the private key matches the certificate at load time
@@ -136,7 +137,8 @@ Assumed of every C file (`native/`):
 - **Assumed, client sessions:**
   - OpenSSL's TLS and X.509 code.
   - The C asks OpenSSL for what it says: peer verification, the name or the address unless the
-    flag of `require` is given, SNI, at least TLS 1.2, no renegotiation
+    flag of `require` is given, SNI, at least TLS 1.2, of TLS 1.2's suites only ECDHE with
+    AES-GCM or ChaCha20-Poly1305, TLS 1.3's suites as OpenSSL has them, no renegotiation
     (`SSL_OP_NO_RENEGOTIATION`), the ALPN offer.
   - The server's certificate is verified against the certificates of one file: the one given,
     else the one `SSL_CERT_FILE` names, which is trusted as the environment sets it, else the
@@ -277,7 +279,7 @@ Assumed of every C file (`native/`):
 `Lanes/Web/IO/Cores/Loop.lean`, 1033 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 182 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 72 lines\
-`native/loop.c`, 556 lines
+`native/loop.c`, 566 lines
 
 - **Does:** `Http.serve` serves a `Site` on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts: typed `Router`s (`Http.Site.serve`), whose core does what
