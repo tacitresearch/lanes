@@ -168,13 +168,15 @@ inductive Bucket where
   | optional
   deriving Repr, DecidableEq
 
-/-- C FFI wrapper modules in `Lanes/Lib/Crypto/` that live outside an `IO/` directory. -/
-private def cryptoFfiWrappers : List String :=
+/-- Core IO / FFI modules that live outside an `IO/` directory (OpenSSL FFI wrappers and runtime
+shutdown types in `CoresTypes.lean`). -/
+private def coreNonIoDirModules : List String :=
   [ "Lanes/Lib/Crypto/Native.lean",
     "Lanes/Lib/Crypto/Aead.lean",
     "Lanes/Lib/Crypto/Pbkdf2.lean",
     "Lanes/Lib/Crypto/Random.lean",
-    "Lanes/Lib/Crypto/Verify.lean" ]
+    "Lanes/Lib/Crypto/Verify.lean",
+    "Lanes/Web/CoresTypes.lean" ]
 
 /-- Classify a `TRUST.md` source path into its TCB bucket. -/
 def classify (path : String) : Bucket :=
@@ -191,7 +193,7 @@ def classify (path : String) : Bucket :=
   else if path.endsWith ".lean"
       && !path.startsWith "LanesReach/"
       && !(path.splitOn "/").contains "IO"
-      && !cryptoFfiWrappers.contains path then
+      && !coreNonIoDirModules.contains path then
     .pureUnproved
   else
     .core

@@ -100,6 +100,7 @@ def totalTests (root : System.FilePath) : IO (List (String × Bool)) := do
         && Generated.classify "Lanes/Services/Postgres/Sql.lean" == .pureUnproved
         && Generated.classify "Lanes/Web/LiveState.lean" == .pureUnproved
         && Generated.classify "LanesReach/Import.lean" == .core
+        && Generated.classify "Lanes/Web/CoresTypes.lean" == .core
         && Generated.classify "Lanes/Lib/Crypto/Native.lean" == .core
         && Generated.classify "Lanes/Lib/Crypto/Aead.lean" == .core
         && Generated.classify "native/loop.c" == .core
