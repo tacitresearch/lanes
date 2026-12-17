@@ -1,0 +1,75 @@
+"""Exercise the real C++ terminate path in a disposable child, without crashing the test runner."""
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+HARNESS = r"""
+#include "resources.cpp"
+#include <cassert>
+
+#ifdef __linux__
+static void check_readings() {
+    struct Values { int count; uint64_t last; } values{};
+    auto save = [](void *ctx, const char *, const char *, uint64_t n) {
+        auto *v = static_cast<Values *>(ctx);
+        ++v->count;
+        v->last = n;
+    };
+    number(save, &values, "\t123 kB\nThreads:\t6\n", "", "", 1024);
+    assert(values.count == 1 && values.last == 123 * 1024);
+    number(save, &values, "0\n", "", "");
+    assert(values.count == 2 && values.last == 0);
+    number(save, &values, "2048\n", "", "");
+    assert(values.count == 3 && values.last == 2048);
+    number(save, &values, "max\n", "", "");
+    number(save, &values, "-1", "", "");
+    number(save, &values, "123junk", "", "");
+    number(save, &values, "123 MB", "", "", 1024);
+    number(save, &values, "18446744073709551616", "", "");
+    number(save, &values, "18446744073709551615 kB", "", "", 1024);
+    assert(values.count == 3);
+
+    char buf[4];
+    assert(!read_small("/proc/self/status", buf, sizeof buf));
+}
+#endif
+
+int main() {
+#ifdef __linux__
+    check_readings();
+#endif
+    std::set_terminate([]() { _Exit(42); });
+    lanes_install_terminate_report();
+    lanes_install_terminate_report();
+    std::terminate();
+}
+"""
+
+
+class ResourcesTest(unittest.TestCase):
+    def test_termination(self):
+        prefix = subprocess.check_output(["lean", "--print-prefix"], cwd=ROOT, text=True).strip()
+        with tempfile.TemporaryDirectory() as work:
+            src = Path(work) / "test.cpp"
+            obj = src.with_suffix(".o")
+            exe = src.with_suffix("")
+            src.write_text(HARNESS)
+            subprocess.run([
+                "c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wshadow",
+                "-isystem", str(Path(prefix) / "include"), "-I", str(ROOT / "native"),
+                "-c", str(src), "-o", str(obj),
+            ], cwd=ROOT, check=True)
+            subprocess.run(["leanc", str(obj), "-o", str(exe)], cwd=ROOT, check=True)
+            result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 42, result.stderr)
+        self.assertEqual(result.stderr.count("lanes: native termination"), 1)
+        self.assertRegex(result.stderr, r"lanes: process_threads=[1-9][0-9]*")
+        self.assertRegex(result.stderr, r"lanes: process_virtual_memory_bytes=[1-9][0-9]*")
+        if sys.platform == "darwin" or platform.libc_ver()[0] == "glibc":
+            self.assertIn("lanes: frame=0 ", result.stderr)
+        self.assertNotIn(work, result.stderr)

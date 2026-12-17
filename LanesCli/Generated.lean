@@ -86,9 +86,9 @@ def parseCount (after : String) : Option (Nat × String) := do
   return ((String.ofList digits).toNat!, tail)
 
 def isTrustedSource (path : String) : Bool :=
-  path.endsWith ".lean" || path.endsWith ".c" || path.endsWith ".h"
+  path.endsWith ".lean" || path.endsWith ".c" || path.endsWith ".cpp" || path.endsWith ".h"
 
-/-- The `` `path.lean`, N lines ``, `` `path.c`, N lines `` and `` `path.h`, N lines `` entries of `TRUST.md`. -/
+/-- The `` `path.lean`, N lines ``, `` `path.c`, N lines ``, `` `path.cpp`, N lines `` and `` `path.h`, N lines `` entries of `TRUST.md`. -/
 def trustedSizes (trusted : String) : List (String × Nat) :=
   let parts := trusted.splitOn "`"
   (parts.zip (parts.drop 1)).filterMap fun (path, after) =>

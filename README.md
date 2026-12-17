@@ -27,7 +27,7 @@ an exhaustive model checker, and Lean 4 kernel proofs.
 
 ## Quick start
 
-Requires [elan](https://github.com/leanprover/elan), git, and a C compiler (`build-essential` or
+Requires [elan](https://github.com/leanprover/elan), git, and a C/C++17 compiler (`build-essential` or
 `xcode-select --install`).
 
 Install the standalone `lanes` CLI from the latest GitHub Release (into `~/.local/bin` by default;

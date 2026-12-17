@@ -290,8 +290,15 @@ def jobQueueBounds : IO (List (String × Bool)) := do
   let a3 ← q.trySend dummy spawn
   let a4 ← q.trySend dummy spawn
   let s ← spawned.get
+  let snapshot := Metrics.render (← q.metrics)
   q.close
   return [
+    ("offload: queued jobs are counted once and a reserved spawn is not a started worker",
+      snapshot.contains "lanes_http_offload_queued 3\n" &&
+      snapshot.contains "lanes_http_offload_workers_limit 2\n" &&
+      snapshot.contains "lanes_http_offload_workers_created_total 0\n" &&
+      snapshot.contains "lanes_http_offload_workers_active 0\n" &&
+      snapshot.contains "lanes_http_offload_workers_idle 0\n"),
     ("offload: JobQueue enforces maxWorkers spawn cap and queue capacity bound",
       q.cap == 3 && q.maxWorkers == 2 && a1 && a2 && a3 && !a4 && s == 2) ]
 

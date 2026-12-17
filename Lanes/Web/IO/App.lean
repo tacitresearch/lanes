@@ -392,6 +392,7 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
     match cfg.cli with
     | some body => return ← withStore cfg parsed.rest fun handle => body { handle with args := command }
     | none => IO.eprintln s!"{cfg.name}: it has no command `cli`"; return 2
+  Runtime.Resources.installReport
   let env ← match ← cfg.loadEnv args with
     | .ok env => pure env
     | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 1
