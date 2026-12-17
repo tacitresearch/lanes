@@ -121,4 +121,3 @@ Sections 4 and 5 print with the notation of Lean and Lanes only.
 - Reading the environment
 - The HTTP wire format
 - The template macro
-- Unproved runtime and PostgreSQL state-machine modules
