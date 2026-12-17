@@ -175,7 +175,7 @@ where
         if a[i]!.1 < a[p]!.1 then siftUp fuel (a.swapIfInBounds i p) p
         else a
 
-private def heapPop (h : Array (Nat × Nat)) : Option ((Nat × Nat) × Array (Nat × Nat)) :=
+def heapPop (h : Array (Nat × Nat)) : Option ((Nat × Nat) × Array (Nat × Nat)) :=
   if h.isEmpty then none
   else
     let top := h[0]!
