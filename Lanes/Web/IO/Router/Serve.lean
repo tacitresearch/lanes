@@ -7,6 +7,7 @@ module
 public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Router.Run
 public import Lanes.Web.Http.Router.Serving
+public import Std.Sync.Mutex
 
 /-! Serving a `Router` on per-core event loops (`Site.serveBackend`, `Site.serve`): the shell that performs what `Serving.step` decides. -/
 
@@ -18,6 +19,30 @@ open Lanes.Db Std.Async
 open Lanes.Runtime (ReqId)
 
 universe v
+
+/-- Cross-core 64-shard rate-limit table backed by `Std.Mutex`. Concurrent requests for different
+keys lock independent shards while requests for the same key share one exact token bucket across
+all cores. -/
+private structure ShardedLimiter where
+  shards : Array (Std.Mutex (RateLimit.Table String))
+
+private def ShardedLimiter.new : BaseIO ShardedLimiter := do
+  let mut shards : Array (Std.Mutex (RateLimit.Table String)) := Array.mkEmpty RateLimit.shardCount
+  for _ in [:RateLimit.shardCount] do
+    shards := shards.push (← Std.Mutex.new {})
+  return { shards }
+
+private def ShardedLimiter.allow (lim : ShardedLimiter) (cfg : RateLimit.Table.Config)
+    (key : String) (now_ms cost : Nat) : BaseIO Bool := do
+  let idx := (RateLimit.shardOf key).val
+  match lim.shards[idx]? with
+  | none => return false
+  | some mu =>
+    mu.atomically do
+      let tab ← get
+      let (ok, tab') := RateLimit.Table.allow cfg tab key now_ms cost
+      set tab'
+      return ok
 
 /-- Active stateless WebSocket connection callbacks on one core (closure over losable cursor
 `state`, kept in `Type 0` like `Shell.sources`). -/
@@ -36,14 +61,17 @@ private structure TopicEntry where
   inFlight : Bool := false
   pendingPoll : Bool := false
 
-/-- What a core of a router server holds in IO beside `Serving.State`: its store driver, the work
-it sent off the core by request, the sources of the streams it holds, and active WebSocket cursors. -/
+/-- What a core of a router server holds in IO beside `Serving.State`: its store driver, shared
+cross-core sharded rate limiters, the work it sent off the core by request, the sources of the
+streams it holds, and active WebSocket cursors. -/
 private structure Shell (S E : Type) [DbState S] (Cmd : Type → Type v) (C A : Type) where
   cfg : Serving.Config S E Cmd C A
   driver : Cores.Driver S E Cmd
   opts : RouterOptions C A
   live : Option Live.Shell
   place : Cores.Place
+  topLimiter : Option ShardedLimiter
+  mountLimiters : Std.HashMap String ShardedLimiter
   state : IO.Ref Serving.State
   /-- What cancels the work each request or stream has off the core. -/
   away : IO.Ref (Std.HashMap ReqId (BaseIO Unit))
@@ -370,6 +398,14 @@ private partial def Shell.perform (sh : Shell S E Cmd C A) :
   | .answer id response => do
     sh.place.answer (id, response)
     return none
+  | .checkLimit id target cfg key now_ms cost => do
+    let lim? := match target with
+      | .top => sh.topLimiter
+      | .mount name => sh.mountLimiters[name]?
+    let ok ← match lim? with
+      | some lim => lim.allow cfg key now_ms cost
+      | none => pure false
+    sh.feed (.limitChecked id ok)
   | .ask id ask k offCore => do
     if let some (request, kind) := (← sh.state.get).running[id]? then
       sh.ask id request kind ask k offCore
@@ -541,6 +577,12 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
       | some keys, some heard => pure (some (← Live.Shell.start opts.live keys heard checkSession router.proxy))
       | some _, none | none, some _ | none, none => pure none
     if let some runner := live then runner.attachWake wake
+    let topLimiter : Option ShardedLimiter ←
+      if router.rateLimit.isSome then pure (some (← ShardedLimiter.new)) else pure none
+    let mut mountLimiters : Std.HashMap String ShardedLimiter := {}
+    for ep in router.endpoints do
+      if ep.rateLimit.isSome && !mountLimiters.contains ep.subRouter then
+        mountLimiters := mountLimiters.insert ep.subRouter (← ShardedLimiter.new)
     let wsEpoch ← IO.mkRef 0
     let stopWsListen : BaseIO Unit ← match opts.announcements with
       | some heard => heard.listen fun _ => wsEpoch.modify (· + 1)
@@ -554,10 +596,10 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
       core := fun place => do
         let driver := backend.driver (← backend.openCore place.toLoopPlace)
         let sh : Shell S E Cmd C A := {
-          cfg := { router, cores := place.cores, live := live.isSome
+          cfg := { router, live := live.isSome
                    liveOffCore := live.any (·.checkSession.isSome)
                    script := Live.scriptResponse?, watches := driver.watchQuery.isSome }
-          driver, opts, live, place
+          driver, opts, live, place, topLimiter, mountLimiters
           state := ← IO.mkRef {}, away := ← IO.mkRef {}, sources := ← IO.mkRef {}
           ws := ← IO.mkRef {}, wsTopics := ← IO.mkRef {}, topicMeta := ← IO.mkRef {}
           nextTopicId := ← IO.mkRef 0, wsEpoch, lastWsEpoch := ← IO.mkRef 0

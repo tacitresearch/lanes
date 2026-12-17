@@ -85,7 +85,8 @@ theorem step_cancel_drops (cfg : Config S E Cmd C A) (s : State) (id : ReqId) :
 
 theorem step_cancel_releases (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
     (runs : s.running.contains id = true) :
-    step cfg s (.cancel id) = ({ s with running := s.running.erase id }, [.release id]) := by
+    step cfg s (.cancel id) =
+      ({ s with limiting := s.limiting.erase id, running := s.running.erase id }, [.release id]) := by
   simp [step, runs]
 
 /-- An answer for a request that runs no more (cancelled, lost, or stopped) changes nothing. -/
@@ -117,59 +118,54 @@ theorem step_subscribed (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
   simp [step, runs]
 
 /-- The top-level router rate limit runs before `/_lanes/live`, `Router.prepareRequest`, and route
-dispatch alike, answering with `429` (plus top-level CORS headers) and leaving `running` and
-`streams` untouched. -/
+dispatch alike: `enter` emits `.checkLimit id .top (RateLimit.shardConfig policy.config) ...`
+leaving `running` and `streams` untouched, and refusal (`Input.limitChecked id false`) answers with
+`policy.onLimited` (plus top-level CORS headers) with `running` and `streams` untouched. -/
 theorem enter_topRateLimit_refuses (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
-    (request : Request) {policy : RateLimitPolicy} {response : Response}
-    {table : RateLimit.Table String}
+    (request : Request) {policy : RateLimitPolicy} {key : String}
     (hrl : cfg.router.rateLimit = some policy)
-    (hlim : limited cfg policy s.top request = (some response, table)) :
-    enter cfg s id request =
-      ({ s with top := table }, [.answer id (Cors.applyOpt cfg.router.cors request response)]) := by
-  simp [enter, hrl, hlim]
+    (hkey : policy.keyOf (request.resolveClient cfg.router.proxy) request = some key) :
+    let (s1, eff1) := enter cfg s id request
+    let (s2, eff2) := step cfg s1 (.limitChecked id false)
+    eff1 = [.checkLimit id .top (RateLimit.shardConfig policy.config)
+        key request.arrived_ms policy.cost] ∧
+      eff2 = [.answer id (Cors.applyOpt cfg.router.cors request (policy.onLimited request))] ∧
+      s1.running = s.running ∧ s1.streams = s.streams ∧
+      s2.running = s.running ∧ s2.streams = s.streams := by
+  simp [enter, step, hrl, hkey]
 
-/-- A mounted sub-router's rate-limit refusal in `enter` applies both the sub-router's CORS headers
-and the top-level router's CORS headers on the prepared request, keyed under `ep.subRouter`. -/
+/-- A mounted sub-router's rate-limit check in `afterTop` emits `.checkLimit id (.mount ep.subRouter)
+(RateLimit.shardConfig policy.config) ...` on the prepared request, and refusal
+(`Input.limitChecked id false`) applies both the sub-router's CORS headers and the top-level
+router's CORS headers. -/
 theorem enter_subRateLimit_cors (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
     (request : Request) {ep : MountedEndpoint S E Cmd C A} {policy : RateLimitPolicy}
-    {response : Response} {table : RateLimit.Table String}
+    {key : String}
     (hnotSub : (cfg.live && Live.isSubRequest request) = false)
     (hnotStream : (cfg.live && request.method == .get && request.path == Live.streamPath) = false)
     (hnotLivePre : (if cfg.live && request.method == .options && request.path == Live.streamPath then
       cfg.router.cors.bind (·.preflight? request) else none) = none)
     (hnotScript : (if cfg.live then cfg.script request else none) = none)
-    (htop : match cfg.router.rateLimit with
-      | some p => (limited cfg p s.top request).1 = none
-      | none => True)
     (hep : (cfg.router.route (Router.prepareRequest request)).endpoint = some ep)
     (hrl : ep.rateLimit = some policy)
-    (hlim : limited cfg policy (s.mounts[ep.subRouter]?.getD {}) (Router.prepareRequest request) =
-      (some response, table)) :
-    (enter cfg s id request).2 =
-      [.answer id (Cors.applyOpt cfg.router.cors (Router.prepareRequest request)
-        (Cors.applyOpt ep.cors (Router.prepareRequest request) response))] ∧
-    (enter cfg s id request).1.mounts = s.mounts.insert ep.subRouter table := by
-  unfold enter
-  cases htr : cfg.router.rateLimit with
-  | none =>
-    dsimp only
-    simp only [hnotSub, Bool.false_eq_true, ↓reduceIte, hnotStream, hnotLivePre, hnotScript]
-    simp [hep, hrl, hlim]
-  | some topPol =>
-    rw [htr] at htop
-    dsimp only at htop
-    cases htl : limited cfg topPol s.top request with
-    | mk topResp topTab =>
-      rw [htl] at htop
-      dsimp only at htop
-      subst htop
-      dsimp only [htl]
-      simp only [htl, hnotSub, Bool.false_eq_true, ↓reduceIte, hnotStream, hnotLivePre, hnotScript]
-      simp [hep, hrl, hlim]
+    (hkey : policy.keyOf ((Router.prepareRequest request).resolveClient cfg.router.proxy)
+        (Router.prepareRequest request) = some key) :
+    let (s1, eff1) := afterTop cfg s id request
+    let (s2, eff2) := step cfg s1 (.limitChecked id false)
+    eff1 = [.checkLimit id (.mount ep.subRouter) (RateLimit.shardConfig policy.config)
+        key (Router.prepareRequest request).arrived_ms policy.cost] ∧
+      eff2 = [.answer id (Cors.applyOpt cfg.router.cors (Router.prepareRequest request)
+        (Cors.applyOpt ep.cors (Router.prepareRequest request)
+          (policy.onLimited (Router.prepareRequest request))))] ∧
+      s2.running = s.running ∧ s2.streams = s.streams := by
+  unfold afterTop
+  simp only [hnotSub, Bool.false_eq_true, ↓reduceIte, hnotStream, hnotLivePre, hnotScript]
+  simp [step, hep, hrl, hkey]
 
 /-- Stopping holds nothing, and lets go of every request that runs and every stream. -/
 theorem step_stop (cfg : Config S E Cmd C A) (s : State) :
-    (step cfg s .stop).1.running.isEmpty ∧ (step cfg s .stop).1.streams.isEmpty ∧
+    (step cfg s .stop).1.limiting.isEmpty ∧ (step cfg s .stop).1.running.isEmpty ∧
+      (step cfg s .stop).1.streams.isEmpty ∧
       (step cfg s .stop).2 = (s.running.keys ++ s.streams.keys).map .release := by
   simp [step]
 
@@ -186,62 +182,93 @@ theorem finish_streamPull (s : State) (id : ReqId) (status : Nat) (headers : Lis
       ({ s with running := s.running.erase id, streams := s.streams.insert id (.pulled false) },
         [.hold id src, .answer id (Response.stream status headers)]) := rfl
 
-/-- Ending a request's program changes no rate-limit bucket. -/
-theorem finish_mounts (s : State) (id : ReqId) (result : RouteResult S E Cmd C A) :
-    (finish s id result).1.mounts = s.mounts := by
-  cases result <;> rfl
+/-- Ending a request's program emits no rate-limit check. -/
+theorem finish_no_checkLimit (s : State) (id : ReqId) (result : RouteResult S E Cmd C A)
+    {id' : ReqId} {target : LimitTarget} {c : RateLimit.Table.Config} {k : String} {t n : Nat} :
+    Effect.checkLimit id' target c k t n ∉ (finish s id result).2 := by
+  cases result <;> simp [finish]
 
-/-- A step of a request's program changes no rate-limit bucket. -/
-theorem run_mounts (watches : Bool) (s : State) (id : ReqId) (p : Serving.RouteM S E Cmd C A) :
-    (run watches s id p).1.mounts = s.mounts := by
-  fun_induction run watches s id p <;> first | rfl | assumption | (rw [finish_mounts])
+/-- Stepping a request's program emits no rate-limit check. -/
+theorem run_no_checkLimit (watches : Bool) (s : State) (id : ReqId) (p : Serving.RouteM S E Cmd C A)
+    {id' : ReqId} {target : LimitTarget} {c : RateLimit.Table.Config} {k : String} {t n : Nat} :
+    Effect.checkLimit id' target c k t n ∉ (run watches s id p).2 := by
+  fun_induction run watches s id p
+  · simp
+  · assumption
+  · exact finish_no_checkLimit _ _ _
+  · simp
 
-/-- A request changes at most one rate-limit bucket: that under the name of the sub-router whose
-endpoint it is routed to. -/
-theorem enter_mounts (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request) :
-    (enter cfg s id request).1.mounts = s.mounts ∨
-      ∃ ep table, (cfg.router.route (Router.prepareRequest request)).endpoint = some ep ∧
-        (enter cfg s id request).1.mounts = s.mounts.insert ep.subRouter table := by
-  unfold enter
-  dsimp only
-  split
-  · exact .inl rfl
-  · split
-    · exact .inl rfl
-    · split
-      · exact .inl rfl
-      · split
-        · exact .inl rfl
-        · split
-          · exact .inl rfl
-          · cases hep : (cfg.router.route (Router.prepareRequest request)).endpoint with
+/-- Any mounted sub-router rate-limit check emitted by `afterTop` targets the `subRouter` of the
+endpoint the prepared request is routed to. -/
+theorem afterTop_mounts (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request)
+    {id' : ReqId} {name : String} {c : RateLimit.Table.Config} {k : String} {t n : Nat}
+    (hmem : Effect.checkLimit id' (.mount name) c k t n ∈ (afterTop cfg s id request).2) :
+    ∃ ep, (cfg.router.route (Router.prepareRequest request)).endpoint = some ep ∧
+      ep.subRouter = name := by
+  unfold afterTop at hmem
+  split at hmem
+  · simp at hmem
+  · split at hmem
+    · simp at hmem
+    · split at hmem
+      · simp at hmem
+      · split at hmem
+        · simp at hmem
+        · cases hep : (cfg.router.route (Router.prepareRequest request)).endpoint with
+          | none =>
+            simp only [hep] at hmem
+            exact absurd hmem (run_no_checkLimit _ _ _ _)
+          | some ep =>
+            simp only [hep] at hmem
+            cases hrl : ep.rateLimit with
             | none =>
-              left
-              simp only
-              split <;> first | rfl | (rw [run_mounts])
-            | some ep =>
-              cases hrl : ep.rateLimit with
+              simp only [hrl] at hmem
+              exact absurd hmem (run_no_checkLimit _ _ _ _)
+            | some policy =>
+              simp only [hrl] at hmem
+              cases hkey : policy.keyOf ((Router.prepareRequest request).resolveClient cfg.router.proxy)
+                  (Router.prepareRequest request) with
               | none =>
-                left
-                simp only [hrl]
-                split <;> first | rfl | (rw [run_mounts])
-              | some policy =>
-                refine .inr ⟨ep, (limited cfg policy (s.mounts[ep.subRouter]?.getD {})
-                  (Router.prepareRequest request)).2, rfl, ?_⟩
-                simp only [hrl]
-                split <;> first | rfl | (rw [run_mounts])
+                simp only [hkey] at hmem
+                exact absurd hmem (run_no_checkLimit _ _ _ _)
+              | some key =>
+                simp only [hkey, List.mem_singleton, Effect.checkLimit.injEq,
+                  LimitTarget.mount.injEq] at hmem
+                exact ⟨ep, rfl, hmem.2.1.symm⟩
 
-/-- **Each sub-router's rate limit has its own bucket**: a request leaves the bucket under `name`
-as it was, unless it is routed to an endpoint of the sub-router of that name. So no request to
+/-- A request entering `enter` checks at most one mounted sub-router rate-limit bucket: that under
+the name of the sub-router whose endpoint it is routed to. -/
+theorem enter_mounts (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request)
+    {id' : ReqId} {name : String} {c : RateLimit.Table.Config} {k : String} {t n : Nat}
+    (hmem : Effect.checkLimit id' (.mount name) c k t n ∈ (enter cfg s id request).2) :
+    ∃ ep, (cfg.router.route (Router.prepareRequest request)).endpoint = some ep ∧
+      ep.subRouter = name := by
+  unfold enter at hmem
+  cases htr : cfg.router.rateLimit with
+  | none =>
+    simp only [htr] at hmem
+    exact afterTop_mounts cfg s id request hmem
+  | some policy =>
+    simp only [htr] at hmem
+    cases hkey : policy.keyOf (request.resolveClient cfg.router.proxy) request with
+    | none =>
+      simp only [hkey] at hmem
+      exact afterTop_mounts cfg s id request hmem
+    | some key =>
+      simp only [hkey, List.mem_singleton] at hmem
+      cases hmem
+
+/-- **Each sub-router's rate limit has its own bucket**: a request never checks the shared rate-limit
+table of `name` unless it is routed to an endpoint of the sub-router of that name. So no request to
 one sub-router is counted against another's limit, whatever their prefixes. -/
 theorem enter_mounts_of_ne (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request)
     (name : String)
     (hne : ∀ ep, (cfg.router.route (Router.prepareRequest request)).endpoint = some ep →
-      ep.subRouter ≠ name) :
-    (enter cfg s id request).1.mounts[name]? = s.mounts[name]? := by
-  rcases enter_mounts cfg s id request with h | ⟨ep, table, hep, h⟩
-  · rw [h]
-  · rw [h, Std.HashMap.getElem?_insert]
-    simp [hne ep hep]
+      ep.subRouter ≠ name)
+    {id' : ReqId} {c : RateLimit.Table.Config} {k : String} {t n : Nat} :
+    Effect.checkLimit id' (.mount name) c k t n ∉ (enter cfg s id request).2 := by
+  intro hmem
+  obtain ⟨ep, hep, heq⟩ := enter_mounts cfg s id request hmem
+  exact hne ep hep heq
 
 end Lanes.Http.Serving

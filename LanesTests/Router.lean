@@ -852,18 +852,52 @@ def redirectRateLimitOk : Bool :=
   routedSlash.endpoint.isNone && r308a.status == 308 && r308b.status == 308
     && r200.status == 200 && r429.status == 429
 
+/-- Pure in-memory driver for `Serving.enter` that performs `.checkLimit` effects against a shared
+`top` table and per-mount `mounts` map, mirroring `Serve.lean`'s `ShardedLimiter`. -/
+private def driveServingEffects.{v} {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (cfg : Serving.Config S E Cmd C A) (s : Serving.State)
+    (top : RateLimit.Table String) (mounts : Std.HashMap String (RateLimit.Table String)) :
+    Nat → List (Serving.Effect S E Cmd C A) →
+    Serving.State × RateLimit.Table String × Std.HashMap String (RateLimit.Table String) ×
+      List (Serving.Effect S E Cmd C A)
+  | 0, effs => (s, top, mounts, effs)
+  | _ + 1, [] => (s, top, mounts, [])
+  | fuel + 1, .checkLimit id target rlCfg key now_ms cost :: rest =>
+    let (ok, top, mounts) := match target with
+      | .top =>
+        let (ok, top') := RateLimit.Table.allow rlCfg top key now_ms cost
+        (ok, top', mounts)
+      | .mount name =>
+        let tab := mounts[name]?.getD {}
+        let (ok, tab') := RateLimit.Table.allow rlCfg tab key now_ms cost
+        (ok, top, mounts.insert name tab')
+    let (s', effs') := Serving.step cfg s (.limitChecked id ok)
+    driveServingEffects cfg s' top mounts fuel (effs' ++ rest)
+  | fuel + 1, e :: rest =>
+    let (s', top', mounts', more) := driveServingEffects cfg s top mounts fuel rest
+    (s', top', mounts', e :: more)
+
+private def driveServingEnter.{v} {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    (cfg : Serving.Config S E Cmd C A) (s : Serving.State)
+    (top : RateLimit.Table String) (mounts : Std.HashMap String (RateLimit.Table String))
+    (id : Lanes.Runtime.ReqId) (req : Request) :
+    Serving.State × RateLimit.Table String × Std.HashMap String (RateLimit.Table String) ×
+      List (Serving.Effect S E Cmd C A) :=
+  let (s1, effs1) := Serving.enter cfg s id req
+  driveServingEffects cfg s1 top mounts 16 effs1
+
 def servingTopRateLimitLiveOk : Bool :=
   let rl : RateLimitPolicy := {
     config := { bucket := { count := 1, period_ms := 60000, burst := 1 }, keys_max := 8, sweep_ms := 60000 }
     keyOf := fun _ _ => some "c-live" }
   let r : Router Unit String (TxnM Unit String) := Router.of [] (rateLimit := some rl)
   let cfg : Serving.Config Unit String (TxnM Unit String) := {
-    router := r, cores := 1, live := true, liveOffCore := false
+    router := r, live := true, liveOffCore := false
     script := fun _ => none, watches := true }
   let subReq : Request := { method := .post, path := Live.streamPath, arrived_ms := 1000 }
   let sseReq : Request := { method := .get, path := Live.streamPath, arrived_ms := 1000 }
-  let (s1, eff1) := Serving.enter cfg {} 1 subReq
-  let (s2, eff2) := Serving.enter cfg s1 2 sseReq
+  let (s1, top1, m1, eff1) := driveServingEnter cfg {} {} {} 1 subReq
+  let (s2, _, _, eff2) := driveServingEnter cfg s1 top1 m1 2 sseReq
   let is429 : List (Serving.Effect Unit String (TxnM Unit String)) → Bool
     | [.answer _ resp] => resp.status == 429
     | _ => false
@@ -986,15 +1020,15 @@ def subRouterNameTests : List (String × Bool) :=
     let (lb3, b1) := lb2.send req2
     let (_, b2) := lb3.send req2
     let cfg : Serving.Config Unit String (TxnM Unit String) := {
-      router := r, cores := 1, live := false, liveOffCore := false
+      router := r, live := false, liveOffCore := false
       script := fun _ => none, watches := false }
     let servedStatus : List (Serving.Effect Unit String (TxnM Unit String)) → Option Nat
       | [.answer _ resp] => some resp.status
       | _ => none
-    let (s1, e1) := Serving.enter cfg {} 1 req1
-    let (s2, e2) := Serving.enter cfg s1 2 req1
-    let (s3, e3) := Serving.enter cfg s2 3 req2
-    let (_, e4) := Serving.enter cfg s3 4 req2
+    let (s1, t1, m1, e1) := driveServingEnter cfg {} {} {} 1 req1
+    let (s2, t2, m2, e2) := driveServingEnter cfg s1 t1 m1 2 req1
+    let (s3, t3, m3, e3) := driveServingEnter cfg s2 t2 m2 3 req2
+    let (_, _, _, e4) := driveServingEnter cfg s3 t3 m3 4 req2
     a1.status == 200 && a2.status == 429 && b1.status == 200 && b2.status == 429
       && servedStatus e1 == some 200 && servedStatus e2 == some 429
       && servedStatus e3 == some 200 && servedStatus e4 == some 429
@@ -1925,13 +1959,13 @@ where
         let (lb1, lbOk) := (Loopback.ofSchema r id ()).send req
         let (_, lb429) := lb1.send req
         let cfg : Serving.Config Unit String (TxnM Unit String) := {
-          router := r, cores := 1, live := false, liveOffCore := false
+          router := r, live := false, liveOffCore := false
           script := fun _ => none, watches := false }
         let servedResp : List (Serving.Effect Unit String (TxnM Unit String)) → Option Response
           | [.answer _ resp] => some resp
           | _ => none
-        let (s1, effs1) := Serving.enter cfg {} 1 req
-        let (_, effs2) := Serving.enter cfg s1 2 req
+        let (s1, t1, m1, effs1) := driveServingEnter cfg {} {} {} 1 req
+        let (_, _, _, effs2) := driveServingEnter cfg s1 t1 m1 2 req
         lbOk.status == 200 && lbOk.header? "access-control-allow-origin" == some "https://sub.example"
           && lb429.status == 429 && lb429.header? "access-control-allow-origin" == some "https://sub.example"
           && (servedResp effs1).any (fun x => x.status == 200 && x.header? "access-control-allow-origin" == some "https://sub.example")
@@ -1957,7 +1991,7 @@ where
           allowHeaders := ["content-type"] }
         let r : Router Unit String (TxnM Unit String) := Router.of [] (cors := some corsCfg)
         let cfg : Serving.Config Unit String (TxnM Unit String) := {
-          router := r, cores := 1, live := true, liveOffCore := false
+          router := r, live := true, liveOffCore := false
           script := fun _ => none, watches := true }
         let servedResp : List (Serving.Effect Unit String (TxnM Unit String)) → Option Response
           | [.answer _ resp] => some resp
@@ -2353,13 +2387,18 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
         && liveCorsEdgeDeny.header? "access-control-allow-origin" == some "https://app.example"),
     ("cores: Bridge.prepare runs exactly once per request (#698)",
       prepBody == "prep=1"),
-    ("router: RateLimitPolicy.forCore divides rate 1/N via period_ms * cores and floors non-zero burst/keys_max at 1",
-      let rl : RateLimitPolicy := { config := { bucket := { burst := 16, count := 4, period_ms := 1000 }, keys_max := 100, sweep_ms := 5000 } }
-      let c8 := rl.forCore 8
-      let rlSmall : RateLimitPolicy := { config := { bucket := { burst := 2, count := 1, period_ms := 1000 }, keys_max := 3, sweep_ms := 5000 } }
-      let s8 := rlSmall.forCore 8
-      c8.config.bucket.burst == 2 && c8.config.bucket.count == 4 && c8.config.bucket.period_ms == 8000 && c8.config.keys_max == 12
-        && s8.config.bucket.burst == 1 && s8.config.bucket.count == 1 && s8.config.bucket.period_ms == 8000 && s8.config.keys_max == 1),
+    ("router: RateLimit.shardConfig preserves exact bucket (burst/count/period_ms) while sharding keys_max across 64 shards",
+      let big : RateLimit.Table.Config := { bucket := { burst := 16, count := 4, period_ms := 1000 }, keys_max := 640, sweep_ms := 5000 }
+      let small : RateLimit.Table.Config := { bucket := { burst := 2, count := 1, period_ms := 200 }, keys_max := 3, sweep_ms := 5000 }
+      let zero : RateLimit.Table.Config := { bucket := { burst := 2, count := 1, period_ms := 200 }, keys_max := 0, sweep_ms := 5000 }
+      let sBig := RateLimit.shardConfig big
+      let sSmall := RateLimit.shardConfig small
+      let sZero := RateLimit.shardConfig zero
+      RateLimit.shardCount == 64
+        && sBig.bucket == big.bucket && sBig.keys_max == 10
+        && sSmall.bucket == small.bucket && sSmall.keys_max == 1
+        && sZero.bucket == zero.bucket && sZero.keys_max == 0
+        && RateLimit.shardOf "127.0.0.1" == RateLimit.shardOf "127.0.0.1"),
     ("router: the endpoint answers a store fault of HandlerM.query/cmd 503/504 (JSON when Accept: application/json), and a handler has r.env and r.now_s",
       let sub : SubRouter SimStore String (fun α => Unit → Db.Outcome String α) Unit String := {
         name := "sub"
