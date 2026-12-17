@@ -22,9 +22,7 @@ package lanes where
   -- `cache_service <name> := …` declared below the package.
 
 private def cFlags : Array String :=
-  let warn := #["-Wall", "-Wextra", "-Werror", "-Wstrict-prototypes", "-Wshadow"]
-  if System.Platform.isWindows then #["-O2", "-DNDEBUG"] ++ warn
-  else #["-O2", "-fPIC", "-DNDEBUG"] ++ warn
+  #["-O2", "-fPIC", "-DNDEBUG", "-Wall", "-Wextra", "-Werror", "-Wstrict-prototypes", "-Wshadow"]
 
 /-- `native/lanes.c`: SHA-256, HMAC, PBKDF2, constant-time comparison and Argon2id from the
 OpenSSL that `native/ossl_abi.h` declares. -/
@@ -49,23 +47,11 @@ target verify pkg : FilePath := do
   buildO (pkg.buildDir / "native" / "verify.o") (src.zipWith (fun c _ => c) abi)
     #["-isystem", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "native").toString] cFlags
 
-/-- `native/wepoll/wepoll.c`: IOCP-backed epoll drop-in for Windows, vendored as released
-(`TRUST.md`), compiled and linked only on Windows. -/
-target wepoll pkg : FilePath := do
-  let src ← inputTextFile (pkg.dir / "native" / "wepoll" / "wepoll.c")
-  buildO (pkg.buildDir / "native" / "wepoll.o") src #[] #["-O2", "-DNDEBUG"]
-
 /-- `native/loop.c`: non-blocking sockets and their readiness, for the loop a core runs. -/
 target loop pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "loop.c")
-  if System.Platform.isWindows then
-    let header ← inputTextFile (pkg.dir / "native" / "wepoll" / "wepoll.h")
-    buildO (pkg.buildDir / "native" / "loop.o") (src.zipWith (fun c _ => c) header)
-      #["-isystem", (← getLeanIncludeDir).toString, "-isystem", (pkg.dir / "native" / "wepoll").toString]
-      cFlags
-  else
-    buildO (pkg.buildDir / "native" / "loop.o") src
-      #["-isystem", (← getLeanIncludeDir).toString] cFlags
+  buildO (pkg.buildDir / "native" / "loop.o") src
+    #["-isystem", (← getLeanIncludeDir).toString] cFlags
 
 /-- `native/aead.c`: AES-256-GCM and ChaCha20-Poly1305 over the OpenSSL `native/ossl_abi.h`
 declares. -/
@@ -88,10 +74,7 @@ lean_lib Lanes where
 lean_lib LanesLib where
   roots := #[`Lanes.Data, `Lanes.Lib]
   globs := #[.submodules `Lanes.Data, .submodules `Lanes.Lib]
-  moreLinkObjs :=
-    if System.Platform.isWindows then #[native, tls, verify, aead, loop, wepoll]
-    else #[native, tls, verify, aead, loop]
-  moreLinkArgs := if System.Platform.isWindows then #["-lws2_32", "-lcrypt32"] else #[]
+  moreLinkObjs := #[native, tls, verify, aead, loop]
 
 /-- Low-level runtime primitives: clock, environment, logging, signals, offload, socket I/O, and loop hooks (`Lanes/Runtime/`). -/
 @[default_target]
@@ -221,10 +204,9 @@ extension loading and no float in what Lanes declares. `SQLITE_DISABLE_LFS` keep
 symbols of the glibc Lean links against; `off_t` is 64 bits on every 64-bit system. -/
 target sqliteAmalgamation pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "sqlite" / "sqlite3.c")
-  let base := #["-O2", "-DNDEBUG", "-DSQLITE_THREADSAFE=1", "-DSQLITE_OMIT_LOAD_EXTENSION",
-    "-DSQLITE_DQS=0", "-DSQLITE_DEFAULT_MEMSTATUS=0", "-DSQLITE_OMIT_DEPRECATED",
-    "-DSQLITE_OMIT_SHARED_CACHE", "-DSQLITE_LIKE_DOESNT_MATCH_BLOBS"]
-  let flags := if System.Platform.isWindows then base else base ++ #["-fPIC", "-DSQLITE_DISABLE_LFS"]
+  let flags := #["-O2", "-fPIC", "-DNDEBUG", "-DSQLITE_DISABLE_LFS", "-DSQLITE_THREADSAFE=1",
+    "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_DQS=0", "-DSQLITE_DEFAULT_MEMSTATUS=0",
+    "-DSQLITE_OMIT_DEPRECATED", "-DSQLITE_OMIT_SHARED_CACHE", "-DSQLITE_LIKE_DOESNT_MATCH_BLOBS"]
   buildO (pkg.buildDir / "native" / "sqlite3.o") src #[] flags
 
 /-- `native/sqlite.c`, the binding of `Lanes/Services/Sqlite/IO/Binding.lean`. -/

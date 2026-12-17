@@ -165,9 +165,8 @@ def walkTests : IO (List (String × Bool)) := do
     IO.FS.writeFile (root / "SPEC.md") ""
     IO.FS.createDirAll (root / ".lake" / "build")
     IO.FS.writeFile (root / ".lake" / "build" / "x") ""
-    let linked ← if System.Platform.isWindows then pure true else do
-      let out ← IO.Process.output { cmd := "ln", args := #["-s", "..", (root / "App" / "loop").toString] }
-      pure (out.exitCode == 0)
+    let out ← IO.Process.output { cmd := "ln", args := #["-s", "..", (root / "App" / "loop").toString] }
+    let linked := out.exitCode == 0
     let paths := fun (r : Except String Snapshot) => match r with
       | .ok files => some (files.map (·.1))
       | .error _ => none

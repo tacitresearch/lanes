@@ -727,7 +727,7 @@ def scalingReuseAndLogRing : IO (List (String × Bool)) := do
   let perCore64 := cfg64.perCorePending_max 64
   let perCoreSmall := ({ gate := { pending_max := 8 } } : ServerConfig).perCorePending_max 4
   let scalingOk := perCore64 ≥ cfg64.gateMinPerCore && perCore64 == 64 && perCoreSmall == 8
-  -- SO_REUSEPORT multi-core serving (gracefully falls back to Acceptor on Windows).
+  -- SO_REUSEPORT multi-core serving (falls back to Acceptor if unsupported).
   let reuseSrv ← Http.serve (.respond fun _ => .text "reused\n")
     { port := 0, cores := 2, reusePort := true }
   let reuseOk ← stopOnThrow reuseSrv do

@@ -70,8 +70,8 @@ structure ServerConfig where
   gate : GateConfig := {}
   /-- Minimum per-core gate slots (capped by `gate.pending_max`) on high-core machines. -/
   gateMinPerCore : Nat := 64
-  /-- Use per-core `SO_REUSEPORT` listening sockets when supported (Linux/macOS); gracefully
-  falls back to the single-listener `Acceptor` thread on Windows (`wepoll`). -/
+  /-- Use per-core `SO_REUSEPORT` listening sockets when supported (Linux/macOS); falls back to
+  the single-listener `Acceptor` thread on unsupported kernels. -/
   reusePort : Bool := false
   /-- Bounded non-blocking access-log ring buffer capacity flushed by a background thread so slow
   stdout/stderr never stalls event-loop cores. -/

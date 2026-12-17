@@ -41,13 +41,12 @@ private def Trust.path : Trust → IO System.FilePath
   | .system => do
     if let some named ← IO.getEnv "SSL_CERT_FILE" then
       unless named.isEmpty do return named
-    if System.Platform.isWindows then return ""
     for path in systemFiles do
       if ← path.pathExists then return path
     throw (.userError "tls: no file of trusted certificates in any of the usual places")
 
-/-- POSIX `stat(2)` file mode (`st_mode`, following symlinks); `none` on Windows or when `stat`
-fails or `path` contains an embedded NUL byte. -/
+/-- POSIX `stat(2)` file mode (`st_mode`, following symlinks); `none` when `stat` fails or `path`
+contains an embedded NUL byte. -/
 @[extern "lanes_file_mode"]
 opaque fileMode (path : @& String) : IO (Option UInt32)
 

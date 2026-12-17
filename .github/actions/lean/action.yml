@@ -38,7 +38,7 @@ runs:
     - name: The openssl command and OpenSSL's headers, for the tests
       shell: bash
       run: |
-        if [ "$RUNNER_OS" = macOS ] || [ "$RUNNER_OS" = Windows ]; then exit 0; fi
+        if [ "$RUNNER_OS" = macOS ]; then exit 0; fi
         if command -v openssl >/dev/null && pkg-config --exists openssl 2>/dev/null; then exit 0; fi
         # A machine of our own may not let the runner use sudo; what is built does not need these,
         # and the tests that do fail without them.
@@ -79,37 +79,16 @@ runs:
           return 1
         }
         install_elan() {
-          if [ "$RUNNER_OS" = Windows ]; then
-            rm -rf /tmp/elan-init /tmp/elan-init.zip
-            mkdir -p /tmp/elan-init
-            curl -sSfL https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-pc-windows-msvc.zip -o /tmp/elan-init.zip
-            if command -v unzip >/dev/null 2>&1; then
-              unzip -qo /tmp/elan-init.zip -d /tmp/elan-init
-            elif command -v 7z >/dev/null 2>&1; then
-              7z x -y -o"$(cygpath -w /tmp/elan-init)" "$(cygpath -w /tmp/elan-init.zip)" >/dev/null
-            else
-              powershell.exe -NoProfile -Command "Expand-Archive -Force -LiteralPath '$(cygpath -w /tmp/elan-init.zip)' -DestinationPath '$(cygpath -w /tmp/elan-init)'"
-            fi
-            /tmp/elan-init/elan-init.exe -y --no-modify-path --default-toolchain none
-          else
-            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-              | sh -s -- -y --no-modify-path --default-toolchain none
-          fi
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --no-modify-path --default-toolchain none
         }
         elan_bin="$elan_home/bin/elan"
-        if [ "$RUNNER_OS" = Windows ]; then
-          elan_bin="$elan_home/bin/elan.exe"
-        fi
         if [ ! -x "$elan_bin" ]; then
           retry install_elan
         fi
-        if [ "$RUNNER_OS" = Windows ]; then
-          cygpath -w "$elan_home/bin" >> "$GITHUB_PATH"
-        else
-          echo "$elan_home/bin" >> "$GITHUB_PATH"
-        fi
+        echo "$elan_home/bin" >> "$GITHUB_PATH"
         # Runners on one machine share elan: one of them installs a new toolchain at a time.
-        # macOS and Windows have no flock, and their runners are GitHub's, one to a machine.
+        # macOS has no flock, and its runners are GitHub's, one to a machine.
         if command -v flock >/dev/null; then
           retry flock "$elan_home/.lanes-toolchain.lock" \
             "$elan_bin" toolchain install "$(cat lean-toolchain)"

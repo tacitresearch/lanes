@@ -200,8 +200,7 @@ def offline : Async (List (String × Bool)) := do
     let modeSome ← Tls.fileMode (dir / "hello").toString
     let modeMissing ← Tls.fileMode (dir / "missing-file").toString
     let modeNul ← Tls.fileMode ((dir / "hello").toString ++ "\x00")
-    let modeOk := if System.Platform.isWindows then modeSome.isNone && modeMissing.isNone && modeNul.isNone
-      else (modeSome.any fun m => (m &&& 0o170000) == 0o100000) && modeMissing.isNone && modeNul.isNone
+    let modeOk := (modeSome.any fun m => (m &&& 0o170000) == 0o100000) && modeMissing.isNone && modeNul.isNone
     let t1 ← Tls.Trusted.load trust
     let t2 ← Tls.Trusted.load trust
     let tRogue ← Tls.Trusted.load (.file (dir / "rogue.pem"))

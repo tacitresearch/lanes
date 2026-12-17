@@ -11,10 +11,10 @@ public import Lanes.Web.IO.Cores.Types
 /-!
 Connection acceptance for `Cores`:
 - Single-listener `Acceptor` thread using `Acceptor.decide` and `Acceptor.settle` to balance
-  connections across cores via non-blocking pipes (Linux, macOS, Windows/`wepoll`), with clamped
-  `UInt32` wait timeouts and zero-leak cleanup on startup failure.
+  connections across cores via non-blocking pipes (Linux, macOS), with clamped `UInt32` wait
+  timeouts and zero-leak cleanup on startup failure.
 - Optional per-core `SO_REUSEPORT` listener setup on Linux/macOS (`openReusePortListeners`),
-  gracefully falling back to the `Acceptor` thread on Windows (`wepoll`) or unsupported kernels.
+  falling back to the `Acceptor` thread on unsupported kernels.
 -/
 
 public section
@@ -116,8 +116,8 @@ def run (a : Acceptor cores) : BaseIO Unit := do
   a.finish
 
 /-- Open `cores` listening sockets bound to the same `(ipv4, port)` with `SO_REUSEPORT` when
-supported (Linux/macOS). Returns `none` on platforms without `SO_REUSEPORT` (e.g. Windows/`wepoll`),
-cleaning up any partially opened listeners on error with zero leaks. -/
+supported (Linux/macOS). Returns `none` on platforms without `SO_REUSEPORT`, cleaning up any
+partially opened listeners on error with zero leaks. -/
 def openReusePortListeners (ipv4 : UInt32) (port : UInt16) (cores : Nat)
     (backlog : UInt32 := 1024) : IO (Option (UInt16 × Array UInt32)) := do
   if cores == 0 then return none

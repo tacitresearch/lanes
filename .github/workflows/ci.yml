@@ -25,7 +25,7 @@ jobs:
   # When a pull request or merge queue group changes only documentation, `compile` still builds
   # and lints (checking doc links and generated files), and the other jobs are skipped.
   # `native_or_os` is true on push/workflow_dispatch or when OS/native/toolchain/CLI/CI files change,
-  # so pure Lean/proof/example PRs do not wait on macOS/Windows runners (which still run on main).
+  # so pure Lean/proof/example PRs do not wait on macOS runners (which still run on main).
   plan:
     runs-on: ubuntu-latest
     outputs:
@@ -76,7 +76,7 @@ jobs:
           if grep -qE "$os_re" <<<"$changed"; then
             echo "native_or_os=true" >> "$GITHUB_OUTPUT"
           else
-            echo "No native/OS/CLI/CI files changed: macOS and Windows run on main."
+            echo "No native/OS/CLI/CI files changed: macOS runs on main."
             echo "native_or_os=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -484,42 +484,13 @@ jobs:
           # With no database to reach it says so and refuses to start.
           if PGHOST=127.0.0.1 PGPORT=1 PGUSER=nobody .lake/build/bin/demo-app 8090; then exit 1; fi
 
-  # What a user on Windows does: native build (WSAPoll + Win32 primitives), pure tests, and a live
-  # HTTP/SSE example on GitHub's runner. Runs on every push to main, workflow_dispatch, and PRs
-  # touching native/OS/CLI/CI files.
-  windows:
-    needs: plan
-    if: needs.plan.outputs.code == 'true' && needs.plan.outputs.native_or_os == 'true' && github.event_name != 'merge_group'
-    runs-on: windows-latest
-    timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - id: lean
-        uses: ./.github/actions/lean
-      - name: Build
-        run: lake build --wfail
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .lake/build
-          key: ${{ steps.lean.outputs.build-key }}
-      - name: Pure tests
-        run: lake test -- pure
-      - name: Live HTTP and SSE example on WSAPoll
-        run: |
-          cd examples/chat
-          lake build --wfail
-          lake test
-
   # The one check branch protection requires. A job that is skipped counts as passed there, so
   # this job always runs. It fails unless `plan` and `compile` succeeded and every other job
-  # succeeded or was skipped: skipped because only documentation changed (or macOS/Windows on
+  # succeeded or was skipped: skipped because only documentation changed (or macOS on
   # pure-Lean PRs), since a job whose needs failed is skipped too, but then a job it needs has
   # failed.
   build:
-    needs: [plan, native-and-scripts, compile, check, oracle, test, app, examples, rookery, macos, macos-test, windows]
+    needs: [plan, native-and-scripts, compile, check, oracle, test, app, examples, rookery, macos, macos-test]
     if: always()
     runs-on: ubuntu-latest
     steps:
