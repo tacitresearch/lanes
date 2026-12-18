@@ -71,6 +71,16 @@ variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {L 
 
 @[simp] theorem evalOffload_compute (f : Unit → β) : lb.evalOffload (.compute f) = (lb, f ()) := rfl
 
+/-- A memory step is the instance's `Mem` step: the memory moves on and nothing else does. -/
+@[simp] theorem evalOffload_mem (op : L β) :
+    lb.evalOffload (.mem op) = ({ lb with memory := (lb.memory.step op).2 }, (lb.memory.step op).1) :=
+  rfl
+
+/-- A restart puts the memory back at its start and keeps the database and the clock. -/
+@[simp] theorem restart_memory : lb.restart.memory = lb.memory.restart := rfl
+@[simp] theorem restart_db : lb.restart.db = lb.db := rfl
+@[simp] theorem restart_now : lb.restart.now_ms = lb.now_ms := rfl
+
 @[simp] theorem runProgram_map {α' : Type w} (f : α → α') (p : RouteM.Of S E Cmd C A L α) :
     lb.runProgram (p.map f) = ((lb.runProgram p).1, f (lb.runProgram p).2) := by
   induction p generalizing lb with

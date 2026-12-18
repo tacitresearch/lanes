@@ -1087,6 +1087,9 @@ theorem commandsHold_randomBytes (n : Nat) :
 theorem commandsHold_compute {β : Type} (f : Unit → β) :
     RouteM.CommandsHold Allowed (run (compute f : HandlerM.Of S E Cmd C A L β)) := fun _ => trivial
 
+theorem commandsHold_mem {β : Type} (op : L β) :
+    RouteM.CommandsHold Allowed (run (mem op : HandlerM.Of S E Cmd C A L β)) := fun _ => trivial
+
 theorem commandsHold_call (request : C) (deadline_ms : Nat) :
     RouteM.CommandsHold Allowed (run (call request deadline_ms : HandlerM.Of S E Cmd C A L _)) :=
   fun _ => trivial

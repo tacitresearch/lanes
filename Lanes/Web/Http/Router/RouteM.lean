@@ -42,7 +42,9 @@ written with `do`, whose steps the server, `Loopback` and the model check all pe
   turns into a region that `live.js` refreshes when a commit changes what the query read
   (`docs/LIVE.md`);
 - `HandlerM.call`, `HandlerM.randomBytes`, `HandlerM.compute`: a modelled outside call, random
-  bytes, and pure work off the core's loop.
+  bytes, and pure work off the core's loop;
+- `HandlerM.mem op`: a step of the process memory of the instance serving the request
+  (`Lanes.Mem`, declared once by the application as a `Mem.Of`), lost when the instance restarts.
 
 A store fault ends the handler, and the endpoint answers it (`503` when nothing took effect,
 `504` after a commit or an outside call), so a handler matches only its own outcomes. Instead
@@ -788,6 +790,9 @@ theorem map_bindFrom.{w₁, w₂, w₃} {α : Type w₁} {β : Type w₂} {β' :
 @[simp] theorem run_compute {β : Type} (f : Unit → β) :
     run (compute f : HandlerM.Of S E Cmd C A L β) = .offload (.compute f) fun b => .done (.ok b) := rfl
 
+@[simp] theorem run_mem {β : Type} (op : L β) :
+    run (mem op : HandlerM.Of S E Cmd C A L β) = .offload (.mem op) fun b => .done (.ok b) := rfl
+
 @[simp] theorem run_call (request : C) (deadline_ms : Nat) :
     run (call request deadline_ms : HandlerM.Of S E Cmd C A L _) =
       .call request deadline_ms fun r => .done (.ok r) := rfl
@@ -1007,6 +1012,16 @@ value. -/
     (f : β → HandlerM.Of S E Cmd' C A L R) :
     answerAfter (Cmd := Cmd) e formatError request (andThen (compute g) f) =
       .offload (.compute g) fun b => answerAfter e formatError request (f b) := by
+  rw [answerAfter_andThen]; rfl
+
+/-- A step of the process memory has no fault and takes no effect on the store: the handler goes
+on with what the step answers. -/
+@[simp] theorem answerAfter_andThen_mem.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type r}
+    [RouteEnd S E Cmd C A L R] (e : Effects)
+    (formatError : Request → Nat → String → Response) (request : Request) (op : L β)
+    (f : β → HandlerM.Of S E Cmd' C A L R) :
+    answerAfter (Cmd := Cmd) e formatError request (andThen (mem op) f) =
+      .offload (.mem op) fun b => answerAfter e formatError request (f b) := by
   rw [answerAfter_andThen]; rfl
 
 /-- An outside call has no store fault: the handler goes on with its reply, an unknown one

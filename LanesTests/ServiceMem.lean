@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Check
+import Lanes.Proofs
 import LanesTests.Service
 
 /-! # Tests of process memory (`Mem`)
@@ -121,6 +122,17 @@ def hits (s : HitsSt) : List String :=
   (s.results.filterMap fun | (_, .response b) => some b | _ => none).mergeSort
 
 def hitsIdle (s : HitsSt) : Bool := s.todo.isEmpty && s.tasks.isEmpty && s.lost.isEmpty
+
+/-- `Loopback` steps the application's memory: from a fresh instance an `incr` answers one, the
+next answers two, and after a restart the count starts again. -/
+theorem loopback_steps_memory :
+    let lb := Http.Loopback.ofSchema hitsRouter tokenWrites.commands.run CounterDb.empty
+    let lb₁ := (lb.evalOffload (.mem CountOp.incr)).1
+    (lb.evalOffload (.mem CountOp.incr)).2 = 1 ∧ (lb₁.evalOffload (.mem CountOp.incr)).2 = 2 ∧
+      (lb₁.restart.evalOffload (.mem CountOp.incr)).2 = 1 := by
+  simp only [Http.Loopback.evalOffload_mem, Http.Loopback.restart_memory, Http.Loopback.ofSchema_memory,
+    Mem.start, Mem.held, Mem.Held.step, Mem.Held.restart]
+  exact ⟨rfl, rfl, rfl⟩
 
 def routeTests : List (String × Bool) :=
   let lb := Http.Loopback.ofSchema hitsRouter tokenWrites.commands.run CounterDb.empty
