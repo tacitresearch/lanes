@@ -164,10 +164,13 @@ private def shareable (spec : PublicSnapshot) (r : Response) : Bool :=
 /-- What a core of a router server holds in IO beside `Serving.State`: its store driver, shared
 cross-core sharded rate limiters, the work it sent off the core by request, the sources of the
 streams it holds, and active WebSocket cursors. -/
-private structure Shell (S E : Type) [DbState S] (Cmd : Type → Type v) (C A : Type) where
-  cfg : Serving.Config S E Cmd C A
+private structure Shell (S E : Type) [DbState S] (Cmd : Type → Type v) (C A : Type)
+    (L : Type → Type) where
+  cfg : Serving.Config S E Cmd C A L
   driver : Cores.Driver S E Cmd
-  opts : RouterOptions C A
+  opts : RouterOptions C A L
+  /-- The process memory, which every core of the process steps. -/
+  cell : MemCell L
   samples : Std.Mutex PublicSnapshot.Cache
   /-- At most one entry per admitted request. Never move request callbacks between cores. -/
   sampling : IO.Ref (Std.HashMap ReqId (PublicSnapshot.Key × Nat))
@@ -200,9 +203,9 @@ private structure Shell (S E : Type) [DbState S] (Cmd : Type → Type v) (C A : 
   lastWsEpoch : IO.Ref Nat
   lastWsPollMs : IO.Ref Nat
 
-variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
 
-private def Shell.moment (sh : Shell S E Cmd C A) : BaseIO Moment := do
+private def Shell.moment (sh : Shell S E Cmd C A L) : BaseIO Moment := do
   let now ← sh.place.wall_ms
   let seed := match ← (Random.randomUInt64).toBaseIO with
     | .ok s => s
@@ -211,16 +214,16 @@ private def Shell.moment (sh : Shell S E Cmd C A) : BaseIO Moment := do
 
 /-- Allocate a synthetic per-core `ReqId` disjoint from normal connection `ReqId`s so that
 disconnecting one subscriber never cancels the shared topic watch query. -/
-private def Shell.allocTopicReqId (sh : Shell S E Cmd C A) : BaseIO ReqId := do
+private def Shell.allocTopicReqId (sh : Shell S E Cmd C A L) : BaseIO ReqId := do
   let seq ← sh.nextTopicId.modifyGet fun n => (n, n + 1)
   return (1 <<< 61) + sh.place.index * Lanes.Runtime.idSpan + seq
 
 /-- Cancel any in-flight store query and offloaded work for socket `id`. Idempotent. -/
-private def Shell.cancelWs (sh : Shell S E Cmd C A) (id : ReqId) : BaseIO Unit := do
+private def Shell.cancelWs (sh : Shell S E Cmd C A L) (id : ReqId) : BaseIO Unit := do
   sh.driver.cancel id
   if let some cancel ← sh.away.modifyGet fun m => (m[id]?, m.erase id) then cancel
 
-private def Shell.performTopicActions (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey)
+private def Shell.performTopicActions (sh : Shell S E Cmd C A L) (key : WsTopic.TopicKey)
     (acts : List WsTopic.Action) : BaseIO Unit := do
   for act in acts do
     match act with
@@ -242,7 +245,7 @@ private def Shell.performTopicActions (sh : Shell S E Cmd C A) (key : WsTopic.To
       sh.cancelWs subId
       sh.place.wsPush subId (.close 1013 "topics full")
 
-private def Shell.leaveTopic (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey) (id : ReqId) :
+private def Shell.leaveTopic (sh : Shell S E Cmd C A L) (key : WsTopic.TopicKey) (id : ReqId) :
     BaseIO Unit := do
   let erased ← sh.wsTopics.modifyGet fun hub =>
     let (hub', erased) := hub.leave key id
@@ -257,7 +260,7 @@ private def Shell.leaveTopic (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey) (
       | none => m
 
 /-- Run one shared single-flight `poll` query for topic `key` on this core. -/
-private partial def Shell.pollTopic (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey) :
+private partial def Shell.pollTopic (sh : Shell S E Cmd C A L) (key : WsTopic.TopicKey) :
     BaseIO Unit := do
   let some entry := (← sh.topicMeta.get)[key]? | return
   let some topic := (← sh.wsTopics.get).topic? key | return
@@ -298,7 +301,7 @@ private partial def Shell.pollTopic (sh : Shell S E Cmd C A) (key : WsTopic.Topi
     if repoll then
       sh.pollTopic key
 
-private def Shell.leaveChangeTopic (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey) (id : ReqId) :
+private def Shell.leaveChangeTopic (sh : Shell S E Cmd C A L) (key : WsTopic.TopicKey) (id : ReqId) :
     BaseIO Unit := do
   let erased ← sh.wsChanges.atomically do
     let st ← get
@@ -315,7 +318,7 @@ private def Shell.leaveChangeTopic (sh : Shell S E Cmd C A) (key : WsTopic.Topic
       | some entry => m.insert key { entry with deliver := entry.deliver.erase id }
       | none => m
 
-private def Shell.failClosedChangeTargets (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey)
+private def Shell.failClosedChangeTargets (sh : Shell S E Cmd C A L) (key : WsTopic.TopicKey)
     (onLost : List WebSocket.Message) (targets : List ReqId) : BaseIO Unit := do
   if onLost.isEmpty then
     for subId in targets do
@@ -337,7 +340,7 @@ private def Shell.failClosedChangeTargets (sh : Shell S E Cmd C A) (key : WsTopi
 /-- Run one shared single-flight `onChanges` query for `WsWatch.changes` topic `key` on this core.
 Snapshots the eligible subscriber `targets` at drain time so subscribers joining while `onChanges`
 is in flight never receive older row values after their newer `onConnect` snapshot. -/
-private partial def Shell.pollChangeTopic (sh : Shell S E Cmd C A) (key : WsTopic.TopicKey) :
+private partial def Shell.pollChangeTopic (sh : Shell S E Cmd C A L) (key : WsTopic.TopicKey) :
     BaseIO Unit := do
   let some entry := (← sh.changeMeta.get)[key]? | return
   if entry.inFlight then
@@ -393,7 +396,7 @@ private partial def Shell.pollChangeTopic (sh : Shell S E Cmd C A) (key : WsTopi
         sh.pollChangeTopic key
 
 /-- Run `work` off the core for `id`, cancellable until it is told. -/
-private def Shell.offload {γ : Type} (sh : Shell S E Cmd C A) (id : ReqId) (work : IO γ)
+private def Shell.offload {γ : Type} (sh : Shell S E Cmd C A L) (id : ReqId) (work : IO γ)
     (told : Except Serving.Lost γ → BaseIO Unit) : BaseIO Unit := do
   let out ← IO.mkRef (none : Option γ)
   Lanes.Runtime.offloadKept sh.place.offloadCancellable (fun cancel => sh.away.modify (·.insert id cancel))
@@ -407,10 +410,10 @@ private def Shell.offload {γ : Type} (sh : Shell S E Cmd C A) (id : ReqId) (wor
     | .expired => told (.error .expired)
     | .stopped | .refused => told (.error .refused)
 
-/-- Run a generic `RouteM.Of S E Cmd C A α` on this core's driver/offload pool and deliver its
+/-- Run a generic `RouteM.Of S E Cmd C A L α` on this core's driver/offload pool and deliver its
 result (or `none` on offload loss) to `done`. -/
-private partial def Shell.runWsM.{u} {α : Type u} (sh : Shell S E Cmd C A) (id : ReqId)
-    (kind : String) (request : Request) (prog : RouteM.Of S E Cmd C A α)
+private partial def Shell.runWsM.{u} {α : Type u} (sh : Shell S E Cmd C A L) (id : ReqId)
+    (kind : String) (request : Request) (prog : RouteM.Of S E Cmd C A L α)
     (done : Option α → BaseIO Unit) : BaseIO Unit := do
   match prog with
   | .done a => done (some a)
@@ -428,8 +431,8 @@ private partial def Shell.runWsM.{u} {α : Type u} (sh : Shell S E Cmd C A) (id 
       | .error .refused => done none
       | .error .failed | .error .expired => sh.runWsM id kind request (k .unknown) done
   | .offload op k =>
-    let work := execOffloadIO (mintLiveToken sh.live request) op
-    if Serving.offCore (S := S) (E := E) (Cmd := Cmd) (C := C) (A := A) (.offload op) then
+    let work := execOffloadIO (mintLiveToken sh.live request) sh.cell op
+    if Serving.offCore (S := S) (E := E) (Cmd := Cmd) (C := C) (A := A) (L := L) (.offload op) then
       sh.offload id work fun
         | .ok g => sh.runWsM id kind request (k g) done
         | .error _ => done none
@@ -438,8 +441,8 @@ private partial def Shell.runWsM.{u} {α : Type u} (sh : Shell S E Cmd C A) (id 
       | .ok g => sh.runWsM id kind request (k g) done
       | .error _ => done none
 
-private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name : String)
-    (wsProg : WsProgram S E Cmd C A) (connectEpoch : Option Nat) : BaseIO WsActive := do
+private partial def Shell.mkWsActive (sh : Shell S E Cmd C A L) (id : ReqId) (name : String)
+    (wsProg : WsProgram S E Cmd C A L) (connectEpoch : Option Nat) : BaseIO WsActive := do
   let stateRef ← IO.mkRef wsProg.init
   let busyRef ← IO.mkRef false
   let pendingWatchRef ← IO.mkRef false
@@ -737,22 +740,22 @@ private partial def Shell.mkWsActive (sh : Shell S E Cmd C A) (id : ReqId) (name
 mutual
 
 /-- Tell the core's step `input` and perform what it says; the answer to a pull, if it was one. -/
-private partial def Shell.feed (sh : Shell S E Cmd C A) (input : Serving.Input S E Cmd C A) :
+private partial def Shell.feed (sh : Shell S E Cmd C A L) (input : Serving.Input S E Cmd C A L) :
     BaseIO (Option Stream.Part) := do
   let (state, effects) := Serving.step sh.cfg (← sh.state.get) input
   sh.state.set state
   sh.performAll effects
 
-private partial def Shell.performAll (sh : Shell S E Cmd C A) :
-    List (Serving.Effect S E Cmd C A) → BaseIO (Option Stream.Part)
+private partial def Shell.performAll (sh : Shell S E Cmd C A L) :
+    List (Serving.Effect S E Cmd C A L) → BaseIO (Option Stream.Part)
   | [] => pure none
   | e :: rest => do
     let first ← sh.perform e
     let later ← sh.performAll rest
     return first <|> later
 
-private partial def Shell.perform (sh : Shell S E Cmd C A) :
-    Serving.Effect S E Cmd C A → BaseIO (Option Stream.Part)
+private partial def Shell.perform (sh : Shell S E Cmd C A L) :
+    Serving.Effect S E Cmd C A L → BaseIO (Option Stream.Part)
   | .answer id response => do
     sh.wsConnectEpochs.modify (·.erase id)
     sh.place.answer (id, response)
@@ -813,10 +816,10 @@ private partial def Shell.perform (sh : Shell S E Cmd C A) :
     sh.place.answer (id, WebSocket.accept wsProg.protocol)
     return none
 
-private partial def Shell.ask (sh : Shell S E Cmd C A) (id : ReqId) (request : Request)
+private partial def Shell.ask (sh : Shell S E Cmd C A L) (id : ReqId) (request : Request)
     (kind : String) :
-    {γ : Type} → Db.Workflow.Ask (QueryM S E) Cmd OffloadOp E C A γ →
-    (γ → Serving.RouteM S E Cmd C A) → Bool → BaseIO Unit
+    {γ : Type} → Db.Workflow.Ask (QueryM S E) Cmd (OffloadOp L) E C A γ →
+    (γ → Serving.RouteM S E Cmd C A L) → Bool → BaseIO Unit
   | _, .query q, k, _ => do
     -- Serving has already routed and checked policy and limits. Never intercept
     -- commands, authentication queries, or reads for callers sending credentials.
@@ -856,7 +859,7 @@ private partial def Shell.ask (sh : Shell S E Cmd C A) (id : ReqId) (request : R
       | .error .refused => discard <| sh.feed (.lost id .refused)
       | .error .failed | .error .expired => discard <| sh.feed (.resumed id (k .unknown))
   | _, .offload op, k, offCore => do
-    let work := execOffloadIO (mintLiveToken sh.live request) op
+    let work := execOffloadIO (mintLiveToken sh.live request) sh.cell op
     if offCore then
       sh.offload id work fun
         | .ok g => discard <| sh.feed (.resumed id (k g))
@@ -868,7 +871,7 @@ private partial def Shell.ask (sh : Shell S E Cmd C A) (id : ReqId) (request : R
 
 /-- What steps `source` on the core for the stream of `id`: a step that needs work sends it off
 the core, and the part it gives is the next step's. -/
-private partial def Shell.source (sh : Shell S E Cmd C A) (id : ReqId)
+private partial def Shell.source (sh : Shell S E Cmd C A L) (id : ReqId)
     (source : StreamSource C A) : BaseIO (BaseIO Serving.Stepped) := do
   let at_ ← IO.mkRef (some source.init)
   let back ← IO.mkRef (none : Option (Except Serving.Lost (Option (ByteArray × source.State))))
@@ -908,7 +911,7 @@ end
 
 /-- Wait only for the same generation. A failed, cancelled or slow refresh cannot
 serve a stale board. Each waiting request also retains its normal gate deadline. -/
-private def Shell.finishSamples (sh : Shell S E Cmd C A) : BaseIO Unit := do
+private def Shell.finishSamples (sh : Shell S E Cmd C A L) : BaseIO Unit := do
   let waiting ← sh.sampling.get
   if waiting.isEmpty then return
   for (id, (key, generation)) in waiting do
@@ -922,7 +925,7 @@ private def Shell.finishSamples (sh : Shell S E Cmd C A) : BaseIO Unit := do
       discard <| sh.feed (.lost id .refused)
 
 /-- Re-run read-only `watch` queries for per-socket watches and active coalesced topics on this core. -/
-private def Shell.pollWsWatches (sh : Shell S E Cmd C A) : BaseIO Unit := do
+private def Shell.pollWsWatches (sh : Shell S E Cmd C A L) : BaseIO Unit := do
   let active ← sh.ws.get
   for (_, slot) in active.toList do
     slot.pollWatch
@@ -933,31 +936,33 @@ private def Shell.pollWsWatches (sh : Shell S E Cmd C A) : BaseIO Unit := do
   for key in changeKeys do
     sh.pollChangeTopic key
 
-private def Shell.wsAttached (sh : Shell S E Cmd C A) (id : ReqId) : BaseIO Unit := do
+private def Shell.wsAttached (sh : Shell S E Cmd C A L) (id : ReqId) : BaseIO Unit := do
   if let some slot := (← sh.ws.get)[id]? then
     slot.onAttached
 
-private def Shell.wsDeliver (sh : Shell S E Cmd C A) (id : ReqId) (index : Nat)
+private def Shell.wsDeliver (sh : Shell S E Cmd C A L) (id : ReqId) (index : Nat)
     (incoming : WebSocket.Session.Incoming) : BaseIO Unit := do
   match (← sh.ws.get)[id]? with
   | some slot => slot.deliver index incoming
   | none => sh.place.wsAnswer id index (.close 1000 "")
 
-private def Shell.wsClosed (sh : Shell S E Cmd C A) (id : ReqId) : BaseIO Unit := do
+private def Shell.wsClosed (sh : Shell S E Cmd C A L) (id : ReqId) : BaseIO Unit := do
   let slot? ← sh.ws.modifyGet fun m => (m[id]?, m.erase id)
   if let some slot := slot? then
     slot.onClosed
     sh.cancelWs id
 
-/-- Serve a `Router S E Cmd C A` on per-core event loops over an on-loop
+/-- Serve a `Router S E Cmd C A L` on per-core event loops over an on-loop
 `Cores.Backend S E Cmd`, which `Site.serve` makes of a store. Each core decides with
 `Serving.step` and its shell performs what it says: `.query`, `.watch`, and `.txn` on the core's
 `Driver`, `.call` and `.compute` off the core, live subscriptions and pulls on the live machine,
 each stream's source stepped on the core, and stateless `Endpoint.ws` WebSocket sessions. Fails
 closed at startup if two sub-routers share a name (`Router.subRoutersDistinct`) or any two mounted
-endpoints do (`Router.duplicateNames`). -/
-def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E Cmd)
-    (opts : RouterOptions C A := by exact {})
+endpoints do (`Router.duplicateNames`). The process keeps one copy of the application's memory
+(`Mem.Of`), which every core steps. -/
+def Site.serveBackend {M : Type} [Mem.Of L M] (router : Router S E Cmd C A L)
+    (backend : Cores.Backend S E Cmd)
+    (opts : RouterOptions C A L := by exact {})
     (runLiveQuery : Option ({β : Type} → QueryM S E β → IO (Outcome E β)) := none) : Site where
   start _ wake := do
     unless router.subRoutersDistinct do
@@ -1015,6 +1020,7 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
           wsEpoch.modify (· + 1)
       | none => pure (pure ())
     let samples ← Std.Mutex.new ({} : PublicSnapshot.Cache)
+    let cell := MemCell.ofRef (Mem.start L) (← IO.mkRef (Mem.start L).now)
     return {
       prepare := Router.lowercaseHeaders
       metrics := opts.metrics
@@ -1025,12 +1031,12 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
         let driver := backend.driver (← backend.openCore place.toLoopPlace)
         let wsChanges ← Std.Mutex.new ({} : CoreChanges)
         coreChangeHubs.atomically (modify (·.push wsChanges))
-        let sh : Shell S E Cmd C A := {
+        let sh : Shell S E Cmd C A L := {
           cfg := { router, live := live.isSome
                    liveOffCore := live.any (·.checkSession.isSome)
                    script := Live.scriptResponse?, watches := driver.watchQuery.isSome }
           sampling := ← IO.mkRef {}
-          driver, opts, samples, live, place, topLimiter, mountLimiters
+          driver, opts, cell, samples, live, place, topLimiter, mountLimiters
           state := ← IO.mkRef {}, away := ← IO.mkRef {}, sources := ← IO.mkRef {}
           ws := ← IO.mkRef {}, wsTopics := ← IO.mkRef {}, topicMeta := ← IO.mkRef {}
           wsChanges, changeMeta := ← IO.mkRef {}, wsConnectEpochs := ← IO.mkRef {}
@@ -1082,11 +1088,11 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
 
 /-- Serve `router` on per-core event loops over `store`: `run` gives each command its
 transaction, counted under `CmdKind.cmdKind` (or an explicit `kind`). -/
-def Site.serve {S E : Type} [Db.DbState S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {C A : Type}
-    (router : Router S E Cmd C A) (store : Db.Store S E)
+def Site.serve {S E : Type} [Db.DbState S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {C A : Type} {L : Type → Type}
+    {M : Type} [Mem.Of L M] (router : Router S E Cmd C A L) (store : Db.Store S E)
     (run : {R : Type} → Cmd R → Db.TxnM S E R)
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
-    (opts : RouterOptions C A := by exact {}) : Site :=
+    (opts : RouterOptions C A L := by exact {}) : Site :=
   Site.serveBackend router (store.backend.mapCmd fun c => (kind c, run c)) opts
     (runLiveQuery := some fun q => do Lanes.block (store.query "live.auth" (← Moment.read) q))
 

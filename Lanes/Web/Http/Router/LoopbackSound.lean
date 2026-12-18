@@ -18,31 +18,31 @@ universe v w
 
 namespace Loopback
 
-variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {α : Type w}
-  (lb : Loopback S E Cmd C A)
+variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {L : Type → Type} {α : Type w}
+  (lb : Loopback S E Cmd C A L)
 
 @[simp] theorem runProgram_done (a : α) : lb.runProgram (.done a) = (lb, a) := rfl
 
 @[simp] theorem runProgram_pure (a : α) :
-    lb.runProgram (pure a : RouteM.Of S E Cmd C A α) = (lb, a) := rfl
+    lb.runProgram (pure a : RouteM.Of S E Cmd C A L α) = (lb, a) := rfl
 
-@[simp] theorem runProgram_query (q : Db.QueryM S E β) (k : Db.Outcome E β → RouteM.Of S E Cmd C A α) :
+@[simp] theorem runProgram_query (q : Db.QueryM S E β) (k : Db.Outcome E β → RouteM.Of S E Cmd C A L α) :
     lb.runProgram (.query q k) = lb.runProgram (k (lb.runQuery lb.moment lb.db q)) := rfl
 
 @[simp] theorem runProgram_watch (q : Db.QueryM S E β)
-    (k : Db.Outcome E (β × Db.Version × List Db.Span) → RouteM.Of S E Cmd C A α) :
+    (k : Db.Outcome E (β × Db.Version × List Db.Span) → RouteM.Of S E Cmd C A L α) :
     lb.runProgram (.watch q k) = (lb.answer (.watch q)).1.runProgram (k (lb.answer (.watch q)).2) :=
   rfl
 
-@[simp] theorem runProgram_txn (c : Cmd β) (k : Db.Outcome E β → RouteM.Of S E Cmd C A α) :
+@[simp] theorem runProgram_txn (c : Cmd β) (k : Db.Outcome E β → RouteM.Of S E Cmd C A L α) :
     lb.runProgram (.txn c k) = (lb.answer (.txn c)).1.runProgram (k (lb.answer (.txn c)).2) := rfl
 
 @[simp] theorem runProgram_call (req : C) (deadline_ms : Nat)
-    (k : Lanes.Rpc.Reply A → RouteM.Of S E Cmd C A α) :
+    (k : Lanes.Rpc.Reply A → RouteM.Of S E Cmd C A L α) :
     lb.runProgram (.call req deadline_ms k) =
       (lb.answer (.call req deadline_ms)).1.runProgram (k (lb.answer (.call req deadline_ms)).2) := rfl
 
-@[simp] theorem runProgram_offload (op : OffloadOp β) (k : β → RouteM.Of S E Cmd C A α) :
+@[simp] theorem runProgram_offload (op : OffloadOp L β) (k : β → RouteM.Of S E Cmd C A L α) :
     lb.runProgram (.offload op k) = (lb.evalOffload op).1.runProgram (k (lb.evalOffload op).2) := rfl
 
 @[simp] theorem answer_query (q : Db.QueryM S E β) :
@@ -60,7 +60,7 @@ variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {α
     lb.answer (.call req deadline_ms) =
       ({ lb with nextCall := lb.nextCall + 1 }, lb.runCall lb.nextCall req deadline_ms) := rfl
 
-@[simp] theorem answer_offload (op : OffloadOp β) : lb.answer (.offload op) = lb.evalOffload op := rfl
+@[simp] theorem answer_offload (op : OffloadOp L β) : lb.answer (.offload op) = lb.evalOffload op := rfl
 
 @[simp] theorem evalOffload_liveToken (route : String) (v : Db.Version) (spans : List Db.Span) :
     lb.evalOffload (.liveToken route v spans) = (lb, lb.mint route v spans) := rfl
@@ -71,20 +71,22 @@ variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {α
 
 @[simp] theorem evalOffload_compute (f : Unit → β) : lb.evalOffload (.compute f) = (lb, f ()) := rfl
 
-@[simp] theorem runProgram_map {α' : Type w} (f : α → α') (p : RouteM.Of S E Cmd C A α) :
+@[simp] theorem runProgram_map {α' : Type w} (f : α → α') (p : RouteM.Of S E Cmd C A L α) :
     lb.runProgram (p.map f) = ((lb.runProgram p).1, f (lb.runProgram p).2) := by
   induction p generalizing lb with
   | done => rfl
   | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih => exact ih _ _
 
 section OfSchema
-variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
-  (router : Router S E Cmd C A) (runCmd : ∀ {β : Type}, Cmd β → Db.TxnM S E β) (init : S)
+variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+  {M : Type} [Mem.Of L M]
+  (router : Router S E Cmd C A L) (runCmd : ∀ {β : Type}, Cmd β → Db.TxnM S E β) (init : S)
   (runCall : (callId : Nat) → C → (deadline_ms : Nat) → Rpc.Reply A)
 
 @[simp] theorem ofSchema_db : (ofSchema router runCmd init runCall).db = init := rfl
 @[simp] theorem ofSchema_router : (ofSchema router runCmd init runCall).router = router := rfl
 @[simp] theorem ofSchema_runCall : (ofSchema router runCmd init runCall).runCall = runCall := rfl
+@[simp] theorem ofSchema_memory : (ofSchema router runCmd init runCall).memory = Mem.start L := rfl
 
 /-- A query in `ofSchema` is its run on the database: its value, or its abort. -/
 @[simp] theorem ofSchema_runQuery {β : Type} (m : Moment) (db : S) (q : Db.QueryM S E β) :
@@ -112,8 +114,8 @@ end Loopback
 namespace Loopback
 
 /-- A read program makes no live `.watch` query (so it never observes `lb.commits`). -/
-def NoWatch {S E C A : Type} [Db.DbState S] {α : Type w} :
-    ReadRouteM.Of S E C A α → Prop
+def NoWatch {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w} :
+    ReadRouteM.Of S E C A L α → Prop
   | .done _ => True
   | .query _ k => ∀ o, NoWatch (k o)
   | .watch _ _ => False
@@ -123,10 +125,10 @@ def NoWatch {S E C A : Type} [Db.DbState S] {α : Type w} :
 
 /-- Every `.query q` (or `.watch q`) that `p` asks at `now_ms` and the current `rngCounter`
 evaluates to the same `Db.Outcome E β` under `q₁` and `q₂`. -/
-def ReadQueriesAgree {S E C A : Type} [Db.DbState S] {α : Type w}
+def ReadQueriesAgree {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w}
     (now_ms : Nat)
     (q₁ q₂ : ∀ {β : Type}, Moment → Db.QueryM S E β → Db.Outcome E β) :
-    Nat → ReadRouteM.Of S E C A α → Prop
+    Nat → ReadRouteM.Of S E C A L α → Prop
   | _, .done _ => True
   | rng, .query q k =>
     let m : Moment := { now_ms, seed := UInt64.ofNat rng }
@@ -144,9 +146,10 @@ def ReadQueriesAgree {S E C A : Type} [Db.DbState S] {α : Type w}
     ∀ (b : { b : ByteArray // b.size = n }), ReadQueriesAgree now_ms q₁ q₂ (rng + 1) (k b)
   | rng, .offload (.liveToken ..) k => ∀ tok, ReadQueriesAgree now_ms q₁ q₂ rng (k tok)
   | rng, .offload (.compute f) k => ReadQueriesAgree now_ms q₁ q₂ rng (k (f ()))
+  | rng, .offload (.mem _) k => ∀ b, ReadQueriesAgree now_ms q₁ q₂ rng (k b)
 
-theorem NoWatch.map.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {α' : Type w'} (f : α → α') :
-    ∀ {p : ReadRouteM.Of S E C A α}, NoWatch p → NoWatch (p.map f)
+theorem NoWatch.map.{w'} {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w} {α' : Type w'} (f : α → α') :
+    ∀ {p : ReadRouteM.Of S E C A L α}, NoWatch p → NoWatch (p.map f)
   | .done _, _ => trivial
   | .query _ _, h => fun o => NoWatch.map f (h o)
   | .watch _ _, h => h
@@ -154,9 +157,9 @@ theorem NoWatch.map.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {α' : Ty
   | .call _ _ _, h => fun r => NoWatch.map f (h r)
   | .offload _ _, h => fun b => NoWatch.map f (h b)
 
-theorem ReadQueriesAgree.map.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {α' : Type w'}
+theorem ReadQueriesAgree.map.{w'} {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w} {α' : Type w'}
     {now_ms : Nat} {q₁ q₂ : ∀ {β : Type}, Moment → Db.QueryM S E β → Db.Outcome E β}
-    (f : α → α') {rng : Nat} {p : ReadRouteM.Of S E C A α}
+    (f : α → α') {rng : Nat} {p : ReadRouteM.Of S E C A L α}
     (h : ReadQueriesAgree now_ms q₁ q₂ rng p) :
     ReadQueriesAgree now_ms q₁ q₂ rng (p.map f) := by
   induction p generalizing rng with
@@ -170,9 +173,10 @@ theorem ReadQueriesAgree.map.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} 
     | randomBytes _ => exact fun b => ih b (h b)
     | liveToken _ _ _ => exact fun tok => ih tok (h tok)
     | compute _ => exact ih _ h
+    | mem _ => exact fun b => ih b (h b)
 
-theorem NoWatch.bind.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Type w'}
-    {p : ReadRouteM.Of S E C A α} {k : α → ReadRouteM.Of S E C A β}
+theorem NoWatch.bind.{w'} {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w} {β : Type w'}
+    {p : ReadRouteM.Of S E C A L α} {k : α → ReadRouteM.Of S E C A L β}
     (hp : NoWatch p) (hk : ∀ a, NoWatch (k a)) : NoWatch (p.bind k) := by
   induction p with
   | done a => exact hk a
@@ -182,9 +186,9 @@ theorem NoWatch.bind.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Ty
   | call _ _ _ ih => exact fun r => ih r (hp r)
   | offload _ _ ih => exact fun b => ih b (hp b)
 
-theorem ReadQueriesAgree.bind.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Type w'}
+theorem ReadQueriesAgree.bind.{w'} {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w} {β : Type w'}
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
-    {rng : Nat} {p : ReadRouteM.Of S E C A α} {k : α → ReadRouteM.Of S E C A β}
+    {rng : Nat} {p : ReadRouteM.Of S E C A L α} {k : α → ReadRouteM.Of S E C A L β}
     (hp : ReadQueriesAgree now_ms q₁ q₂ rng p)
     (hk : ∀ a rng', ReadQueriesAgree now_ms q₁ q₂ rng' (k a)) :
     ReadQueriesAgree now_ms q₁ q₂ rng (p.bind k) := by
@@ -199,9 +203,10 @@ theorem ReadQueriesAgree.bind.{w'} {S E C A : Type} [Db.DbState S] {α : Type w}
     | randomBytes _ => exact fun b => ih b (hp b)
     | liveToken _ _ _ => exact fun tok => ih tok (hp tok)
     | compute _ => exact ih _ hp
+    | mem _ => exact fun b => ih b (hp b)
 
-theorem NoWatch.bindFrom.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Type w'}
-    {e : Effects} {p : ReadRouteM.Of S E C A α} {k : Effects → α → ReadRouteM.Of S E C A β}
+theorem NoWatch.bindFrom.{w'} {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w} {β : Type w'}
+    {e : Effects} {p : ReadRouteM.Of S E C A L α} {k : Effects → α → ReadRouteM.Of S E C A L β}
     (hp : NoWatch p) (hk : ∀ e a, NoWatch (k e a)) : NoWatch (HandlerM.bindFrom e p k) := by
   induction p generalizing e with
   | done a => exact hk e a
@@ -211,10 +216,10 @@ theorem NoWatch.bindFrom.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β 
   | call _ _ _ ih => exact fun r => ih r (hp r)
   | offload _ _ ih => exact fun b => ih b (hp b)
 
-theorem ReadQueriesAgree.bindFrom.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Type w'}
+theorem ReadQueriesAgree.bindFrom.{w'} {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w} {β : Type w'}
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
-    {rng : Nat} {e : Effects} {p : ReadRouteM.Of S E C A α}
-    {k : Effects → α → ReadRouteM.Of S E C A β}
+    {rng : Nat} {e : Effects} {p : ReadRouteM.Of S E C A L α}
+    {k : Effects → α → ReadRouteM.Of S E C A L β}
     (hp : ReadQueriesAgree now_ms q₁ q₂ rng p)
     (hk : ∀ e a rng', ReadQueriesAgree now_ms q₁ q₂ rng' (k e a)) :
     ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.bindFrom e p k) := by
@@ -229,30 +234,31 @@ theorem ReadQueriesAgree.bindFrom.{w'} {S E C A : Type} [Db.DbState S] {α : Typ
     | randomBytes _ => exact fun b => ih b (hp b)
     | liveToken _ _ _ => exact fun tok => ih tok (hp tok)
     | compute _ => exact ih _ hp
+    | mem _ => exact fun b => ih b (hp b)
 
 /-! ### A read handler's program (`HandlerM`) -/
 
-theorem NoWatch.handlerPure {S E C A : Type} [Db.DbState S] {α : Type w} (a : α) :
-    NoWatch (HandlerM.run (pure a : ReadHandlerM.Of S E C A α)) := trivial
+theorem NoWatch.handlerPure {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w} (a : α) :
+    NoWatch (HandlerM.run (pure a : ReadHandlerM.Of S E C A L α)) := trivial
 
-theorem ReadQueriesAgree.handlerPure {S E C A : Type} [Db.DbState S] {α : Type w}
+theorem ReadQueriesAgree.handlerPure {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w}
     {now_ms : Nat} {q₁ q₂ : ∀ {β : Type}, Moment → Db.QueryM S E β → Db.Outcome E β}
     {rng : Nat} (a : α) :
-    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (pure a : ReadHandlerM.Of S E C A α)) :=
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (pure a : ReadHandlerM.Of S E C A L α)) :=
   trivial
 
-theorem NoWatch.handlerAndThen.{w'} {S E C A : Type} [Db.DbState S] {α : Type w} {β : Type w'}
-    {m : ReadHandlerM.Of S E C A α} {f : α → ReadHandlerM.Of S E C A β}
+theorem NoWatch.handlerAndThen.{w'} {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w} {β : Type w'}
+    {m : ReadHandlerM.Of S E C A L α} {f : α → ReadHandlerM.Of S E C A L β}
     (hm : NoWatch (HandlerM.run m)) (hf : ∀ a, NoWatch (HandlerM.run (f a))) :
     NoWatch (HandlerM.run (HandlerM.andThen m f)) :=
   NoWatch.bind hm fun
     | .ok a => hf a
     | .error _ => trivial
 
-theorem ReadQueriesAgree.handlerAndThen.{w'} {S E C A : Type} [Db.DbState S] {α : Type w}
+theorem ReadQueriesAgree.handlerAndThen.{w'} {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w}
     {β : Type w'}
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
-    {rng : Nat} {m : ReadHandlerM.Of S E C A α} {f : α → ReadHandlerM.Of S E C A β}
+    {rng : Nat} {m : ReadHandlerM.Of S E C A L α} {f : α → ReadHandlerM.Of S E C A L β}
     (hm : ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run m))
     (hf : ∀ a rng', ReadQueriesAgree now_ms q₁ q₂ rng' (HandlerM.run (f a))) :
     ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.andThen m f)) :=
@@ -260,109 +266,109 @@ theorem ReadQueriesAgree.handlerAndThen.{w'} {S E C A : Type} [Db.DbState S] {α
     | .ok a, rng' => hf a rng'
     | .error _, _ => trivial
 
-theorem NoWatch.handlerBind {S E C A : Type} [Db.DbState S] {α β : Type w}
-    {m : ReadHandlerM.Of S E C A α} {f : α → ReadHandlerM.Of S E C A β}
+theorem NoWatch.handlerBind {S E C A : Type} {L : Type → Type} [Db.DbState S] {α β : Type w}
+    {m : ReadHandlerM.Of S E C A L α} {f : α → ReadHandlerM.Of S E C A L β}
     (hm : NoWatch (HandlerM.run m)) (hf : ∀ a, NoWatch (HandlerM.run (f a))) :
     NoWatch (HandlerM.run (m >>= f)) :=
   NoWatch.handlerAndThen hm hf
 
-theorem ReadQueriesAgree.handlerBind {S E C A : Type} [Db.DbState S] {α β : Type w}
+theorem ReadQueriesAgree.handlerBind {S E C A : Type} {L : Type → Type} [Db.DbState S] {α β : Type w}
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
-    {rng : Nat} {m : ReadHandlerM.Of S E C A α} {f : α → ReadHandlerM.Of S E C A β}
+    {rng : Nat} {m : ReadHandlerM.Of S E C A L α} {f : α → ReadHandlerM.Of S E C A L β}
     (hm : ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run m))
     (hf : ∀ a rng', ReadQueriesAgree now_ms q₁ q₂ rng' (HandlerM.run (f a))) :
     ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (m >>= f)) :=
   ReadQueriesAgree.handlerAndThen hm hf
 
-@[simp] theorem NoWatch.handlerStreamResponse {S E C A : Type} [Db.DbState S] (status : Nat)
+@[simp] theorem NoWatch.handlerStreamResponse {S E C A : Type} {L : Type → Type} [Db.DbState S] (status : Nat)
     (headers : List (String × String)) (chunks : List ByteArray) :
-    NoWatch (HandlerM.run (HandlerM.streamResponse status headers chunks : ReadHandlerM.Of S E C A _)) :=
+    NoWatch (HandlerM.run (HandlerM.streamResponse status headers chunks : ReadHandlerM.Of S E C A L _)) :=
   trivial
 
-@[simp] theorem NoWatch.handlerStreamPullResponse {S E C A : Type} [Db.DbState S] (status : Nat)
+@[simp] theorem NoWatch.handlerStreamPullResponse {S E C A : Type} {L : Type → Type} [Db.DbState S] (status : Nat)
     (headers : List (String × String)) (source : StreamSource C A) :
     NoWatch (HandlerM.run
-      (HandlerM.streamPullResponse status headers source : ReadHandlerM.Of S E C A _)) :=
+      (HandlerM.streamPullResponse status headers source : ReadHandlerM.Of S E C A L _)) :=
   trivial
 
-@[simp] theorem ReadQueriesAgree.handlerStreamResponse {S E C A : Type} [Db.DbState S]
+@[simp] theorem ReadQueriesAgree.handlerStreamResponse {S E C A : Type} {L : Type → Type} [Db.DbState S]
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
     {rng : Nat} (status : Nat) (headers : List (String × String)) (chunks : List ByteArray) :
     ReadQueriesAgree now_ms q₁ q₂ rng
-      (HandlerM.run (HandlerM.streamResponse status headers chunks : ReadHandlerM.Of S E C A _)) :=
+      (HandlerM.run (HandlerM.streamResponse status headers chunks : ReadHandlerM.Of S E C A L _)) :=
   trivial
 
-@[simp] theorem ReadQueriesAgree.handlerStreamPullResponse {S E C A : Type} [Db.DbState S]
+@[simp] theorem ReadQueriesAgree.handlerStreamPullResponse {S E C A : Type} {L : Type → Type} [Db.DbState S]
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
     {rng : Nat} (status : Nat) (headers : List (String × String)) (source : StreamSource C A) :
     ReadQueriesAgree now_ms q₁ q₂ rng
-      (HandlerM.run (HandlerM.streamPullResponse status headers source : ReadHandlerM.Of S E C A _)) :=
+      (HandlerM.run (HandlerM.streamPullResponse status headers source : ReadHandlerM.Of S E C A L _)) :=
   trivial
 
-theorem NoWatch.handlerFail {S E C A : Type} [Db.DbState S] {α : Type w} (fault : StoreFault) :
-    NoWatch (HandlerM.run (HandlerM.fail fault : ReadHandlerM.Of S E C A α)) := trivial
+theorem NoWatch.handlerFail {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w} (fault : StoreFault) :
+    NoWatch (HandlerM.run (HandlerM.fail fault : ReadHandlerM.Of S E C A L α)) := trivial
 
-theorem ReadQueriesAgree.handlerFail {S E C A : Type} [Db.DbState S] {α : Type w}
+theorem ReadQueriesAgree.handlerFail {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w}
     {now_ms : Nat} {q₁ q₂ : ∀ {β : Type}, Moment → Db.QueryM S E β → Db.Outcome E β}
     {rng : Nat} (fault : StoreFault) :
-    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.fail fault : ReadHandlerM.Of S E C A α)) :=
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.fail fault : ReadHandlerM.Of S E C A L α)) :=
   trivial
 
-@[simp] theorem NoWatch.handlerRandomBytes {S E C A : Type} [Db.DbState S] (n : Nat) :
-    NoWatch (HandlerM.run (HandlerM.randomBytes n : ReadHandlerM.Of S E C A _)) := fun _ => trivial
+@[simp] theorem NoWatch.handlerRandomBytes {S E C A : Type} {L : Type → Type} [Db.DbState S] (n : Nat) :
+    NoWatch (HandlerM.run (HandlerM.randomBytes n : ReadHandlerM.Of S E C A L _)) := fun _ => trivial
 
-@[simp] theorem ReadQueriesAgree.handlerRandomBytes {S E C A : Type} [Db.DbState S]
+@[simp] theorem ReadQueriesAgree.handlerRandomBytes {S E C A : Type} {L : Type → Type} [Db.DbState S]
     {now_ms : Nat} {q₁ q₂ : ∀ {β : Type}, Moment → Db.QueryM S E β → Db.Outcome E β}
     {rng : Nat} (n : Nat) :
     ReadQueriesAgree now_ms q₁ q₂ rng
-      (HandlerM.run (HandlerM.randomBytes n : ReadHandlerM.Of S E C A _)) := fun _ => trivial
+      (HandlerM.run (HandlerM.randomBytes n : ReadHandlerM.Of S E C A L _)) := fun _ => trivial
 
-@[simp] theorem NoWatch.handlerCompute {S E C A β : Type} [Db.DbState S] (f : Unit → β) :
-    NoWatch (HandlerM.run (HandlerM.compute f : ReadHandlerM.Of S E C A β)) := fun _ => trivial
+@[simp] theorem NoWatch.handlerCompute {S E C A β : Type} {L : Type → Type} [Db.DbState S] (f : Unit → β) :
+    NoWatch (HandlerM.run (HandlerM.compute f : ReadHandlerM.Of S E C A L β)) := fun _ => trivial
 
-@[simp] theorem ReadQueriesAgree.handlerCompute {S E C A β : Type} [Db.DbState S]
+@[simp] theorem ReadQueriesAgree.handlerCompute {S E C A β : Type} {L : Type → Type} [Db.DbState S]
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
     {rng : Nat} (f : Unit → β) :
     ReadQueriesAgree now_ms q₁ q₂ rng
-      (HandlerM.run (HandlerM.compute f : ReadHandlerM.Of S E C A β)) := trivial
+      (HandlerM.run (HandlerM.compute f : ReadHandlerM.Of S E C A L β)) := trivial
 
-@[simp] theorem NoWatch.handlerCall {S E C A : Type} [Db.DbState S] (request : C)
+@[simp] theorem NoWatch.handlerCall {S E C A : Type} {L : Type → Type} [Db.DbState S] (request : C)
     (deadline_ms : Nat) :
-    NoWatch (HandlerM.run (HandlerM.call request deadline_ms : ReadHandlerM.Of S E C A _)) :=
+    NoWatch (HandlerM.run (HandlerM.call request deadline_ms : ReadHandlerM.Of S E C A L _)) :=
   fun _ => trivial
 
-@[simp] theorem ReadQueriesAgree.handlerCall {S E C A : Type} [Db.DbState S]
+@[simp] theorem ReadQueriesAgree.handlerCall {S E C A : Type} {L : Type → Type} [Db.DbState S]
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
     {rng : Nat} (request : C) (deadline_ms : Nat) :
     ReadQueriesAgree now_ms q₁ q₂ rng
-      (HandlerM.run (HandlerM.call request deadline_ms : ReadHandlerM.Of S E C A _)) :=
+      (HandlerM.run (HandlerM.call request deadline_ms : ReadHandlerM.Of S E C A L _)) :=
   fun _ => trivial
 
 /-- A `RouteM` step lifted into a handler asks what the step asks. -/
-theorem NoWatch.handlerLift {S E C A : Type} [Db.DbState S] {α : Type w}
-    {p : ReadRouteM.Of S E C A α} (h : NoWatch p) :
-    NoWatch (HandlerM.run (monadLift p : ReadHandlerM.Of S E C A α)) :=
+theorem NoWatch.handlerLift {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w}
+    {p : ReadRouteM.Of S E C A L α} (h : NoWatch p) :
+    NoWatch (HandlerM.run (monadLift p : ReadHandlerM.Of S E C A L α)) :=
   NoWatch.map _ h
 
-theorem ReadQueriesAgree.handlerLift {S E C A : Type} [Db.DbState S] {α : Type w}
+theorem ReadQueriesAgree.handlerLift {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w}
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
-    {rng : Nat} {p : ReadRouteM.Of S E C A α} (h : ReadQueriesAgree now_ms q₁ q₂ rng p) :
-    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (monadLift p : ReadHandlerM.Of S E C A α)) :=
+    {rng : Nat} {p : ReadRouteM.Of S E C A L α} (h : ReadQueriesAgree now_ms q₁ q₂ rng p) :
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (monadLift p : ReadHandlerM.Of S E C A L α)) :=
   ReadQueriesAgree.map _ h
 
-@[simp] theorem NoWatch.handlerQuery {S E C A β : Type} [Db.DbState S] (q : Db.QueryM S E β) :
-    NoWatch (HandlerM.run (HandlerM.query q : ReadHandlerM.Of S E C A _)) :=
+@[simp] theorem NoWatch.handlerQuery {S E C A β : Type} {L : Type → Type} [Db.DbState S] (q : Db.QueryM S E β) :
+    NoWatch (HandlerM.run (HandlerM.query q : ReadHandlerM.Of S E C A L _)) :=
   fun _ => trivial
 
 @[simp] theorem ReadQueriesAgree.handlerQuery {S E C A β : Type} [Db.DbState S]
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
     {rng : Nat} (q : Db.QueryM S E β)
     (hq : q₁ { now_ms, seed := UInt64.ofNat rng } q = q₂ { now_ms, seed := UInt64.ofNat rng } q) :
-    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.query q : ReadHandlerM.Of S E C A _)) :=
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.query q : ReadHandlerM.Of S E C A L _)) :=
   ⟨hq, trivial⟩
 
-@[simp] theorem NoWatch.handlerTotal {S E C A β : Type} [Db.DbState S] (q : Db.QueryM S Empty β) :
-    NoWatch (HandlerM.run (HandlerM.total q : ReadHandlerM.Of S E C A _)) :=
+@[simp] theorem NoWatch.handlerTotal {S E C A β : Type} {L : Type → Type} [Db.DbState S] (q : Db.QueryM S Empty β) :
+    NoWatch (HandlerM.run (HandlerM.total q : ReadHandlerM.Of S E C A L _)) :=
   fun o => by cases o <;> trivial
 
 @[simp] theorem ReadQueriesAgree.handlerTotal {S E C A β : Type} [Db.DbState S]
@@ -370,15 +376,15 @@ theorem ReadQueriesAgree.handlerLift {S E C A : Type} [Db.DbState S] {α : Type 
     {rng : Nat} (q : Db.QueryM S Empty β)
     (hq : q₁ { now_ms, seed := UInt64.ofNat rng } (q.mapError nofun) =
       q₂ { now_ms, seed := UInt64.ofNat rng } (q.mapError nofun)) :
-    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.total q : ReadHandlerM.Of S E C A _)) :=
+    ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.total q : ReadHandlerM.Of S E C A L _)) :=
   ⟨hq, by
     dsimp only
     cases q₁ { now_ms, seed := UInt64.ofNat rng } (q.mapError nofun) <;> trivial⟩
 
-@[simp] theorem ReadQueriesAgree.handlerLive {S E C A β : Type} [Db.DbState S]
+@[simp] theorem ReadQueriesAgree.handlerLive {S E C A β : Type} {L : Type → Type} [Db.DbState S]
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
     {rng : Nat} (request : Request) (q : Db.QueryM S E β)
-    (k : Except E (β × LiveToken) → ReadHandlerM.Of S E C A Response)
+    (k : Except E (β × LiveToken) → ReadHandlerM.Of S E C A L Response)
     (hq : q₁ { now_ms, seed := UInt64.ofNat rng } q = q₂ { now_ms, seed := UInt64.ofNat rng } q)
     (hk : ∀ r, ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (k r))) :
     ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (HandlerM.live request q k)) := by
@@ -390,10 +396,10 @@ theorem ReadQueriesAgree.handlerLift {S E C A : Type} [Db.DbState S] {α : Type 
   | failed _ => trivial
   | unknown _ => trivial
 
-@[simp] theorem ReadQueriesAgree.handlerLiveTotal {S E C A β : Type} [Db.DbState S]
+@[simp] theorem ReadQueriesAgree.handlerLiveTotal {S E C A β : Type} {L : Type → Type} [Db.DbState S]
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
     {rng : Nat} (request : Request) (q : Db.QueryM S Empty β)
-    (k : β → LiveToken → ReadHandlerM.Of S E C A Response)
+    (k : β → LiveToken → ReadHandlerM.Of S E C A L Response)
     (hq : q₁ { now_ms, seed := UInt64.ofNat rng } (q.mapError nofun) =
       q₂ { now_ms, seed := UInt64.ofNat rng } (q.mapError nofun))
     (hk : ∀ a tok, ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run (k a tok))) :
@@ -407,30 +413,31 @@ theorem ReadQueriesAgree.handlerLift {S E C A : Type} [Db.DbState S] {α : Type 
   | unknown _ => trivial
 
 /-- The endpoint's program for a read handler asks no live query when the handler asks none. -/
-theorem NoWatch.handlerAnswer {S E C A : Type} [Db.DbState S] {Cmd : Type → Type v}
-    {R : Type r} [RouteEnd S E Cmd C A R]
+theorem NoWatch.handlerAnswer {S E C A : Type} {L : Type → Type} [Db.DbState S] {Cmd : Type → Type v}
+    {R : Type r} [RouteEnd S E Cmd C A L R]
     (formatError : Request → Nat → String → Response) (request : Request)
-    {m : ReadHandlerM.Of S E C A R} (h : NoWatch (HandlerM.run m)) :
+    {m : ReadHandlerM.Of S E C A L R} (h : NoWatch (HandlerM.run m)) :
     NoWatch (HandlerM.answer (Cmd := Cmd) formatError request m) :=
   NoWatch.bindFrom h fun _ _ => trivial
 
 /-- The endpoint's program for a read handler asks the handler's queries and no other. -/
-theorem ReadQueriesAgree.handlerAnswer {S E C A : Type} [Db.DbState S] {Cmd : Type → Type v}
-    {R : Type r} [RouteEnd S E Cmd C A R]
+theorem ReadQueriesAgree.handlerAnswer {S E C A : Type} {L : Type → Type} [Db.DbState S] {Cmd : Type → Type v}
+    {R : Type r} [RouteEnd S E Cmd C A L R]
     {now_ms : Nat} {q₁ q₂ : ∀ {γ : Type}, Moment → Db.QueryM S E γ → Db.Outcome E γ}
     {rng : Nat} (formatError : Request → Nat → String → Response) (request : Request)
-    {m : ReadHandlerM.Of S E C A R} (h : ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run m)) :
+    {m : ReadHandlerM.Of S E C A L R} (h : ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.run m)) :
     ReadQueriesAgree now_ms q₁ q₂ rng (HandlerM.answer (Cmd := Cmd) formatError request m) :=
   ReadQueriesAgree.bindFrom h fun _ _ _ => trivial
 
 private theorem runProgram_read_congr_aux {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
-    {C A : Type} {α : Type w} (lb₁ lb₂ : Loopback S E Cmd C A)
+    {C A : Type} {L : Type → Type} {α : Type w} (lb₁ lb₂ : Loopback S E Cmd C A L)
     (hnow : lb₁.now_ms = lb₂.now_ms)
     (hrng : lb₁.rngCounter = lb₂.rngCounter)
     (hcall : lb₁.nextCall = lb₂.nextCall)
     (hrunCall : lb₁.runCall = lb₂.runCall)
     (hmint : lb₁.mint = lb₂.mint)
-    (p : ReadRouteM.Of S E C A α)
+    (hmemory : lb₁.memory = lb₂.memory)
+    (p : ReadRouteM.Of S E C A L α)
     (hwatch : NoWatch p ∨ lb₁.commits = lb₂.commits)
     (hagree : ReadQueriesAgree lb₁.now_ms
       (fun m q => lb₁.runQuery m lb₁.db q)
@@ -448,7 +455,7 @@ private theorem runProgram_read_congr_aux {S E : Type} [Db.DbState S] {Cmd : Typ
         simpa [moment, hnow, hrng] using hq
       simp only [Db.Workflow.Of.mapCmd, runProgram_watch, answer_watch]
       rw [← hq', ← hcommits]
-      exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint (.inr hcommits)
+      exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory (.inr hcommits)
         (by simpa [moment] using hk (Db.Version.ofCount lb₁.commits) [])
   | query q k ih =>
     obtain ⟨hq, hk⟩ := hagree
@@ -456,7 +463,7 @@ private theorem runProgram_read_congr_aux {S E : Type} [Db.DbState S] {Cmd : Typ
       simpa [moment, hnow, hrng] using hq
     dsimp only [Db.Workflow.Of.mapCmd, runProgram_query]
     rw [← hq']
-    exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint (hwatch.imp_left (· _))
+    exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory (hwatch.imp_left (· _))
       (by simpa [moment] using hk)
   | call req deadline_ms k ih =>
     dsimp only [Db.Workflow.Of.mapCmd, runProgram_call, answer]
@@ -464,14 +471,14 @@ private theorem runProgram_read_congr_aux {S E : Type} [Db.DbState S] {Cmd : Typ
       rw [hrunCall, hcall]
     rw [← hreply]
     exact ih _ { lb₁ with nextCall := lb₁.nextCall + 1 } { lb₂ with nextCall := lb₂.nextCall + 1 }
-      hnow hrng (congrArg (· + 1) hcall) hrunCall hmint (hwatch.imp_left (· _)) (hagree _)
+      hnow hrng (congrArg (· + 1) hcall) hrunCall hmint hmemory (hwatch.imp_left (· _)) (hagree _)
   | offload op k ih =>
     dsimp only [Db.Workflow.Of.mapCmd, runProgram_offload]
     cases op with
     | liveToken route v spans =>
       dsimp only [evalOffload]
       rw [← hmint]
-      exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint (hwatch.imp_left (· _)) (hagree _)
+      exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory (hwatch.imp_left (· _)) (hagree _)
     | randomBytes n =>
       dsimp only [evalOffload]
       have hdraw : OffloadOp.seededBytes lb₁.rngCounter n = OffloadOp.seededBytes lb₂.rngCounter n := by
@@ -479,70 +486,80 @@ private theorem runProgram_read_congr_aux {S E : Type} [Db.DbState S] {Cmd : Typ
       rw [← hdraw]
       exact ih _ { lb₁ with rngCounter := lb₁.rngCounter + 1 }
         { lb₂ with rngCounter := lb₂.rngCounter + 1 }
-        hnow (congrArg (· + 1) hrng) hcall hrunCall hmint (hwatch.imp_left (· _))
+        hnow (congrArg (· + 1) hrng) hcall hrunCall hmint hmemory (hwatch.imp_left (· _))
         (hagree (OffloadOp.seededBytes lb₁.rngCounter n))
     | compute f =>
       dsimp only [evalOffload]
-      exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint (hwatch.imp_left (· _)) hagree
+      exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory (hwatch.imp_left (· _)) hagree
+    | mem op =>
+      dsimp only [evalOffload]
+      rw [hmemory]
+      exact ih _ { lb₁ with memory := (lb₂.memory.step op).2 } { lb₂ with memory := (lb₂.memory.step op).2 }
+        hnow hrng hcall hrunCall hmint rfl (hwatch.imp_left (· _)) (hagree _)
 
 /-- **Per-route read confidentiality (`Loopback.runProgram_read_congr`).**
 For any non-live `ReadRouteM.Of` (`NoWatch p`), if `lb₁` and `lb₂` share the same request time
 (`now_ms`), random draw counter (`rngCounter`), outside call counter/handler (`nextCall`, `runCall`),
-and token minter (`mint`) — even when their databases `db`, commit counts `commits`, and `nextId`
+token minter (`mint`), and process memory (`memory`) — even when their databases `db`, commit counts `commits`, and `nextId`
 counters differ arbitrarily — and every `.query` asked by `p` agrees between `lb₁.db` and `lb₂.db`,
 then `runProgram` returns the **exact same value** (e.g. full `Http.Response` equality including
 status, `Location`, `Set-Cookie`, and body). -/
-theorem runProgram_read_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
-    {α : Type w} (lb₁ lb₂ : Loopback S E Cmd C A)
+theorem runProgram_read_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    {α : Type w} (lb₁ lb₂ : Loopback S E Cmd C A L)
     (hnow : lb₁.now_ms = lb₂.now_ms)
     (hrng : lb₁.rngCounter = lb₂.rngCounter)
     (hcall : lb₁.nextCall = lb₂.nextCall)
     (hrunCall : lb₁.runCall = lb₂.runCall)
     (hmint : lb₁.mint = lb₂.mint)
-    (p : ReadRouteM.Of S E C A α)
+    (hmemory : lb₁.memory = lb₂.memory)
+    (p : ReadRouteM.Of S E C A L α)
     (hnowatch : NoWatch p)
     (hagree : ReadQueriesAgree lb₁.now_ms
       (fun m q => lb₁.runQuery m lb₁.db q)
       (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter p) :
     (lb₁.runProgram (p.mapCmd fun c => nomatch c)).2 =
       (lb₂.runProgram (p.mapCmd fun c => nomatch c)).2 :=
-  runProgram_read_congr_aux lb₁ lb₂ hnow hrng hcall hrunCall hmint p (.inl hnowatch) hagree
+  runProgram_read_congr_aux lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory p (.inl hnowatch)
+    hagree
 
 /-- **Per-route live read confidentiality (`Loopback.runProgram_liveRead_congr`).**
 As `runProgram_read_congr`, for any `ReadRouteM.Of` including live `.watch` queries: when `lb₁` and
 `lb₂` also share the same commit count (`lb₁.commits = lb₂.commits`, so every `.watch` sees the same
 `Db.Version` and mints the same `LiveToken`) and every `.query` and `.watch` asked by `p` agrees
 between `lb₁.db` and `lb₂.db`, `runProgram` returns the **exact same value**. -/
-theorem runProgram_liveRead_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
-    {α : Type w} (lb₁ lb₂ : Loopback S E Cmd C A)
+theorem runProgram_liveRead_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    {α : Type w} (lb₁ lb₂ : Loopback S E Cmd C A L)
     (hnow : lb₁.now_ms = lb₂.now_ms)
     (hrng : lb₁.rngCounter = lb₂.rngCounter)
     (hcall : lb₁.nextCall = lb₂.nextCall)
     (hrunCall : lb₁.runCall = lb₂.runCall)
     (hmint : lb₁.mint = lb₂.mint)
     (hcommits : lb₁.commits = lb₂.commits)
-    (p : ReadRouteM.Of S E C A α)
+    (hmemory : lb₁.memory = lb₂.memory)
+    (p : ReadRouteM.Of S E C A L α)
     (hagree : ReadQueriesAgree lb₁.now_ms
       (fun m q => lb₁.runQuery m lb₁.db q)
       (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter p) :
     (lb₁.runProgram (p.mapCmd fun c => nomatch c)).2 =
       (lb₂.runProgram (p.mapCmd fun c => nomatch c)).2 :=
-  runProgram_read_congr_aux lb₁ lb₂ hnow hrng hcall hrunCall hmint p (.inr hcommits) hagree
+  runProgram_read_congr_aux lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory p (.inr hcommits)
+    hagree
 
 /-- **Live-query response congruence (`Loopback.live_congr`).**
 When a live route's watched query `q` evaluates identically on `lb₁` and `lb₂` and `lb₁.commits =
 lb₂.commits`, the program an endpoint runs for a `HandlerM.live` handler produces the exact same
 answer, a store fault's included. -/
-theorem live_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type}
-    (lb₁ lb₂ : Loopback S E Cmd C A)
+theorem live_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {L : Type → Type}
+    (lb₁ lb₂ : Loopback S E Cmd C A L)
     (hnow : lb₁.now_ms = lb₂.now_ms)
     (hrng : lb₁.rngCounter = lb₂.rngCounter)
     (hcall : lb₁.nextCall = lb₂.nextCall)
     (hrunCall : lb₁.runCall = lb₂.runCall)
     (hmint : lb₁.mint = lb₂.mint)
     (hcommits : lb₁.commits = lb₂.commits)
+    (hmemory : lb₁.memory = lb₂.memory)
     (page : Request) (q : Db.QueryM S E β)
-    (k : Except E (β × LiveToken) → ReadHandlerM.Of S E C A Response)
+    (k : Except E (β × LiveToken) → ReadHandlerM.Of S E C A L Response)
     (hq : lb₁.runQuery lb₁.moment lb₁.db q = lb₂.runQuery lb₂.moment lb₂.db q)
     (hnowatch : ∀ r, NoWatch (HandlerM.run (k r)))
     (hagree : ∀ r, ReadQueriesAgree lb₁.now_ms
@@ -553,14 +570,14 @@ theorem live_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β :
       (HandlerM.live page q k)).mapCmd fun c => nomatch c)).2 =
       (lb₂.runProgram ((HandlerM.answer (Cmd := Cmd) formatError request
         (HandlerM.live page q k)).mapCmd fun c => nomatch c)).2 := by
-  have hp : ∀ p : ReadHandlerM.Of S E C A Response, NoWatch (HandlerM.run p) →
+  have hp : ∀ p : ReadHandlerM.Of S E C A L Response, NoWatch (HandlerM.run p) →
       ReadQueriesAgree lb₁.now_ms (fun m q' => lb₁.runQuery m lb₁.db q')
         (fun m q' => lb₂.runQuery m lb₂.db q') lb₁.rngCounter (HandlerM.run p) →
       (lb₁.runProgram ((HandlerM.answer (Cmd := Cmd) formatError request p).mapCmd
         fun c => nomatch c)).2 =
       (lb₂.runProgram ((HandlerM.answer (Cmd := Cmd) formatError request p).mapCmd
         fun c => nomatch c)).2 := fun p hw ha =>
-    runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint _
+    runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory _
       (NoWatch.handlerAnswer _ _ hw) (ReadQueriesAgree.handlerAnswer _ _ ha)
   simp only [HandlerM.answer_eq, HandlerM.run_live, HandlerM.bindFrom]
   dsimp only [Db.Workflow.Of.mapCmd, runProgram_watch, answer]
@@ -578,8 +595,8 @@ theorem live_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β :
 
 /-- The endpoint `Router.route` charges a sub-router rate limit to is one of the router's. -/
 theorem _root_.Lanes.Http.Router.route_endpoint_mem {S E : Type} [Db.DbState S]
-    {Cmd : Type → Type v} {C A : Type} (router : Router S E Cmd C A) (req : Request)
-    {ep : MountedEndpoint S E Cmd C A} (h : (router.route req).endpoint = some ep) :
+    {Cmd : Type → Type v} {C A : Type} {L : Type → Type} (router : Router S E Cmd C A L) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A L} (h : (router.route req).endpoint = some ep) :
     ep ∈ router.endpoints := by
   unfold Router.route at h
   split at h
@@ -600,8 +617,8 @@ server starts on (`Router.subRoutersDistinct`) and neither it nor any mounted en
 `RateLimitPolicy`, `send` stamps the arrival, prepares the request and
 runs `Router.decide` of it: a theorem about a response starts from the handler, without unfolding
 `send`. -/
-theorem send_eq_execProgram {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
-    (lb : Loopback S E Cmd C A) (req : Request)
+theorem send_eq_execProgram {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (lb : Loopback S E Cmd C A L) (req : Request)
     (hdistinct : lb.router.subRoutersDistinct = true) (hrate : lb.router.rateLimit = none)
     (hsub : ∀ ep ∈ lb.router.endpoints, ep.rateLimit = none) :
     lb.send req = lb.execProgram (lb.router.decide (Router.prepareRequest
@@ -623,8 +640,8 @@ theorem send_eq_execProgram {S E : Type} [Db.DbState S] {Cmd : Type → Type v} 
 
 /-- **A router a server does not start on serves nothing in `Loopback`**: every request is answered
 `500`, and nothing changes. -/
-theorem send_of_not_subRoutersDistinct {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
-    (lb : Loopback S E Cmd C A) (req : Request) (h : lb.router.subRoutersDistinct = false) :
+theorem send_of_not_subRoutersDistinct {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (lb : Loopback S E Cmd C A L) (req : Request) (h : lb.router.subRoutersDistinct = false) :
     (lb.send req).1 = lb ∧ (lb.send req).2.status = 500 := by
   unfold send
   simp only [h, Bool.not_false, ↓reduceIte]
@@ -644,12 +661,12 @@ def arriving (now_ms : Nat) (req : Request) : Request :=
     { req with arrived_ms := if req.arrived_ms == 0 then now_ms else req.arrived_ms }
 
 /-- **Two `Loopback` states serving `router` alike**: the same router, clock, random draw counter,
-outside-call counter and handler, and live-token minter. Their stores, databases, commit counts
-and id counters may differ, and a store may fail or not answer a query: what a
+outside-call counter and handler, live-token minter, and process memory. Their stores, databases,
+commit counts and id counters may differ, and a store may fail or not answer a query: what a
 read-confidentiality theorem compares (`read_confidential`). A theorem about two states that
 differ only in their databases can default it to `by constructor <;> rfl`. -/
-structure Alike {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) (lb₁ lb₂ : Loopback S E Cmd C A) : Prop where
+structure Alike {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) (lb₁ lb₂ : Loopback S E Cmd C A L) : Prop where
   router₁ : lb₁.router = router
   router₂ : lb₂.router = router
   now_ms : lb₁.now_ms = lb₂.now_ms
@@ -657,6 +674,7 @@ structure Alike {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
   nextCall : lb₁.nextCall = lb₂.nextCall
   runCall : lb₁.runCall = lb₂.runCall
   mint : lb₁.mint = lb₂.mint
+  memory : lb₁.memory = lb₂.memory
 
 /-- A fault a store may answer a read with in place of its outcome: the read did not take effect,
 or it was not answered. -/
@@ -690,9 +708,11 @@ theorem ReadFault.answer_answers {S E β : Type} [Db.DbState S] (f : Option Read
 
 /-- **A `Loopback` built over the schema answers every read as a store may** (`RouteM.Answers`):
 by the query's semantics on its database. -/
-theorem ofSchema_runQuery_answers {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type}
-    (router : Router S E Cmd C A) (runCmd : ∀ {β : Type}, Cmd β → Db.TxnM S E β) (init : S)
-    (runCall : Nat → C → Nat → Rpc.Reply A) (m : Moment) (db : S) (q : Db.QueryM S E β) :
+theorem ofSchema_runQuery_answers {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {L : Type → Type}
+    {M : Type} [Mem.Of L M]
+    (router : Router S E Cmd C A L) (runCmd : ∀ {β : Type}, Cmd β → Db.TxnM S E β) (init : S)
+    (runCall : Nat → C → Nat → Rpc.Reply A) (m : Moment) (db : S)
+    (q : Db.QueryM S E β) :
     RouteM.Answers q ((Loopback.ofSchema router runCmd init runCall).runQuery m db q) :=
   ReadFault.answer_answers none q m db
 
@@ -707,15 +727,15 @@ def neverFaults {S E : Type} [Db.DbState S] : FaultRule S E := fun _ _ _ => none
 /-- A store that answers each read on its database by the query's semantics, faulting as `rule`
 says: it may fail or not answer a read, by any rule of the moment, the query and its outcome, but
 not by rows the query does not read, and it answers no read with another outcome. -/
-def FaultsBy {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
-    (rule : FaultRule S E) (lb : Loopback S E Cmd C A) : Prop :=
+def FaultsBy {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (rule : FaultRule S E) (lb : Loopback S E Cmd C A L) : Prop :=
   ∀ {β : Type} (m : Moment) (q : Db.QueryM S E β),
     lb.runQuery m lb.db q = ReadFault.answer (rule m q (q.runQuery m lb.db)) (q.runQuery m lb.db)
 
 /-- Two stores that fault by one rule answer a read alike when its semantics does on their
 databases. -/
-theorem FaultsBy.runQuery_eq {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type}
-    {rule : FaultRule S E} {lb₁ lb₂ : Loopback S E Cmd C A} (h₁ : lb₁.FaultsBy rule)
+theorem FaultsBy.runQuery_eq {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {L : Type → Type}
+    {rule : FaultRule S E} {lb₁ lb₂ : Loopback S E Cmd C A L} (h₁ : lb₁.FaultsBy rule)
     (h₂ : lb₂.FaultsBy rule) (m : Moment) (q : Db.QueryM S E β)
     (hq : q.runQuery m lb₁.db = q.runQuery m lb₂.db) :
     lb₁.runQuery m lb₁.db q = lb₂.runQuery m lb₂.db q := by
@@ -723,8 +743,8 @@ theorem FaultsBy.runQuery_eq {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
 
 /-- A store that faults by a rule answers a read with a value only when the query's semantics
 does. -/
-theorem FaultsBy.ok {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type}
-    {rule : FaultRule S E} {lb : Loopback S E Cmd C A} (h : lb.FaultsBy rule) {m : Moment}
+theorem FaultsBy.ok {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {L : Type → Type}
+    {rule : FaultRule S E} {lb : Loopback S E Cmd C A L} (h : lb.FaultsBy rule) {m : Moment}
     {q : Db.QueryM S E β} {a : β} (hq : lb.runQuery m lb.db q = .ok a) : q.runQuery m lb.db = .ok a := by
   rw [h] at hq
   unfold ReadFault.answer at hq
@@ -736,11 +756,11 @@ theorem FaultsBy.ok {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β 
 
 section ReadConfidential
 
-variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
+variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
 
 private theorem mapResponse_mapCmd_response {γ : Type} (g : Response → Response)
     (t : γ → Response) (f : ∀ {β}, Db.NoCmd β → Cmd β) :
-    ∀ p : ReadRouteM.Of S E C A γ,
+    ∀ p : ReadRouteM.Of S E C A L γ,
       RouteM.mapResponse g ((p.map fun x => RouteResult.response (t x)).mapCmd f) =
       (p.map fun x => RouteResult.response (g (t x))).mapCmd f
   | .done _ => rfl
@@ -766,7 +786,7 @@ private theorem mapResponse_mapCmd_response {γ : Type} (g : Response → Respon
 
 private theorem mapCmd_response_bind_answer {γ : Type} (n : Nat) (t : γ → Response)
     (f : ∀ {β}, Db.NoCmd β → Cmd β) :
-    ∀ p : ReadRouteM.Of S E C A γ,
+    ∀ p : ReadRouteM.Of S E C A L γ,
       ((p.map fun x => RouteResult.response (t x)).mapCmd f).bind (RouteResult.answer n) =
       (p.map t).mapCmd f
   | .done _ => rfl
@@ -795,11 +815,11 @@ private def answered (fmt : Request → Nat → String → Response) (request : 
 
 /-- The response program of a read handler, as its endpoint answers it. -/
 private def answeredProgram (fmt : Request → Nat → String → Response) (request : Request)
-    (m : ReadHandlerM.Of S E C A Response) : ReadRouteM.Of S E C A Response :=
+    (m : ReadHandlerM.Of S E C A L Response) : ReadRouteM.Of S E C A L Response :=
   HandlerM.bindFrom .clean (HandlerM.run m) fun e r => .done (answered fmt request e r)
 
 private theorem answer_eq_map_answered (fmt : Request → Nat → String → Response)
-    (request : Request) (m : ReadHandlerM.Of S E C A Response) :
+    (request : Request) (m : ReadHandlerM.Of S E C A L Response) :
     HandlerM.answer (Cmd := Cmd) fmt request m =
       (answeredProgram fmt request m).map fun x => RouteResult.response (id x) := by
   rw [HandlerM.answer_eq, answeredProgram, HandlerM.map_bindFrom]
@@ -814,7 +834,7 @@ private theorem guard_read_shape {U Cred Env : Type}
     (scheme : AuthScheme S U E Cred) (authMode : AuthMode) (policy : RoutePolicy)
     (authz : U → Bool) (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
     (extracted : Option (AuthenticatedAs Cred))
-    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
+    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L))
     (hget : ctx.request.method.isMutating = false) :
     (∃ resp, guard scheme authMode policy authz formatErr ctx extracted run = .done (.response resp)) ∨
     (∃ auth, (∀ u, auth = some u → scheme.resolvePure extracted = some u) ∧
@@ -858,19 +878,19 @@ private theorem guard_read_shape {U Cred Env : Type}
     · exact hcheck.imp_right Or.inl
 
 private theorem RouteM.mapResponse_query {β : Type} (q : Db.QueryM S E β)
-    (k : Db.Outcome E β → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) (f : Response → Response) :
+    (k : Db.Outcome E β → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) (f : Response → Response) :
     RouteM.mapResponse f (Db.Workflow.Of.query q k) =
       Db.Workflow.Of.query q fun o => RouteM.mapResponse f (k o) := rfl
 
-private theorem execProgram_query {β : Type} (lb : Loopback S E Cmd C A) (q : Db.QueryM S E β)
-    (k : Db.Outcome E β → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
+private theorem execProgram_query {β : Type} (lb : Loopback S E Cmd C A L) (q : Db.QueryM S E β)
+    (k : Db.Outcome E β → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
     lb.execProgram (Db.Workflow.Of.query q k) = lb.execProgram (k (lb.runQuery lb.moment lb.db q)) :=
   rfl
 
 private theorem read_confidential_aux {U Env Cred α β : Type}
-    {router : Router S E Cmd C A} {lb₁ lb₂ : Loopback S E Cmd C A} (alike : Alike router lb₁ lb₂)
-    {sub : SubRouter S E Cmd U Env C A Cred} {name : String} {route : Route α β}
-    {access : Access U} {handle : In U Env α β access → ReadHandlerM.Of S E C A Response}
+    {router : Router S E Cmd C A L} {lb₁ lb₂ : Loopback S E Cmd C A L} (alike : Alike router lb₁ lb₂)
+    {sub : SubRouter S E Cmd U Env C A Cred L} {name : String} {route : Route α β}
+    {access : Access U} {handle : In U Env α β access → ReadHandlerM.Of S E C A L Response}
     {policy : Option RoutePolicy} {hmethodOk : route.method = .get ∨ route.method = .head}
     (hmem : sub.mountEndpoint (.read name route access handle policy hmethodOk) ∈ router.endpoints)
     (a : α) (req : Request) (hmethod : req.method = route.method)
@@ -896,7 +916,7 @@ private theorem read_confidential_aux {U Env Cred α β : Type}
     (hrate : router.rateLimit = none)
     (hsubRate : (router.endpoints.all (·.rateLimit.isNone)) = true) :
     (lb₁.send req).2 = (lb₂.send req).2 := by
-  have hsend : ∀ lb : Loopback S E Cmd C A, lb.router = router → lb.now_ms = lb₁.now_ms →
+  have hsend : ∀ lb : Loopback S E Cmd C A L, lb.router = router → lb.now_ms = lb₁.now_ms →
       (lb.send req).2 = (lb.execProgram (router.decide (arriving lb₁.now_ms req))).2 := by
     intro lb hr hn
     subst hr
@@ -944,7 +964,7 @@ private theorem read_confidential_aux {U Env Cred α β : Type}
           repeat rw [mapResponse_mapCmd_response]
           rw [mapCmd_response_bind_answer, mapCmd_response_bind_answer]
           exact runProgram_read_congr_aux lb₁ lb₂ alike.now_ms alike.rngCounter alike.nextCall
-            alike.runCall alike.mint _
+            alike.runCall alike.mint alike.memory _
             (hnw.imp_left fun h => NoWatch.map _ (NoWatch.bindFrom h fun _ _ => trivial))
             (ReadQueriesAgree.map _ (ReadQueriesAgree.bindFrom hag fun _ _ _ => trivial))
   · -- The scheme's query, answered alike by both stores; then the guard as it answers.
@@ -978,7 +998,7 @@ private theorem read_confidential_aux {U Env Cred α β : Type}
             repeat rw [mapResponse_mapCmd_response]
             rw [mapCmd_response_bind_answer, mapCmd_response_bind_answer]
             exact runProgram_read_congr_aux lb₁ lb₂ alike.now_ms alike.rngCounter alike.nextCall
-              alike.runCall alike.mint _
+              alike.runCall alike.mint alike.memory _
               (hnw.imp_left fun h => NoWatch.map _ (NoWatch.bindFrom h fun _ _ => trivial))
               (ReadQueriesAgree.map _ (ReadQueriesAgree.bindFrom hag fun _ _ _ => trivial))
 
@@ -992,9 +1012,9 @@ query and each query it asks has the same outcome on both stores. The router is 
 starts on (`routesDisjoint`), with no rate limit; the defaults prove these of a router that has
 them, and the scheme's hypothesis of a scheme that resolves without the database. -/
 theorem read_confidential {U Env Cred α β : Type}
-    {router : Router S E Cmd C A} {lb₁ lb₂ : Loopback S E Cmd C A} (alike : Alike router lb₁ lb₂)
-    {sub : SubRouter S E Cmd U Env C A Cred} {name : String} {route : Route α β}
-    {access : Access U} {handle : In U Env α β access → ReadHandlerM.Of S E C A Response}
+    {router : Router S E Cmd C A L} {lb₁ lb₂ : Loopback S E Cmd C A L} (alike : Alike router lb₁ lb₂)
+    {sub : SubRouter S E Cmd U Env C A Cred L} {name : String} {route : Route α β}
+    {access : Access U} {handle : In U Env α β access → ReadHandlerM.Of S E C A L Response}
     {policy : Option RoutePolicy} {hmethodOk : route.method = .get ∨ route.method = .head}
     (hmem : sub.mountEndpoint (.read name route access handle policy hmethodOk) ∈ router.endpoints)
     (a : α) (req : Request) (hmethod : req.method = route.method)
@@ -1033,10 +1053,10 @@ share the same commit count (`lb₁.commits = lb₂.commits`, so their minted `L
 and every query or watched query the route asks has the same outcome on both stores, `Loopback.send`
 produces the exact same `Http.Response`. -/
 theorem liveRead_confidential {U Env Cred α β : Type}
-    {router : Router S E Cmd C A} {lb₁ lb₂ : Loopback S E Cmd C A} (alike : Alike router lb₁ lb₂)
+    {router : Router S E Cmd C A L} {lb₁ lb₂ : Loopback S E Cmd C A L} (alike : Alike router lb₁ lb₂)
     (hcommits : lb₁.commits = lb₂.commits)
-    {sub : SubRouter S E Cmd U Env C A Cred} {name : String} {route : Route α β}
-    {access : Access U} {handle : In U Env α β access → ReadHandlerM.Of S E C A Response}
+    {sub : SubRouter S E Cmd U Env C A Cred L} {name : String} {route : Route α β}
+    {access : Access U} {handle : In U Env α β access → ReadHandlerM.Of S E C A L Response}
     {policy : Option RoutePolicy} {hmethodOk : route.method = .get ∨ route.method = .head}
     (hmem : sub.mountEndpoint (.read name route access handle policy hmethodOk) ∈ router.endpoints)
     (a : α) (req : Request) (hmethod : req.method = route.method)
@@ -1086,8 +1106,8 @@ def runQuerySql {S E : Type} [Db.DbState S] (raw : Db.Sql.State) :
 
 /-- A `Loopback` whose `runQuery` executes every query as SQL against `raw : Db.Sql.State` via
 `DbM.runQueryViaSql`. -/
-def RunsQueryViaSql {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
-    (raw : Db.Sql.State) (lb : Loopback S E Cmd C A) : Prop :=
+def RunsQueryViaSql {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (raw : Db.Sql.State) (lb : Loopback S E Cmd C A L) : Prop :=
   ∀ {β : Type} (m : Moment) (q : Db.QueryM S E β),
     lb.runQuery m lb.db q = runQuerySql raw m lb.db q
 
@@ -1106,8 +1126,8 @@ theorem runQuerySql_eq_runQuery {S E β : Type} [Db.DbState S]
 
 /-- Every `.query` (or `.watch`) asked by `p` at `now_ms` and `rng` is unrefused by SQL execution
 (`DbM.refused = false`) on `db`. -/
-def ReadQueriesUnrefused {S E C A : Type} [Db.DbState S] {α : Type w}
-    (now_ms : Nat) (db : S) : Nat → ReadRouteM.Of S E C A α → Prop
+def ReadQueriesUnrefused {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w}
+    (now_ms : Nat) (db : S) : Nat → ReadRouteM.Of S E C A L α → Prop
   | _, .done _ => True
   | rng, .query q k =>
     let m : Moment := { now_ms, seed := UInt64.ofNat rng }
@@ -1127,14 +1147,15 @@ def ReadQueriesUnrefused {S E C A : Type} [Db.DbState S] {α : Type w}
     ∀ (b : { b : ByteArray // b.size = n }), ReadQueriesUnrefused now_ms db (rng + 1) (k b)
   | rng, .offload (.liveToken ..) k => ∀ tok, ReadQueriesUnrefused now_ms db rng (k tok)
   | rng, .offload (.compute f) k => ReadQueriesUnrefused now_ms db rng (k (f ()))
+  | rng, .offload (.mem _) k => ∀ b, ReadQueriesUnrefused now_ms db rng (k b)
 
 /-- Lifting typed `ReadQueriesAgree` over `DbM.runQuery` to SQL execution (`runQuerySql`) on any
 two represented SQL databases (`DbState.Stores`) when every query asked by `p` is unrefused on
 both typed views. -/
-theorem ReadQueriesAgree.of_sql {S E C A : Type} [Db.DbState S] {α : Type w}
+theorem ReadQueriesAgree.of_sql {S E C A : Type} {L : Type → Type} [Db.DbState S] {α : Type w}
     {now_ms : Nat} {raw₁ raw₂ : Db.Sql.State} {db₁ db₂ : S}
     (hr₁ : Db.DbState.Stores raw₁ db₁) (hr₂ : Db.DbState.Stores raw₂ db₂)
-    {rng : Nat} {p : ReadRouteM.Of S E C A α}
+    {rng : Nat} {p : ReadRouteM.Of S E C A L α}
     (href₁ : ReadQueriesUnrefused now_ms db₁ rng p)
     (href₂ : ReadQueriesUnrefused now_ms db₂ rng p)
     (hagree : ReadQueriesAgree now_ms
@@ -1171,14 +1192,15 @@ theorem ReadQueriesAgree.of_sql {S E C A : Type} [Db.DbState S] {α : Type w}
     | randomBytes _ => exact fun b => ih b (href₁ b) (href₂ b) (hagree b)
     | liveToken _ _ _ => exact fun tok => ih tok (href₁ tok) (href₂ tok) (hagree tok)
     | compute _ => exact ih _ href₁ href₂ hagree
+    | mem _ => exact fun b => ih b (href₁ b) (href₂ b) (hagree b)
 
 /-- **SQL-level per-program read confidentiality (`Loopback.runProgram_read_sql_congr`).**
 Composes `DbM.runQueryViaSql_eq_runQuery` with `Loopback.runProgram_read_congr`: when `lb₁` and
 `lb₂` execute queries as SQL against `raw₁` and `raw₂` storing `lb₁.db` and `lb₂.db`
 (`DbState.Stores`), and every unrefused query asked by non-live read program `p` agrees on the
 typed views `lb₁.db` and `lb₂.db`, `runProgram` returns the exact same value. -/
-theorem runProgram_read_sql_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
-    {α : Type w} (lb₁ lb₂ : Loopback S E Cmd C A)
+theorem runProgram_read_sql_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    {α : Type w} (lb₁ lb₂ : Loopback S E Cmd C A L)
     {raw₁ raw₂ : Db.Sql.State}
     (hr₁ : Db.DbState.Stores raw₁ lb₁.db) (hr₂ : Db.DbState.Stores raw₂ lb₂.db)
     (hsql₁ : lb₁.RunsQueryViaSql raw₁) (hsql₂ : lb₂.RunsQueryViaSql raw₂)
@@ -1187,7 +1209,8 @@ theorem runProgram_read_sql_congr {S E : Type} [Db.DbState S] {Cmd : Type → Ty
     (hcall : lb₁.nextCall = lb₂.nextCall)
     (hrunCall : lb₁.runCall = lb₂.runCall)
     (hmint : lb₁.mint = lb₂.mint)
-    (p : ReadRouteM.Of S E C A α)
+    (hmemory : lb₁.memory = lb₂.memory)
+    (p : ReadRouteM.Of S E C A L α)
     (hnowatch : NoWatch p)
     (href₁ : ReadQueriesUnrefused lb₁.now_ms lb₁.db lb₁.rngCounter p)
     (href₂ : ReadQueriesUnrefused lb₁.now_ms lb₂.db lb₁.rngCounter p)
@@ -1202,7 +1225,7 @@ theorem runProgram_read_sql_congr {S E : Type} [Db.DbState S] {Cmd : Type → Ty
   have hq₂ : (fun {β} m (q : Db.QueryM S E β) => lb₂.runQuery m lb₂.db q) =
       (fun {β} m (q : Db.QueryM S E β) => runQuerySql raw₂ m lb₂.db q) := by
     funext β m q; exact hsql₂ m q
-  refine runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint p hnowatch ?_
+  refine runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory p hnowatch ?_
   rw [hq₁, hq₂]
   exact ReadQueriesAgree.of_sql hr₁ hr₂ href₁ href₂ hagree
 
@@ -1212,14 +1235,14 @@ Composes `DbM.runQueryViaSql_eq_runQuery` with `Loopback.read_confidential`: giv
 typed views `lb₁.db` and `lb₂.db` (`DbState.Stores`), if the route's scheme query (if any) and
 handler queries are unrefused and agree on the typed views `lb₁.db` and `lb₂.db`, then
 `Loopback.send` produces the **exact same `Http.Response`**. -/
-theorem read_confidential_sql {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
+theorem read_confidential_sql {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
     {U Env Cred α β : Type}
-    {router : Router S E Cmd C A} {lb₁ lb₂ : Loopback S E Cmd C A} (alike : Alike router lb₁ lb₂)
+    {router : Router S E Cmd C A L} {lb₁ lb₂ : Loopback S E Cmd C A L} (alike : Alike router lb₁ lb₂)
     {raw₁ raw₂ : Db.Sql.State}
     (hr₁ : Db.DbState.Stores raw₁ lb₁.db) (hr₂ : Db.DbState.Stores raw₂ lb₂.db)
     (hsql₁ : lb₁.RunsQueryViaSql raw₁) (hsql₂ : lb₂.RunsQueryViaSql raw₂)
-    {sub : SubRouter S E Cmd U Env C A Cred} {name : String} {route : Route α β}
-    {access : Access U} {handle : In U Env α β access → ReadHandlerM.Of S E C A Response}
+    {sub : SubRouter S E Cmd U Env C A Cred L} {name : String} {route : Route α β}
+    {access : Access U} {handle : In U Env α β access → ReadHandlerM.Of S E C A L Response}
     {policy : Option RoutePolicy} {hmethodOk : route.method = .get ∨ route.method = .head}
     (hmem : sub.mountEndpoint (.read name route access handle policy hmethodOk) ∈ router.endpoints)
     (a : α) (req : Request) (hmethod : req.method = route.method)

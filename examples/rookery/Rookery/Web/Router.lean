@@ -217,18 +217,18 @@ def api : ApiReply → Said ActReply
 /-- A browser's answer to what is said: `done` of what was done and the next page's notice,
 `refused` of why, the log-in page with the cookie cleared when the session is gone, and a store
 fault the sub-router answers (`503`) when a retry may pass. -/
-def browse {Cmd' : Type → Type} {C A α : Type} (r : Ctx Settings)
-    (refused : Refusal → HandlerM.Of RookeryDb RookeryError Cmd' C A Http.Response)
-    (done : α → String → HandlerM.Of RookeryDb RookeryError Cmd' C A Http.Response) :
-    Said α → HandlerM.Of RookeryDb RookeryError Cmd' C A Http.Response
+def browse {Cmd' L : Type → Type} {C A α : Type} (r : Ctx Settings)
+    (refused : Refusal → HandlerM.Of RookeryDb RookeryError Cmd' C A L Http.Response)
+    (done : α → String → HandlerM.Of RookeryDb RookeryError Cmd' C A L Http.Response) :
+    Said α → HandlerM.Of RookeryDb RookeryError Cmd' C A L Http.Response
   | .done a _ text => done a text
   | .refused why => refused why
   | .loggedOut => return sessionGone r.request r.env
   | .retry => HandlerM.fail .failed
 
 /-- A bot's answer to what is said: `status` and what was done as JSON, or why not. -/
-def json {Cmd' : Type → Type} {C A α : Type} [ToJson α] :
-    Said α → HandlerM.Of RookeryDb RookeryError Cmd' C A Http.Response
+def json {Cmd' L : Type → Type} {C A α : Type} [ToJson α] :
+    Said α → HandlerM.Of RookeryDb RookeryError Cmd' C A L Http.Response
   | .done a status _ => return Http.Response.ofJson a status
   | .refused why => return why.json
   | .loggedOut => return Http.Response.jsonError "no session is open" 401

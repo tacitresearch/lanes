@@ -20,6 +20,15 @@ lanes_gate [
   Lanes.Model.LeadsTo.induction
 ]
 
+-- Lanes.Model.Mem
+lanes_gate [
+  Lanes.Mem.Preserves.invariant,
+  Lanes.Mem.Preserves.left,
+  Lanes.Mem.Preserves.right,
+  Lanes.Mem.Preserves.both,
+  Lanes.Mem.preserves_none
+]
+
 -- Lanes.Model.Rpc
 lanes_gate [
   Lanes.Model.Rpc.Server.invariant,

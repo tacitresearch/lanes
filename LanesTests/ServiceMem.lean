@@ -6,26 +6,30 @@ import Lanes
 import Lanes.Check
 import LanesTests.Service
 
-/-! # Tests of process memory (`Model.Mem`) in `Check.Service.model`
+/-! # Tests of process memory (`Mem`)
 
 Each instance keeps its own memory, which starts at `Mem.init`, is changed only by the steps of
-the tasks that run on it, and is lost when that instance restarts. -/
+the tasks that run on it, and is lost when that instance restarts: in `Check.Service.model`, in a
+handler's `HandlerM.mem` served by `Loopback`, and in `Check.Service.ofApp` over a router. -/
 
 namespace LanesTests.ServiceMem
 
 open Lanes Lanes.Db Lanes.Check
-open LanesTests.ServiceModel (CounterDb)
+open LanesTests.ServiceModel (CounterDb TokenCmd tokenWrites)
 
 /-- A count kept in memory: `incr` adds one and answers the new count. -/
 inductive CountOp : Type → Type where
   | incr : CountOp Nat
   | get : CountOp Nat
 
-def counter : Model.Mem CountOp Nat where
+def counter : Mem CountOp Nat where
   init := 0
   step m op := match op with
     | .incr => (m + 1, m + 1)
     | .get => (m, m)
+
+/-- The application's memory: what `Http.Loopback`, the server and `Service.ofApp` keep. -/
+instance : Mem.Of CountOp Nat := ⟨counter⟩
 
 /-- Adds one to its instance's count, and finishes with the count it saw. -/
 def incr : Service.Program CounterDb String Unit Unit Nat CountOp :=
@@ -52,7 +56,7 @@ def saw (s : St) : List Nat := (s.results.map (·.2)).mergeSort
 def check (setup : MemApp) (props : List (Check.Property St)) :=
   Check.search (Service.model setup) props {} Service.Label.kind
 
-def tests (_ : Unit) : List (String × Bool) :=
+def modelTests : List (String × Bool) :=
   let one := check (app 2 1)
     [ .always "one instance without restarts: its second task sees the first's step" fun s =>
         !idle s || saw s == [1, 2],
@@ -74,7 +78,7 @@ def tests (_ : Unit) : List (String × Bool) :=
     [ .sometimes "a restart forgets one instance's memory and keeps the other's" fun s =>
         idle s && saw s == [1, 1, 2] && s.faults.restarts == 0
           && (app 3 2).memOf s 0 + (app 3 2).memOf s 1 == 2 ]
-  let both := Model.Mem.both counter counter
+  let both := Mem.both counter counter
   let (a, m₁) := both.step both.init (.left .incr)
   let (b, m₂) := both.step m₁ (.right .incr)
   let (c, m₃) := both.step m₂ (.left .incr)
@@ -84,7 +88,64 @@ def tests (_ : Unit) : List (String × Bool) :=
       (two.coverage.lookup "stepped").any (· > 0)),
     ("Service.model: a restart loses the memory of its instance", restarted.ok),
     ("Service.model: a restart loses the memory of its instance alone", alone.ok),
-    ("Model.Mem.both: each side steps its own memory",
+    ("Mem.both: each side steps its own memory",
       a == 1 && b == 1 && c == 2 && m₃ == (2, 1)) ]
+
+/-! ## A handler's memory -/
+
+/-- One endpoint that counts its hits in the memory of the instance serving it. -/
+def hitsRouter : Http.Router CounterDb String TokenCmd Empty Empty CountOp :=
+  Http.Router.of [({
+    name := "hits"
+    endpoints := [
+      Http.Endpoint.write "hit" (.post (.seg "hit")) .anon (policy := Http.RoutePolicy.api) fun _ => do
+        let n ← Http.HandlerM.mem CountOp.incr
+        return Http.Response.text s!"{n}" 200
+    ] } : Http.SubRouter CounterDb String TokenCmd Unit Unit Empty Empty Unit CountOp).mount]
+
+def hit : Http.Request := { method := .post, path := ["hit"] }
+
+def body (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
+
+def hitsSetup (requests instances : Nat) (faults : Service.Faults := {}) :=
+  Service.ofApp tokenWrites hitsRouter CounterDb.empty (List.replicate requests hit) body
+    { faults, instances }
+
+abbrev HitsSt := Service.State (Service.AppTask tokenWrites) CounterDb
+  (Service.AppReply tokenWrites Empty) (Service.AppResult tokenWrites String) Unit Nat
+
+local instance : Hashable Empty := ⟨fun e => nomatch e⟩
+local instance : BEq HitsSt := instBEqOfDecidableEq
+
+def hits (s : HitsSt) : List String :=
+  (s.results.filterMap fun | (_, .response b) => some b | _ => none).mergeSort
+
+def hitsIdle (s : HitsSt) : Bool := s.todo.isEmpty && s.tasks.isEmpty && s.lost.isEmpty
+
+def routeTests : List (String × Bool) :=
+  let lb := Http.Loopback.ofSchema hitsRouter tokenWrites.commands.run CounterDb.empty
+  let (lb, first) := lb.send hit
+  let (lb, second) := lb.send hit
+  let (_, fresh) := lb.restart.send hit
+  let one := Check.search (Service.model (hitsSetup 2 1))
+    [ .always "one instance: two hits count to two" fun s => !hitsIdle s || hits s == ["1", "2"] ]
+    {} Service.Label.kind
+  let two := Check.search (Service.model (hitsSetup 2 2))
+    [ .always "no hit counts past the hits sent" fun s => hits s ⊆ ["1", "2"],
+      .sometimes "two instances each count their own hit" fun s => hitsIdle s && hits s == ["1", "1"],
+      .sometimes "one instance serves both hits" fun s => hitsIdle s && hits s == ["1", "2"] ]
+    {} Service.Label.kind
+  let restarted := Check.search (Service.model (hitsSetup 2 1 { restarts := 1 }))
+    [ .sometimes "a restart between two hits forgets the first" fun s =>
+        hitsIdle s && hits s == ["1", "1"] && s.faults.restarts == 0 ]
+    {} Service.Label.kind
+  [ ("Loopback: a handler's memory step is kept for the next request",
+      body first == "1" && body second == "2"),
+    ("Loopback.restart: the memory starts again", body fresh == "1"),
+    ("Service.ofApp: a router's memory steps on one instance", one.ok),
+    ("Service.ofApp: each instance of a router keeps its own memory", two.ok),
+    ("Service.ofApp: a restart loses a router's memory", restarted.ok) ]
+
+def tests (_ : Unit) : List (String × Bool) := modelTests ++ routeTests
 
 end LanesTests.ServiceMem

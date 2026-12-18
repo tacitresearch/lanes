@@ -259,11 +259,29 @@ def ownIdent (env : Environment) (n : Lean.Name) : Bool := Id.run do
     cur := cur.getPrefix
   return false
 
+/-- `e` with each implicit argument that equals its parameter's default value wrapped in empty
+metadata. Lean's delaborator shows such an argument unless it is the last one (`f.x 3` for an
+`f : Foo` of `structure Foo (n : Nat := 3)`); wrapped, it no longer equals the default, and is
+hidden as every other implicit argument is. -/
+def hideDefaultImplicits (e : Expr) : MetaM Expr :=
+  Meta.transform e (post := fun e => do
+    let f := e.getAppFn
+    unless f.isConst do return .continue
+    let mut type ← Meta.inferType f
+    let mut args := #[]
+    for a in e.getAppArgs do
+      unless type.isForall do type ← Meta.whnf type
+      let .forallE _ t b bi := type | return .continue
+      let hide := !bi.isExplicit && t.getOptParamDefault?.any (· == a)
+      args := args.push (if hide then mkMData {} a else a)
+      type := b.instantiate1 a
+    return .done (mkAppN f args))
+
 /-- A kernel term as text, laid out by `prettyNamed name`. -/
 private def ppType (env : Environment) (name : String) (e : Expr) : IO String := do
   let act : MetaM String :=
     withOptions (fun o => (o.setBool `pp.explicit false).setBool `pp.unicode.fun true) do
-      return prettyNamed name (ownIdent env) (← Meta.ppExpr e)
+      return prettyNamed name (ownIdent env) (← Meta.ppExpr (← hideDefaultImplicits e))
   return (← runMeta env act).getD (toString e)
 
 /-- The keys a delaborator of a subterm of `e` may have: its kind as Lean's delaborator names it

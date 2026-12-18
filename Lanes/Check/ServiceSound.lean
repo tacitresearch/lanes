@@ -60,7 +60,7 @@ theorem PreservesProgram.ofWorkflow {I : S → Prop} :
   | .call _ _ _, h => fun reply => ofWorkflow (h reply)
   | .offload op _, _ => nomatch op
 
-theorem PreservesProgram.restProgram {I : S → Prop} (mem : Model.Mem L M) :
+theorem PreservesProgram.restProgram {I : S → Prop} (mem : Mem L M) :
     ∀ (seen : List (Seen S A M)) {t : Program S E Q A R L},
     PreservesProgram I t → PreservesProgram I (Service.restProgram mem seen t)
   | [], _, h => h
@@ -85,7 +85,7 @@ theorem PreservesProgram.restProgram {I : S → Prop} (mem : Model.Mem L M) :
           | exact PreservesProgram.restProgram mem seen (h _)
           | exact PreservesProgram.restProgram mem seen (h.2 _)
 
-theorem restProgram_ofWorkflow (mem : Model.Mem L M) :
+theorem restProgram_ofWorkflow (mem : Mem L M) :
     ∀ (seen : List (Seen S A M)) (t : Workflow S E Q A R),
     restProgram mem seen (Program.ofWorkflow t) = Program.ofWorkflow (rest seen t)
   | [], _ => rfl
@@ -422,7 +422,7 @@ theorem MemsHold.memOf {J : M → Prop} (hJ : app.mem.Preserves J) {s : State X 
     exact h _ hmem m rfl
 
 /-- **An invariant of the memory holds of every instance's memory.** If the memory keeps `J`
-(`Model.Mem.Preserves`), the memory of every instance satisfies `J` in every reachable state of
+(`Mem.Preserves`), the memory of every instance satisfies `J` in every reachable state of
 `Service.model`: under every interleaving of the tasks' steps, crash, restart of an instance
 (which forgets its memory), database crash, failed or unanswered call, late commit, outside event
 and move of the clock. -/
@@ -763,27 +763,27 @@ variable {Cmd : Type → Type v} {OQ OA C A : Type} {α : Type w} (rt : Routes S
 @[simp] theorem Routes.foldGo_done (a : α) : rt.foldGo finish (.done a) ds = finish a ds := rfl
 
 @[simp] theorem Routes.foldGo_query {β : Type} (q : Db.QueryM S E β)
-    (k : Db.Outcome E β → RouteM.Of S E Cmd C A α) :
+    (k : Db.Outcome E β → RouteM.Of S E Cmd C A Mem.None α) :
     rt.foldGo finish (.query q k) ds = .query q fun o => rt.foldGo finish (k o) ds := rfl
 
 @[simp] theorem Routes.foldGo_txn {β : Type} (c : Cmd β)
-    (k : Db.Outcome E β → RouteM.Of S E Cmd C A α) :
+    (k : Db.Outcome E β → RouteM.Of S E Cmd C A Mem.None α) :
     rt.foldGo finish (.txn c k) ds = .txn (rt.cmd c) fun o => rt.foldGo finish (k o) ds := rfl
 
 @[simp] theorem Routes.foldGo_watch {β : Type} (q : Db.QueryM S E β)
-    (k : Db.Outcome E (β × Db.Version × List Db.Span) → RouteM.Of S E Cmd C A α) :
+    (k : Db.Outcome E (β × Db.Version × List Db.Span) → RouteM.Of S E Cmd C A Mem.None α) :
     rt.foldGo finish (.watch q k) ds = .watch q fun o => rt.foldGo finish (k o) ds := rfl
 
 @[simp] theorem Routes.foldGo_randomBytes (n : Nat)
-    (k : { b : ByteArray // b.size = n } → RouteM.Of S E Cmd C A α) :
+    (k : { b : ByteArray // b.size = n } → RouteM.Of S E Cmd C A Mem.None α) :
     rt.foldGo finish (.offload (.randomBytes n) k) ds =
       rt.foldGo finish (k (Routes.drawNext n ds).1) (Routes.drawNext n ds).2 := rfl
 
-@[simp] theorem Routes.foldGo_compute {β : Type} (f : Unit → β) (k : β → RouteM.Of S E Cmd C A α) :
+@[simp] theorem Routes.foldGo_compute {β : Type} (f : Unit → β) (k : β → RouteM.Of S E Cmd C A Mem.None α) :
     rt.foldGo finish (.offload (.compute f) k) ds = rt.foldGo finish (k (f ())) ds := rfl
 
 /-- A route's program as a task is its fold, finished by its result. -/
-theorem Routes.task_eq (observe : Response → R) (p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
+theorem Routes.task_eq (observe : Response → R) (p : RouteM.Of S E Cmd C A Mem.None (RouteResult S E Cmd C A)) :
     rt.task observe p = rt.foldGo (fun res _ => rt.finishResult observe res) p rt.draws := rfl
 
 theorem Routes.decide_eq (router : Router S E Cmd C A) (observe : Response → R) (request : Request) :
@@ -809,10 +809,11 @@ end FoldGo
 
 /-- Every transaction `p` can reach preserves `I`, universally quantifying over every query, watch,
 and transaction outcome, every `.call` reply, every minted live token, AND every `n`-byte
-`randomBytes` draw `∀ (b : { b : ByteArray // b.size = n })`. -/
-def Handler.Preserves {Cmd : Type → Type v} {C A : Type} {α : Type w}
+`randomBytes` draw `∀ (b : { b : ByteArray // b.size = n })`, AND every answer of the process
+memory. -/
+def Handler.Preserves {Cmd : Type → Type v} {C A : Type} {L : Type → Type} {α : Type w}
     (cmd : ∀ {β : Type}, Cmd β → TxnM S E β) (I : S → Prop) :
-    RouteM.Of S E Cmd C A α → Prop
+    RouteM.Of S E Cmd C A L α → Prop
   | .done _ => True
   | .query _ k => ∀ o, Handler.Preserves cmd I (k o)
   | .txn c k => (cmd c).Preserves I ∧ ∀ o, Handler.Preserves cmd I (k o)
@@ -821,13 +822,14 @@ def Handler.Preserves {Cmd : Type → Type v} {C A : Type} {α : Type w}
   | .offload (.liveToken ..) k => ∀ tok, Handler.Preserves cmd I (k tok)
   | .offload (.randomBytes n) k => ∀ (b : { b : ByteArray // b.size = n }), Handler.Preserves cmd I (k b)
   | .offload (.compute f) k => Handler.Preserves cmd I (k (f ()))
+  | .offload (.mem _) k => ∀ b, Handler.Preserves cmd I (k b)
 
 /-- When every command of `cmd` preserves `I`, every `Handler` preserves `I` across all
 possible `randomBytes` draws and outside replies. -/
-theorem Handler.preserves_of_cmd {Cmd : Type → Type v} {C A : Type} {α : Type w}
+theorem Handler.preserves_of_cmd {Cmd : Type → Type v} {C A : Type} {L : Type → Type} {α : Type w}
     {cmd : ∀ {β : Type}, Cmd β → TxnM S E β}
     (hcmd : ∀ {β : Type} (c : Cmd β), (cmd c).Preserves I) :
-    ∀ p : RouteM.Of S E Cmd C A α, Handler.Preserves cmd I p := by
+    ∀ p : RouteM.Of S E Cmd C A L α, Handler.Preserves cmd I p := by
   intro p
   induction p with
   | done _ => trivial
@@ -840,6 +842,7 @@ theorem Handler.preserves_of_cmd {Cmd : Type → Type v} {C A : Type} {α : Type
     | liveToken _ _ _ => exact fun tok => ih tok
     | randomBytes _ => exact fun b => ih b
     | compute f => exact ih (f ())
+    | mem _ => exact fun b => ih b
 
 private theorem Preserves.map {OQ OA R R' : Type} (f : R → R') :
     ∀ {p : Workflow S E OQ OA R}, Preserves I p → Preserves I (p.map f)
@@ -867,7 +870,7 @@ theorem Routes.fold_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) {α : Type w}
     (finish : α → List ByteArray → Workflow S E OQ OA R)
     (hfinish : ∀ a ds, Preserves I (finish a ds)) :
-    ∀ (p : RouteM.Of S E Cmd C A α) (ds : List ByteArray),
+    ∀ (p : RouteM.Of S E Cmd C A Mem.None α) (ds : List ByteArray),
       Preserves I (rt.foldGo finish p ds) := by
   intro p
   have hp : Handler.Preserves rt.cmd I p := Handler.preserves_of_cmd hcmd p
@@ -884,6 +887,7 @@ theorem Routes.fold_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
     | randomBytes n =>
       exact ih (Routes.drawNext n ds).1 (hp (Routes.drawNext n ds).1) (Routes.drawNext n ds).2
     | compute f => exact ih (f ()) hp ds
+    | mem op => exact nomatch op
 
 private theorem Routes.runWs_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
     (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
@@ -916,7 +920,7 @@ draws, WebSocket `onMessage` frames, and modelled `.call` replies. -/
 theorem Routes.task_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
     (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
-    ∀ e : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A), Preserves I (rt.task observe e) := by
+    ∀ e : RouteM.Of S E Cmd C A Mem.None (RouteResult S E Cmd C A), Preserves I (rt.task observe e) := by
   intro e
   exact rt.fold_preserves hcmd _ (fun res _ => rt.finishResult_preserves observe hcmd res) e rt.draws
 
@@ -926,7 +930,7 @@ theorem Routes.fold_noCalls {Cmd : Type → Type v} {OQ OA A : Type}
     (rt : Routes S E Cmd OQ OA Empty A)
     {α : Type w} (finish : α → List ByteArray → Workflow S E OQ OA R)
     (hfinish : ∀ a ds, NoCalls (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (finish a ds)) :
-    ∀ (p : RouteM.Of S E Cmd Empty A α) (ds : List ByteArray),
+    ∀ (p : RouteM.Of S E Cmd Empty A Mem.None α) (ds : List ByteArray),
       NoCalls (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.foldGo finish p ds) := by
   intro p
   induction p with
@@ -941,6 +945,7 @@ theorem Routes.fold_noCalls {Cmd : Type → Type v} {OQ OA A : Type}
     | liveToken _ _ _ => exact ih _ ds
     | randomBytes _ => exact ih _ _
     | compute _ => exact ih _ ds
+    | mem op => exact nomatch op
 
 private theorem Routes.runWs_noCalls {Cmd : Type → Type v} {OQ OA A : Type}
     (rt : Routes S E Cmd OQ OA Empty A) (observe : Response → R)
@@ -960,7 +965,7 @@ private theorem Routes.runWs_noCalls {Cmd : Type → Type v} {OQ OA A : Type}
 of the application. -/
 theorem Routes.task_noCalls {Cmd : Type → Type v} {OQ OA A : Type}
     (rt : Routes S E Cmd OQ OA Empty A) (observe : Response → R) :
-    ∀ e : RouteM.Of S E Cmd Empty A (RouteResult S E Cmd Empty A),
+    ∀ e : RouteM.Of S E Cmd Empty A Mem.None (RouteResult S E Cmd Empty A),
       NoCalls (fun {β} t => ∃ c : Cmd β, t = rt.cmd c) (rt.task observe e) := by
   intro e
   refine rt.fold_noCalls _ (fun res _ => ?_) e rt.draws
@@ -973,28 +978,29 @@ theorem Routes.task_noCalls {Cmd : Type → Type v} {OQ OA A : Type}
   | ws prog => exact rt.runWs_noCalls observe prog rt.wsMessages prog.init rt.draws
 
 /-- Routes as served mint a live query's token as the server does. -/
-theorem Routes.serving_mint {Cmd : Type → Type v} {OQ OA C A : Type}
-    (rt : Routes S E Cmd OQ OA C A) (opts : Live.Options) (keys : Auth.Keys)
+theorem Routes.serving_mint {Cmd : Type → Type v} {OQ OA C A : Type} {L : Type → Type}
+    (rt : Routes S E Cmd OQ OA C A L) (opts : Live.Options) (keys : Auth.Keys)
     (now_s : Nat) (request : Request) :
     (rt.serving opts keys now_s request).mint = Live.Shell.mint opts keys now_s request := rfl
 
 private theorem PreservesProgram.map {OQ OA R R' : Type} (f : R → R') :
-    ∀ {p : Program S E OQ OA R}, PreservesProgram I p → PreservesProgram I (p.map f)
+    ∀ {p : Program S E OQ OA R L}, PreservesProgram I p → PreservesProgram I (p.map f)
   | .done _, _ => trivial
   | .query _ _, h => fun o => PreservesProgram.map f (h o)
   | .txn _ _, h => ⟨h.1, fun o => PreservesProgram.map f (h.2 o)⟩
   | .watch _ _, h => fun o => PreservesProgram.map f (h o)
   | .call _ _ _, h => fun reply => PreservesProgram.map f (h reply)
   | .offload (.bytes _) _, h => fun b => PreservesProgram.map f (h b)
+  | .offload (.mem _) _, h => fun b => PreservesProgram.map f (h b)
 
 /-- A route program satisfying `Handler.Preserves` folds to a `Service.Program` that preserves `I`
 for every `LocalOp.bytes` draw. -/
-theorem Routes.foldProgram_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
-    (rt : Routes S E Cmd OQ OA C A)
+theorem Routes.foldProgram_preserves {Cmd : Type → Type v} {OQ OA C A : Type} {L : Type → Type}
+    (rt : Routes S E Cmd OQ OA C A L)
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) {α : Type w}
-    (finish : α → Program S E OQ OA R)
+    (finish : α → Program S E OQ OA R L)
     (hfinish : ∀ a, PreservesProgram I (finish a)) :
-    ∀ p : RouteM.Of S E Cmd C A α, PreservesProgram I (rt.foldProgram finish p) := by
+    ∀ p : RouteM.Of S E Cmd C A L α, PreservesProgram I (rt.foldProgram finish p) := by
   intro p
   have hp : Handler.Preserves rt.cmd I p := Handler.preserves_of_cmd hcmd p
   induction p with
@@ -1008,11 +1014,12 @@ theorem Routes.foldProgram_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
     | liveToken route v spans => exact ih _ (hp (rt.mint route v spans))
     | randomBytes n => exact fun b => ih b (hp b)
     | compute f => exact ih (f ()) hp
+    | mem op => exact fun b => ih b (hp b)
 
-private theorem Routes.runWsProgram_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
-    (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
+private theorem Routes.runWsProgram_preserves {Cmd : Type → Type v} {OQ OA C A : Type} {L : Type → Type}
+    (rt : Routes S E Cmd OQ OA C A L) (observe : Response → R)
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I)
-    (prog : WsProgram S E Cmd C A) :
+    (prog : WsProgram S E Cmd C A L) :
     ∀ (msgs : List WebSocket.Message) (st : prog.State),
       PreservesProgram I (rt.runWsProgram observe prog msgs st)
   | [], _ => trivial
@@ -1024,10 +1031,10 @@ private theorem Routes.runWsProgram_preserves {Cmd : Type → Type v} {OQ OA C A
         | close _ _ _ => trivial)
       (prog.onMessage st msg)
 
-private theorem Routes.finishResultProgram_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
-    (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
+private theorem Routes.finishResultProgram_preserves {Cmd : Type → Type v} {OQ OA C A : Type} {L : Type → Type}
+    (rt : Routes S E Cmd OQ OA C A L) (observe : Response → R)
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
-    ∀ res : RouteResult S E Cmd C A, PreservesProgram I (rt.finishResultProgram observe res)
+    ∀ res : RouteResult S E Cmd C A L, PreservesProgram I (rt.finishResultProgram observe res)
   | .response _ => trivial
   | .stream .. => trivial
   | .streamPull status headers src =>
@@ -1038,10 +1045,10 @@ private theorem Routes.finishResultProgram_preserves {Cmd : Type → Type v} {OQ
 /-- A route's `Service.Program` preserves what every command of the application preserves, across
 all `randomBytes` draws (streamed or nondeterministically branched), WebSocket frames, and modelled
 `.call` replies. -/
-theorem Routes.program_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
-    (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
+theorem Routes.program_preserves {Cmd : Type → Type v} {OQ OA C A : Type} {L : Type → Type}
+    (rt : Routes S E Cmd OQ OA C A L) (observe : Response → R)
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) :
-    ∀ e : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A), PreservesProgram I (rt.program observe e) :=
+    ∀ e : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L), PreservesProgram I (rt.program observe e) :=
   fun e => rt.foldProgram_preserves hcmd _ (rt.finishResultProgram_preserves observe hcmd) e
 
 private theorem leaseRecord_preserves (w : App.Worker S E) (hw : w.Preserves I)
@@ -1069,10 +1076,10 @@ From `writes.Preserves I`, `I initDb`, and `I` surviving `DbState.clearUnlogged`
 database state `Service.model` reaches running `ofApp writes router initDb requests observe ...`
 across all interleaved HTTP request steps (with live `s.now_ms`), background `writes.workers`
 claim/attempt/finish rounds, `writes.prunes` passes, arbitrary `randomBytes` draws (streamed or
-branched), outside `.call` replies, crashes, whole-process restarts, database crashes, store
-failures, and late `COMMIT`s. -/
-theorem ofApp_invariant {Cmd : Type → Type} {C : Type}
-    (writes : App.Writes S E Cmd) (router : Router S E Cmd C A)
+branched), every answer of each instance's process memory, outside `.call` replies, crashes,
+restarts of an instance, database crashes, store failures, and late `COMMIT`s. -/
+theorem ofApp_invariant {Cmd : Type → Type} {C : Type} [Mem.Of L M]
+    (writes : App.Writes S E Cmd) (router : Router S E Cmd C A L)
     (initDb : S) (requests : List Request) (observe : Response → R)
     (scenario : Scenario S := {})
     (outside : Model.Rpc.Server D (AppCall writes C) (AppReply writes A) OE :=

@@ -32,7 +32,7 @@ inductive LocalOp (L : Type → Type) : Type → Type 1 where
 /-- A `Check.Service` task program that may draw random bytes and step its instance's memory
 (`LocalOp`) in addition to queries, transactions, watches, and outside calls. Every `Workflow`
 lifts via `Program.ofWorkflow`. -/
-abbrev Program (S : Type) [DbState S] (E Q A R : Type) (L : Type → Type := Model.Mem.None) :
+abbrev Program (S : Type) [DbState S] (E Q A R : Type) (L : Type → Type := Mem.None) :
     Type 1 :=
   Workflow.Of (QueryM S E) (TxnM S E) (LocalOp L) E Q A R
 
@@ -44,6 +44,19 @@ def Program.ofWorkflow {S : Type} [DbState S] {E Q A R : Type} {L : Type → Typ
   | .watch q k => .watch q fun o => ofWorkflow (k o)
   | .call req dl k => .call req dl fun r => ofWorkflow (k r)
   | .offload op _ => nomatch op
+
+/-- A program run alone on an instance that has just started, from memory `m`, with no random
+draws: each draw answered with zeros, and each memory step on the memory as this program alone
+leaves it. -/
+def Program.alone {S : Type} [DbState S] {E Q A R : Type} {L : Type → Type} {M : Type}
+    (mem : Mem L M) : M → Program S E Q A R L → Workflow S E Q A R
+  | _, .done r => .done r
+  | m, .query q k => .query q fun o => alone mem m (k o)
+  | m, .txn c k => .txn c fun o => alone mem m (k o)
+  | m, .watch q k => .watch q fun o => alone mem m (k o)
+  | m, .call req dl k => .call req dl fun r => alone mem m (k r)
+  | m, .offload (.bytes n) k => alone mem m (k (Http.OffloadOp.zeroBytes n))
+  | m, .offload (.mem op) k => alone mem (mem.step m op).2 (k (mem.step m op).1)
 
 /-- How `Check.Service.model` supplies `randomBytes` draws to tasks:
 - `stream draws`: consume `draws x` in order per task (slicing or zero-padding each draw to `n`,
@@ -116,7 +129,7 @@ def rest {S E Q A R M : Type} [DbState S] : List (Seen S A M) → Workflow S E Q
 
 /-- What is left of a program after it saw `seen`; an operation on memory is answered again by
 `mem.step` from the memory it ran on. -/
-def restProgram {S E Q A R M : Type} [DbState S] {L : Type → Type} (mem : Model.Mem L M) :
+def restProgram {S E Q A R M : Type} [DbState S] {L : Type → Type} (mem : Mem L M) :
     List (Seen S A M) → Program S E Q A R L → Program S E Q A R L
   | [], t => t
   | saw :: seen, t =>
@@ -183,7 +196,7 @@ def silent (Q A : Type) : Model.Rpc.Server Unit Q A Empty where
 /-- An application as the model runs it: the program of each start `X`, its database, the
 outside it calls (with none named, an outside that answers nothing: `Closed`), and the memory
 each of its instances keeps (with none named, none). -/
-structure Setup (X S : Type) [DbState S] (E Q A R D OE : Type) (L : Type → Type := Model.Mem.None)
+structure Setup (X S : Type) [DbState S] (E Q A R D OE : Type) (L : Type → Type := Mem.None)
     (M : Type := Unit) where
   task : X → Workflow S E Q A R
   /-- Optional clock-aware task builder receiving `s.now_ms` when the task starts and returning a
@@ -215,10 +228,10 @@ structure Setup (X S : Type) [DbState S] (E Q A R D OE : Type) (L : Type → Typ
   events : D → List (OE × List X) := fun _ => []
   /-- The times the clock may move to; those not later than now are left out. -/
   clock : S → Nat → List Nat := fun _ _ => []
-  /-- The memory each instance keeps (`Model.Mem`): it starts at `mem.init` with its instance,
+  /-- The memory each instance keeps (`Mem`): it starts at `mem.init` with its instance,
   only the `LocalOp.mem` steps of the instance's tasks change it, and it is lost when the instance
   restarts. -/
-  mem : Model.Mem L M := by exact Model.Mem.none
+  mem : Mem L M := by exact Mem.none
   /-- How many instances serve: each task runs on one, and each instance keeps its own memory
   and restarts alone. Fewer than one is read as one. -/
   instances : Nat := 1
@@ -227,8 +240,8 @@ structure Setup (X S : Type) [DbState S] (E Q A R D OE : Type) (L : Type → Typ
   seed : UInt64 := 0
   faults : Faults := {}
 
-/-- An application that calls nothing outside: its `outside` may be left out. -/
-abbrev Closed (X S : Type) [DbState S] (E R : Type) := Setup X S E Unit Unit R Unit Empty
+/-- An application that calls nothing outside and keeps no memory: its `outside` may be left out. -/
+abbrev Closed (X S : Type) [DbState S] (E R : Type) := Setup X S E Unit Unit R Unit Empty Mem.None Unit
 
 /-- Each start a task of one transaction whose outcome is its result: a handler under the
 store's faults alone. -/
@@ -585,7 +598,7 @@ def Routes.drawNext (n : Nat) : List ByteArray → { b : ByteArray // b.size = n
 to `TxnM S E`, lifts modelled route calls `(C, A)` into the service's outside `(OQ, OA)`, evaluates
 `compute` purely, mints live tokens, and draws `randomBytes` from `draws`. -/
 structure Routes (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (OQ : Type := Empty) (OA : Type := Empty) (C : Type := Empty) (A : Type := Empty) where
+    (OQ : Type := Empty) (OA : Type := Empty) (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) where
   cmd : ∀ {β : Type}, Cmd β → TxnM S E β
   liftCall : C → OQ := by intro c; exact Empty.elim c
   projectReply : Model.Rpc.Reply OA → Model.Rpc.Reply A := fun _ => .unknown
@@ -602,15 +615,15 @@ structure Routes (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
 
 /-- The routes as a server with live keys serves `request` at `now_s`: a live query's token is
 the one the server mints (`Live.Shell.mint`). -/
-def Routes.serving {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A : Type}
-    (rt : Routes S E Cmd OQ OA C A) (opts : Live.Options) (keys : Auth.Keys)
-    (now_s : Nat) (request : Request) : Routes S E Cmd OQ OA C A :=
+def Routes.serving {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A : Type} {L : Type → Type}
+    (rt : Routes S E Cmd OQ OA C A L) (opts : Live.Options) (keys : Auth.Keys)
+    (now_s : Nat) (request : Request) : Routes S E Cmd OQ OA C A L :=
   { rt with mint := Live.Shell.mint opts keys now_s request }
 
 /-- Override the random-byte draws consumed by `Routes.task` / `Routes.decide` for a request. -/
-def Routes.withDraws {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A : Type}
-    (rt : Routes S E Cmd OQ OA C A) (draws : List ByteArray) :
-    Routes S E Cmd OQ OA C A :=
+def Routes.withDraws {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A : Type} {L : Type → Type}
+    (rt : Routes S E Cmd OQ OA C A L) (draws : List ByteArray) :
+    Routes S E Cmd OQ OA C A L :=
   { rt with draws }
 
 /-- Fold a `Handler` into a `Workflow S E OQ OA R` via `Db.Workflow.Of.fold`, threading
@@ -618,7 +631,7 @@ remaining random `draws`. -/
 def Routes.foldGo {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type}
     {α : Type w} (rt : Routes S E Cmd OQ OA C A)
     (finish : α → List ByteArray → Workflow S E OQ OA R)
-    (p : RouteM.Of S E Cmd C A α) : List ByteArray → Workflow S E OQ OA R :=
+    (p : RouteM.Of S E Cmd C A Mem.None α) : List ByteArray → Workflow S E OQ OA R :=
   p.fold finish fun ask go ds =>
     match ask with
     | .query q => .query q fun o => go o ds
@@ -633,6 +646,7 @@ def Routes.foldGo {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ 
         let (b, ds') := Routes.drawNext n ds
         go b ds'
       | .compute f => go (f ()) ds
+      | .mem op => nomatch op
 
 /-- Step a sequence of client WebSocket frames through `prog.onMessage` inside `Workflow`. -/
 def Routes.runWs {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
@@ -647,7 +661,7 @@ def Routes.runWs {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
       | .close _ _ _ => .done (observe { status := 101 }))
       (prog.onMessage st msg) ds
 
-/-- Finish a terminal `RouteResult S E Cmd C A` inside `Workflow S E OQ OA R` (draining pull
+/-- Finish a terminal `RouteResult S E Cmd C A L` inside `Workflow S E OQ OA R` (draining pull
 streams via `StreamSource.drainRouteM` and stepping `WsProgram.onMessage` across `rt.wsMessages`). -/
 def Routes.finishResult {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
     {OQ OA C A R : Type} (rt : Routes S E Cmd OQ OA C A) (observe : Response → R) :
@@ -664,7 +678,7 @@ def Routes.finishResult {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v
 /-- A route's program as a task of `Service.model`. -/
 def Routes.task {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type}
     (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
-    (p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
+    (p : RouteM.Of S E Cmd C A Mem.None (RouteResult S E Cmd C A)) :
     Workflow S E OQ OA R :=
   rt.foldGo (fun res _ => rt.finishResult observe res) p rt.draws
 
@@ -676,12 +690,13 @@ def Routes.decide {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ 
   let request := Router.prepareRequest baseReq
   rt.task observe (router.decide request)
 
-/-- Fold a `Handler` into a `Program S E OQ OA R`, leaving `OffloadOp.randomBytes n` as a
-`LocalOp.bytes n` step so `Service.model` can stream or nondeterministically branch over draws. -/
-def Routes.foldProgram {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type}
-    {α : Type w} (rt : Routes S E Cmd OQ OA C A)
-    (finish : α → Program S E OQ OA R)
-    (p : RouteM.Of S E Cmd C A α) : Program S E OQ OA R :=
+/-- Fold a `Handler` into a `Program S E OQ OA R L`, leaving `OffloadOp.randomBytes n` as a
+`LocalOp.bytes n` step so `Service.model` can stream or nondeterministically branch over draws,
+and `OffloadOp.mem op` as a `LocalOp.mem op` step on the memory of the task's instance. -/
+def Routes.foldProgram {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type} {L : Type → Type}
+    {α : Type w} (rt : Routes S E Cmd OQ OA C A L)
+    (finish : α → Program S E OQ OA R L)
+    (p : RouteM.Of S E Cmd C A L α) : Program S E OQ OA R L :=
   p.fold finish fun ask go =>
     match ask with
     | .query q => .query q go
@@ -694,12 +709,13 @@ def Routes.foldProgram {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
       | .liveToken route v spans => go (rt.mint route v spans)
       | .randomBytes n => .offload (.bytes n) go
       | .compute f => go (f ())
+      | .mem op => .offload (.mem op) go
 
 /-- Step a sequence of client WebSocket frames through `prog.onMessage` inside `Program`. -/
 def Routes.runWsProgram {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
-    {OQ OA C A R : Type} (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
-    (prog : WsProgram S E Cmd C A) :
-    List WebSocket.Message → prog.State → Program S E OQ OA R
+    {OQ OA C A R : Type} {L : Type → Type} (rt : Routes S E Cmd OQ OA C A L) (observe : Response → R)
+    (prog : WsProgram S E Cmd C A L) :
+    List WebSocket.Message → prog.State → Program S E OQ OA R L
   | [], _ => .done (observe { status := 101 })
   | msg :: rest, st =>
     rt.foldProgram (fun step =>
@@ -708,10 +724,10 @@ def Routes.runWsProgram {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v
       | .close _ _ _ => .done (observe { status := 101 }))
       (prog.onMessage st msg)
 
-/-- Finish a terminal `RouteResult S E Cmd C A` inside `Program S E OQ OA R`. -/
+/-- Finish a terminal `RouteResult S E Cmd C A L` inside `Program S E OQ OA R`. -/
 def Routes.finishResultProgram {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
-    {OQ OA C A R : Type} (rt : Routes S E Cmd OQ OA C A) (observe : Response → R) :
-    RouteResult S E Cmd C A → Program S E OQ OA R
+    {OQ OA C A R : Type} {L : Type → Type} (rt : Routes S E Cmd OQ OA C A L) (observe : Response → R) :
+    RouteResult S E Cmd C A L → Program S E OQ OA R L
   | .response resp => .done (observe resp)
   | .stream status headers chunks =>
     .done (observe { status, headers, body := chunks.foldl (· ++ ·) .empty })
@@ -723,15 +739,15 @@ def Routes.finishResultProgram {S : Type} [DbState S] {E : Type} {Cmd : Type →
 
 /-- A route's program as a `Service.Program` whose `randomBytes` draws are stepped by
 `Service.model` according to `Setup.random`. -/
-def Routes.program {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type}
-    (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
-    (p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
-    Program S E OQ OA R :=
+def Routes.program {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type} {L : Type → Type}
+    (rt : Routes S E Cmd OQ OA C A L) (observe : Response → R)
+    (p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
+    Program S E OQ OA R L :=
   rt.foldProgram (rt.finishResultProgram observe) p
 
 def Routes.decideProgram {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
-    {OQ OA C A R : Type} (rt : Routes S E Cmd OQ OA C A) (router : Router S E Cmd C A)
-    (observe : Response → R) (request : Request) : Program S E OQ OA R :=
+    {OQ OA C A R : Type} {L : Type → Type} (rt : Routes S E Cmd OQ OA C A L) (router : Router S E Cmd C A L)
+    (observe : Response → R) (request : Request) : Program S E OQ OA R L :=
   let baseReq : Request := { request with
     arrived_ms := if request.arrived_ms == 0 then rt.now_ms else request.arrived_ms }
   let request := Router.prepareRequest baseReq
@@ -877,35 +893,13 @@ structure Scenario (S : Type) where
   workersPerQueue : Nat := 1
   pruneCutoffs : List Int64 := []
   idleRounds : Bool := false
+  /-- How many instances serve the requests, each with its own process memory. -/
+  instances : Nat := 1
 
-def ofAppTaskAt {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type}
-    (writes : App.Writes S E Cmd) (router : Router S E Cmd C A)
-    (observe : Response → R) (draws : Request → List ByteArray) (now_ms : Nat) :
-    AppTask writes → Workflow S E (AppCall writes C) (AppReply writes A) (AppResult writes R)
-  | .request req =>
-    (({ cmd := fun c => writes.commands.run c
-        liftCall := .route
-        projectReply := fun
-          | .answer (.route a) => .answer a
-          | .answer (.worker ..) | .unknown => .unknown
-        draws := draws req
-        now_ms } :
-      Routes S E Cmd (AppCall writes C) (AppReply writes A) C A).decide router observe req).map .response
-  | .worker i _ start =>
-    ((writes.workers[i].workflow start).mapCall (AppCall.worker i)
-      (fun (r : Rpc.Reply (AppReply writes A)) =>
-        match r with
-        | .answer (.worker j ans) => if h : j = i then .answer (h ▸ ans) else .unknown
-        | .answer (.route _) | .unknown => .unknown)).map (.worker i)
-  | .prune i cutoff_ms =>
-    .txn (writes.prunes[i].run cutoff_ms) fun
-      | .ok n => .done (.pruned n)
-      | .aborted _ | .failed _ | .unknown _ => .done (.pruned 0)
-
-def ofAppProgramAt {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type}
-    (writes : App.Writes S E Cmd) (router : Router S E Cmd C A)
+def ofAppProgramAt {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type} {L : Type → Type}
+    (writes : App.Writes S E Cmd) (router : Router S E Cmd C A L)
     (observe : Response → R) (now_ms : Nat) :
-    AppTask writes → Program S E (AppCall writes C) (AppReply writes A) (AppResult writes R)
+    AppTask writes → Program S E (AppCall writes C) (AppReply writes A) (AppResult writes R) L
   | .request req =>
     (({ cmd := fun c => writes.commands.run c
         liftCall := .route
@@ -913,7 +907,7 @@ def ofAppProgramAt {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type}
           | .answer (.route a) => .answer a
           | .answer (.worker ..) | .unknown => .unknown
         now_ms } :
-      Routes S E Cmd (AppCall writes C) (AppReply writes A) C A).decideProgram router observe req).map .response
+      Routes S E Cmd (AppCall writes C) (AppReply writes A) C A L).decideProgram router observe req).map .response
   | .worker i _ start =>
     Program.ofWorkflow <|
       ((writes.workers[i].workflow start).mapCall (AppCall.worker i)
@@ -930,19 +924,23 @@ def ofAppProgramAt {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type}
 runs HTTP `requests` through `router` against `writes.commands`, `scenario.workersPerQueue` lease
 workers per entry in `writes.workers` (claiming due jobs, executing attempts against `outside`, and
 recording verdicts with `onEnd`/`onAnswer`), and one-shot `writes.prunes` passes for
-`scenario.pruneCutoffs`, defaulting `outside` to permissive `Model.Rpc.Server.any`. -/
-def ofApp {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type}
-    (writes : App.Writes S E Cmd) (router : Router S E Cmd C A)
+`scenario.pruneCutoffs`, defaulting `outside` to permissive `Model.Rpc.Server.any`, on
+`scenario.instances` instances, each keeping its own copy of the application's memory (`Mem.Of`). -/
+def ofApp {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type} {L : Type → Type} {M : Type}
+    [Mem.Of L M] (writes : App.Writes S E Cmd) (router : Router S E Cmd C A L)
     (initDb : S) (requests : List Request) (observe : Response → R)
     (scenario : Scenario S := {})
     {D : Type} {OE : Type}
     (outside : Model.Rpc.Server D (AppCall writes C) (AppReply writes A) OE :=
       by exact Model.Rpc.Server.any _ _)
     (answers : D → Nat → List (AppReply writes A) := fun _ _ => []) :
-    Setup (AppTask writes) S E (AppCall writes C) (AppReply writes A) (AppResult writes R) D OE where
-  task := ofAppTaskAt writes router observe
-    (match scenario.random with | .stream f => f | .branch _ => fun _ => []) scenario.now_ms
+    Setup (AppTask writes) S E (AppCall writes C) (AppReply writes A) (AppResult writes R) D OE
+      L M where
+  task x := (ofAppProgramAt writes router observe scenario.now_ms x).alone Mem.Of.mem
+    (Mem.Of.mem (L := L)).init
   taskAt := some (ofAppProgramAt writes router observe)
+  mem := Mem.Of.mem
+  instances := scenario.instances
   random := match scenario.random with
     | .stream f => .stream fun | .request req => f req | .worker .. | .prune .. => []
     | .branch alphabet => .branch alphabet

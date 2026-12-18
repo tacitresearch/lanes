@@ -64,8 +64,8 @@ inductive PendingLimit where
 
 /-- What a core needs to decide. -/
 structure Config (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type := Empty) (A : Type := Empty) where
-  router : Router S E Cmd C A
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) where
+  router : Router S E Cmd C A L
   /-- `/_lanes/live` is served. -/
   live : Bool
   /-- A subscription's work checks the session in IO, so it runs off the core. -/
@@ -76,12 +76,12 @@ structure Config (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   watches : Bool
 
 abbrev RouteM (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type := Empty) (A : Type := Empty) :=
-  RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) :=
+  RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)
 
 abbrev Ask (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type := Empty) (A : Type := Empty) :=
-  Db.Workflow.Ask (QueryM S E) Cmd OffloadOp E C A
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) :=
+  Db.Workflow.Ask (QueryM S E) Cmd (OffloadOp L) E C A
 
 /-- What a core holds between steps. -/
 structure State where
@@ -93,13 +93,13 @@ structure State where
   streams : Std.HashMap ReqId Stream := {}
 
 inductive Input (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type := Empty) (A : Type := Empty) where
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) where
   /-- The gate admitted `request` under `id`. -/
   | request (id : ReqId) (request : Request)
   /-- The cross-core sharded rate-limit check for `id` answered `allowed`. -/
   | limitChecked (id : ReqId) (allowed : Bool)
   /-- An ask of the program of `id` was answered: `next` is what follows. -/
-  | resumed (id : ReqId) (next : Serving.RouteM S E Cmd C A)
+  | resumed (id : ReqId) (next : Serving.RouteM S E Cmd C A L)
   /-- The connection asks for part `index` of the stream of `id`. -/
   | pull (id : ReqId) (head : Request) (index : Nat) (after : Option String)
   /-- The live machine answered the subscription request of `id`. -/
@@ -117,7 +117,7 @@ inductive Input (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   | stop
 
 inductive Effect (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type := Empty) (A : Type := Empty) where
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) where
   /-- Answer `id` at the gate. -/
   | answer (id : ReqId) (response : Response)
   /-- Check the shared 64-shard rate-limit table `target` for `key` at `now_ms` with `cost` under
@@ -126,7 +126,7 @@ inductive Effect (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
       (key : String) (now_ms cost : Nat)
   /-- Ask the store or the world `ask` for the program of `id`, off the core if `offCore`, and
   give back `resumed id (k answer)`. -/
-  | ask {γ : Type} (id : ReqId) (ask : Ask S E Cmd C A γ) (k : γ → Serving.RouteM S E Cmd C A)
+  | ask {γ : Type} (id : ReqId) (ask : Ask S E Cmd C A L γ) (k : γ → Serving.RouteM S E Cmd C A L)
       (offCore : Bool)
   /-- The live machine answers the subscription `request` of `id`, off the core if `offCore`, and
   gives back `subscribed id response`. -/
@@ -146,20 +146,21 @@ inductive Effect (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   stream. -/
   | release (id : ReqId)
   /-- Upgrade the HTTP connection of `id` to a stateless WebSocket session running `prog`. -/
-  | wsUpgrade (id : ReqId) (prog : WsProgram S E Cmd C A)
+  | wsUpgrade (id : ReqId) (prog : WsProgram S E Cmd C A L)
 
-variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
 
 /-- Whether `ask` runs off the core: outside calls and CPU `compute` offload; live tokens and random
 draws run on the core. -/
-def offCore {γ : Type} : Ask S E Cmd C A γ → Bool
+def offCore {γ : Type} : Ask S E Cmd C A L γ → Bool
   | .query _ | .txn _ | .watch _ => false
   | .call _ _ => true
   | .offload (.liveToken ..) | .offload (.randomBytes _) => false
   | .offload (.compute _) => true
+  | .offload (.mem _) => false
 
 /-- What a program that ended with `result` leaves: its answer, and the stream or WebSocket it opens. -/
-def finish (s : State) (id : ReqId) : RouteResult S E Cmd C A → State × List (Effect S E Cmd C A)
+def finish (s : State) (id : ReqId) : RouteResult S E Cmd C A L → State × List (Effect S E Cmd C A L)
   | .response response => ({ s with running := s.running.erase id }, [.answer id response])
   | .stream status headers chunks =>
     ({ s with running := s.running.erase id, streams := s.streams.insert id (.pulled false) },
@@ -173,7 +174,7 @@ def finish (s : State) (id : ReqId) : RouteResult S E Cmd C A → State × List 
 /-- The program of `id` goes on: one `Workflow.Of.step` (fast-forwarding `.watch` asks when the store
 does not watch queries). -/
 def run (watches : Bool) (s : State) (id : ReqId) :
-    Serving.RouteM S E Cmd C A → State × List (Effect S E Cmd C A)
+    Serving.RouteM S E Cmd C A L → State × List (Effect S E Cmd C A L)
   | .watch q k =>
     if watches then (s, [.ask id (.watch q) k false])
     else run watches s id (k (.failed (.refused "this store does not watch queries")))
@@ -185,8 +186,8 @@ def run (watches : Bool) (s : State) (id : ReqId) :
 /-- What happens after the top-level rate limit (if any) allows `request`: `/_lanes/live`
 subscription, stream, preflight, or script, then `Router.prepareRequest`, route matching,
 sub-router rate-limit check (`.checkLimit`), or running the matched route's program. -/
-def afterTop (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request) :
-    State × List (Effect S E Cmd C A) :=
+def afterTop (cfg : Config S E Cmd C A L) (s : State) (id : ReqId) (request : Request) :
+    State × List (Effect S E Cmd C A L) :=
   if cfg.live && Live.isSubRequest request then
     ({ s with running := s.running.insert id (request, "/live") },
       [.subscribe id request cfg.liveOffCore])
@@ -220,8 +221,8 @@ def afterTop (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Requ
 
 /-- A request the gate admitted: checked against the top-level rate limit first (via `.checkLimit`),
 then `afterTop`. -/
-def enter (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request) :
-    State × List (Effect S E Cmd C A) :=
+def enter (cfg : Config S E Cmd C A L) (s : State) (id : ReqId) (request : Request) :
+    State × List (Effect S E Cmd C A L) :=
   match cfg.router.rateLimit with
   | some policy =>
     match policy.keyOf (request.resolveClient cfg.router.proxy) request with
@@ -233,8 +234,8 @@ def enter (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request
   | none => afterTop cfg s id request
 
 /-- What a core does about one thing that happened. -/
-def step (cfg : Config S E Cmd C A) (s : State) : Input S E Cmd C A →
-    State × List (Effect S E Cmd C A)
+def step (cfg : Config S E Cmd C A L) (s : State) : Input S E Cmd C A L →
+    State × List (Effect S E Cmd C A L)
   | .request id request => enter cfg s id request
   | .limitChecked id allowed =>
     match s.limiting[id]? with

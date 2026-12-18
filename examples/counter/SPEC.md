@@ -92,7 +92,7 @@ Commands (the top-level write transactions):
       ¬req.method ∈ Lanes.Http.Router.allowedMethods (Counter.Web.router origin) req.path →
         ∃ resp,
           Lanes.Http.Router.decide (Counter.Web.router origin) req =
-              Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
+              Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response resp) ∧
             resp.status = 405
   ```
 - `Counter.Web.home_shows`: **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on any database, the page's handler for any request ends in a response, not a store fault, and its body is the page with the view of the count `readCount` reads from it, in the region `countId` that watches the request's own route.
@@ -105,9 +105,7 @@ Commands (the top-level write transactions):
             (lb.runProgram (Lanes.Http.HandlerM.run (Counter.Web.home request))).snd =
           Except.ok
             (Counter.Web.Page
-                  (Lanes.Live
-                    (lb.mint Empty Empty request.target
-                      (Lanes.Db.Version.ofCount (lb.commits Empty Empty)) [])
+                  (Lanes.Live (lb.mint request.target (Lanes.Db.Version.ofCount lb.commits) [])
                     Counter.Web.countId "div" []
                     [Lanes.ToHtml.toHtml (Counter.Web.CounterView c.value)])).document.toUTF8
   ```

@@ -328,7 +328,7 @@ private def checkDbReq : Request :=
 theorem checkDbRouter_enforces_authz_checkDb :
     ∃ (β : Type) (q : Db.QueryM CheckDbStore String β)
       (k : Db.Outcome String β →
-        RouteM.Of CheckDbStore String Db.NoCmd Empty Empty (RouteResult CheckDbStore String Db.NoCmd Empty Empty)),
+        RouteM.Of CheckDbStore String Db.NoCmd Empty Empty Mem.None (RouteResult CheckDbStore String Db.NoCmd Empty Empty)),
       checkDbRouter.decide checkDbReq = .query q k ∧
       (∀ m, match q.runQuery m (.active "bob" false) with
         | .ok b =>
@@ -495,7 +495,8 @@ private def noteZero : QueryM NotesDb String (Option Note) := NotesDb.notesRef.g
 `"mallory"` does not hold `OwnedBy none`, since the read's answer on the empty database is one a
 store may give (`RouteM.Answers`), whatever `DbState` the schema has. -/
 theorem commandsHold_past_read_refuses :
-    ¬ RouteM.CommandsHold (S := NotesDb) (E := String) (C := Empty) (A := Empty) (α := Unit)
+    ¬ RouteM.CommandsHold (S := NotesDb) (E := String) (C := Empty) (A := Empty) (L := Mem.None)
+      (α := Unit)
       (OwnedBy none)
       (.query noteZero fun _ =>
         .txn (OwnedCmd.addNote "mallory" "hi") fun (_ : Db.Outcome String Note) => .done ()) := by
@@ -586,7 +587,7 @@ theorem viewerNotesProg_read_congr (viewer : String) (db₁ db₂ : NotesDb)
       ((viewerNotesLb db₂ c₂ id₂ now_ms).runProgram ((viewerNotesProg viewer).mapCmd fun c => nomatch c)).2 :=
   Loopback.runProgram_read_congr
     (viewerNotesLb db₁ c₁ id₁ now_ms) (viewerNotesLb db₂ c₂ id₂ now_ms)
-    rfl rfl rfl rfl rfl (viewerNotesProg viewer)
+    rfl rfl rfl rfl rfl rfl (viewerNotesProg viewer)
     (fun _ o => by cases o <;> trivial)
     (fun _ => ⟨congrArg Outcome.ok
       (TableMap.scanInOrder_eq_of_filter_eq (OrderBy.pk (t := notes)).before 20 hvis), trivial⟩)
@@ -2529,7 +2530,7 @@ example (db₁ db₂ : NotesDb) (req : Request) (hm : req.method = .get) (hp : r
       faultRouter.endpoints :=
     SubRouter.mountEndpoint_mem_of _ (by simp) (by simp [faultSub])
   Loopback.read_confidential (router := faultRouter) (lb₁ := failingLb db₁) (lb₂ := failingLb db₂)
-    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hmem () req hm (hp.trans rfl)
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hmem () req hm (hp.trans rfl)
     fun _ _ _ _ _ =>
       ⟨Loopback.NoWatch.handlerBind (Loopback.NoWatch.handlerQuery _) fun r => by
           cases r <;> trivial,

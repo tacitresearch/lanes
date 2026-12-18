@@ -38,7 +38,7 @@ def renderResult : Db.Outcome String A → Response
 
 /-- The call for `commit`, its raw outcome rendered by the test's own convention (`renderResult`):
 what the core does with a call whose outcome is unknown is the subject here. -/
-def committed {C' A' : Type} (commit : Q) : RouteM.Of Unit String CoreCmd C' A' Response :=
+def committed {C' A' : Type} (commit : Q) : RouteM.Of Unit String CoreCmd C' A' Mem.None Response :=
   .txn (.call commit) fun o => .done (renderResult o)
 
 def router : Router Unit String CoreCmd :=
@@ -46,10 +46,10 @@ def router : Router Unit String CoreCmd :=
     name := "main"
     endpoints := [
       Endpoint.writeGet "commit" (Route.get (.seg "commit")) .anon
-        (fun _ => monadLift (committed true : RouteM.Of Unit String CoreCmd Empty Empty Response))
+        (fun _ => monadLift (committed true : RouteM.Of Unit String CoreCmd Empty Empty Mem.None Response))
         (policy := some { csrf := false, securityHeaders := false }),
       Endpoint.writeGet "abort" (Route.get (.seg "abort")) .anon
-        (fun _ => monadLift (committed false : RouteM.Of Unit String CoreCmd Empty Empty Response))
+        (fun _ => monadLift (committed false : RouteM.Of Unit String CoreCmd Empty Empty Mem.None Response))
         (policy := some { csrf := false, securityHeaders := false })] }]
 
 /-- What a core serves that answers nothing itself: `enter` takes each request, and a pull is

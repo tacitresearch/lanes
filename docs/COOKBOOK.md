@@ -452,6 +452,36 @@ theorem migration_0002_keeps : migration0002.Keeps ValidV1Sql ValidV2Sql := by
 
 ---
 
+## 9. Keep state in process memory
+
+State a handler reads back but may lose (a cache, a count, the last value seen) is a `Lanes.Mem`:
+one pure `step` over a state, which `Check.Service.model`, `Http.Loopback`, and the server all run.
+Each instance holds its own copy from `init`, takes each step whole, and loses it when it
+restarts; a database crash leaves it. State another instance must see, or that must outlive a
+restart, belongs in the database.
+
+```lean
+inductive HitOp : Type → Type where
+  | hit : HitOp Nat
+
+instance : Mem.Of HitOp Nat where
+  mem := { init := 0, step := fun n op => match op with | .hit => (n + 1, n + 1) }
+
+def countHit : Http.HandlerM.Of AppDb AppError Cmd Empty Empty HitOp Http.Response := do
+  let n ← Http.HandlerM.mem HitOp.hit
+  return .text s!"{n}"
+```
+
+The router is a `Router AppDb AppError Cmd Empty Empty HitOp`. The instance `Mem.Of HitOp Nat` is
+the one place the memory is declared: `App.run`, `Loopback.ofSchema` (`Loopback.restart` starts
+it again), and `Check.Service.ofApp` each take it from there, so the server, the tests, and the
+model run the same `step`. Model-check it across instances and restarts with
+`Check.Service.ofApp writes router db requests observe { instances := 2, faults := { restarts := 1 } }`.
+An invariant every step keeps (`Mem.Preserves`) holds of every instance's memory in every
+state (`Check.Service.memInvariant`).
+
+---
+
 ## Common pitfalls
 
 - **HTML syntax vs `<`:** Write `<tag>` with **no space** after `<`; `a < b` is comparison.

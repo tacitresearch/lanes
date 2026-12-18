@@ -61,9 +61,8 @@ Commands (the top-level write transactions):
                 (Lanes.Http.Endpoint.read "home" Site.Web.Routes.home Lanes.Http.Access.anon
                   (fun r ↦
                     pure
-                      (Site.Web.Here.response
-                        (Site.Web.readPrefs s r.arrived_s (r.request Unit)) Site.Web.Host.server
-                        Site.Web.Here.home))
+                      (Site.Web.Here.response (Site.Web.readPrefs s r.arrived_s r.request)
+                        Site.Web.Host.server Site.Web.Here.home))
                   none ⋯) ∈
               Lanes.Http.Router.endpoints (Site.Web.router s) ∧
             Site.Web.Here.response (Site.Web.readPrefs s now_s req) Site.Web.Host.server
@@ -77,7 +76,7 @@ Commands (the top-level write transactions):
       ¬req.method ∈ Lanes.Http.Router.allowedMethods (Site.Web.router s) req.path →
         ∃ resp,
           Lanes.Http.Router.decide (Site.Web.router s) req =
-              Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
+              Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response resp) ∧
             resp.status = 405
   ```
 - `Site.Web.theme_toggles`: **`POST /theme` switches the theme the cookie carries**: with a cookie the site sealed for `prefs`, not yet expired, and a token for the other theme that fits a cookie (`hnext`), the handler answers the redirect back to the page its form names with a cookie of the site's name, which a later request carrying it, before it expires, reads as the other theme.

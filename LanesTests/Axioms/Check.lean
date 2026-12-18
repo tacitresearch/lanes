@@ -70,7 +70,8 @@ lanes_gate [
   Lanes.Check.Service.eventSteps_fits,
   Lanes.Check.Service.tickSteps_iff,
   Lanes.Check.Service.Routes.serving_mint,
-  Lanes.Check.Service.ofApp_invariant
+  Lanes.Check.Service.ofApp_invariant,
+  Lanes.Check.Service.memInvariant
 ]
 
 -- Lanes.Check.ServiceStoreSound

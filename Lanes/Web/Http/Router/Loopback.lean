@@ -40,13 +40,14 @@ end RouteM
 
 /-! ## Pure deterministic `Loopback` folding route programs -/
 
-/-- Unified pure deterministic interpreter for `Router S E Cmd C A`, running DB queries and
+/-- Unified pure deterministic interpreter for `Router S E Cmd C A L`, running DB queries and
 transactions (preserving all 4 `Db.Outcome E` outcomes), live queries, deterministic `randomBytes`,
 pure `compute`, modelled outside `.call`s, chunked & pull-based streaming, and rate-limit buckets,
 with zero sockets. -/
 structure Loopback (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
-  router : Router S E Cmd C A
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) :
+    Type (max 1 v) where
+  router : Router S E Cmd C A L
   runQuery : ∀ {β : Type}, Moment → S → QueryM S E β → Lanes.Db.Outcome E β := fun m db q =>
     match q.runQuery m db with
     | .ok a => .ok a
@@ -72,29 +73,39 @@ structure Loopback (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   subRateLimitTables : Std.HashMap String (RateLimit.Table String) := ∅
   /-- Monotonic counter for stable `WsConn.id` values inside `Loopback`. -/
   nextWsId : Nat := 1
+  /-- The process memory of the instance and what it holds now: the application's (`Mem.Of`) as
+  the instance starts it, then as each `OffloadOp.mem` step leaves it. -/
+  memory : Mem.Held L := by exact Mem.start _
 
 namespace Loopback
 
-def moment {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (lb : Loopback S E Cmd C A) : Moment :=
+def moment {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (lb : Loopback S E Cmd C A L) : Moment :=
   { now_ms := lb.now_ms, seed := UInt64.ofNat lb.rngCounter }
 
-def atTime {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (lb : Loopback S E Cmd C A) (now_ms : Nat) : Loopback S E Cmd C A :=
+def atTime {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (lb : Loopback S E Cmd C A L) (now_ms : Nat) : Loopback S E Cmd C A L :=
   { lb with now_ms := max lb.now_ms now_ms }
 
 /-- Execute one `OffloadOp β` deterministically in `Loopback`. -/
-def evalOffload {S E : Type} [DbState S] {Cmd : Type → Type v} {C A β : Type}
-    (lb : Loopback S E Cmd C A) : OffloadOp β → Loopback S E Cmd C A × β
+def evalOffload {S E : Type} [DbState S] {Cmd : Type → Type v} {C A β : Type} {L : Type → Type}
+    (lb : Loopback S E Cmd C A L) : OffloadOp L β → Loopback S E Cmd C A L × β
   | .liveToken route v spans => (lb, lb.mint route v spans)
   | .randomBytes n =>
     ({ lb with rngCounter := lb.rngCounter + 1 }, OffloadOp.seededBytes lb.rngCounter n)
   | .compute f => (lb, f ())
+  | .mem op => ({ lb with memory := (lb.memory.step op).2 }, (lb.memory.step op).1)
+
+/-- The instance restarted: what it held in its process is lost, its memory back at its start
+and its rate-limit buckets empty, while the database and the clock go on. -/
+def restart {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (lb : Loopback S E Cmd C A L) : Loopback S E Cmd C A L :=
+  { lb with memory := lb.memory.restart, rateLimitTable := {}, subRateLimitTables := ∅ }
 
 /-- `Loopback`'s answer to what a route program asks. -/
-def answer {S E : Type} [DbState S] {Cmd : Type → Type v} {C A γ : Type}
-    (lb : Loopback S E Cmd C A) :
-    Lanes.Db.Workflow.Ask (QueryM S E) Cmd OffloadOp E C A γ → Loopback S E Cmd C A × γ
+def answer {S E : Type} [DbState S] {Cmd : Type → Type v} {C A γ : Type} {L : Type → Type}
+    (lb : Loopback S E Cmd C A L) :
+    Lanes.Db.Workflow.Ask (QueryM S E) Cmd (OffloadOp L) E C A γ → Loopback S E Cmd C A L × γ
   | .query q => (lb, lb.runQuery lb.moment lb.db q)
   | .watch q =>
     match lb.runQuery lb.moment lb.db q with
@@ -117,18 +128,18 @@ def answer {S E : Type} [DbState S] {Cmd : Type → Type v} {C A γ : Type}
   | .offload op => lb.evalOffload op
 
 /-- Run a route program in `Loopback`: the fold over its steps, each answered by `answer`. -/
-def runProgram {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {α : Type w}
-    (lb : Loopback S E Cmd C A) (p : RouteM.Of S E Cmd C A α) : Loopback S E Cmd C A × α :=
+def runProgram {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type} {α : Type w}
+    (lb : Loopback S E Cmd C A L) (p : RouteM.Of S E Cmd C A L α) : Loopback S E Cmd C A L × α :=
   p.fold (fun a lb => (lb, a)) (fun ask k lb => let (lb', g) := lb.answer ask; k g lb') lb
 
-def execProgram {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (lb : Loopback S E Cmd C A)
-    (p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) : Loopback S E Cmd C A × Response :=
+def execProgram {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (lb : Loopback S E Cmd C A L)
+    (p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) : Loopback S E Cmd C A L × Response :=
   lb.runProgram (p.bind (RouteResult.answer lb.streamChunks_max))
 
-def checkSubRateLimit {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (lb : Loopback S E Cmd C A) (endpoint : Option (MountedEndpoint S E Cmd C A))
-    (req : Request) : Option Response × Loopback S E Cmd C A :=
+def checkSubRateLimit {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (lb : Loopback S E Cmd C A L) (endpoint : Option (MountedEndpoint S E Cmd C A L))
+    (req : Request) : Option Response × Loopback S E Cmd C A L :=
   match endpoint with
   | none => (none, lb)
   | some ep =>
@@ -146,8 +157,8 @@ def checkSubRateLimit {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Ty
 sub-router `RateLimitPolicy` check, and `execProgram`, matching `Serving.enter`. A router a server
 does not start on (`Router.subRoutersDistinct`) serves nothing here either: every request is
 answered `500`, naming the sub-router names that repeat. -/
-def send {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (lb : Loopback S E Cmd C A) (request : Request) : Loopback S E Cmd C A × Response :=
+def send {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (lb : Loopback S E Cmd C A L) (request : Request) : Loopback S E Cmd C A L × Response :=
   if !lb.router.subRoutersDistinct then
     (lb, Response.text s!"two sub-routers of one name in router: \
       {", ".intercalate lb.router.repeatedSubRouters}\n" 500)
@@ -168,12 +179,13 @@ def send {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     | some resp => (lb, Cors.applyOpt lb.router.cors req resp)
     | none => lb.execProgram routed.program
 
-/-- Construct a pure `Loopback` directly over a typed `Tables S` schema (`QueryM S E`, `Cmd`). -/
-def ofSchema {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A)
+/-- Construct a pure `Loopback` directly over a typed `Tables S` schema (`QueryM S E`, `Cmd`), with
+the application's memory (`Mem.Of`) as the instance starts it. -/
+def ofSchema {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type} {M : Type}
+    [Mem.Of L M] (router : Router S E Cmd C A L)
     (runCmd : ∀ {β : Type}, Cmd β → TxnM S E β) (init : S)
     (runCall : (callId : Nat) → C → (deadline_ms : Nat) → Rpc.Reply A := fun _ _ _ => .unknown) :
-    Loopback S E Cmd C A where
+    Loopback S E Cmd C A L where
   router := router
   runQuery m db q :=
     match q.runQuery m db with
@@ -186,26 +198,27 @@ def ofSchema {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
   cmdWrote m ids db c := (runCmd c).wrote m ids 0 db
   runCall := runCall
   db := init
+  memory := Mem.start L
 
-/-- Construct a pure `Loopback` for a store-less or read-only `Router Unit E Db.NoCmd C A`. -/
-def ofUnit {E : Type} {C A : Type}
-    (router : Router Unit E Db.NoCmd C A)
+/-- Construct a pure `Loopback` for a store-less or read-only `Router Unit E Db.NoCmd C A L`. -/
+def ofUnit {E : Type} {C A : Type} {L : Type → Type} {M : Type} [Mem.Of L M]
+    (router : Router Unit E Db.NoCmd C A L)
     (runCall : (callId : Nat) → C → (deadline_ms : Nat) → Rpc.Reply A := fun _ _ _ => .unknown) :
-    Loopback Unit E Db.NoCmd C A :=
+    Loopback Unit E Db.NoCmd C A L :=
   ofSchema router (fun c => nomatch c) () runCall
 
-/-- Construct a pure `Loopback` for a stateless `Router Unit E Db.NoCmd C A`. -/
-abbrev stateless {E : Type} {C A : Type}
-    (router : Router Unit E Db.NoCmd C A)
+/-- Construct a pure `Loopback` for a stateless `Router Unit E Db.NoCmd C A L`. -/
+abbrev stateless {E : Type} {C A : Type} {L : Type → Type} {M : Type} [Mem.Of L M]
+    (router : Router Unit E Db.NoCmd C A L)
     (runCall : (callId : Nat) → C → (deadline_ms : Nat) → Rpc.Reply A := fun _ _ _ => .unknown) :
-    Loopback Unit E Db.NoCmd C A :=
+    Loopback Unit E Db.NoCmd C A L :=
   ofUnit router runCall
 
 /-- Active pure WebSocket connection inside `Loopback` (zero sockets, zero actors). -/
 structure WsConn (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) : Type (max 1 v) where
   id : Lanes.Runtime.ReqId := 0
-  prog : WsProgram S E Cmd C A
+  prog : WsProgram S E Cmd C A L
   state : prog.State
   subCursor : Option Int64 := none
   closed : Bool := false
@@ -216,9 +229,9 @@ structure WsConn (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
 (enforcing rate limits, CORS, trailing-slash, auth/authz, fail-closed CSWSH `checkWsOrigin`,
 RFC 6455 handshake, and `onConnect`). Returns `.error resp` on refusal, or
 `.ok (conn, initialSend)` on upgrade. -/
-def connectWs {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (lb : Loopback S E Cmd C A) (request : Request) :
-    Loopback S E Cmd C A × Except Response (WsConn S E Cmd C A × List WebSocket.Message) :=
+def connectWs {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (lb : Loopback S E Cmd C A L) (request : Request) :
+    Loopback S E Cmd C A L × Except Response (WsConn S E Cmd C A L × List WebSocket.Message) :=
   let baseReq := Router.lowercaseHeaders { request with
     arrived_ms := if request.arrived_ms == 0 then lb.now_ms else request.arrived_ms }
   let (topLim?, topTab) := match lb.router.rateLimit with
@@ -250,9 +263,9 @@ def connectWs {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
 
 /-- Send one client frame on a `Loopback.WsConn`, running `onMessage` against `lb` and returning
 the updated `(lb, conn, sentFrames)`. -/
-def WsConn.send {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (conn : WsConn S E Cmd C A) (lb : Loopback S E Cmd C A) (msg : WebSocket.Message) :
-    Loopback S E Cmd C A × WsConn S E Cmd C A × List WebSocket.Message :=
+def WsConn.send {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (conn : WsConn S E Cmd C A L) (lb : Loopback S E Cmd C A L) (msg : WebSocket.Message) :
+    Loopback S E Cmd C A L × WsConn S E Cmd C A L × List WebSocket.Message :=
   if conn.closed then (lb, conn, [])
   else
     let (lb', step) := lb.runProgram (conn.prog.onMessage conn.state msg)
@@ -273,9 +286,9 @@ def WsConn.send {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
 
 /-- Poll `prog.watch` once against `lb.db` (read-only), advancing `conn.state` and returning any
 server-pushed frames. -/
-def WsConn.pollWatch {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (conn : WsConn S E Cmd C A) (lb : Loopback S E Cmd C A) :
-    WsConn S E Cmd C A × List WebSocket.Message :=
+def WsConn.pollWatch {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (conn : WsConn S E Cmd C A L) (lb : Loopback S E Cmd C A L) :
+    WsConn S E Cmd C A L × List WebSocket.Message :=
   if conn.closed then (conn, [])
   else match conn.prog.watch with
     | .none | .changes _ => (conn, [])
@@ -298,10 +311,10 @@ def WsConn.pollWatch {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Typ
 connection's stable `WsConn.id` (reconciling departed or closed connections out of `hub` first)
 and executing each distinct `(endpoint, topic)` `poll` query at most once across all connections.
 Returns `(hub', conns', deliveredFramesPerConn, queriesExecuted)`. -/
-def pollTopic {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (lb : Loopback S E Cmd C A) (cfg : WsTopic.Config) (hub : WsTopic.Hub)
-    (conns : List (WsConn S E Cmd C A)) :
-    WsTopic.Hub × List (WsConn S E Cmd C A) × List (List WebSocket.Message) × Nat :=
+def pollTopic {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (lb : Loopback S E Cmd C A L) (cfg : WsTopic.Config) (hub : WsTopic.Hub)
+    (conns : List (WsConn S E Cmd C A L)) :
+    WsTopic.Hub × List (WsConn S E Cmd C A L) × List (List WebSocket.Message) × Nat :=
   let activePairs : List (WsTopic.TopicKey × Lanes.Runtime.ReqId) :=
     conns.filterMap fun conn =>
       if conn.closed then none
@@ -316,7 +329,7 @@ def pollTopic {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
   let rec joinAll (hub : WsTopic.Hub)
       (polls : List (WsTopic.TopicKey × (Int64 → QueryM S E (List WsTopicBatch))))
       (acts : List WsTopic.Action) :
-      List (WsConn S E Cmd C A) →
+      List (WsConn S E Cmd C A L) →
       WsTopic.Hub × List (WsTopic.TopicKey × (Int64 → QueryM S E (List WsTopicBatch))) ×
         List WsTopic.Action
     | [] => (hub, polls, acts)
@@ -353,8 +366,8 @@ def pollTopic {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
           (h', accActs ++ acts, qCount + 1)
         | .aborted _ | .failed _ | .unknown _ => (h, accActs, qCount + 1))
     (hub1, joinActs, 0)
-  let applyToConn (conn : WsConn S E Cmd C A) :
-      WsConn S E Cmd C A × List WebSocket.Message :=
+  let applyToConn (conn : WsConn S E Cmd C A L) :
+      WsConn S E Cmd C A L × List WebSocket.Message :=
     pollActs.foldl (fun (c, out) act =>
       match act with
       | .push subId cur frames =>
@@ -385,10 +398,10 @@ most once across all connections (`O(topics)` DB queries). On `Heard.lost`, queu
 `cfg.changes_max`, `onChanges` returning `none`, or query failure/abort, delivers `onLost` frames
 when non-empty or closes subscribers with `1012 "lagged"`.
 Returns `(hub', conns', deliveredFramesPerConn, queriesExecuted)`. -/
-def pollChanges {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (lb : Loopback S E Cmd C A) (cfg : WsTopic.Config) (hub : WsTopic.ChangeHub)
-    (conns : List (WsConn S E Cmd C A)) (heard : Db.Heard) :
-    WsTopic.ChangeHub × List (WsConn S E Cmd C A) × List (List WebSocket.Message) × Nat :=
+def pollChanges {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (lb : Loopback S E Cmd C A L) (cfg : WsTopic.Config) (hub : WsTopic.ChangeHub)
+    (conns : List (WsConn S E Cmd C A L)) (heard : Db.Heard) :
+    WsTopic.ChangeHub × List (WsConn S E Cmd C A L) × List (List WebSocket.Message) × Nat :=
   let activePairs : List (WsTopic.TopicKey × Lanes.Runtime.ReqId) :=
     conns.filterMap fun conn =>
       if conn.closed then none
@@ -404,7 +417,7 @@ def pollChanges {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
   let rec joinAll (hub : WsTopic.ChangeHub)
       (watches : List (WsTopic.TopicKey × WsChangesWatch S E))
       (fullIds : List Lanes.Runtime.ReqId) :
-      List (WsConn S E Cmd C A) →
+      List (WsConn S E Cmd C A L) →
       WsTopic.ChangeHub × List (WsTopic.TopicKey × WsChangesWatch S E) × List Lanes.Runtime.ReqId
     | [] => (hub, watches, fullIds)
     | conn :: rest =>
@@ -447,8 +460,8 @@ def pollChanges {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
         | .ok none | .aborted _ | .failed _ | .unknown _ =>
           failClosed h' (qCount + 1))
     (hub2, ([] : List (Lanes.Runtime.ReqId × List WebSocket.Message)), ([] : List Lanes.Runtime.ReqId), 0)
-  let applyToConn (conn : WsConn S E Cmd C A) :
-      WsConn S E Cmd C A × List WebSocket.Message :=
+  let applyToConn (conn : WsConn S E Cmd C A L) :
+      WsConn S E Cmd C A L × List WebSocket.Message :=
     if fullIds.contains conn.id then
       ({ conn with closed := true, closeCode := some 1013, closeReason := "topics full" }, [])
     else if laggedIds.contains conn.id then

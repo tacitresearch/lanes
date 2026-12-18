@@ -30,10 +30,11 @@ structure PublicSnapshot where
   /-- Server reuse window from query start, clamped to 1–5000 ms. -/
   windowMs : Nat := 1000
 
-/-- Runtime options for serving a `Router S E Cmd C A` on per-core event loops.
+/-- Runtime options for serving a `Router S E Cmd C A L` on per-core event loops.
 DB `.query`, `.watch`, and `.txn` run directly on each core's `Cores.Driver` (zero offload hop);
-`.call` and `.compute` offload off the core thread. -/
-structure RouterOptions (C : Type := Empty) (A : Type := Empty) where
+`.call` and `.compute` offload off the core thread; `.mem` steps the process memory on the core. -/
+structure RouterOptions (C : Type := Empty) (A : Type := Empty)
+    (L : Type → Type := Mem.None) where
   /-- Single-attempt adapter for modelled outside `.call request deadline_ms` steps; any durable
   idempotency key belongs inside `C`. -/
   call : C → (deadline_ms : Nat) → IO (Lanes.Rpc.Reply A) := by intro c _; exact Empty.elim c
@@ -51,13 +52,26 @@ structure RouterOptions (C : Type := Empty) (A : Type := Empty) where
   until replacement or site shutdown. Never use for personalized data. -/
   publicSnapshots : List PublicSnapshot := []
 
-def execOffloadIO {β : Type} (mint : String → Db.Version → List Db.Span → IO LiveToken) :
-    OffloadOp β → IO β
+/-- The process memory of a server: one state of `mem`, which `step` changes one operation at a
+time, each inside one atomic update of the reference, whichever core asks. -/
+structure MemCell (L : Type → Type) where
+  step : {β : Type} → L β → BaseIO β
+
+/-- The memory cell that keeps the state of `memory` in `ref`, which the process makes when it
+starts. -/
+def MemCell.ofRef {L : Type → Type} (memory : Mem.Held L) (ref : IO.Ref memory.M) :
+    MemCell L :=
+  { step := fun op => ref.modifyGet fun m => memory.mem.step m op }
+
+def execOffloadIO {L : Type → Type} {β : Type}
+    (mint : String → Db.Version → List Db.Span → IO LiveToken) (cell : MemCell L) :
+    OffloadOp L β → IO β
   | .liveToken route v spans => mint route v spans
   | .randomBytes n => Random.randomBytesExact n
   | .compute f => do
     let () ← pure ()
     return f ()
+  | .mem op => cell.step op
 
 partial def evalPullStepIO {C A S : Type}
     (runCall : C → Nat → IO (Lanes.Rpc.Reply A)) : PullStep C A S → IO (Option (ByteArray × S))

@@ -444,7 +444,7 @@ Commands (the top-level write transactions):
       ¬req.method ∈ Lanes.Http.Router.allowedMethods (Shop.Web.router config) req.path →
         ∃ resp,
           Lanes.Http.Router.decide (Shop.Web.router config) req =
-              Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
+              Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response resp) ∧
             resp.status = 405
   ```
 - `Shop.Web.orderStatus_shows`: **An order's status is what is stored**: the router serves `GET /orders/<order>` by the endpoint whose handler is `orderStatus` of the route's capture, and that handler, run in `Loopback` on any database, ends in a response, not a store fault, and answers the status of the order stored under its id (`StatusBody`), or `404` when there is none.

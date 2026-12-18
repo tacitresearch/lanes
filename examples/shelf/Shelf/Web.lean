@@ -345,7 +345,7 @@ own pending (`listed`), kept by no cache, since its forms carry the session's to
 are signed; signed out, the sign-in's links. -/
 def home (config : Config) (s : Settings) (names : Http.CsrfNames)
     (me : Option (AuthenticatedAs SessionUser)) (at_s : Nat) :
-    Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Http.Response :=
+    Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Mem.None Http.Response :=
   match me with
   | some who =>
     return (page (ShelfPage config s names who (← Http.HandlerM.total (listed who.user.member)) at_s)).noStore
@@ -356,7 +356,7 @@ when the upload was begun. Once that form has expired (`Config.upload_s`) it is 
 begin again; any other id, a stored upload's or another member's included, is `404`. -/
 def uploadPage (config : Config) (s : Settings) (names : Http.CsrfNames)
     (me : AuthenticatedAs SessionUser) (file : FileId) (at_s : Nat) :
-    Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Http.Response := do
+    Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Mem.None Http.Response := do
   match ← Http.HandlerM.total (ShelfDb.uploadsRef.get (me.user.member, file)) with
   | some { state := .pending, begun_ms, .. } =>
     let begun_s := begun_ms.toNatClampNeg / 1000
@@ -388,7 +388,8 @@ def signedIn (config : Config) (s : Settings) (who : OAuth.Identity) (arrived_s 
 /-- Sign out: delete the caller's session row in `ShelfDb.sessions` so any copied cookie is
 immediately rejected, then clear the browser cookie and redirect home. -/
 def signOut (s : Settings) (req : Http.Request) (me : AuthenticatedAs SessionUser) :
-    Http.HandlerM.Of ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply Http.Response := do
+    Http.HandlerM.Of ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply Mem.None
+      Http.Response := do
   let _ ← Http.HandlerM.cmd (.closeSession me.user.session)
   return (Http.Response.redirectFor req Routes.home ()).setCookie s.session.clear
 

@@ -334,7 +334,7 @@ Its `name`, the sub-router's identity in a router and the stem of its two endpoi
 holds (`Http.Segment.Clean`), so sign-ins at different prefixes have different names; with no
 prefix it is `sign-in`. Give `name` where two would still coincide: a server does not start
 on two sub-routers of one name. -/
-def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
+def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {L : Type → Type}
     (cfg : SignIn.Config)
     (prefixSegs : List String := defaultPrefix)
     (prefixClean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg := by decide +revert)
@@ -342,11 +342,11 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
     (claimState : String → Int64 → Cmd Bool)
     (onAbort : E → Http.Response := fun _ => Http.Response.text "sign-in failed" 500)
     (onSignedIn : String → Identity → Http.Ctx Unit →
-      Http.HandlerM S E Cmd Http.Response)
+      Http.HandlerM.Of S E Cmd Empty Empty L Http.Response)
     (onRefused : String → Refusal → Http.Ctx Unit → Http.Response :=
       fun _ why _ => refusedResponse why)
     (formatError : Http.Request → Nat → String → Http.Response := Http.formatError) :
-    Http.SubRouter S E Cmd Unit Unit Call CallReply :=
+    Http.SubRouter S E Cmd Unit Unit Call CallReply Unit L :=
   let policy : Http.RoutePolicy := { csrf := false }
   let clear (r : Http.Response) : Http.Response := SignIn.clearCookie cfg r
   let maySignedIn := "sign-in outcome unknown: you may be signed in; look before beginning again"
@@ -376,9 +376,9 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
             match Callback.validate cfg.key p.name c now_ms cookie r.request.query p.effectiveIssuerCheck with
             | .error why => return clear (onRefused p.name why r)
             | .ok x =>
-              let claim : Http.RouteM.Of S E Cmd Call CallReply (Db.Outcome E Bool) :=
+              let claim : Http.RouteM.Of S E Cmd Call CallReply L (Db.Outcome E Bool) :=
                 Http.RouteM.runCmd (claimState x.ticket.state (Int64.ofNat x.ticket.expires_ms))
-              match ← (monadLift claim : Http.HandlerM.Of S E Cmd Call CallReply _) with
+              match ← (monadLift claim : Http.HandlerM.Of S E Cmd Call CallReply L _) with
               | .aborted e => return clear (onAbort e)
               -- Nothing changed: the cookie stays, and the same callback again signs in.
               | .failed _ => Http.HandlerM.fail .failed
@@ -390,19 +390,19 @@ def subRouter {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
                 | .unknown => return clear (onRefused p.name .unfinished r)
                 | .answer (.error why) => return clear (onRefused p.name why r)
                 | .answer (.ok id) =>
-                  let signedIn : Http.RouteM.Of S E Cmd Call CallReply (Except Http.StoreFault Http.Response) :=
+                  let signedIn : Http.RouteM.Of S E Cmd Call CallReply L (Except Http.StoreFault Http.Response) :=
                     (Http.HandlerM.run (onSignedIn p.name id r)).mapCall Empty.elim (fun _ => .unknown)
-                  match ← (monadLift signedIn : Http.HandlerM.Of S E Cmd Call CallReply _) with
+                  match ← (monadLift signedIn : Http.HandlerM.Of S E Cmd Call CallReply L _) with
                   | .ok resp => return clear resp
                   | .error .failed => return clear (onRefused p.name .unfinished r)
                   | .error .unknown => return clear (formatError r.request 504 maySignedIn)
     ] }
 
 section SubRouterFields
-variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} (cfg : SignIn.Config)
+variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {L : Type → Type} (cfg : SignIn.Config)
   (prefixSegs : List String) (prefixClean : ∀ seg ∈ prefixSegs, Http.Segment.Clean seg) (name : String)
   (claimState : String → Int64 → Cmd Bool) (onAbort : E → Http.Response)
-  (onSignedIn : String → Identity → Http.Ctx Unit → Http.HandlerM S E Cmd Http.Response)
+  (onSignedIn : String → Identity → Http.Ctx Unit → Http.HandlerM.Of S E Cmd Empty Empty L Http.Response)
   (onRefused : String → Refusal → Http.Ctx Unit → Http.Response)
   (formatError : Http.Request → Nat → String → Http.Response)
 
@@ -422,8 +422,8 @@ variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} (cfg : SignIn.Confi
       formatError).cors = none := rfl
 
 /-- Every command anywhere in a `RouteM` tree (across all outcomes and replies) satisfies `Allowed`. -/
-def AllCmds {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A α : Type}
-    (Allowed : ∀ {β : Type}, Cmd β → Prop) : Http.RouteM.Of S E Cmd C A α → Prop
+def AllCmds {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A α : Type} {L : Type → Type}
+    (Allowed : ∀ {β : Type}, Cmd β → Prop) : Http.RouteM.Of S E Cmd C A L α → Prop
   | .done _ => True
   | .query _ k => ∀ o, AllCmds Allowed (k o)
   | .watch _ k => ∀ o, AllCmds Allowed (k o)
@@ -436,18 +436,18 @@ issues, and ends only in `.done (.response _)` (never streams or WebSockets). -/
 theorem subRouter_holds (Allowed : ∀ {β : Type}, Cmd β → Prop)
     (hclaim : ∀ s e, Allowed (claimState s e))
     (honSignedIn : ∀ p id ctx, AllCmds Allowed (Http.HandlerM.run (onSignedIn p id ctx)))
-    (P : Http.RouteM.Of S E Cmd Call CallReply (Http.RouteResult S E Cmd Call CallReply) → Prop)
+    (P : Http.RouteM.Of S E Cmd Call CallReply L (Http.RouteResult S E Cmd Call CallReply L) → Prop)
     (hd : ∀ resp, P (.done (.response resp)))
     (hquery : ∀ {β} (q : Db.QueryM S E β) k, (∀ o, P (k o)) → P (.query q k))
     (hwatch : ∀ {β} (q : Db.QueryM S E β) k, (∀ o, P (k o)) → P (.watch q k))
     (htxn : ∀ {β} (c : Cmd β) k, Allowed c → (∀ o, P (k o)) → P (.txn c k))
     (hcall : ∀ req dl k, (∀ r, P (k r)) → P (.call req dl k))
-    (hoff : ∀ {β} (op : Http.OffloadOp β) k, (∀ x, P (k x)) → P (.offload op k)) :
+    (hoff : ∀ {β} (op : Http.OffloadOp L β) k, (∀ x, P (k x)) → P (.offload op k)) :
     ∀ e ∈ (subRouter cfg prefixSegs prefixClean name claimState onAbort onSignedIn onRefused
       formatError).endpoints, ∀ r fn ctx auth, e.match? r = some fn →
       P (fn formatError ctx auth) := by
   have allBind : ∀ {α β : Type} {C A : Type}
-      (p : Http.RouteM.Of S E Cmd C A α) (k : α → Http.RouteM.Of S E Cmd C A β),
+      (p : Http.RouteM.Of S E Cmd C A L α) (k : α → Http.RouteM.Of S E Cmd C A L β),
       AllCmds Allowed p → (∀ a, AllCmds Allowed (k a)) → AllCmds Allowed (p.bind k) := by
     intro α β C A p k hp hk
     induction p with
@@ -458,8 +458,8 @@ theorem subRouter_holds (Allowed : ∀ {β : Type}, Cmd β → Prop)
     | call _ _ _ ih => exact fun r => ih r (hp r)
     | offload _ _ ih => exact fun x => ih x (hp x)
   have hbind : ∀ {α β : Type}
-      (m : Http.HandlerM.Of S E Cmd Call CallReply α)
-      (f : α → Http.HandlerM.Of S E Cmd Call CallReply β),
+      (m : Http.HandlerM.Of S E Cmd Call CallReply L α)
+      (f : α → Http.HandlerM.Of S E Cmd Call CallReply L β),
       AllCmds Allowed (Http.HandlerM.run m) →
       (∀ a, AllCmds Allowed (Http.HandlerM.run (f a))) →
       AllCmds Allowed (Http.HandlerM.run (m >>= f)) := by
@@ -467,12 +467,12 @@ theorem subRouter_holds (Allowed : ∀ {β : Type}, Cmd β → Prop)
     rw [Http.HandlerM.run_bind]
     exact allBind _ _ hm fun r => by cases r with | error _ => trivial | ok a => exact hf a
   have liftRead : ∀ (fmt : Http.Request → Nat → String → Http.Response) (req : Http.Request)
-      (m : Http.ReadHandlerM.Of S E Call CallReply Http.Response),
+      (m : Http.ReadHandlerM.Of S E Call CallReply L Http.Response),
       P ((Http.HandlerM.answer (Cmd := Cmd) fmt req m).mapCmd (fun c => nomatch c)) := by
     intro fmt req m
     rw [Http.HandlerM.answer_eq]
     suffices ∀ (e : Http.Effects)
-        (p : Http.RouteM.Of S E Db.NoCmd Call CallReply (Except Http.StoreFault Http.Response)),
+        (p : Http.RouteM.Of S E Db.NoCmd Call CallReply L (Except Http.StoreFault Http.Response)),
         P ((Http.HandlerM.bindFrom e p fun e' r => .done (Http.HandlerM.answered fmt req e' r)).mapCmd
           (fun c => nomatch c)) from this .clean (Http.HandlerM.run m)
     intro e p
@@ -484,13 +484,13 @@ theorem subRouter_holds (Allowed : ∀ {β : Type}, Cmd β → Prop)
     | call _ _ _ ih => exact hcall _ _ _ fun r => ih r _
     | offload _ _ ih => exact hoff _ _ fun x => ih x e
   have liftWrite : ∀ (fmt : Http.Request → Nat → String → Http.Response) (req : Http.Request)
-      (m : Http.HandlerM.Of S E Cmd Call CallReply Http.Response),
+      (m : Http.HandlerM.Of S E Cmd Call CallReply L Http.Response),
       AllCmds Allowed (Http.HandlerM.run m) →
       P (Http.HandlerM.answer fmt req m) := by
     intro fmt req m hm'
     rw [Http.HandlerM.answer_eq]
     suffices ∀ (e : Http.Effects)
-        (p : Http.RouteM.Of S E Cmd Call CallReply (Except Http.StoreFault Http.Response)),
+        (p : Http.RouteM.Of S E Cmd Call CallReply L (Except Http.StoreFault Http.Response)),
         AllCmds Allowed p →
         P (Http.HandlerM.bindFrom e p fun e' r => .done (Http.HandlerM.answered fmt req e' r)) from
       this .clean (Http.HandlerM.run m) hm'
@@ -502,7 +502,7 @@ theorem subRouter_holds (Allowed : ∀ {β : Type}, Cmd β → Prop)
     | txn c _ ih => exact htxn c _ hp.1 fun o => ih o _ (hp.2 o)
     | call _ _ _ ih => exact hcall _ _ _ fun r => ih r _ (hp r)
     | offload _ _ ih => exact hoff _ _ fun x => ih x e (hp x)
-  have hmapCall : ∀ {α : Type} (p : Http.RouteM.Of S E Cmd Empty Empty α),
+  have hmapCall : ∀ {α : Type} (p : Http.RouteM.Of S E Cmd Empty Empty L α),
       AllCmds Allowed p →
       AllCmds Allowed (p.mapCall (Empty.elim (C := Call)) (fun (_ : Rpc.Reply CallReply) => .unknown)) := by
     intro α p hp

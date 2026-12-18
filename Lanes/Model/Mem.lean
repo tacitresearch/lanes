@@ -4,63 +4,24 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Data.Mem
 public import Lanes.Model.Spec
 
 /-!
-# Process memory
+# Process memory as a transition system
 
-State an application keeps in the memory of one instance, as the truth between flushes rather
-than as a copy of the store: a state `M` that only `step` changes, one operation of `Op` at a
-time. The function is the whole of the contract: `Check.Service.model`, `Http.Loopback` and the
-serving instance run this same `step`, the last inside one atomic update of a reference.
-
-What it promises, and what it does not:
-
-- Each operation takes effect at once, alone, and answers; it is never refused, late or
-  `unknown`, since nothing but this process is asked.
-- Every instance holds its own copy, which starts at `init` when the instance starts and is lost
-  when it stops: a restart forgets every operation it took. A database crash leaves it as it was.
-- Instances do not share it: two instances that take the same operations in another order, or
-  different operations, hold different states.
-
-An invariant of the memory holds of every state an instance holds when it holds of `init` and
-each operation keeps it (`Mem.Preserves`, `Mem.Preserves.invariant`); a restart cannot break it.
-Two memories side by side (`Mem.both`) keep each one's invariants (`Mem.Preserves.both`).
+A memory (`Mem`) alone as a `Spec`, the invariants it keeps (`Mem.Preserves`), and how they hold
+of every state it reaches (`Mem.Preserves.invariant`) and side by side (`Mem.Preserves.both`).
+`Check.Service.memInvariant` lifts them to every instance of a service.
 -/
 
 @[expose] public section
 
-namespace Lanes.Model
-
-/-- A memory of state `M`, changed by the operations of `Op`: `step` answers an operation and
-gives the state after it. -/
-structure Mem (Op : Type → Type) (M : Type) where
-  init : M
-  step : {β : Type} → M → Op β → β × M
+namespace Lanes
 
 namespace Mem
 
-/-- No operations. -/
-abbrev None : Type → Type := fun _ => Empty
-
-/-- No memory: what an application that keeps none holds. -/
-def none : Mem None Unit where
-  init := ()
-  step _ op := nomatch op
-
-/-- The operations of two memories side by side. -/
-inductive Both (Op₁ Op₂ : Type → Type) : Type → Type where
-  | left {β : Type} (op : Op₁ β) : Both Op₁ Op₂ β
-  | right {β : Type} (op : Op₂ β) : Both Op₁ Op₂ β
-
 variable {Op Op₁ Op₂ : Type → Type} {M M₁ M₂ : Type}
-
-/-- Two memories side by side: each operation changes its own and leaves the other as it was. -/
-def both (m₁ : Mem Op₁ M₁) (m₂ : Mem Op₂ M₂) : Mem (Both Op₁ Op₂) (M₁ × M₂) where
-  init := (m₁.init, m₂.init)
-  step
-    | (a, b), .left op => let (r, a') := m₁.step a op; (r, (a', b))
-    | (a, b), .right op => let (r, b') := m₂.step b op; (r, (a, b'))
 
 @[simp] theorem both_init (m₁ : Mem Op₁ M₁) (m₂ : Mem Op₂ M₂) :
     (both m₁ m₂).init = (m₁.init, m₂.init) := rfl
@@ -75,7 +36,7 @@ def both (m₁ : Mem Op₁ M₁) (m₂ : Mem Op₂ M₂) : Mem (Both Op₁ Op₂
 
 /-- One memory alone, as a transition system: it starts at `init`, and each step is one
 operation. -/
-def spec (m : Mem Op M) : Spec M (Σ β : Type, Op β) where
+def spec (m : Mem Op M) : Model.Spec M (Σ β : Type, Op β) where
   init s := s = m.init
   Tr s l s' := s' = (m.step s l.2).2
 
@@ -87,7 +48,7 @@ structure Preserves (m : Mem Op M) (I : M → Prop) : Prop where
 /-- Every state the memory reaches by its operations satisfies an invariant it preserves. -/
 theorem Preserves.invariant {m : Mem Op M} {I : M → Prop} (h : m.Preserves I) :
     m.spec.Invariant I :=
-  Spec.Invariant.of_inductive (fun _ hs => hs ▸ h.init)
+  Model.Spec.Invariant.of_inductive (fun _ hs => hs ▸ h.init)
     (fun s l _ hI htr => htr ▸ h.step s l.2 hI)
 
 /-- An invariant of the left memory holds beside any right one. -/
@@ -119,6 +80,15 @@ theorem preserves_none (I : Unit → Prop) (h : I ()) : none.Preserves I where
   init := h
   step _ op := nomatch op
 
+namespace Held
+
+@[simp] theorem held_now (m : Mem Op M) : (held m).now = m.init := rfl
+@[simp] theorem step_now {β : Type} (h : Held Op) (op : Op β) :
+    (h.step op).2.now = (h.mem.step h.now op).2 := rfl
+@[simp] theorem restart_now (h : Held Op) : h.restart.now = h.mem.init := rfl
+
+end Held
+
 end Mem
 
-end Lanes.Model
+end Lanes

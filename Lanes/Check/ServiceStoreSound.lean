@@ -74,7 +74,7 @@ theorem UsesProgram.ofWorkflow {h : CmdHandler S E Cmd} :
   | .call _ _ _, hu => fun reply => ofWorkflow (hu reply)
   | .offload op _, _ => nomatch op
 
-theorem UsesProgram.restProgram {h : CmdHandler S E Cmd} (mem : Model.Mem L M) :
+theorem UsesProgram.restProgram {h : CmdHandler S E Cmd} (mem : Mem L M) :
     ∀ (seen : List (Seen S A M)) {t : Program S E Q A R L},
       UsesProgram h t → UsesProgram h (Service.restProgram mem seen t)
   | [], _, hu => hu

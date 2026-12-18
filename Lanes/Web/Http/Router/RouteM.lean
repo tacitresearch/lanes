@@ -7,6 +7,7 @@ module
 public import Lanes.Data.Moment
 public import Lanes.Db.LiveCodec
 public import Lanes.Db.Workflow
+public import Lanes.Data.Mem
 public import Lanes.Db.Retry
 public import Lanes.Lib.RateLimit.Table
 public import Lanes.Web.Auth.Token
@@ -231,17 +232,21 @@ def drain {C A : Type} (evalCall : C → Nat → Rpc.Reply A) (src : StreamSourc
 
 end StreamSource
 
-/-! ## Parameterless offload operations, terminal `RouteResult`, and route programs -/
+/-! ## Local operations, terminal `RouteResult`, and route programs -/
 
-/-- Parameterless non-DB local operations a route program may run:
+/-- Non-DB local operations a route program may run, given the operations `L` of the
+application's process memory (`Mem`):
 - `liveToken`: mints a live subscription token on the core's thread,
 - `randomBytes n`: draws `n` cryptographic random bytes (`{ b : ByteArray // b.size = n }`),
 - `compute f`: evaluates a pure CPU-bound function `f ()` off the core on the bounded offload pool
-  (answering `500`/`503`/`504` at the gate via `Serving.Lost` if refused, timed out, or failed). -/
-inductive OffloadOp : Type → Type 1 where
-  | liveToken (route : String) (version : Version) (spans : List Span) : OffloadOp LiveToken
-  | randomBytes (n : Nat) : OffloadOp { b : ByteArray // b.size = n }
-  | compute {β : Type} (f : Unit → β) : OffloadOp β
+  (answering `500`/`503`/`504` at the gate via `Serving.Lost` if refused, timed out, or failed),
+- `mem op`: takes `op` on the memory of the instance that serves the request, on the core's
+  thread, at once and alone (`Mem.step`). -/
+inductive OffloadOp (L : Type → Type) : Type → Type 1 where
+  | liveToken (route : String) (version : Version) (spans : List Span) : OffloadOp L LiveToken
+  | randomBytes (n : Nat) : OffloadOp L { b : ByteArray // b.size = n }
+  | compute {β : Type} (f : Unit → β) : OffloadOp L β
+  | mem {β : Type} (op : L β) : OffloadOp L β
 
 namespace OffloadOp
 
@@ -264,25 +269,25 @@ def sliceOrPad (raw : ByteArray) (n : Nat) : { b : ByteArray // b.size = n } :=
 end OffloadOp
 
 /-- What a route handler with modelled outside calls `(C, A)` does: a `Db.Workflow.Of` over typed
-`QueryM S E` queries, commands `Cmd`, parameterless `OffloadOp`s (`liveToken`, `randomBytes`,
-`compute`), and outside calls `(C, A)`. -/
+`QueryM S E` queries, commands `Cmd`, local `OffloadOp`s (`liveToken`, `randomBytes`, `compute`,
+and `mem`, a step of the process memory of operations `L`), and outside calls `(C, A)`. -/
 abbrev RouteM.Of (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type := Empty) (A : Type := Empty) (α : Type w) :=
-  Db.Workflow.Of (QueryM S E) Cmd OffloadOp E C A α
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) (α : Type w) :=
+  Db.Workflow.Of (QueryM S E) Cmd (OffloadOp L) E C A α
 
 /-- What a route handler does when it makes no outside calls (`C = Empty, A = Empty`). -/
 abbrev RouteM (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v) (α : Type w) :=
-  RouteM.Of S E Cmd Empty Empty α
+  RouteM.Of S E Cmd Empty Empty Mem.None α
 
 /-- Read-only route program (`Cmd = Db.NoCmd`) with modelled outside calls `(C, A)`. -/
 abbrev ReadRouteM.Of (S : Type) [DbState S] (E : Type)
-    (C : Type := Empty) (A : Type := Empty) (α : Type w) :=
-  RouteM.Of S E Db.NoCmd C A α
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) (α : Type w) :=
+  RouteM.Of S E Db.NoCmd C A L α
 
 /-- Read-only route program (`Cmd = Db.NoCmd`) required by `Endpoint.read`: can query, watch, and
 offload, and cannot issue any database write transaction by type. -/
 abbrev ReadRouteM (S : Type) [DbState S] (E : Type := String) (α : Type w) :=
-  ReadRouteM.Of S E Empty Empty α
+  ReadRouteM.Of S E Empty Empty Mem.None α
 
 /-- Outcome of `onConnect` when a WebSocket upgrade passes auth, origin, and RFC 6455 checks. -/
 inductive WsConnect (σ : Type) where
@@ -328,22 +333,22 @@ inductive WsWatchProgram (S : Type) [DbState S] (E : Type) (State : Type) where
 
 /-- Type-erased stateless WebSocket session program returned once an upgrade is accepted. -/
 structure WsProgram (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) : Type (max 1 v) where
   name : String := "ws"
   State : Type
   init : State
   initialSend : List WebSocket.Message := []
   protocol : Option String := none
   config : WebSocket.Session.Config := {}
-  onMessage : State → WebSocket.Message → RouteM.Of S E Cmd C A (WsStep State)
+  onMessage : State → WebSocket.Message → RouteM.Of S E Cmd C A L (WsStep State)
   watch : WsWatchProgram S E State := .none
 
 namespace WsProgram
 
 /-- Map every command issued by `onMessage` through `f`. -/
 def mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
-    {C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β)
-    (p : WsProgram S E Cmd C A) : WsProgram S E Cmd' C A where
+    {C A : Type} {L : Type → Type} (f : ∀ {β : Type}, Cmd β → Cmd' β)
+    (p : WsProgram S E Cmd C A L) : WsProgram S E Cmd' C A L where
   name := p.name
   State := p.State
   init := p.init
@@ -354,9 +359,9 @@ def mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Typ
   watch := p.watch
 
 /-- Map every outside call and reply in `onMessage` through `toCall` and `fromReply`. -/
-def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type}
+def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type} {L : Type → Type}
     (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A)
-    (p : WsProgram S E Cmd C A) : WsProgram S E Cmd C' A' where
+    (p : WsProgram S E Cmd C A L) : WsProgram S E Cmd C' A' L where
   name := p.name
   State := p.State
   init := p.init
@@ -367,59 +372,59 @@ def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type}
   watch := p.watch
 
 @[simp] theorem mapCmd_name {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
-    {C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β) (p : WsProgram S E Cmd C A) :
+    {C A : Type} {L : Type → Type} (f : ∀ {β : Type}, Cmd β → Cmd' β) (p : WsProgram S E Cmd C A L) :
     (p.mapCmd f).name = p.name := rfl
 
 @[simp] theorem mapCmd_State {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
-    {C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β) (p : WsProgram S E Cmd C A) :
+    {C A : Type} {L : Type → Type} (f : ∀ {β : Type}, Cmd β → Cmd' β) (p : WsProgram S E Cmd C A L) :
     (p.mapCmd f).State = p.State := rfl
 
 @[simp] theorem mapCmd_watch {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
-    {C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β) (p : WsProgram S E Cmd C A) :
+    {C A : Type} {L : Type → Type} (f : ∀ {β : Type}, Cmd β → Cmd' β) (p : WsProgram S E Cmd C A L) :
     (p.mapCmd f).watch = p.watch := rfl
 
-@[simp] theorem mapCall_name {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type}
-    (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) (p : WsProgram S E Cmd C A) :
+@[simp] theorem mapCall_name {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type} {L : Type → Type}
+    (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) (p : WsProgram S E Cmd C A L) :
     (p.mapCall toCall fromReply).name = p.name := rfl
 
-@[simp] theorem mapCall_State {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type}
-    (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) (p : WsProgram S E Cmd C A) :
+@[simp] theorem mapCall_State {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type} {L : Type → Type}
+    (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) (p : WsProgram S E Cmd C A L) :
     (p.mapCall toCall fromReply).State = p.State := rfl
 
-@[simp] theorem mapCall_watch {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type}
-    (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) (p : WsProgram S E Cmd C A) :
+@[simp] theorem mapCall_watch {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type} {L : Type → Type}
+    (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) (p : WsProgram S E Cmd C A L) :
     (p.mapCall toCall fromReply).watch = p.watch := rfl
 
 end WsProgram
 
 /-- Terminal result of an HTTP route handler. -/
 inductive RouteResult (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) : Type (max 1 v) where
   | response (resp : Response)
   | stream (status : Nat) (headers : List (String × String)) (chunks : List ByteArray)
   | streamPull (status : Nat) (headers : List (String × String)) (source : StreamSource C A)
-  | ws (prog : WsProgram S E Cmd C A)
+  | ws (prog : WsProgram S E Cmd C A L)
 
-instance {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} :
-    Coe Response (RouteResult S E Cmd C A) where
+instance {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type} :
+    Coe Response (RouteResult S E Cmd C A L) where
   coe := .response
 
 /-- What a route handler may finish with: a `Response` or a `RouteResult`. -/
 class RouteEnd (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type) (A : Type) (R : Type r) where
-  toResult : R → RouteResult S E Cmd C A
+    (C : Type) (A : Type) (L : Type → Type) (R : Type r) where
+  toResult : R → RouteResult S E Cmd C A L
 
 @[default_instance]
-instance {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} :
-    RouteEnd S E Cmd C A Response where
+instance {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type} :
+    RouteEnd S E Cmd C A L Response where
   toResult := .response
 
-instance {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} :
-    RouteEnd S E Cmd C A (RouteResult S E Cmd C A) where
+instance {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type} :
+    RouteEnd S E Cmd C A L (RouteResult S E Cmd C A L) where
   toResult r := r
 
-instance {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} :
-    RouteEnd S E Cmd C A (RouteResult S E Db.NoCmd C A) where
+instance {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type} :
+    RouteEnd S E Cmd C A L (RouteResult S E Db.NoCmd C A L) where
   toResult r := match r with
     | .response resp => .response resp
     | .stream s hs cs => .stream s hs cs
@@ -428,9 +433,9 @@ instance {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} :
 
 /-- Apply response post-processing `f` (security headers, flash clearing, middleware, CORS)
 uniformly across `.response`, `.stream`, and `.streamPull` (leaving `.ws` upgrades intact). -/
-def RouteResult.mapResponse {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+def RouteResult.mapResponse {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
     (f : Response → Response) :
-    RouteResult S E Cmd C A → RouteResult S E Cmd C A
+    RouteResult S E Cmd C A L → RouteResult S E Cmd C A L
   | .response r => .response (f r)
   | .stream s hs cs =>
     let r := f { status := s, headers := hs, body := ByteArray.empty }
@@ -441,16 +446,16 @@ def RouteResult.mapResponse {S E : Type} [DbState S] {Cmd : Type → Type v} {C 
   | .ws prog => .ws prog
 
 def RouteResult.mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
-    {C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β) :
-    RouteResult S E Cmd C A → RouteResult S E Cmd' C A
+    {C A : Type} {L : Type → Type} (f : ∀ {β : Type}, Cmd β → Cmd' β) :
+    RouteResult S E Cmd C A L → RouteResult S E Cmd' C A L
   | .response r => .response r
   | .stream s hs cs => .stream s hs cs
   | .streamPull s hs src => .streamPull s hs src
   | .ws prog => .ws (prog.mapCmd f)
 
-def RouteResult.mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type}
+def RouteResult.mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type} {L : Type → Type}
     (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) :
-    RouteResult S E Cmd C A → RouteResult S E Cmd C' A'
+    RouteResult S E Cmd C A L → RouteResult S E Cmd C' A' L
   | .response r => .response r
   | .stream s hs cs => .stream s hs cs
   | .streamPull s hs src => .streamPull s hs (src.mapCall toCall fromReply)
@@ -458,10 +463,10 @@ def RouteResult.mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C'
 
 namespace StreamSource
 
-/-- Interpret one `PullStep` inside `RouteM.Of S E Cmd C A ByteArray`. -/
-def evalPullRouteM {S E : Type} [DbState S] {Cmd : Type → Type v} {C A St : Type}
-    (onYield : ByteArray → St → RouteM.Of S E Cmd C A ByteArray) (acc : ByteArray) :
-    PullStep C A St → RouteM.Of S E Cmd C A ByteArray
+/-- Interpret one `PullStep` inside `RouteM.Of S E Cmd C A L ByteArray`. -/
+def evalPullRouteM {S E : Type} [DbState S] {Cmd : Type → Type v} {C A St : Type} {L : Type → Type}
+    (onYield : ByteArray → St → RouteM.Of S E Cmd C A L ByteArray) (acc : ByteArray) :
+    PullStep C A St → RouteM.Of S E Cmd C A L ByteArray
   | .done => .done acc
   | .yield chunk next => onYield chunk next
   | .call req deadline_ms k =>
@@ -469,9 +474,9 @@ def evalPullRouteM {S E : Type} [DbState S] {Cmd : Type → Type v} {C A St : Ty
   | .compute f k =>
     .offload (.compute f) fun b => evalPullRouteM onYield acc (k b)
 
-def drainRouteMGo {S E : Type} [DbState S] {Cmd : Type → Type v} {C A St : Type}
+def drainRouteMGo {S E : Type} [DbState S] {Cmd : Type → Type v} {C A St : Type} {L : Type → Type}
     (step : St → PullStep C A St) :
-    Nat → St → ByteArray → RouteM.Of S E Cmd C A ByteArray
+    Nat → St → ByteArray → RouteM.Of S E Cmd C A L ByteArray
   | 0, _, acc => .done acc
   | fuel + 1, st, acc =>
     evalPullRouteM (fun chunk next => drainRouteMGo step fuel next (acc ++ chunk)) acc (step st)
@@ -480,7 +485,7 @@ def drainRouteMGo {S E : Type} [DbState S] {Cmd : Type → Type v} {C A St : Typ
 and `.compute` steps through the handler's interpreter (`Loopback` and `Check.Service`). -/
 def drainRouteM {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (src : StreamSource C A) (streamChunks_max : Nat := 100000) :
-    RouteM.Of S E Cmd C A ByteArray :=
+    RouteM.Of S E Cmd C A L ByteArray :=
   drainRouteMGo src.step streamChunks_max src.init .empty
 
 end StreamSource
@@ -488,8 +493,8 @@ end StreamSource
 /-- What a terminal `RouteResult` answers as a `RouteM.Of`: a stream drained whole up to
 `streamChunks_max` chunks, executing stream `.call` and `.compute` steps inside the handler. -/
 def RouteResult.answer {S E : Type} [DbState S] {Cmd : Type → Type v}
-    {C A : Type} (streamChunks_max : Nat) :
-    RouteResult S E Cmd C A → RouteM.Of S E Cmd C A Response
+    {C A : Type} {L : Type → Type} (streamChunks_max : Nat) :
+    RouteResult S E Cmd C A L → RouteM.Of S E Cmd C A L Response
   | .response resp => .done resp
   | .stream status headers chunks => .done { status, headers, body := chunks.foldl (· ++ ·) .empty }
   | .streamPull status headers src =>
@@ -498,37 +503,42 @@ def RouteResult.answer {S E : Type} [DbState S] {Cmd : Type → Type v}
 
 namespace RouteM
 
-variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
 
 /-- Apply response post-processing `f` to every terminal `RouteResult` the program produces. -/
-def mapResponse (f : Response → Response) (p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
-    RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
+def mapResponse (f : Response → Response) (p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
+    RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) :=
   p.map (·.mapResponse f)
 
-abbrev Of.mapResponse (f : Response → Response) (p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
-    RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
+abbrev Of.mapResponse (f : Response → Response) (p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
+    RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) :=
   RouteM.mapResponse f p
 
-def runQuery {β : Type} (q : QueryM S E β) : RouteM.Of S E Cmd C A (Db.Outcome E β) :=
+def runQuery {β : Type} (q : QueryM S E β) : RouteM.Of S E Cmd C A L (Db.Outcome E β) :=
   .query q .done
 
-def runCmd {R : Type} (c : Cmd R) : RouteM.Of S E Cmd C A (Db.Outcome E R) :=
+def runCmd {R : Type} (c : Cmd R) : RouteM.Of S E Cmd C A L (Db.Outcome E R) :=
   .txn c .done
 
 /-- Make a single-attempt modelled outside call `request` with explicit `deadline_ms`. In a
 handler, `HandlerM.call` is this step. -/
-def runCall (request : C) (deadline_ms : Nat) : RouteM.Of S E Cmd C A (Rpc.Reply A) :=
+def runCall (request : C) (deadline_ms : Nat) : RouteM.Of S E Cmd C A L (Rpc.Reply A) :=
   .call request deadline_ms .done
 
 /-- Draw `n` cryptographic random bytes (`{ b : ByteArray // b.size = n }`). In a handler,
 `HandlerM.randomBytes` is this step. -/
-def randomBytes (n : Nat) : RouteM.Of S E Cmd C A { b : ByteArray // b.size = n } :=
+def randomBytes (n : Nat) : RouteM.Of S E Cmd C A L { b : ByteArray // b.size = n } :=
   .offload (.randomBytes n) .done
 
 /-- Evaluate a pure CPU-bound computation `f ()` off the core on the bounded offload pool. In a
 handler, `HandlerM.compute` is this step. -/
-def compute {β : Type} (f : Unit → β) : RouteM.Of S E Cmd C A β :=
+def compute {β : Type} (f : Unit → β) : RouteM.Of S E Cmd C A L β :=
   .offload (.compute f) .done
+
+/-- Take `op` on the process memory of the instance serving the request (`Mem`): at once,
+alone, and never refused. In a handler, `HandlerM.mem` is this step. -/
+def mem {β : Type} (op : L β) : RouteM.Of S E Cmd C A L β :=
+  .offload (.mem op) .done
 
 end RouteM
 
@@ -536,41 +546,42 @@ end RouteM
 
 /-- A handler's program: a `RouteM.Of` that may end in a `StoreFault`, which the endpoint answers.
 Its helpers hand back values, so a handler is `let rows ← HandlerM.total q; return page rows`,
-and `HandlerM.randomBytes`, `compute` and `call` are the `RouteM` steps of those names in a
+and `HandlerM.randomBytes`, `compute`, `mem` and `call` are the `RouteM` steps of those names in a
 handler. Any other `RouteM` step lifts into it with no fault (`monadLift`): `RouteM.runQuery` or
 `runCmd` where a route answers a store fault itself. `return` in its `do` block ends the handler early with a response. It is `ExceptT StoreFault`
 over `RouteM.Of`, written out because a handler may end in a `RouteResult`, which is of a higher
 universe than `StoreFault`. -/
 def HandlerM.Of (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C A : Type) (α : Type w) :=
-  RouteM.Of S E Cmd C A (Except StoreFault α)
+    (C A : Type) (L : Type → Type) (α : Type w) :=
+  RouteM.Of S E Cmd C A L (Except StoreFault α)
 
 /-- A handler's program in an application with no outside calls. -/
 abbrev HandlerM (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v) (α : Type w) :=
-  HandlerM.Of S E Cmd Empty Empty α
+  HandlerM.Of S E Cmd Empty Empty Mem.None α
 
 /-- A read handler's program: it cannot write, by type. -/
-abbrev ReadHandlerM.Of (S : Type) [DbState S] (E : Type) (C A : Type) (α : Type w) :=
-  HandlerM.Of S E Db.NoCmd C A α
+abbrev ReadHandlerM.Of (S : Type) [DbState S] (E : Type) (C A : Type) (L : Type → Type)
+    (α : Type w) :=
+  HandlerM.Of S E Db.NoCmd C A L α
 
 /-- A read handler's program in an application with no outside calls. -/
 abbrev ReadHandlerM (S : Type) [DbState S] (E : Type) (α : Type w) :=
-  ReadHandlerM.Of S E Empty Empty α
+  ReadHandlerM.Of S E Empty Empty Mem.None α
 
 namespace HandlerM
 
-variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
 
 /-- The program of a handler: each step, and the value or the fault it ends in. -/
-def run {α : Type w} (m : HandlerM.Of S E Cmd C A α) : RouteM.Of S E Cmd C A (Except StoreFault α) := m
+def run {α : Type w} (m : HandlerM.Of S E Cmd C A L α) : RouteM.Of S E Cmd C A L (Except StoreFault α) := m
 
 /-- The handler of a program that ends in a value or a fault. -/
-def mk {α : Type w} (p : RouteM.Of S E Cmd C A (Except StoreFault α)) : HandlerM.Of S E Cmd C A α := p
+def mk {α : Type w} (p : RouteM.Of S E Cmd C A L (Except StoreFault α)) : HandlerM.Of S E Cmd C A L α := p
 
 /-- Go on from the result of `p` with `k`, given the effects of the steps `p` took on the way to
 it, from `e`: a command that committed or may have (`Effects.ofOutcome`), or an outside call. -/
 def bindFrom.{w₁, w₂} {α : Type w₁} {β : Type w₂} (e : Effects) :
-    RouteM.Of S E Cmd C A α → (Effects → α → RouteM.Of S E Cmd C A β) → RouteM.Of S E Cmd C A β
+    RouteM.Of S E Cmd C A L α → (Effects → α → RouteM.Of S E Cmd C A L β) → RouteM.Of S E Cmd C A L β
   | .done a, k => k e a
   | .query q k', k => .query q fun o => bindFrom e (k' o) k
   | .txn c k', k => .txn c fun o => bindFrom (e.join (Effects.ofOutcome o)) (k' o) k
@@ -584,44 +595,48 @@ endpoint answers a fault as of the request (`answer`): after an effect, `unknown
 of a handler's `do` block, which keeps one universe; written out, it goes from a value to a
 `RouteResult` (a stream or a socket), which is of a higher universe:
 `HandlerM.andThen (HandlerM.total q) fun rows => HandlerM.streamResponse 200 hs (rows.map encode)`. -/
-def andThen.{w'} {α : Type w} {β : Type w'} (m : HandlerM.Of S E Cmd C A α)
-    (f : α → HandlerM.Of S E Cmd C A β) : HandlerM.Of S E Cmd C A β :=
+def andThen.{w'} {α : Type w} {β : Type w'} (m : HandlerM.Of S E Cmd C A L α)
+    (f : α → HandlerM.Of S E Cmd C A L β) : HandlerM.Of S E Cmd C A L β :=
   mk ((run m).bind fun
     | .ok a => run (f a)
     | .error fault => .done (.error fault))
 
-instance : Monad (HandlerM.Of S E Cmd C A) where
+instance : Monad (HandlerM.Of S E Cmd C A L) where
   pure a := mk (.done (.ok a))
   bind := andThen
 
 /-- A `RouteM` step in a handler: it has no fault. -/
-instance : MonadLift (RouteM.Of S E Cmd C A) (HandlerM.Of S E Cmd C A) where
+instance : MonadLift (RouteM.Of S E Cmd C A L) (HandlerM.Of S E Cmd C A L) where
   monadLift p := mk (p.map .ok)
 
 /-- Draw `n` cryptographic random bytes. -/
-def randomBytes (n : Nat) : HandlerM.Of S E Cmd C A { b : ByteArray // b.size = n } :=
+def randomBytes (n : Nat) : HandlerM.Of S E Cmd C A L { b : ByteArray // b.size = n } :=
   mk ((RouteM.randomBytes n).map .ok)
 
 /-- Compute `f ()` off the core's loop. -/
-def compute {β : Type} (f : Unit → β) : HandlerM.Of S E Cmd C A β :=
+def compute {β : Type} (f : Unit → β) : HandlerM.Of S E Cmd C A L β :=
   mk ((RouteM.compute f).map .ok)
 
+/-- Take `op` on the process memory of the instance serving the request (`Mem`). -/
+def mem {β : Type} (op : L β) : HandlerM.Of S E Cmd C A L β :=
+  mk ((RouteM.mem op).map .ok)
+
 /-- Make a modelled outside call. -/
-def call (request : C) (deadline_ms : Nat) : HandlerM.Of S E Cmd C A (Rpc.Reply A) :=
+def call (request : C) (deadline_ms : Nat) : HandlerM.Of S E Cmd C A L (Rpc.Reply A) :=
   mk ((RouteM.runCall request deadline_ms).map .ok)
 
 /-- Answer with a body sent in `chunks` (`RouteResult.stream`). -/
 def streamResponse (status : Nat) (headers : List (String × String)) (chunks : List ByteArray) :
-    HandlerM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
+    HandlerM.Of S E Cmd C A L (RouteResult S E Cmd C A L) :=
   mk (.done (.ok (.stream status headers chunks)))
 
 /-- Answer with a body pulled from `source` as the client reads it (`RouteResult.streamPull`). -/
 def streamPullResponse (status : Nat) (headers : List (String × String)) (source : StreamSource C A) :
-    HandlerM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
+    HandlerM.Of S E Cmd C A L (RouteResult S E Cmd C A L) :=
   mk (.done (.ok (.streamPull status headers source)))
 
 /-- End the handler in a fault, for the endpoint to answer. -/
-def fail {α : Type w} (fault : StoreFault) : HandlerM.Of S E Cmd C A α := mk (.done (.error fault))
+def fail {α : Type w} (fault : StoreFault) : HandlerM.Of S E Cmd C A L α := mk (.done (.error fault))
 
 /-- The outcome of a store call as a handler has it: the value or the application's abort, or
 the fault the endpoint answers. -/
@@ -632,13 +647,13 @@ def ofOutcome {β : Type} : Db.Outcome E β → Except StoreFault (Except E β)
   | .unknown _ => .error .unknown
 
 /-- Run a query: its rows, or the application's abort. -/
-def query {β : Type} (q : QueryM S E β) : HandlerM.Of S E Cmd C A (Except E β) :=
+def query {β : Type} (q : QueryM S E β) : HandlerM.Of S E Cmd C A L (Except E β) :=
   mk (.query q fun o => .done (ofOutcome o))
 
 /-- Run a query that cannot abort: its rows, with no abort to match. It is read at the
 application's error type, whatever that is. Use it instead of `HandlerM.query` on a query mapped to
 the application's error type, with an arm for an abort that cannot happen. -/
-def total {β : Type} (q : QueryM S Empty β) : HandlerM.Of S E Cmd C A β :=
+def total {β : Type} (q : QueryM S Empty β) : HandlerM.Of S E Cmd C A L β :=
   mk (.query q fun
     | .ok a => .done (.ok a)
     -- No run of `q`, lifted to `E` (`DbM.liftM_mapError`), aborts: `q` has no abort to map. Failing closed here
@@ -648,7 +663,7 @@ def total {β : Type} (q : QueryM S Empty β) : HandlerM.Of S E Cmd C A β :=
     | .unknown _ => .done (.error .unknown))
 
 /-- Run a command: its result, or the application's abort. -/
-def cmd {R : Type} (c : Cmd R) : HandlerM.Of S E Cmd C A (Except E R) :=
+def cmd {R : Type} (c : Cmd R) : HandlerM.Of S E Cmd C A L (Except E R) :=
   mk (.txn c fun o => .done (ofOutcome o))
 
 /-- Run a live query for the page `request` asks for, and go on with its rows and the page's
@@ -659,8 +674,8 @@ serves `GET` and `HEAD` only (`Endpoint.read`), so there the route is one the cl
 again. A write handler of an application with commands cannot call it. One of an application with
 none has the same type and can, and must not: the target of a `POST` is no page to fetch again. -/
 def live {β : Type} (request : Request) (q : QueryM S E β)
-    (k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A Response) :
-    HandlerM.Of S E Db.NoCmd C A Response :=
+    (k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A L Response) :
+    HandlerM.Of S E Db.NoCmd C A L Response :=
   mk (.watch q fun
     | .ok (a, v, spans) =>
       .offload (.liveToken request.target v spans) fun tok =>
@@ -673,8 +688,8 @@ def live {β : Type} (request : Request) (q : QueryM S E β)
 abort to match. It is `live` on the query read at the application's error type. Use it instead of
 `HandlerM.live` with an arm for an abort that cannot happen. -/
 def liveTotal {β : Type} (request : Request) (q : QueryM S Empty β)
-    (k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response) :
-    HandlerM.Of S E Db.NoCmd C A Response :=
+    (k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A L Response) :
+    HandlerM.Of S E Db.NoCmd C A L Response :=
   live request q fun
     | .ok (a, tok) => k a tok
     -- No run of `q`, lifted to `E`, aborts (`DbM.runQuery_mapError`). Failing closed here
@@ -683,8 +698,8 @@ def liveTotal {β : Type} (request : Request) (q : QueryM S Empty β)
 
 /-- What the endpoint answers for a value or a fault at the end of a handler's steps, whose
 effects are `e`: a fault as of the request (`StoreFault.after`). -/
-def answered {R : Type r} [RouteEnd S E Cmd C A R] (formatError : Request → Nat → String → Response)
-    (request : Request) (e : Effects) : Except StoreFault R → RouteResult S E Cmd C A
+def answered {R : Type r} [RouteEnd S E Cmd C A L R] (formatError : Request → Nat → String → Response)
+    (request : Request) (e : Effects) : Except StoreFault R → RouteResult S E Cmd C A L
   | .ok r => RouteEnd.toResult r
   | .error fault => .response ((fault.after e).response formatError request)
 
@@ -692,31 +707,31 @@ def answered {R : Type r} [RouteEnd S E Cmd C A R] (formatError : Request → Na
 handler's, each fault answered by `formatError` as of the request, from the effects of the steps
 on its own path and before it (`bindFrom`): once a command committed or may have, or an outside
 call was made, `504`, whatever the fault the step said. -/
-def answerAfter.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A R]
+def answerAfter.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A L R]
     (e : Effects) (formatError : Request → Nat → String → Response)
-    (request : Request) (m : HandlerM.Of S E Cmd' C A R) :
-    RouteM.Of S E Cmd' C A (RouteResult S E Cmd C A) :=
+    (request : Request) (m : HandlerM.Of S E Cmd' C A L R) :
+    RouteM.Of S E Cmd' C A L (RouteResult S E Cmd C A L) :=
   bindFrom e (run m) fun e' r => .done (answered formatError request e' r)
 
 /-- The program an endpoint runs for a handler: the handler's, with a fault answered by
 `formatError`. A read handler's program (`Cmd' = Db.NoCmd`) ends in a result of the router's
 commands all the same. -/
-def answer.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A R]
+def answer.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A L R]
     (formatError : Request → Nat → String → Response)
-    (request : Request) (m : HandlerM.Of S E Cmd' C A R) :
-    RouteM.Of S E Cmd' C A (RouteResult S E Cmd C A) :=
+    (request : Request) (m : HandlerM.Of S E Cmd' C A L R) :
+    RouteM.Of S E Cmd' C A L (RouteResult S E Cmd C A L) :=
   answerAfter .clean formatError request m
 
 /-! ### Going on after the effects of steps (`bindFrom`) -/
 
 @[simp] theorem bindFrom_done.{w₁, w₂} {α : Type w₁} {β : Type w₂} (e : Effects) (a : α)
-    (k : Effects → α → RouteM.Of S E Cmd C A β) : bindFrom e (.done a) k = k e a := rfl
+    (k : Effects → α → RouteM.Of S E Cmd C A L β) : bindFrom e (.done a) k = k e a := rfl
 
 /-- Going on from a program bound to a continuation is going on from the program, then from the
 continuation with the effects so far. -/
 theorem bindFrom_bind.{w₁, w₂, w₃} {α : Type w₁} {β : Type w₂} {γ : Type w₃} (e : Effects)
-    (x : RouteM.Of S E Cmd C A α) (k : α → RouteM.Of S E Cmd C A β)
-    (h : Effects → β → RouteM.Of S E Cmd C A γ) :
+    (x : RouteM.Of S E Cmd C A L α) (k : α → RouteM.Of S E Cmd C A L β)
+    (h : Effects → β → RouteM.Of S E Cmd C A L γ) :
     bindFrom e (x.bind k) h = bindFrom e x fun e' r => bindFrom e' (k r) h := by
   induction x generalizing e with
   | done => rfl
@@ -724,7 +739,7 @@ theorem bindFrom_bind.{w₁, w₂, w₃} {α : Type w₁} {β : Type w₂} {γ :
     simp only [bindFrom, Db.Workflow.Of.bind]; congr; funext o; exact ih o _
 
 theorem bindFrom_map.{w₁, w₂, w₃} {α : Type w₁} {α' : Type w₂} {β : Type w₃} (e : Effects)
-    (φ : α → α') (x : RouteM.Of S E Cmd C A α) (k : Effects → α' → RouteM.Of S E Cmd C A β) :
+    (φ : α → α') (x : RouteM.Of S E Cmd C A L α) (k : Effects → α' → RouteM.Of S E Cmd C A L β) :
     bindFrom e (x.map φ) k = bindFrom e x fun e' r => k e' (φ r) := by
   induction x generalizing e with
   | done => rfl
@@ -732,7 +747,7 @@ theorem bindFrom_map.{w₁, w₂, w₃} {α : Type w₁} {α' : Type w₂} {β :
     simp only [bindFrom, Db.Workflow.Of.map]; congr; funext o; exact ih o _
 
 theorem map_bindFrom.{w₁, w₂, w₃} {α : Type w₁} {β : Type w₂} {β' : Type w₃} (e : Effects)
-    (ψ : β → β') (x : RouteM.Of S E Cmd C A α) (k : Effects → α → RouteM.Of S E Cmd C A β) :
+    (ψ : β → β') (x : RouteM.Of S E Cmd C A L α) (k : Effects → α → RouteM.Of S E Cmd C A L β) :
     (bindFrom e x k).map ψ = bindFrom e x fun e' r => (k e' r).map ψ := by
   induction x generalizing e with
   | done => rfl
@@ -742,69 +757,69 @@ theorem map_bindFrom.{w₁, w₂, w₃} {α : Type w₁} {β : Type w₂} {β' :
 /-! ### What a handler's program is, for `simp` -/
 
 @[simp] theorem _root_.Lanes.Http.RouteEnd.toResult_response (r : Response) :
-    (RouteEnd.toResult r : RouteResult S E Cmd C A) = .response r := rfl
+    (RouteEnd.toResult r : RouteResult S E Cmd C A L) = .response r := rfl
 
 
-@[simp] theorem run_mk {α : Type w} (p : RouteM.Of S E Cmd C A (Except StoreFault α)) :
+@[simp] theorem run_mk {α : Type w} (p : RouteM.Of S E Cmd C A L (Except StoreFault α)) :
     run (mk p) = p := rfl
 
 @[simp] theorem run_pure {α : Type w} (a : α) :
-    run (pure a : HandlerM.Of S E Cmd C A α) = .done (.ok a) := rfl
+    run (pure a : HandlerM.Of S E Cmd C A L α) = .done (.ok a) := rfl
 
-@[simp] theorem run_andThen.{w'} {α : Type w} {β : Type w'} (m : HandlerM.Of S E Cmd C A α)
-    (f : α → HandlerM.Of S E Cmd C A β) :
+@[simp] theorem run_andThen.{w'} {α : Type w} {β : Type w'} (m : HandlerM.Of S E Cmd C A L α)
+    (f : α → HandlerM.Of S E Cmd C A L β) :
     run (andThen m f) = (run m).bind fun
       | .ok a => run (f a)
       | .error fault => .done (.error fault) := rfl
 
-@[simp] theorem run_bind {α β : Type w} (m : HandlerM.Of S E Cmd C A α)
-    (f : α → HandlerM.Of S E Cmd C A β) :
+@[simp] theorem run_bind {α β : Type w} (m : HandlerM.Of S E Cmd C A L α)
+    (f : α → HandlerM.Of S E Cmd C A L β) :
     run (m >>= f) = (run m).bind fun
       | .ok a => run (f a)
       | .error fault => .done (.error fault) := rfl
 
-@[simp] theorem run_monadLift {α : Type w} (p : RouteM.Of S E Cmd C A α) :
-    run (monadLift p : HandlerM.Of S E Cmd C A α) = p.map .ok := rfl
+@[simp] theorem run_monadLift {α : Type w} (p : RouteM.Of S E Cmd C A L α) :
+    run (monadLift p : HandlerM.Of S E Cmd C A L α) = p.map .ok := rfl
 
 @[simp] theorem run_randomBytes (n : Nat) :
-    run (randomBytes n : HandlerM.Of S E Cmd C A _) = .offload (.randomBytes n) fun b => .done (.ok b) :=
+    run (randomBytes n : HandlerM.Of S E Cmd C A L _) = .offload (.randomBytes n) fun b => .done (.ok b) :=
   rfl
 
 @[simp] theorem run_compute {β : Type} (f : Unit → β) :
-    run (compute f : HandlerM.Of S E Cmd C A β) = .offload (.compute f) fun b => .done (.ok b) := rfl
+    run (compute f : HandlerM.Of S E Cmd C A L β) = .offload (.compute f) fun b => .done (.ok b) := rfl
 
 @[simp] theorem run_call (request : C) (deadline_ms : Nat) :
-    run (call request deadline_ms : HandlerM.Of S E Cmd C A _) =
+    run (call request deadline_ms : HandlerM.Of S E Cmd C A L _) =
       .call request deadline_ms fun r => .done (.ok r) := rfl
 
 @[simp] theorem run_streamResponse (status : Nat) (headers : List (String × String))
     (chunks : List ByteArray) :
-    run (streamResponse status headers chunks : HandlerM.Of S E Cmd C A _) =
+    run (streamResponse status headers chunks : HandlerM.Of S E Cmd C A L _) =
       .done (.ok (.stream status headers chunks)) := rfl
 
 @[simp] theorem run_streamPullResponse (status : Nat) (headers : List (String × String))
     (source : StreamSource C A) :
-    run (streamPullResponse status headers source : HandlerM.Of S E Cmd C A _) =
+    run (streamPullResponse status headers source : HandlerM.Of S E Cmd C A L _) =
       .done (.ok (.streamPull status headers source)) := rfl
 
 @[simp] theorem run_fail {α : Type w} (fault : StoreFault) :
-    run (fail fault : HandlerM.Of S E Cmd C A α) = .done (.error fault) := rfl
+    run (fail fault : HandlerM.Of S E Cmd C A L α) = .done (.error fault) := rfl
 
 @[simp] theorem run_query {β : Type} (q : QueryM S E β) :
-    run (query q : HandlerM.Of S E Cmd C A _) = .query q fun o => .done (ofOutcome o) := rfl
+    run (query q : HandlerM.Of S E Cmd C A L _) = .query q fun o => .done (ofOutcome o) := rfl
 
 @[simp] theorem run_cmd_eq {R : Type} (c : Cmd R) :
-    run (cmd c : HandlerM.Of S E Cmd C A _) = .txn c fun o => .done (ofOutcome o) := rfl
+    run (cmd c : HandlerM.Of S E Cmd C A L _) = .txn c fun o => .done (ofOutcome o) := rfl
 
 @[simp] theorem run_total {β : Type} (q : QueryM S Empty β) :
-    run (total q : HandlerM.Of S E Cmd C A β) = .query (q.mapError nofun) fun
+    run (total q : HandlerM.Of S E Cmd C A L β) = .query (q.mapError nofun) fun
       | .ok a => .done (.ok a)
       | .aborted _ => .done (.error .failed)
       | .failed _ => .done (.error .failed)
       | .unknown _ => .done (.error .unknown) := rfl
 
 @[simp] theorem run_live {β : Type} (request : Request) (q : QueryM S E β)
-    (k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A Response) :
+    (k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A L Response) :
     run (live request q k) = .watch q fun
       | .ok (a, v, spans) =>
         .offload (.liveToken request.target v spans) fun tok =>
@@ -814,7 +829,7 @@ theorem map_bindFrom.{w₁, w₂, w₃} {α : Type w₁} {β : Type w₂} {β' :
       | .unknown _ => .done (.error .unknown) := rfl
 
 @[simp] theorem run_liveTotal {β : Type} (request : Request) (q : QueryM S Empty β)
-    (k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response) :
+    (k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A L Response) :
     run (liveTotal request q k) = .watch (q.mapError nofun) fun
       | .ok (a, v, spans) =>
         .offload (.liveToken request.target v spans) fun tok =>
@@ -845,50 +860,50 @@ theorem ofOutcome_eq_error_iff {β : Type} (o : Db.Outcome E β) (fault : StoreF
 /-- The program an endpoint runs for a handler is the handler's, with its value made a result and
 its fault the sub-router formatter's answer as of the request: `503` on `.failed` when no step on
 its path took an effect, else `504`. -/
-theorem answer_eq.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A R]
+theorem answer_eq.{v'} {Cmd' : Type → Type v'} {R : Type r} [RouteEnd S E Cmd C A L R]
     (formatError : Request → Nat → String → Response) (request : Request)
-    (m : HandlerM.Of S E Cmd' C A R) :
+    (m : HandlerM.Of S E Cmd' C A L R) :
     answer (Cmd := Cmd) formatError request m =
       bindFrom .clean (run m) fun e r => .done (answered formatError request e r) := rfl
 
 /-- An endpoint answers a handler as the rest of one after no effect. -/
 @[simp] theorem answer_eq_answerAfter.{v'} {Cmd' : Type → Type v'} {R : Type r}
-    [RouteEnd S E Cmd C A R]
+    [RouteEnd S E Cmd C A L R]
     (formatError : Request → Nat → String → Response) (request : Request)
-    (m : HandlerM.Of S E Cmd' C A R) :
+    (m : HandlerM.Of S E Cmd' C A L R) :
     answer (Cmd := Cmd) formatError request m = answerAfter .clean formatError request m := rfl
 
-@[simp] theorem answered_ok {R : Type r} [RouteEnd S E Cmd C A R]
+@[simp] theorem answered_ok {R : Type r} [RouteEnd S E Cmd C A L R]
     (formatError : Request → Nat → String → Response) (request : Request) (e : Effects) (r : R) :
-    answered (S := S) (E := E) (Cmd := Cmd) (C := C) (A := A) formatError request e (.ok r) =
+    answered (S := S) (E := E) (Cmd := Cmd) (C := C) (A := A) (L := L) formatError request e (.ok r) =
       RouteEnd.toResult r := rfl
 
-@[simp] theorem answered_error {R : Type r} [RouteEnd S E Cmd C A R]
+@[simp] theorem answered_error {R : Type r} [RouteEnd S E Cmd C A L R]
     (formatError : Request → Nat → String → Response) (request : Request) (e : Effects)
     (fault : StoreFault) :
-    answered (S := S) (E := E) (Cmd := Cmd) (C := C) (A := A) (R := R) formatError request e
+    answered (S := S) (E := E) (Cmd := Cmd) (C := C) (A := A) (L := L) (R := R) formatError request e
       (.error fault) =
       .response (formatError request (fault.after e).status (fault.after e).message) := rfl
 
 @[simp] theorem answerAfter_pure.{v'} {Cmd' : Type → Type v'} {R : Type r}
-    [RouteEnd S E Cmd C A R] (e : Effects)
+    [RouteEnd S E Cmd C A L R] (e : Effects)
     (formatError : Request → Nat → String → Response) (request : Request) (r : R) :
-    answerAfter (Cmd := Cmd) e formatError request (pure r : HandlerM.Of S E Cmd' C A R) =
+    answerAfter (Cmd := Cmd) e formatError request (pure r : HandlerM.Of S E Cmd' C A L R) =
       .done (RouteEnd.toResult r) := rfl
 
 /-- A fault is answered as of the request: after an effect, `504`. -/
 @[simp] theorem answerAfter_fail.{v'} {Cmd' : Type → Type v'} {R : Type r}
-    [RouteEnd S E Cmd C A R] (e : Effects)
+    [RouteEnd S E Cmd C A L R] (e : Effects)
     (formatError : Request → Nat → String → Response) (request : Request) (fault : StoreFault) :
-    answerAfter (Cmd := Cmd) e formatError request (fail fault : HandlerM.Of S E Cmd' C A R) =
+    answerAfter (Cmd := Cmd) e formatError request (fail fault : HandlerM.Of S E Cmd' C A L R) =
       .done (.response (formatError request (fault.after e).status (fault.after e).message)) :=
   rfl
 
 /-- **A fault after a commit is never answered as safe to repeat**, however the handler is
 written: a program that commits and then ends in any fault is answered `504`. -/
-theorem answerAfter_txn_ok_fault {β : Type} {R : Type r} [RouteEnd S E Cmd C A R] (e : Effects)
+theorem answerAfter_txn_ok_fault {β : Type} {R : Type r} [RouteEnd S E Cmd C A L R] (e : Effects)
     (formatError : Request → Nat → String → Response) (request : Request) (c : Cmd β)
-    (k : Db.Outcome E β → HandlerM.Of S E Cmd C A R) (a : β) (fault : StoreFault)
+    (k : Db.Outcome E β → HandlerM.Of S E Cmd C A L R) (a : β) (fault : StoreFault)
     (hk : run (k (.ok a)) = .done (.error fault)) :
     ∃ k', answerAfter (Cmd := Cmd) e formatError request (mk (.txn c fun o => run (k o))) =
       .txn c k' ∧ k' (.ok a) = .done (.response (formatError request 504 StoreFault.unknown.message)) :=
@@ -903,15 +918,15 @@ command committed or may have, or an outside call was made, a later fault is ans
 
 /-- A handler's bind is `andThen`, stated so that `simp` takes a `do` block's steps with the
 `andThen` rules. -/
-@[simp] theorem bind_eq_andThen {α β : Type w} (m : HandlerM.Of S E Cmd C A α)
-    (f : α → HandlerM.Of S E Cmd C A β) : m >>= f = andThen m f := rfl
+@[simp] theorem bind_eq_andThen {α β : Type w} (m : HandlerM.Of S E Cmd C A L α)
+    (f : α → HandlerM.Of S E Cmd C A L β) : m >>= f = andThen m f := rfl
 
 /-- The answer to a handler that binds `m` goes on after `m`'s steps with the rest, from the
 effects so far. -/
 theorem answerAfter_andThen.{v'} {Cmd' : Type → Type v'} {α : Type} {R : Type r}
-    [RouteEnd S E Cmd C A R] (e : Effects)
+    [RouteEnd S E Cmd C A L R] (e : Effects)
     (formatError : Request → Nat → String → Response) (request : Request)
-    (m : HandlerM.Of S E Cmd' C A α) (f : α → HandlerM.Of S E Cmd' C A R) :
+    (m : HandlerM.Of S E Cmd' C A L α) (f : α → HandlerM.Of S E Cmd' C A L R) :
     answerAfter (Cmd := Cmd) e formatError request (andThen m f) = bindFrom e (run m) fun e' => fun
       | .ok a => answerAfter e' formatError request (f a)
       | .error fault => .done (answered formatError request e' (.error fault)) := by
@@ -921,9 +936,9 @@ theorem answerAfter_andThen.{v'} {Cmd' : Type → Type v'} {α : Type} {R : Type
 /-- A handler that binds a query is answered by the endpoint on its fault: the rest of the
 handler does not run, and the answer is the formatter's. A query takes no effect. -/
 @[simp] theorem answerAfter_andThen_query.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type r}
-    [RouteEnd S E Cmd C A R] (e : Effects)
+    [RouteEnd S E Cmd C A L R] (e : Effects)
     (formatError : Request → Nat → String → Response) (request : Request) (q : QueryM S E β)
-    (f : Except E β → HandlerM.Of S E Cmd' C A R) :
+    (f : Except E β → HandlerM.Of S E Cmd' C A L R) :
     answerAfter (Cmd := Cmd) e formatError request (andThen (query q) f) = .query q fun
       | .ok a => answerAfter e formatError request (f (.ok a))
       | .aborted er => answerAfter e formatError request (f (.error er))
@@ -938,10 +953,10 @@ handler does not run, and the answer is the formatter's. A query takes no effect
 /-- As `answerAfter_andThen_query`, for a command: on a fault nothing after it runs, and a
 `.unknown` commit is answered `504`, never as a success or an abort. A commit is an effect: a
 fault of the rest of the handler is answered `504`, never as safe to repeat. -/
-@[simp] theorem answerAfter_andThen_cmd {β : Type} {R : Type r} [RouteEnd S E Cmd C A R]
+@[simp] theorem answerAfter_andThen_cmd {β : Type} {R : Type r} [RouteEnd S E Cmd C A L R]
     (e : Effects)
     (formatError : Request → Nat → String → Response) (request : Request) (c : Cmd β)
-    (f : Except E β → HandlerM.Of S E Cmd C A R) :
+    (f : Except E β → HandlerM.Of S E Cmd C A L R) :
     answerAfter (Cmd := Cmd) e formatError request (andThen (cmd c) f) = .txn c fun
       | .ok a => answerAfter .taken formatError request (f (.ok a))
       | .aborted er => answerAfter e formatError request (f (.error er))
@@ -959,9 +974,9 @@ fault of the rest of the handler is answered `504`, never as safe to repeat. -/
 
 /-- A query that cannot abort hands its rows on, and the endpoint answers its fault. -/
 @[simp] theorem answerAfter_andThen_total.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type r}
-    [RouteEnd S E Cmd C A R] (e : Effects)
+    [RouteEnd S E Cmd C A L R] (e : Effects)
     (formatError : Request → Nat → String → Response) (request : Request) (q : QueryM S Empty β)
-    (f : β → HandlerM.Of S E Cmd' C A R) :
+    (f : β → HandlerM.Of S E Cmd' C A L R) :
     answerAfter (Cmd := Cmd) e formatError request (andThen (total q) f) =
       .query (q.mapError nofun) fun
       | .ok a => answerAfter e formatError request (f a)
@@ -977,9 +992,9 @@ fault of the rest of the handler is answered `504`, never as safe to repeat. -/
 
 /-- Random bytes have no fault and take no effect: the handler goes on with them. -/
 @[simp] theorem answerAfter_andThen_randomBytes.{v'} {Cmd' : Type → Type v'} {R : Type r}
-    [RouteEnd S E Cmd C A R] (e : Effects)
+    [RouteEnd S E Cmd C A L R] (e : Effects)
     (formatError : Request → Nat → String → Response) (request : Request) (n : Nat)
-    (f : { b : ByteArray // b.size = n } → HandlerM.Of S E Cmd' C A R) :
+    (f : { b : ByteArray // b.size = n } → HandlerM.Of S E Cmd' C A L R) :
     answerAfter (Cmd := Cmd) e formatError request (andThen (randomBytes n) f) =
       .offload (.randomBytes n) fun b => answerAfter e formatError request (f b) := by
   rw [answerAfter_andThen]; rfl
@@ -987,9 +1002,9 @@ fault of the rest of the handler is answered `504`, never as safe to repeat. -/
 /-- A computation off the core has no fault and takes no effect: the handler goes on with its
 value. -/
 @[simp] theorem answerAfter_andThen_compute.{v'} {Cmd' : Type → Type v'} {β : Type} {R : Type r}
-    [RouteEnd S E Cmd C A R] (e : Effects)
+    [RouteEnd S E Cmd C A L R] (e : Effects)
     (formatError : Request → Nat → String → Response) (request : Request) (g : Unit → β)
-    (f : β → HandlerM.Of S E Cmd' C A R) :
+    (f : β → HandlerM.Of S E Cmd' C A L R) :
     answerAfter (Cmd := Cmd) e formatError request (andThen (compute g) f) =
       .offload (.compute g) fun b => answerAfter e formatError request (f b) := by
   rw [answerAfter_andThen]; rfl
@@ -997,9 +1012,9 @@ value. -/
 /-- An outside call has no store fault: the handler goes on with its reply, an unknown one
 included. The call is an effect: a fault of the rest of the handler is answered `504`. -/
 @[simp] theorem answerAfter_andThen_call.{v'} {Cmd' : Type → Type v'} {R : Type r}
-    [RouteEnd S E Cmd C A R] (e : Effects)
+    [RouteEnd S E Cmd C A L R] (e : Effects)
     (formatError : Request → Nat → String → Response) (request : Request) (req : C)
-    (deadline_ms : Nat) (f : Rpc.Reply A → HandlerM.Of S E Cmd' C A R) :
+    (deadline_ms : Nat) (f : Rpc.Reply A → HandlerM.Of S E Cmd' C A L R) :
     answerAfter (Cmd := Cmd) e formatError request (andThen (call req deadline_ms) f) =
       .call req deadline_ms fun reply => answerAfter .taken formatError request (f reply) := by
   rw [answerAfter_andThen]
@@ -1009,7 +1024,7 @@ included. The call is an effect: a fault of the rest of the handler is answered 
 a fault is the formatter's answer, without them. -/
 @[simp] theorem answerAfter_live {β : Type} (e : Effects)
     (formatError : Request → Nat → String → Response) (request page : Request) (q : QueryM S E β)
-    (k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A Response) :
+    (k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A L Response) :
     answerAfter (Cmd := Cmd) e formatError request (live page q k) = .watch q fun
       | .ok (a, v, spans) =>
         .offload (.liveToken page.target v spans) fun tok =>
@@ -1036,7 +1051,7 @@ a fault is the formatter's answer, without them. -/
 the answer carries; a fault is the formatter's answer, without them. -/
 @[simp] theorem answerAfter_liveTotal {β : Type} (e : Effects)
     (formatError : Request → Nat → String → Response) (request page : Request)
-    (q : QueryM S Empty β) (k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response) :
+    (q : QueryM S Empty β) (k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A L Response) :
     answerAfter (Cmd := Cmd) e formatError request (liveTotal page q k) =
       .watch (q.mapError nofun) fun
       | .ok (a, v, spans) =>
@@ -1053,7 +1068,7 @@ the answer carries; a fault is the formatter's answer, without them. -/
   simp only [liveTotal, answerAfter_live]
   congr 1
 
-instance : LawfulMonad (HandlerM.Of S E Cmd C A) :=
+instance : LawfulMonad (HandlerM.Of S E Cmd C A L) :=
   LawfulMonad.mk'
     (id_map := fun m => by
       change (run m).bind _ = run m
@@ -1070,14 +1085,14 @@ section Steps
 universe w₁ w₂
 variable {α : Type w₁} {β : Type w₂} (e : Effects)
 
-@[simp] theorem bindFrom_query {γ : Type} (q : QueryM S E γ) (k' : Db.Outcome E γ → RouteM.Of S E Cmd C A α)
-    (k : Effects → α → RouteM.Of S E Cmd C A β) :
+@[simp] theorem bindFrom_query {γ : Type} (q : QueryM S E γ) (k' : Db.Outcome E γ → RouteM.Of S E Cmd C A L α)
+    (k : Effects → α → RouteM.Of S E Cmd C A L β) :
     bindFrom e (.query q k') k = .query q fun o => bindFrom e (k' o) k := rfl
-@[simp] theorem bindFrom_txn {γ : Type} (c : Cmd γ) (k' : Db.Outcome E γ → RouteM.Of S E Cmd C A α)
-    (k : Effects → α → RouteM.Of S E Cmd C A β) :
+@[simp] theorem bindFrom_txn {γ : Type} (c : Cmd γ) (k' : Db.Outcome E γ → RouteM.Of S E Cmd C A L α)
+    (k : Effects → α → RouteM.Of S E Cmd C A L β) :
     bindFrom e (.txn c k') k = .txn c fun o => bindFrom (e.join (Effects.ofOutcome o)) (k' o) k := rfl
-@[simp] theorem bindFrom_offload {γ : Type} (op : OffloadOp γ) (k' : γ → RouteM.Of S E Cmd C A α)
-    (k : Effects → α → RouteM.Of S E Cmd C A β) :
+@[simp] theorem bindFrom_offload {γ : Type} (op : OffloadOp L γ) (k' : γ → RouteM.Of S E Cmd C A L α)
+    (k : Effects → α → RouteM.Of S E Cmd C A L β) :
     bindFrom e (.offload op k') k = .offload op fun b => bindFrom e (k' b) k := rfl
 
 end Steps

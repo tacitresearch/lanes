@@ -63,10 +63,10 @@ theorem checkWsOrigin_same_origin_true {S U E Cred : Type} [DbState S]
 `onConnect`, whatever it ends in, a fault included, and for every `onMessage s msg` frame)
 whenever `onMessage` satisfies `RouteM.CommandsHold Allowed`. -/
 theorem Endpoint.ws_resultCommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v}
-    {U Env α β σ C A : Type}
+    {U Env α β σ C A : Type} {L : Type → Type}
     (name : String) (route : Route α β) (access : Access U)
-    (onConnect : In U Env α β access → ReadHandlerM.Of S E C A (WsConnect σ))
-    (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A (WsStep σ))
+    (onConnect : In U Env α β access → ReadHandlerM.Of S E C A L (WsConnect σ))
+    (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A L (WsStep σ))
     (watch : WsWatch S E U Env α β access σ)
     (policy : Option RoutePolicy) (config : WebSocket.Session.Config)
     (hmethod : route.method = .get)
@@ -74,7 +74,7 @@ theorem Endpoint.ws_resultCommandsHold {S E : Type} [DbState S] {Cmd : Type → 
     (hmsg : ∀ r s msg, RouteM.CommandsHold Allowed (onMessage r s msg))
     {req : Request}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+      RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hm : (Endpoint.ws name route access onConnect onMessage watch policy config hmethod).match? req
       = some fn)
     (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) :
@@ -94,7 +94,7 @@ theorem Endpoint.ws_resultCommandsHold {S E : Type} [DbState S] {Cmd : Type → 
       | error _ => trivial
       | ok _ =>
         let r : In U Env α β access := { ctx with captures := a, params := b, me := cap }
-        have hread : ∀ (e : Effects) (p : ReadRouteM.Of S E C A (Except StoreFault (WsConnect σ))),
+        have hread : ∀ (e : Effects) (p : ReadRouteM.Of S E C A L (Except StoreFault (WsConnect σ))),
             RouteM.ResultCommandsHold Allowed
               (HandlerM.bindFrom e (p.mapCmd (fun c => nomatch c)) fun e x => .done <| match x with
                 | .ok (.reject resp) => RouteResult.response resp
@@ -139,9 +139,9 @@ theorem Endpoint.ws_resultCommandsHold {S E : Type} [DbState S] {Cmd : Type → 
 connections that subscribe to the same `topic` under the same `env` therefore always share the
 exact same `poll` query. -/
 theorem Endpoint.ws_topic_poll_independent {S E : Type} [DbState S] {Cmd : Type → Type v}
-    {U Env α β σ C A : Type}
+    {U Env α β σ C A : Type} {L : Type → Type}
     (name : String) (route : Route α β) (access : Access U)
-    (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A (WsStep σ))
+    (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A L (WsStep σ))
     (subscribe : In U Env α β access → σ → WsSubscription)
     (poll : Env → String → Int64 → QueryM S E (List WsTopicBatch))
     (advance : σ → Int64 → σ) (cursorOf : σ → Option Int64)
@@ -202,9 +202,9 @@ the compiled `WsChangesWatch.onChanges` query and `WsChangesWatch.onLost` frames
 query parameters, or initial socket state. Two connections that subscribe to the same `topic` under
 the same `env` therefore always share the exact same `onChanges` query and `onLost` frames. -/
 theorem Endpoint.ws_changes_independent {S E : Type} [DbState S] {Cmd : Type → Type v}
-    {U Env α β σ C A : Type}
+    {U Env α β σ C A : Type} {L : Type → Type}
     (name : String) (route : Route α β) (access : Access U)
-    (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A (WsStep σ))
+    (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A L (WsStep σ))
     (topicFn : In U Env α β access → σ → String)
     (onChanges : Env → String → List Db.Change → QueryM S E (Option (List WebSocket.Message)))
     (onLost : Env → String → List WebSocket.Message)
