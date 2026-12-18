@@ -67,7 +67,7 @@ theorem get_put [LawfulBEq K] (s : List (Entry K V)) {now_ms later_ms : Nat} (ke
   obtain ⟨c, hc⟩ : ∃ c, cfg.capacity = c + 1 := ⟨cfg.capacity - 1, by omega⟩
   simp [step, live, hc, List.take_succ_cons, hlater]
 
-/-- An erased key is not answered until it is put again. -/
+/-- A get right after an erase of its key answers none. -/
 theorem get_erase [LawfulBEq K] (s : List (Entry K V)) (now_ms : Nat) (key : K) :
     (step cfg (step cfg s (.erase key)).2 (.get now_ms key)).1 = Option.none := by
   simp only [step, live, Option.map_eq_none_iff, List.find?_eq_none, List.mem_filter]

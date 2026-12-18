@@ -20,9 +20,11 @@ open Lanes Lanes.Http Lanes.Check Lanes.Testing Std.Async Mirror.Web
 /-- `n` bytes. -/
 def sized (n : Nat) : ByteArray := ⟨Array.replicate n 7⟩
 
-/-- What the bucket holds: `a`, and a file as large as the cache keeps and one a byte larger. -/
+/-- What the bucket holds: `a`, a file as large as the cache keeps and one a byte larger, and a file
+as large as the mirror serves and one a byte larger. -/
 def files : List (String × ByteArray) :=
-  [("a", bytes "A"), ("big", sized cacheable_bytes), ("huge", sized (cacheable_bytes + 1))]
+  [("a", bytes "A"), ("big", sized cacheable_bytes), ("huge", sized (cacheable_bytes + 1)),
+    ("full", sized file_max_bytes), ("large", sized (file_max_bytes + 1))]
 
 /-- The bucket's answer to each call: none to the calls `down`, `refused` to the calls `refusing`,
 and to the others the first answer the model allows, so the file its name holds, or `missing`. -/
@@ -65,6 +67,8 @@ def loopback : List (String × Bool) :=
   let expired := (warm.atTime (warm.now_ms + cacheConfig.ttl_ms)).send (get "a")
   let atBound := (mirror.send (get "big")).1.send (get "big")
   let pastBound := (mirror.send (get "huge")).1.send (get "huge")
+  let full := (mirror.send (get "full")).2
+  let large := (mirror.send (get "large")).2
   let notKey :=
     let lb := ((mirror [0, 1, 2]).send (get "b")).1
     let lb := (lb.send (get "b")).1
@@ -100,6 +104,9 @@ def loopback : List (String × Bool) :=
     ("mirror: a file of cacheable_bytes is kept in the cache",
       cache? atBound.2 == some "hit" && atBound.1.nextCall == 1),
     ("mirror: a file a byte larger is not", cache? pastBound.2 == some "miss" && pastBound.1.nextCall == 2),
+    ("mirror: the bucket's model answers a file of file_max_bytes with it, and one a byte larger \
+      refused (502)",
+      full.status == 200 && full.body.size == file_max_bytes && large.status == 502),
     ("mirror: a name that is no key of the bucket is no file (404), with no call, and the breaker \
       is as it was",
       notKey.1.status == 404 && notKey.2.1 == 2 && notKey.2.2.1.status == 503 && notKey.2.2.2 == 3),

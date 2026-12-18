@@ -21,24 +21,28 @@ def stocked (files : List (String × ByteArray)) : BucketState :=
     sent := files }
 
 /-- The bucket as the mirror calls it: `Outside.ObjectStore.server` from `stocked files`, a
-`MirrorCall.get` its get of the key's name, answered with an object it may hold, `missing` when it
-may hold none, or `refused`, which it may answer to any get. -/
+`MirrorCall.get` its get of the key's name, answered with an object it may hold no larger than
+`file_max_bytes` (the call reads no larger one: `Serve.performCall`), `missing` when it may hold
+none, or `refused`, which it may answer to any get. -/
 def bucket (files : List (String × ByteArray)) :
     Model.Rpc.Server BucketState MirrorCall MirrorReply Empty where
   init := stocked files
   receive d c := match c.request with
     | .get key => Outside.ObjectStore.server.receive d ⟨c.id, c.deadline_ms, .get key.val⟩
   answer d id
-    | .object body => Outside.ObjectStore.server.answer d id (.found body)
+    | .object body =>
+      if body.size ≤ file_max_bytes then Outside.ObjectStore.server.answer d id (.found body) else none
     | .missing => Outside.ObjectStore.server.answer d id .missing
     | .refused => Outside.ObjectStore.server.answer d id .refused
 
-/-- The answers `bucket` may give to the open call `id`: each object its name may hold,
-`missing` when it may hold none, and `refused`. -/
+/-- The answers `bucket` may give to the open call `id`: each object its name may hold, `refused`
+for one larger than `file_max_bytes`, `missing` when it may hold none, and `refused`. -/
 def bucketAnswers (d : BucketState) (id : Nat) : List MirrorReply :=
   match d.open_.find? (·.call == id) with
   | some ⟨_, .get name, _⟩ =>
-    (d.possible name).map (fun | some body => .object body | none => .missing) ++ [.refused]
+    (d.possible name).map (fun
+      | some body => if body.size ≤ file_max_bytes then .object body else .refused
+      | none => .missing) ++ [.refused]
   | _ => []
 
 /-- The mirror writes nothing. -/
