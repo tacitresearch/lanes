@@ -918,6 +918,26 @@ def appServeLive : IO (List (String × Bool)) := do
       ("Site.serve: Ops.front records access logs and metrics for HTTP and streams",
         hasStreamLog && (mBody.splitOn "lanes_http_requests_total").length > 1) ]
 
+open PublicSnapshot in
+private def snapshotGenerations : IO Bool := do
+  let cache ← Std.Mutex.new ({} : Cache)
+  let key : Key := ("sample", ["sample"])
+  let claim := acquire cache key (pure 42)
+  let .refresh first ← claim | return false
+  let waiter ← BaseIO.asTask claim (prio := .dedicated)
+  let .wait ticket := waiter.get | return false
+  let .pending ← poll cache key ticket (pure 42) | return false
+  complete cache key first none
+  let .refresh second ← claim | return false
+  let .wait fresh ← claim | return false
+  complete cache key first (some (.text "old" 200))
+  complete cache key second (some (.text "new" 200))
+  let .lost ← poll cache key ticket (pure 42) | return false
+  let .ready hit ← poll cache key fresh (pure 1041) | return false
+  let .lost ← poll cache key fresh (pure 1042) | return false
+  let .refresh _ ← acquire cache key (pure 1042) | return false
+  return first != second && hit.body == "new".toUTF8
+
 /-- Live regressions for Track F2:
 1. `Request.peerAddr` is populated on real TCP (`127.0.0.1`) and IP `RateLimit` fires on `.pure`
    routes mounted under a `SubRouter`.
@@ -1006,6 +1026,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     let expired ← get port "sample"
     server.stop.block
     return [
+      ("Site.serve: concurrent waiters cannot cross failed refreshes in one clock tick", ← snapshotGenerations),
       ("Site.serve: public snapshot expires, credentials and explicit reloads bypass it",
         update.status == 201 && initial.body == "on-loop".toUTF8 && hit.body == initial.body
         && hit.header? "cache-control" == some "no-store" && bypass.body == "new".toUTF8

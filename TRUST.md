@@ -397,7 +397,7 @@ Assumed of every C file (`native/`):
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 39 lines\
 `Lanes/Web/IO/Router/Run.lean`, 79 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 1059 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 1091 lines\
 `Lanes/Web/IO/App.lean`, 439 lines
 
 - **Assumed:** For an endpoint in `Http.RouterOptions.publicSnapshots`, the application

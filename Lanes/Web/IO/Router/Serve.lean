@@ -92,18 +92,66 @@ private def CoreChanges.pushTopic (cap : Nat) (hub : WsTopic.ChangeHub) (key : W
     let q' := hs.foldl (fun q h => q.push cap h) t.queue
     { topics := WsTopic.ChangeHub.upsertTopic key { t with queue := q' } hub.topics }
 
-/-- Snapshot and cursor are one immutable response. Use the query start time, so
-a delayed completion cannot overwrite a newer sample or extend its lifetime. -/
-private abbrev SampleKey := String × List String
+namespace PublicSnapshot
 
-private inductive Sample where
-  | loading (started : Nat)
-  | ready (started : Nat) (response : Response)
+abbrev Key := String × List String
 
-private abbrev Samples := Std.Mutex (Std.HashMap SampleKey Sample)
+structure Entry where
+  generation : Nat
+  expires : Nat
+  response : Option Response := none
 
-private def Sample.fresh (now : Nat) : Sample → Bool
-  | .loading start | .ready start _ => now < start + 1000
+structure Cache where
+  next : Nat := 0
+  entries : Std.HashMap Key Entry := {}
+
+inductive Lookup where
+  | refresh (generation : Nat)
+  | wait (generation : Nat)
+  | hit (response : Response)
+
+/-- Allocate a generation even when a failed refresh is replaced in the same millisecond.
+Read the clock under the lock so time spent acquiring it cannot extend eligibility. -/
+def acquire (cache : Std.Mutex Cache) (key : Key) (clock : BaseIO Nat) : BaseIO Lookup :=
+  cache.atomically do
+    let state ← get
+    let now ← clock
+    if let some entry := state.entries[key]? then
+      if now < entry.expires then
+        return match entry.response with
+          | none => .wait entry.generation
+          | some r => .hit r
+    let generation := state.next
+    set ({ next := generation + 1, entries := state.entries.insert key { generation, expires := now + 1000 } } : Cache)
+    return .refresh generation
+
+def complete (cache : Std.Mutex Cache) (key : Key) (generation : Nat)
+    (result : Option Response) : BaseIO Unit :=
+  cache.atomically do
+    let state ← get
+    if let some entry := state.entries[key]? then
+      if entry.generation == generation && entry.response.isNone then
+        let entries := match result with
+          | some r => state.entries.insert key { entry with response := some r }
+          | none => state.entries.erase key
+        set { state with entries }
+
+inductive Poll where
+  | pending
+  | lost
+  | ready (response : Response)
+
+def poll (cache : Std.Mutex Cache) (key : Key) (generation : Nat) (clock : BaseIO Nat) :
+    BaseIO Poll :=
+  cache.atomically do
+    let some entry := (← get).entries[key]? | return .lost
+    let now ← clock
+    if entry.generation != generation || now ≥ entry.expires then return .lost
+    return match entry.response with
+      | some r => .ready r
+      | none => .pending
+
+end PublicSnapshot
 
 private def shareable (spec : PublicSnapshot) (r : Response) : Bool :=
   r.status == 200 && r.body.size ≤ 1048576 &&
@@ -118,9 +166,9 @@ private structure Shell (S E : Type) [DbState S] (Cmd : Type → Type v) (C A : 
   cfg : Serving.Config S E Cmd C A
   driver : Cores.Driver S E Cmd
   opts : RouterOptions C A
-  samples : Samples
+  samples : Std.Mutex PublicSnapshot.Cache
   /-- At most one entry per admitted request. Never move request callbacks between cores. -/
-  sampling : IO.Ref (Std.HashMap ReqId (SampleKey × Nat))
+  sampling : IO.Ref (Std.HashMap ReqId (PublicSnapshot.Key × Nat))
   live : Option Live.Shell
   place : Cores.Place
   topLimiter : Option ShardedLimiter
@@ -778,16 +826,10 @@ private partial def Shell.ask (sh : Shell S E Cmd C A) (id : ReqId) (request : R
         ep.name == kind && ep.auth == .anon && ep.allowHead && ep.cors.isNone)) | do
       sh.driver.query id kind (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
       return
-    let start ← IO.monoMsNow
-    let prior ← sh.samples.atomically do
-      if let some sample := (← get)[key]? then
-        if sample.fresh start then return some sample
-      modify (·.insert key (.loading start))
-      return none
-    match prior with
-    | some (.ready _ hit) => discard <| sh.feed (.resumed id (.done (.response hit)))
-    | some (.loading since) => sh.sampling.modify (·.insert id (key, since))
-    | none =>
+    match ← PublicSnapshot.acquire sh.samples key IO.monoMsNow with
+    | .hit hit => discard <| sh.feed (.resumed id (.done (.response hit)))
+    | .wait generation => sh.sampling.modify (·.insert id (key, generation))
+    | .refresh generation =>
       sh.driver.query id kind (← sh.moment) q fun o => do
         let next := k o
         let result := match next with
@@ -798,12 +840,7 @@ private partial def Shell.ask (sh : Shell S E Cmd C A) (id : ReqId) (request : R
             else none
           | .done (.stream ..) | .done (.streamPull ..) | .done (.ws ..)
           | .query .. | .txn .. | .call .. | .watch .. | .offload .. => none
-        sh.samples.atomically do
-          if let some (.loading since) := (← get)[key]? then
-            if since == start then
-              match result with
-              | some hit => modify (·.insert key (.ready start hit))
-              | none => modify (·.erase key)
+        PublicSnapshot.complete sh.samples key generation result
         discard <| sh.feed (.resumed id next)
   | _, .txn c, k, _ => do
     sh.driver.txn id (← sh.moment) c fun o => discard <| sh.feed (.resumed id (k o))
@@ -872,20 +909,15 @@ serve a stale board. Each waiting request also retains its normal gate deadline.
 private def Shell.finishSamples (sh : Shell S E Cmd C A) : BaseIO Unit := do
   let waiting ← sh.sampling.get
   if waiting.isEmpty then return
-  let now ← IO.monoMsNow
-  let samples ← sh.samples.atomically get
-  for (id, (key, start)) in waiting do
-    match samples[key]? with
-    | some (.loading t) =>
-      if t == start && now < start + 1000 then continue
-    | some (.ready t r) =>
-      if t == start && now < start + 1000 then
-        sh.sampling.modify (·.erase id)
-        discard <| sh.feed (.resumed id (.done (.response r)))
-        continue
-    | none => pure ()
-    sh.sampling.modify (·.erase id)
-    discard <| sh.feed (.lost id .refused)
+  for (id, (key, generation)) in waiting do
+    match ← PublicSnapshot.poll sh.samples key generation IO.monoMsNow with
+    | .pending => continue
+    | .ready r =>
+      sh.sampling.modify (·.erase id)
+      discard <| sh.feed (.resumed id (.done (.response r)))
+    | .lost =>
+      sh.sampling.modify (·.erase id)
+      discard <| sh.feed (.lost id .refused)
 
 /-- Re-run read-only `watch` queries for per-socket watches and active coalesced topics on this core. -/
 private def Shell.pollWsWatches (sh : Shell S E Cmd C A) : BaseIO Unit := do
@@ -980,7 +1012,7 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
                 history := hist' } : CoreChanges)
           wsEpoch.modify (· + 1)
       | none => pure (pure ())
-    let samples ← Std.Mutex.new ({} : Std.HashMap (String × List String) Sample)
+    let samples ← Std.Mutex.new ({} : PublicSnapshot.Cache)
     return {
       prepare := Router.lowercaseHeaders
       metrics := opts.metrics
