@@ -25,7 +25,7 @@ S3_BUCKET=files AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… lake exe mirror 
     was.
   - From the cache when it holds them (`x-mirror-cache: hit`), with no call.
   - Else, when the breaker lets a call go, from the bucket (`x-mirror-cache: miss`). It is kept in
-    the cache for 30 s when no larger than `Web.cacheable_bytes` (64 KiB), the cache holding at
+    the cache for up to 30 s when no larger than `Web.cacheable_bytes` (64 KiB), the cache holding at
     most 64 files (`Web.cacheConfig`).
   - An object the bucket does not hold is `404`. An object larger than `Web.file_max_bytes` (1 MiB),
     or an error of the bucket's own below `500` (such as `403`), is `502`: the bucket answered, so

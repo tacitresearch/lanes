@@ -11,7 +11,7 @@ public import Lanes.Model.Mem
 # Soundness of the bounded cache (`Mem.cache`)
 
 It never holds more than `capacity` entries, a get answers only a value put under its key whose
-time has not passed, and a get within `ttl_ms` of a put answers what it put.
+time has not passed, and a get right after a put, within `ttl_ms` of it, answers what it put.
 -/
 
 @[expose] public section
@@ -59,7 +59,8 @@ theorem get_fresh [LawfulBEq K] {s : List (Entry K V)} {now_ms : Nat} {key : K} 
   simp only [live, List.mem_filter, decide_eq_true_eq] at hmem
   exact ⟨e, hmem.1, beq_iff_eq.mp hkey, rfl, hmem.2⟩
 
-/-- **A get within `ttl_ms` of a put answers what it put**, when the cache holds anything. -/
+/-- **A get right after a put, within `ttl_ms` of it, answers what it put**, when the cache holds
+anything. Puts of other keys between may evict it: the cache keeps the newest `capacity`. -/
 theorem get_put [LawfulBEq K] (s : List (Entry K V)) {now_ms later_ms : Nat} (key : K) (value : V)
     (hcap : 0 < cfg.capacity) (hlater : later_ms < now_ms + cfg.ttl_ms) :
     (step cfg (step cfg s (.put now_ms key value)).2 (.get later_ms key)).1 = some value := by

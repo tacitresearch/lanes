@@ -487,7 +487,7 @@ An invariant every step keeps (`Mem.Preserves`) holds of every instance's memory
 state (`Check.Service.memInvariant`).
 
 The library has two memories to start from, each with its bounds proved: `Mem.cache K V cfg`
-(at most `capacity` entries, each for `ttl_ms`: `Mem.Cache.preserves_bounded`,
+(at most `capacity` entries, each for at most `ttl_ms`: `Mem.Cache.preserves_bounded`,
 `Mem.Cache.get_put`) and `Mem.breaker cfg` (no call while open: `Mem.Breaker.allow_shut`; opened
 by `failures` in a row: `Mem.Breaker.report_opens`). A call the breaker lets go gets a ticket, which
 its report names, so a late report of a call from before the breaker last opened changes nothing

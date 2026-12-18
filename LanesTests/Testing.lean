@@ -60,7 +60,9 @@ def s3Tests : List (String × Bool) :=
         ⟨600, by decide⟩)) == 404),
     ("kit s3: ranges as S3 reads them",
       S3.range? "bytes=2-5" 10 == some (2, 6) && S3.range? "bytes=-3" 10 == some (7, 10)
-        && S3.range? "bytes=4-" 10 == some (4, 10) && S3.range? "items=1-2" 10 == none) ]
+        && S3.range? "bytes=4-" 10 == some (4, 10) && S3.range? "items=1-2" 10 == none
+        && S3.range? "bytes=9-12" 10 == some (9, 10) && S3.range? "bytes=10-12" 10 == none),
+    ("kit s3: an empty object has no range S3 answers", S3.range? "bytes=0-5" 0 == none) ]
 
 /-- A form posted to the fake's bucket. -/
 def formPost (fields : List (String × String)) (file : ByteArray) : Request.Incoming :=

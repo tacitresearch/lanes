@@ -105,7 +105,9 @@ def idle (s : State) : Bool := s.todo.isEmpty && s.tasks.isEmpty && s.lost.isEmp
 /-- What every state of the model check must hold, over `requests` requests: every file served,
 from the bucket or the cache, holds bytes a put sent to the bucket under its name; the calls are
 never more than the requests not served from the cache nor refused; and once every request is
-answered, there was a call for each request answered from the bucket and for no other. -/
+answered, the calls are as many as the requests answered from the bucket. These count over all
+requests: that each request makes one call or none is what `Web.file_cached`,
+`Web.file_refused_while_open` and `Web.file_calls_when_allowed` state. -/
 def safety (requests : Nat) : List (Check.Property State) :=
   [ .always "every file served holds bytes a put sent to the bucket under its name" fun s =>
       (answeredFor s).all fun (name, a) =>
@@ -113,8 +115,8 @@ def safety (requests : Nat) : List (Check.Property State) :=
           n == name && String.fromUTF8? body == some a.body,
     .always "the calls are never more than the requests not served from the cache nor refused"
       fun s => s.nextCall + ((answered s).filter (!·.called)).length ≤ requests,
-    .always "once every request is answered, each answered from the bucket made a call, and no \
-        other did" fun s =>
+    .always "once every request is answered, the calls are as many as the requests answered from \
+        the bucket" fun s =>
       !(idle s && (answered s).length == requests)
         || s.nextCall == ((answered s).filter (·.called)).length ]
 

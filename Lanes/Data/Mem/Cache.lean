@@ -23,8 +23,8 @@ not millions.
 
 Proved (`Lanes/Data/Mem/CacheSound.lean`): it never holds more than `capacity` entries
 (`Cache.preserves_bounded`); a get answers only a value put under its key whose time has not
-passed (`Cache.get_fresh`); and a get within `ttl_ms` of a put answers what it put
-(`Cache.get_put`).
+passed (`Cache.get_fresh`); and a get right after a put, within `ttl_ms` of it, answers what it
+put (`Cache.get_put`).
 -/
 
 @[expose] public section

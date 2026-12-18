@@ -135,6 +135,9 @@ def live : IO (List (String × Bool)) := do
           { maxResponseBytes := 2 * file_max_bytes + Serve.response_headers_max }
         let large ← [fetchLarge "large", fetchLarge "large", fetchLarge "large"].mapM id
         let full ← fetchLarge "full"
+        let some emptyKey := S3.Key.of? "empty" | return [("mirror served: `empty` is a key", false)]
+        let _ ← (S3.exchange s3.bucket creds (.put emptyKey .empty none)).block
+        let empty ← fetch "empty"
         s3.refuse 4
         let refused ← [fetch "b", fetch "b", fetch "b"].mapM id
         let shut ← fetch "b"
@@ -149,6 +152,8 @@ def live : IO (List (String × Bool)) := do
           ("mirror served: an object larger than file_max_bytes is 502, three times, and leaves the \
             breaker closed; one of file_max_bytes is served",
             large.all (·.status == 502) && full.status == 200 && full.body.size == file_max_bytes),
+          ("mirror served: an empty object, whose every range S3 answers 416, is served empty",
+            empty.status == 200 && empty.body.isEmpty),
           ("mirror served: a name the bucket holds no object under is no file (404)",
             noObject.status == 404),
           ("mirror served: three refusals of the bucket are 504, and the fourth request is refused \

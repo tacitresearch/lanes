@@ -36,7 +36,7 @@ inductive MirrorReply where
 answer, until 10 s after the last one's deadline. -/
 def breakerConfig : Mem.Breaker.Config := { failures := 3, open_ms := 10_000 }
 
-/-- The cache: at most 64 files, each for 30 s after it was read. -/
+/-- The cache: at most 64 files, the newest put, each for at most 30 s after it was read. -/
 def cacheConfig : Mem.Cache.Config := { capacity := 64, ttl_ms := 30_000 }
 
 /-- The largest file the cache keeps: with `cacheConfig.capacity`, the cache holds at most 4 MiB

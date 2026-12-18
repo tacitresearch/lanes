@@ -381,6 +381,9 @@ MUTANTS = [
      "examples/mirror/Mirror/Serve.lean",
      "  | some .missing => return .answer .missing",
      "  | some .missing => return .unknown"),
+    ("mirror serve: an empty object is said refused", "examples/mirror/Mirror/Serve.lean",
+     "  | some (.refused 416 _) => return .answer (.object .empty)",
+     "  | some (.refused 416 _) => return .answer .refused"),
     ("mirror serve: an object larger than file_max_bytes is served",
      "examples/mirror/Mirror/Serve.lean",
      "    return .answer (if body.size ≤ file_max_bytes then .object body else .refused)",
@@ -850,6 +853,9 @@ TESTED = {
         "`performCall` is the IO adapter, which no theorem states (the theorems are of the route "
         "given the bucket's answer): the served test asks the fake S3 for a name it holds nothing "
         "under, and for `404`",
+    "mirror serve: an empty object is said refused":
+        "as the mutant before: the served test puts an empty object in the fake S3, which answers "
+        "every range of it `416` as S3 does, and asks for `200` with no bytes",
     "mirror serve: an object larger than file_max_bytes is served":
         "as the mutant before: `performCall` is the IO adapter, so the served test puts an object "
         "one byte larger than `file_max_bytes` in the fake S3, and asks for `502`",
