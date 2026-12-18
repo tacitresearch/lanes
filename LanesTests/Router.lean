@@ -231,7 +231,7 @@ def startNotesLb (router : Router NotesDb String (TxnM NotesDb String) RouterCal
   { router
     runQuery := fun m db q => runQueryNotes m db q
     runCmd := fun m ids db t => runCmdNotes m ids db t
-    runCall := mockRouterCall
+    outside := Mem.held (Rpc.Fake.stateless fun c => mockRouterCall c.id c.request c.deadline_ms)
     db := NotesDb.empty
     now_ms }
 
@@ -770,7 +770,7 @@ def handlerTests : List (String × Bool) :=
     ("handler: a fault after an outside call is answered 504, never as safe to repeat",
       let post : Request := { method := .post, path := ["tagged"], body := "hi".toUTF8 }
       let calls := Loopback.ofSchema ofAppRouter runOfAppCmd NotesDb.empty
-        (runCall := fun _ _ _ => .answer "t")
+        (outside := Mem.held (Rpc.Fake.stateless fun _ => .answer "t"))
       let callThenFail := { calls with runCmd := fun _ _ _ _ => .failed .unavailable }
       let (_, ok) := calls.send post
       let (afterFail, failed) := callThenFail.send post
@@ -930,7 +930,7 @@ def loopbackStreamAndNoopOk : Bool :=
     ] }
   let r : Router NotesDb String (TxnM NotesDb String) String String := Router.of [sub.mount]
   let lb0 := Loopback.ofSchema r id NotesDb.empty
-    (runCall := fun cid req _ => .answer s!"{cid}:{req};")
+    (outside := Mem.held (Rpc.Fake.stateless fun c => .answer s!"{c.id}:{c.request};"))
   let (lb1, noopResp) := lb0.send { method := .post, path := ["noop"] }
   let (lb2, rStream) := ({ lb1 with streamChunks_max := 2 }).send { method := .get, path := ["stream"] }
   let (lbCap, rCapped) := ({ lb1 with streamChunks_max := 1 }).send { method := .get, path := ["stream"] }
@@ -1747,7 +1747,7 @@ where
           let lb : Loopback Unit String (fun α => Unit → α) String String := {
             router := extRouter
             runCmd := fun _ _ _ c => .ok (c (), (), 0)
-            runCall := fun _ suffix _ => .answer ("redis" ++ suffix)
+            outside := Mem.held (Rpc.Fake.stateless fun c => .answer ("redis" ++ c.request))
             db := () }
           let (_, rExt) := lb.send { method := .get, path := ["ext"] }
           let (_, rPull) := lb.send { method := .get, path := ["pull"], headers := [("origin", "https://stream.example")] }
@@ -2121,10 +2121,10 @@ where
               | .answer (.text _) | .unknown => return Response.text "bad" 502
           ] }
         let unitRouter := Router.of [parentCallSub.mount, mappedCallSub.mount]
-        let lbUnit0 := Loopback.ofUnit unitRouter fun _ call deadline_ms =>
-          match call with
+        let lbUnit0 := Loopback.ofUnit unitRouter <| Mem.held <| Rpc.Fake.stateless fun c =>
+          match c.request with
           | .ping => .answer .pong
-          | .child (.upper s) => .answer (.text s!"{s.toUpper}@{deadline_ms}")
+          | .child (.upper s) => .answer (.text s!"{s.toUpper}@{c.deadline_ms}")
         let (lbUnit1, u1) := lbUnit0.send { method := .get, path := ["child", "work"] }
         let (lbUnit2, u2) := lbUnit1.send { method := .get, path := ["child", "work"] }
         let (_, uPing) := lbUnit2.send { method := .get, path := ["ping"] }

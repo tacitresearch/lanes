@@ -56,9 +56,11 @@ variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {L 
       | .unknown why => .unknown why) := by
   simp only [answer]; split <;> simp_all
 
+/-- A call is the outside fake's step: it answers, and the fake moves on. -/
 @[simp] theorem answer_call (req : C) (deadline_ms : Nat) :
     lb.answer (.call req deadline_ms) =
-      ({ lb with nextCall := lb.nextCall + 1 }, lb.runCall lb.nextCall req deadline_ms) := rfl
+      let step := lb.outside.step (.call ⟨lb.nextCall, deadline_ms, req⟩)
+      ({ lb with nextCall := lb.nextCall + 1, outside := step.2 }, step.1) := rfl
 
 @[simp] theorem answer_offload (op : OffloadOp L β) : lb.answer (.offload op) = lb.evalOffload op := rfl
 
@@ -79,6 +81,8 @@ variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {L 
 /-- A restart puts the memory back at its start and keeps the database and the clock. -/
 @[simp] theorem restart_memory : lb.restart.memory = lb.memory.restart := rfl
 @[simp] theorem restart_db : lb.restart.db = lb.db := rfl
+/-- The outside service is not the instance: a restart leaves its fake as it was. -/
+@[simp] theorem restart_outside : lb.restart.outside = lb.outside := rfl
 @[simp] theorem restart_now : lb.restart.now_ms = lb.now_ms := rfl
 
 @[simp] theorem runProgram_map {α' : Type w} (f : α → α') (p : RouteM.Of S E Cmd C A L α) :
@@ -91,16 +95,16 @@ section OfSchema
 variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
   {M : Type} [Mem.Of L M]
   (router : Router S E Cmd C A L) (runCmd : ∀ {β : Type}, Cmd β → Db.TxnM S E β) (init : S)
-  (runCall : (callId : Nat) → C → (deadline_ms : Nat) → Rpc.Reply A)
+  (outside : Mem.Held (Rpc.Calls C A))
 
-@[simp] theorem ofSchema_db : (ofSchema router runCmd init runCall).db = init := rfl
-@[simp] theorem ofSchema_router : (ofSchema router runCmd init runCall).router = router := rfl
-@[simp] theorem ofSchema_runCall : (ofSchema router runCmd init runCall).runCall = runCall := rfl
-@[simp] theorem ofSchema_memory : (ofSchema router runCmd init runCall).memory = Mem.start L := rfl
+@[simp] theorem ofSchema_db : (ofSchema router runCmd init outside).db = init := rfl
+@[simp] theorem ofSchema_router : (ofSchema router runCmd init outside).router = router := rfl
+@[simp] theorem ofSchema_outside : (ofSchema router runCmd init outside).outside = outside := rfl
+@[simp] theorem ofSchema_memory : (ofSchema router runCmd init outside).memory = Mem.start L := rfl
 
 /-- A query in `ofSchema` is its run on the database: its value, or its abort. -/
 @[simp] theorem ofSchema_runQuery {β : Type} (m : Moment) (db : S) (q : Db.QueryM S E β) :
-    (ofSchema router runCmd init runCall).runQuery m db q =
+    (ofSchema router runCmd init outside).runQuery m db q =
       match q.runQuery m db with
       | .ok a => .ok a
       | .error e => .aborted e := rfl
@@ -444,7 +448,7 @@ private theorem runProgram_read_congr_aux {S E : Type} [Db.DbState S] {Cmd : Typ
     (hnow : lb₁.now_ms = lb₂.now_ms)
     (hrng : lb₁.rngCounter = lb₂.rngCounter)
     (hcall : lb₁.nextCall = lb₂.nextCall)
-    (hrunCall : lb₁.runCall = lb₂.runCall)
+    (houtside : lb₁.outside = lb₂.outside)
     (hmint : lb₁.mint = lb₂.mint)
     (hmemory : lb₁.memory = lb₂.memory)
     (p : ReadRouteM.Of S E C A L α)
@@ -465,7 +469,7 @@ private theorem runProgram_read_congr_aux {S E : Type} [Db.DbState S] {Cmd : Typ
         simpa [moment, hnow, hrng] using hq
       simp only [Db.Workflow.Of.mapCmd, runProgram_watch, answer_watch]
       rw [← hq', ← hcommits]
-      exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory (.inr hcommits)
+      exact ih _ lb₁ lb₂ hnow hrng hcall houtside hmint hmemory (.inr hcommits)
         (by simpa [moment] using hk (Db.Version.ofCount lb₁.commits) [])
   | query q k ih =>
     obtain ⟨hq, hk⟩ := hagree
@@ -473,22 +477,22 @@ private theorem runProgram_read_congr_aux {S E : Type} [Db.DbState S] {Cmd : Typ
       simpa [moment, hnow, hrng] using hq
     dsimp only [Db.Workflow.Of.mapCmd, runProgram_query]
     rw [← hq']
-    exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory (hwatch.imp_left (· _))
+    exact ih _ lb₁ lb₂ hnow hrng hcall houtside hmint hmemory (hwatch.imp_left (· _))
       (by simpa [moment] using hk)
   | call req deadline_ms k ih =>
     dsimp only [Db.Workflow.Of.mapCmd, runProgram_call, answer]
-    have hreply : lb₁.runCall lb₁.nextCall req deadline_ms = lb₂.runCall lb₂.nextCall req deadline_ms := by
-      rw [hrunCall, hcall]
-    rw [← hreply]
-    exact ih _ { lb₁ with nextCall := lb₁.nextCall + 1 } { lb₂ with nextCall := lb₂.nextCall + 1 }
-      hnow hrng (congrArg (· + 1) hcall) hrunCall hmint hmemory (hwatch.imp_left (· _)) (hagree _)
+    rw [hcall, houtside]
+    let step := lb₂.outside.step (.call ⟨lb₂.nextCall, deadline_ms, req⟩)
+    exact ih _ { lb₁ with nextCall := lb₂.nextCall + 1, outside := step.2 }
+      { lb₂ with nextCall := lb₂.nextCall + 1, outside := step.2 }
+      hnow hrng rfl rfl hmint hmemory (hwatch.imp_left (· _)) (hagree _)
   | offload op k ih =>
     dsimp only [Db.Workflow.Of.mapCmd, runProgram_offload]
     cases op with
     | liveToken route v spans =>
       dsimp only [evalOffload]
       rw [← hmint]
-      exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory (hwatch.imp_left (· _)) (hagree _)
+      exact ih _ lb₁ lb₂ hnow hrng hcall houtside hmint hmemory (hwatch.imp_left (· _)) (hagree _)
     | randomBytes n =>
       dsimp only [evalOffload]
       have hdraw : OffloadOp.seededBytes lb₁.rngCounter n = OffloadOp.seededBytes lb₂.rngCounter n := by
@@ -496,20 +500,20 @@ private theorem runProgram_read_congr_aux {S E : Type} [Db.DbState S] {Cmd : Typ
       rw [← hdraw]
       exact ih _ { lb₁ with rngCounter := lb₁.rngCounter + 1 }
         { lb₂ with rngCounter := lb₂.rngCounter + 1 }
-        hnow (congrArg (· + 1) hrng) hcall hrunCall hmint hmemory (hwatch.imp_left (· _))
+        hnow (congrArg (· + 1) hrng) hcall houtside hmint hmemory (hwatch.imp_left (· _))
         (hagree (OffloadOp.seededBytes lb₁.rngCounter n))
     | compute f =>
       dsimp only [evalOffload]
-      exact ih _ lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory (hwatch.imp_left (· _)) hagree
+      exact ih _ lb₁ lb₂ hnow hrng hcall houtside hmint hmemory (hwatch.imp_left (· _)) hagree
     | mem op =>
       dsimp only [evalOffload]
       rw [hmemory]
       exact ih _ { lb₁ with memory := (lb₂.memory.step op).2 } { lb₂ with memory := (lb₂.memory.step op).2 }
-        hnow hrng hcall hrunCall hmint rfl (hwatch.imp_left (· _)) (hagree _)
+        hnow hrng hcall houtside hmint rfl (hwatch.imp_left (· _)) (hagree _)
 
 /-- **Per-route read confidentiality (`Loopback.runProgram_read_congr`).**
 For any non-live `ReadRouteM.Of` (`NoWatch p`), if `lb₁` and `lb₂` share the same request time
-(`now_ms`), random draw counter (`rngCounter`), outside call counter/handler (`nextCall`, `runCall`),
+(`now_ms`), random draw counter (`rngCounter`), outside call counter and fake (`nextCall`, `outside`),
 token minter (`mint`), and process memory (`memory`) — even when their databases `db`, commit counts `commits`, and `nextId`
 counters differ arbitrarily — and every `.query` asked by `p` agrees between `lb₁.db` and `lb₂.db`,
 then `runProgram` returns the **exact same value** (e.g. full `Http.Response` equality including
@@ -519,7 +523,7 @@ theorem runProgram_read_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v
     (hnow : lb₁.now_ms = lb₂.now_ms)
     (hrng : lb₁.rngCounter = lb₂.rngCounter)
     (hcall : lb₁.nextCall = lb₂.nextCall)
-    (hrunCall : lb₁.runCall = lb₂.runCall)
+    (houtside : lb₁.outside = lb₂.outside)
     (hmint : lb₁.mint = lb₂.mint)
     (hmemory : lb₁.memory = lb₂.memory)
     (p : ReadRouteM.Of S E C A L α)
@@ -529,7 +533,7 @@ theorem runProgram_read_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v
       (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter p) :
     (lb₁.runProgram (p.mapCmd fun c => nomatch c)).2 =
       (lb₂.runProgram (p.mapCmd fun c => nomatch c)).2 :=
-  runProgram_read_congr_aux lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory p (.inl hnowatch)
+  runProgram_read_congr_aux lb₁ lb₂ hnow hrng hcall houtside hmint hmemory p (.inl hnowatch)
     hagree
 
 /-- **Per-route live read confidentiality (`Loopback.runProgram_liveRead_congr`).**
@@ -542,7 +546,7 @@ theorem runProgram_liveRead_congr {S E : Type} [Db.DbState S] {Cmd : Type → Ty
     (hnow : lb₁.now_ms = lb₂.now_ms)
     (hrng : lb₁.rngCounter = lb₂.rngCounter)
     (hcall : lb₁.nextCall = lb₂.nextCall)
-    (hrunCall : lb₁.runCall = lb₂.runCall)
+    (houtside : lb₁.outside = lb₂.outside)
     (hmint : lb₁.mint = lb₂.mint)
     (hcommits : lb₁.commits = lb₂.commits)
     (hmemory : lb₁.memory = lb₂.memory)
@@ -552,7 +556,7 @@ theorem runProgram_liveRead_congr {S E : Type} [Db.DbState S] {Cmd : Type → Ty
       (fun m q => lb₂.runQuery m lb₂.db q) lb₁.rngCounter p) :
     (lb₁.runProgram (p.mapCmd fun c => nomatch c)).2 =
       (lb₂.runProgram (p.mapCmd fun c => nomatch c)).2 :=
-  runProgram_read_congr_aux lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory p (.inr hcommits)
+  runProgram_read_congr_aux lb₁ lb₂ hnow hrng hcall houtside hmint hmemory p (.inr hcommits)
     hagree
 
 /-- **Live-query response congruence (`Loopback.live_congr`).**
@@ -564,7 +568,7 @@ theorem live_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β :
     (hnow : lb₁.now_ms = lb₂.now_ms)
     (hrng : lb₁.rngCounter = lb₂.rngCounter)
     (hcall : lb₁.nextCall = lb₂.nextCall)
-    (hrunCall : lb₁.runCall = lb₂.runCall)
+    (houtside : lb₁.outside = lb₂.outside)
     (hmint : lb₁.mint = lb₂.mint)
     (hcommits : lb₁.commits = lb₂.commits)
     (hmemory : lb₁.memory = lb₂.memory)
@@ -587,7 +591,7 @@ theorem live_congr {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β :
         fun c => nomatch c)).2 =
       (lb₂.runProgram ((HandlerM.answer (Cmd := Cmd) formatError request p).mapCmd
         fun c => nomatch c)).2 := fun p hw ha =>
-    runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory _
+    runProgram_read_congr lb₁ lb₂ hnow hrng hcall houtside hmint hmemory _
       (NoWatch.handlerAnswer _ _ hw) (ReadQueriesAgree.handlerAnswer _ _ ha)
   simp only [HandlerM.answer_eq, HandlerM.run_live, HandlerM.bindFrom]
   dsimp only [Db.Workflow.Of.mapCmd, runProgram_watch, answer]
@@ -682,7 +686,7 @@ structure Alike {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
   now_ms : lb₁.now_ms = lb₂.now_ms
   rngCounter : lb₁.rngCounter = lb₂.rngCounter
   nextCall : lb₁.nextCall = lb₂.nextCall
-  runCall : lb₁.runCall = lb₂.runCall
+  outside : lb₁.outside = lb₂.outside
   mint : lb₁.mint = lb₂.mint
   memory : lb₁.memory = lb₂.memory
 
@@ -721,9 +725,9 @@ by the query's semantics on its database. -/
 theorem ofSchema_runQuery_answers {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {L : Type → Type}
     {M : Type} [Mem.Of L M]
     (router : Router S E Cmd C A L) (runCmd : ∀ {β : Type}, Cmd β → Db.TxnM S E β) (init : S)
-    (runCall : Nat → C → Nat → Rpc.Reply A) (m : Moment) (db : S)
+    (outside : Mem.Held (Rpc.Calls C A)) (m : Moment) (db : S)
     (q : Db.QueryM S E β) :
-    RouteM.Answers q ((Loopback.ofSchema router runCmd init runCall).runQuery m db q) :=
+    RouteM.Answers q ((Loopback.ofSchema router runCmd init outside).runQuery m db q) :=
   ReadFault.answer_answers none q m db
 
 /-- When a store faults a read, by a rule of the moment, the query and the query's outcome by its
@@ -974,7 +978,7 @@ private theorem read_confidential_aux {U Env Cred α β : Type}
           repeat rw [mapResponse_mapCmd_response]
           rw [mapCmd_response_bind_answer, mapCmd_response_bind_answer]
           exact runProgram_read_congr_aux lb₁ lb₂ alike.now_ms alike.rngCounter alike.nextCall
-            alike.runCall alike.mint alike.memory _
+            alike.outside alike.mint alike.memory _
             (hnw.imp_left fun h => NoWatch.map _ (NoWatch.bindFrom h fun _ _ => trivial))
             (ReadQueriesAgree.map _ (ReadQueriesAgree.bindFrom hag fun _ _ _ => trivial))
   · -- The scheme's query, answered alike by both stores; then the guard as it answers.
@@ -1008,7 +1012,7 @@ private theorem read_confidential_aux {U Env Cred α β : Type}
             repeat rw [mapResponse_mapCmd_response]
             rw [mapCmd_response_bind_answer, mapCmd_response_bind_answer]
             exact runProgram_read_congr_aux lb₁ lb₂ alike.now_ms alike.rngCounter alike.nextCall
-              alike.runCall alike.mint alike.memory _
+              alike.outside alike.mint alike.memory _
               (hnw.imp_left fun h => NoWatch.map _ (NoWatch.bindFrom h fun _ _ => trivial))
               (ReadQueriesAgree.map _ (ReadQueriesAgree.bindFrom hag fun _ _ _ => trivial))
 
@@ -1217,7 +1221,7 @@ theorem runProgram_read_sql_congr {S E : Type} [Db.DbState S] {Cmd : Type → Ty
     (hnow : lb₁.now_ms = lb₂.now_ms)
     (hrng : lb₁.rngCounter = lb₂.rngCounter)
     (hcall : lb₁.nextCall = lb₂.nextCall)
-    (hrunCall : lb₁.runCall = lb₂.runCall)
+    (houtside : lb₁.outside = lb₂.outside)
     (hmint : lb₁.mint = lb₂.mint)
     (hmemory : lb₁.memory = lb₂.memory)
     (p : ReadRouteM.Of S E C A L α)
@@ -1235,7 +1239,7 @@ theorem runProgram_read_sql_congr {S E : Type} [Db.DbState S] {Cmd : Type → Ty
   have hq₂ : (fun {β} m (q : Db.QueryM S E β) => lb₂.runQuery m lb₂.db q) =
       (fun {β} m (q : Db.QueryM S E β) => runQuerySql raw₂ m lb₂.db q) := by
     funext β m q; exact hsql₂ m q
-  refine runProgram_read_congr lb₁ lb₂ hnow hrng hcall hrunCall hmint hmemory p hnowatch ?_
+  refine runProgram_read_congr lb₁ lb₂ hnow hrng hcall houtside hmint hmemory p hnowatch ?_
   rw [hq₁, hq₂]
   exact ReadQueriesAgree.of_sql hr₁ hr₂ href₁ href₂ hagree
 

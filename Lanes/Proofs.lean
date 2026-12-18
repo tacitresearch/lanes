@@ -25,6 +25,8 @@ public import Lanes.Proof.Gate
 public import Lanes.Proof.UnfoldsLibrary
 public import Lanes.Proof.List
 public import Lanes.Data.TimeSound
+public import Lanes.Data.Mem.BreakerSound
+public import Lanes.Data.Mem.CacheSound
 public import Lanes.Db.DbMModel
 public import Lanes.Db.DbMSound
 public import Lanes.Db.DbMStoreSound

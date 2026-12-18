@@ -52,6 +52,57 @@ def Server.any (Q A : Type) : Server Unit Q A Empty where
   answer _ _ _ := some ()
   event _ e := nomatch e
 
+/-- A fake of `server` for a test: each call is received as the model receives it, then answered
+`choose` of the model's state and the call when the model allows that answer there. With no
+choice, or one the model forbids, the call goes unanswered (`unknown`) and stays open in the
+model, as a call whose answer is lost does. So the fake gives no answer the model forbids
+(`Server.fake_answer`), and its state is always one the model reaches (`Server.fake_unknown`).
+It starts at `start`, by default the model's start: a test that lets another party call first
+(a browser's upload) starts it after that call is received. -/
+def Server.fake {S Q A E : Type} (server : Server S Q A E) (choose : S → Call Q → Option A)
+    (start : S := server.init) : Lanes.Rpc.Fake Q A S where
+  init := start
+  step
+    | d, .call c =>
+      match choose (server.receive d c) c with
+      | some a =>
+        match server.answer (server.receive d c) c.id a with
+        | some d' => (.answer a, d')
+        | none => (.unknown, server.receive d c)
+      | none => (.unknown, server.receive d c)
+
+section Fake
+variable {S Q A E : Type} {server : Server S Q A E} {choose : S → Call Q → Option A} {start : S}
+
+@[simp] theorem Server.fake_init : (server.fake choose start).init = start := rfl
+
+/-- Every answer a fake gives is one its model allows: from the model's state after it receives
+the call, the model's answer step reaches the fake's state after. -/
+theorem Server.fake_answer {d d' : S} {c : Call Q} {a : A}
+    (h : (server.fake choose start).reply d c = (.answer a, d')) :
+    server.answer (server.receive d c) c.id a = some d' := by
+  simp only [Lanes.Rpc.Fake.reply, Server.fake] at h
+  split at h
+  · split at h <;> simp_all
+  · simp at h
+
+/-- A call a fake leaves unanswered is received by the model and stays open there. -/
+theorem Server.fake_unknown {d d' : S} {c : Call Q}
+    (h : (server.fake choose start).reply d c = (.unknown, d')) : d' = server.receive d c := by
+  simp only [Lanes.Rpc.Fake.reply, Server.fake] at h
+  split at h
+  · split at h <;> simp_all
+  · simp_all
+
+/-- The fake gives the answer chosen when the model allows it. -/
+theorem Server.fake_chosen {d d' : S} {c : Call Q} {a : A}
+    (hc : choose (server.receive d c) c = some a)
+    (ha : server.answer (server.receive d c) c.id a = some d') :
+    (server.fake choose start).reply d c = (.answer a, d') := by
+  simp [Lanes.Rpc.Fake.reply, Server.fake, hc, ha]
+
+end Fake
+
 /-- Pending call ids together with the server's internal state. -/
 structure State (S : Type) where
   pending : List Nat

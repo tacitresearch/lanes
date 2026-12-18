@@ -42,8 +42,8 @@ end RouteM
 
 /-- Unified pure deterministic interpreter for `Router S E Cmd C A L`, running DB queries and
 transactions (preserving all 4 `Db.Outcome E` outcomes), live queries, deterministic `randomBytes`,
-pure `compute`, modelled outside `.call`s, chunked & pull-based streaming, and rate-limit buckets,
-with zero sockets. -/
+pure `compute`, outside `.call`s answered by a fake (`Rpc.Fake`), chunked & pull-based streaming,
+and rate-limit buckets, with zero sockets. -/
 structure Loopback (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) :
     Type (max 1 v) where
@@ -57,7 +57,10 @@ structure Loopback (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   advances `commits`; `Loopback.ofSchema` sets this to `(runCmd c).wrote m ids 0 db`, matching
   `Db.Memory` and `Check.Service`). -/
   cmdWrote : ∀ {R : Type}, Moment → (Nat → Int64) → S → Cmd R → Bool := fun _ _ _ _ => true
-  runCall : (callId : Nat) → C → (deadline_ms : Nat) → Rpc.Reply A := fun _ _ _ => .unknown
+  /-- The outside service the routes call, as the test plays it (`Rpc.Fake`) and what it holds
+  now: each `.call` is answered by its step, which may change it. A restart of the instance leaves
+  it as it is. By default no call is answered. -/
+  outside : Mem.Held (Rpc.Calls C A) := Mem.held Rpc.Fake.unanswered
   db : S
   now_ms : Nat := 1_700_000_000_000
   nextId : Int64 := 1
@@ -123,8 +126,8 @@ def answer {S E : Type} [DbState S] {Cmd : Type → Type v} {C A γ : Type} {L :
     | .failed why => (lb, .failed why)
     | .unknown why => (lb, .unknown why)
   | .call request deadline_ms =>
-    let reply := lb.runCall lb.nextCall request deadline_ms
-    ({ lb with nextCall := lb.nextCall + 1 }, reply)
+    let step := lb.outside.step (.call ⟨lb.nextCall, deadline_ms, request⟩)
+    ({ lb with nextCall := lb.nextCall + 1, outside := step.2 }, step.1)
   | .offload op => lb.evalOffload op
 
 /-- Run a route program in `Loopback`: the fold over its steps, each answered by `answer`. -/
@@ -180,11 +183,11 @@ def send {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type
     | none => lb.execProgram routed.program
 
 /-- Construct a pure `Loopback` directly over a typed `Tables S` schema (`QueryM S E`, `Cmd`), with
-the application's memory (`Mem.Of`) as the instance starts it. -/
+the application's memory (`Mem.Of`) as the instance starts it and `outside` answering its calls. -/
 def ofSchema {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type} {M : Type}
     [Mem.Of L M] (router : Router S E Cmd C A L)
     (runCmd : ∀ {β : Type}, Cmd β → TxnM S E β) (init : S)
-    (runCall : (callId : Nat) → C → (deadline_ms : Nat) → Rpc.Reply A := fun _ _ _ => .unknown) :
+    (outside : Mem.Held (Rpc.Calls C A) := Mem.held Rpc.Fake.unanswered) :
     Loopback S E Cmd C A L where
   router := router
   runQuery m db q :=
@@ -196,23 +199,23 @@ def ofSchema {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : 
     | .ok r => .ok r
     | .error e => .aborted e
   cmdWrote m ids db c := (runCmd c).wrote m ids 0 db
-  runCall := runCall
+  outside := outside
   db := init
   memory := Mem.start L
 
 /-- Construct a pure `Loopback` for a store-less or read-only `Router Unit E Db.NoCmd C A L`. -/
 def ofUnit {E : Type} {C A : Type} {L : Type → Type} {M : Type} [Mem.Of L M]
     (router : Router Unit E Db.NoCmd C A L)
-    (runCall : (callId : Nat) → C → (deadline_ms : Nat) → Rpc.Reply A := fun _ _ _ => .unknown) :
+    (outside : Mem.Held (Rpc.Calls C A) := Mem.held Rpc.Fake.unanswered) :
     Loopback Unit E Db.NoCmd C A L :=
-  ofSchema router (fun c => nomatch c) () runCall
+  ofSchema router (fun c => nomatch c) () outside
 
 /-- Construct a pure `Loopback` for a stateless `Router Unit E Db.NoCmd C A L`. -/
 abbrev stateless {E : Type} {C A : Type} {L : Type → Type} {M : Type} [Mem.Of L M]
     (router : Router Unit E Db.NoCmd C A L)
-    (runCall : (callId : Nat) → C → (deadline_ms : Nat) → Rpc.Reply A := fun _ _ _ => .unknown) :
+    (outside : Mem.Held (Rpc.Calls C A) := Mem.held Rpc.Fake.unanswered) :
     Loopback Unit E Db.NoCmd C A L :=
-  ofUnit router runCall
+  ofUnit router outside
 
 /-- Active pure WebSocket connection inside `Loopback` (zero sockets, zero actors). -/
 structure WsConn (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)

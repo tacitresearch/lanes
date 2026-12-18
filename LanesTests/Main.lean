@@ -92,6 +92,7 @@ import LanesTests.TypedDb
 import LanesTests.DbCheck
 import LanesTests.Service
 import LanesTests.ServiceMem
+import LanesTests.RpcFake
 import LanesTests.MemLive
 import LanesTests.Lease
 import LanesTests.Lasso
@@ -189,7 +190,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     [ LanesTests.HttpClient.tests, LanesTests.DbCheck.tests, LanesTests.Accept.tests, LanesTests.Offload.tests,
       LanesTests.Channel.tests, LanesTests.Crypto.tests, LanesTests.Outside.tests,
       LanesTests.WallClock.tests, LanesTests.Lasso.systemTests,
-      LanesTests.Dst.tests, LanesTests.ServiceModel.tests, LanesTests.ServiceMem.tests, LanesTests.LeaseModel.tests,
+      LanesTests.Dst.tests, LanesTests.ServiceModel.tests, LanesTests.ServiceMem.tests, LanesTests.RpcFake.tests, LanesTests.LeaseModel.tests,
       LanesTests.LiveClients.tests, LanesTests.LiveRestart.tests ]
     ++ LanesTests.Worker.pureTasks
     ++ Checks.Refresh.pureTasks
