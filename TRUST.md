@@ -396,12 +396,20 @@ Assumed of every C file (`native/`):
 `Lanes/Runtime/IO/Runner.lean`, 229 lines\
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 39 lines\
-`Lanes/Web/IO/Router/Run.lean`, 78 lines\
+`Lanes/Web/IO/Router/Run.lean`, 79 lines\
 `Lanes/Web/IO/Router/Serve.lean`, 1059 lines\
 `Lanes/Web/IO/App.lean`, 439 lines
 
-- **Assumed:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
-  effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each
+- **Assumed:** For an endpoint in `Http.RouterOptions.publicSnapshots`, the application
+  promises a fixed anonymous GET consisting of one query followed by a public response
+  independent of the request, including middleware. After routing and policy checks,
+  a hit or a coalesced waiter can resume directly with a prior public response marked
+  no-store, skipping the driver's query and its continuation. The IO shell checks for
+  reuse less than one second from the original query start using monotonic time.
+  This bounds eligibility at lookup, not delivery time or database freshness. A failed
+  refresh can refuse waiters. The pure model does not prove this substitution safe.
+- **Assumed:** Apart from this substitution, `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
+  effect gives back on the core's thread. It runs `.query`, `.watch`, and `.txn` on each
   core's `Db.Driver`, a live token minted inline, `OffloadOp.randomBytes`, and the offloaded operations
   (`OffloadOp.compute` and modelled `.call`s via `RouterOptions.call`) plus streaming pulls via
   `Cores.Place.offloadCancellable`. `Db.Counts` applies

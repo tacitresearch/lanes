@@ -45,7 +45,8 @@ structure RouterOptions (C : Type := Empty) (A : Type := Empty) where
   wsTopics : WsTopic.Config := {}
   /-- Opt in only fixed, request-independent anonymous GET endpoints consisting of a
   single query followed by a public response. One entry per (endpoint, literal path)
-  per site, retained for at most one second. Never use for personalized data. -/
+  per site, reusable for one second from query start. An expired entry can remain
+  until replacement or site shutdown. Never use for personalized data. -/
   publicSnapshots : List PublicSnapshot := []
 
 def execOffloadIO {β : Type} (mint : String → Db.Version → List Db.Span → IO LiveToken) :

@@ -89,6 +89,10 @@ response, list its endpoint name and literal path in `Http.RouterOptions.publicS
 Each site shares a successful response for one second from the start of the query. An
 overlapping request waits on its own core with its original gate deadline. A failed or
 expired refresh can refuse waiters. An abandoned refresh expires after one second.
+Expiry prevents reuse. Each site retains at most one entry per configured endpoint
+and literal path, including expired entries until replacement or site shutdown.
+Each cached response includes its headers and up to 1 MiB of body data.
+The body limit excludes headers and references held by in-flight requests.
 
 Use only for data that every caller can read. Declare `cache-control: public, max-age=1`
 on a 200 response of at most 1 MiB with only content-type, cache-control and explicitly
