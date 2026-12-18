@@ -16,7 +16,7 @@ namespace Lanes.Check.Service
 
 open Lanes.Db
 
-variable {X S E Q A R D OE : Type} [DbState S]
+variable {X S E Q A R D OE : Type} [DbState S] {L : Type → Type} {M : Type}
 
 /-- Every transaction the program can come to, whatever it is answered, preserves `I`. -/
 def Preserves (I : S → Prop) : Workflow S E Q A R → Prop
@@ -26,7 +26,7 @@ def Preserves (I : S → Prop) : Workflow S E Q A R → Prop
   | .watch _ k => ∀ o, Preserves I (k o)
   | .call _ _ k => ∀ reply, Preserves I (k reply)
 
-theorem Preserves.rest {I : S → Prop} : ∀ (seen : List (Seen S A)) {t : Workflow S E Q A R},
+theorem Preserves.rest {I : S → Prop} : ∀ (seen : List (Seen S A M)) {t : Workflow S E Q A R},
     Preserves I t → Preserves I (rest seen t)
   | [], _, h => h
   | saw :: seen, t, h => by
@@ -39,18 +39,20 @@ theorem Preserves.rest {I : S → Prop} : ∀ (seen : List (Seen S A)) {t : Work
           | exact Preserves.rest seen (h _)
           | exact Preserves.rest seen (h.2 _)
 
-/-- Every transaction the `Program` can come to, whatever it is answered and whatever
-`RandomOp.bytes` draws, preserves `I`. -/
-def PreservesProgram (I : S → Prop) : Program S E Q A R → Prop
+/-- Every transaction the `Program` can come to, whatever it is answered, whatever bytes it
+draws and whatever its instance's memory answers, preserves `I`: a value read from memory reaches
+the database only as an argument of a transaction, which preserves `I` for every argument. -/
+def PreservesProgram (I : S → Prop) : Program S E Q A R L → Prop
   | .done _ => True
   | .query _ k => ∀ o, PreservesProgram I (k o)
   | .txn c k => c.Preserves I ∧ ∀ o, PreservesProgram I (k o)
   | .watch _ k => ∀ o, PreservesProgram I (k o)
   | .call _ _ k => ∀ reply, PreservesProgram I (k reply)
   | .offload (.bytes _) k => ∀ b, PreservesProgram I (k b)
+  | .offload (.mem _) k => ∀ b, PreservesProgram I (k b)
 
 theorem PreservesProgram.ofWorkflow {I : S → Prop} :
-    ∀ {t : Workflow S E Q A R}, Preserves I t → PreservesProgram I (Program.ofWorkflow t)
+    ∀ {t : Workflow S E Q A R}, Preserves I t → PreservesProgram I (Program.ofWorkflow (L := L) t)
   | .done _, _ => trivial
   | .query _ _, h => fun o => ofWorkflow (h o)
   | .txn _ _, h => ⟨h.1, fun o => ofWorkflow (h.2 o)⟩
@@ -58,8 +60,9 @@ theorem PreservesProgram.ofWorkflow {I : S → Prop} :
   | .call _ _ _, h => fun reply => ofWorkflow (h reply)
   | .offload op _, _ => nomatch op
 
-theorem PreservesProgram.restProgram {I : S → Prop} : ∀ (seen : List (Seen S A)) {t : Program S E Q A R},
-    PreservesProgram I t → PreservesProgram I (Service.restProgram seen t)
+theorem PreservesProgram.restProgram {I : S → Prop} (mem : Model.Mem L M) :
+    ∀ (seen : List (Seen S A M)) {t : Program S E Q A R L},
+    PreservesProgram I t → PreservesProgram I (Service.restProgram mem seen t)
   | [], _, h => h
   | saw :: seen, t, h => by
     cases t with
@@ -69,23 +72,29 @@ theorem PreservesProgram.restProgram {I : S → Prop} : ∀ (seen : List (Seen S
         cases saw <;> simp only [Service.restProgram]
         all_goals first
           | exact h
-          | exact PreservesProgram.restProgram seen (h _)
+          | exact PreservesProgram.restProgram mem seen (h _)
+      | mem op =>
+        cases saw <;> simp only [Service.restProgram]
+        all_goals first
+          | exact h
+          | exact PreservesProgram.restProgram mem seen (h _)
     | _ =>
       cases saw <;> simp only [Service.restProgram] <;>
         first
           | exact h
-          | exact PreservesProgram.restProgram seen (h _)
-          | exact PreservesProgram.restProgram seen (h.2 _)
+          | exact PreservesProgram.restProgram mem seen (h _)
+          | exact PreservesProgram.restProgram mem seen (h.2 _)
 
-theorem restProgram_ofWorkflow : ∀ (seen : List (Seen S A)) (t : Workflow S E Q A R),
-    restProgram seen (Program.ofWorkflow t) = Program.ofWorkflow (rest seen t)
+theorem restProgram_ofWorkflow (mem : Model.Mem L M) :
+    ∀ (seen : List (Seen S A M)) (t : Workflow S E Q A R),
+    restProgram mem seen (Program.ofWorkflow t) = Program.ofWorkflow (rest seen t)
   | [], _ => rfl
   | saw :: seen, t => by
     cases t with
     | offload op => exact nomatch op
     | _ =>
       cases saw <;> simp only [Program.ofWorkflow, restProgram, rest]
-      all_goals first | rfl | exact restProgram_ofWorkflow seen _
+      all_goals first | rfl | exact restProgram_ofWorkflow mem seen _
 
 /-- A program that calls nothing outside, each of whose transactions `Txn` admits. -/
 def NoCalls (Txn : ∀ {β : Type}, TxnM S E β → Prop) : Workflow S E Q A R → Prop
@@ -104,9 +113,9 @@ theorem NoCalls.imp {Txn Txn' : ∀ {β : Type}, TxnM S E β → Prop}
   | .watch _ _, hp => fun o => NoCalls.imp h (hp o)
   | .call .., hp => hp
 
-variable (app : Setup X S E Q A R D OE) {I : S → Prop}
+variable (app : Setup X S E Q A R D OE L M) {I : S → Prop}
 
-theorem commit_db {β : Type} {c : TxnM S E β} (hc : c.Preserves I) {s : State X S A R D}
+theorem commit_db {β : Type} {c : TxnM S E β} (hc : c.Preserves I) {s : State X S A R D M}
     (hs : I s.db) : I (app.commit c s).db := by
   unfold Setup.commit
   split
@@ -114,8 +123,8 @@ theorem commit_db {β : Type} {c : TxnM S E β} (hc : c.Preserves I) {s : State 
   · exact hs
 
 omit [DbState S] in
-theorem storeFaults_db {s s' : State X S A R D} {i : Nat} {r : Running X S A}
-    {lose : State X S A R D → State X S A R D} {l : Label X A OE}
+theorem storeFaults_db {s s' : State X S A R D M} {i : Nat} {r : Running X S A M}
+    {lose : State X S A R D M → State X S A R D M} {l : Label X A OE}
     (hlose : ∀ s, (lose s).db = s.db) (h : (l, s') ∈ Setup.storeFaults s i r lose) : s'.db = s.db := by
   simp only [Setup.storeFaults, List.mem_append] at h
   rcases h with h | h <;> split at h <;> simp only [List.mem_singleton, Prod.mk.injEq,
@@ -123,11 +132,11 @@ theorem storeFaults_db {s s' : State X S A R D} {i : Nat} {r : Running X S A}
   · obtain ⟨-, rfl⟩ := h; rfl
   · obtain ⟨-, rfl⟩ := h; simp [Setup.put, hlose]
 
-theorem stepTask_db (hpres : ∀ t x, PreservesProgram I (app.runProgram t x)) {s s' : State X S A R D}
-    {i : Nat} {r : Running X S A} {l : Label X A OE} (hs : I s.db)
+theorem stepTask_db (hpres : ∀ t x, PreservesProgram I (app.runProgram t x)) {s s' : State X S A R D M}
+    {i : Nat} {r : Running X S A M} {l : Label X A OE} (hs : I s.db)
     (h : (l, s') ∈ app.stepTask s i r) : I s'.db := by
   have hleft : PreservesProgram I (app.left r) :=
-    PreservesProgram.restProgram r.seen (hpres r.started_ms r.start)
+    PreservesProgram.restProgram app.mem r.seen (hpres r.started_ms r.start)
   unfold Setup.stepTask at h
   split at h
   · simp only [List.mem_singleton, Prod.mk.injEq] at h
@@ -158,20 +167,97 @@ theorem stepTask_db (hpres : ∀ t x, PreservesProgram I (app.runProgram t x)) {
         obtain ⟨-, rfl⟩ := h; exact hs
   · simp only [List.mem_map, Prod.mk.injEq] at h
     obtain ⟨_, -, -, rfl⟩ := h; exact hs
+  · simp only [List.mem_singleton, Prod.mk.injEq] at h
+    obtain ⟨-, rfl⟩ := h; exact hs
+
+theorem zero_mem_instanceIds : 0 ∈ app.instanceIds :=
+  List.mem_range.mpr (by omega)
+
+/-- An event step: an event the outside may have starts its tasks on one instance. -/
+theorem mem_eventSteps {s s' : State X S A R D M} {l : Label X A OE} :
+    (l, s') ∈ app.eventSteps s ↔ ∃ e xs d k, (e, xs) ∈ app.events s.outside ∧
+      s.tasks.length + xs.length ≤ app.tasks_max ∧ app.outside.event s.outside e = some d ∧
+      k ∈ app.instanceIds ∧ l = .event e ∧
+      s' = { s with outside := d
+                    tasks := s.tasks ++ xs.map ({ start := ·, started_ms := s.now_ms, inst := k }) } := by
+  simp only [Setup.eventSteps, List.mem_flatMap]
+  constructor
+  · rintro ⟨⟨e, xs⟩, hmem, h⟩
+    dsimp only at h
+    split at h
+    · next hfit =>
+      split at h
+      · next d hd =>
+        simp only [List.mem_map, Prod.mk.injEq] at h
+        obtain ⟨k, hk, rfl, rfl⟩ := h
+        exact ⟨e, xs, d, k, hmem, hfit, hd, hk, rfl, rfl⟩
+      · simp at h
+    · simp at h
+  · rintro ⟨e, xs, d, k, hmem, hfit, hd, hk, rfl, rfl⟩
+    refine ⟨(e, xs), hmem, ?_⟩
+    simp only [hfit, ↓reduceIte, hd]
+    exact List.mem_map.mpr ⟨k, hk, rfl⟩
+
+/-- A restart step: an instance with a task in flight or memory it changed restarts, ending its
+tasks and forgetting its memory. -/
+theorem mem_restartSteps {s s' : State X S A R D M} {l : Label X A OE} :
+    (l, s') ∈ app.restartSteps s ↔ ∃ k, 0 < s.faults.restarts ∧ k ∈ app.instanceIds ∧
+      (s.tasks.any (·.inst == k) || (s.mems.getD k none).isSome) = true ∧ l = .restart ∧
+      s' = { s with tasks := s.tasks.filter (·.inst != k)
+                    mems := s.mems.set k none
+                    faults := { s.faults with restarts := s.faults.restarts - 1 } } := by
+  unfold Setup.restartSteps
+  split
+  · next hpos =>
+    simp only [List.mem_filterMap]
+    constructor
+    · rintro ⟨k, hk, h⟩
+      split at h
+      · next hcond =>
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        exact ⟨k, hpos, hk, hcond, rfl, rfl⟩
+      · simp at h
+    · rintro ⟨k, -, hk, hcond, rfl, rfl⟩
+      exact ⟨k, hk, by simp only [hcond, ↓reduceIte]⟩
+  · next hpos =>
+    simp only [List.not_mem_nil, false_iff, not_exists, not_and]
+    intro _ h
+    exact absurd h hpos
 
 variable [BEq X]
 
+/-- A start step: a task to start, or one the application starts anew, starts on one instance. -/
+theorem mem_startSteps {s s' : State X S A R D M} {l : Label X A OE} :
+    (l, s') ∈ app.startSteps s ↔ ∃ x k, k ∈ app.instanceIds ∧ l = .start x ∧
+      ((x ∈ s.todo.eraseDups ∧
+          s' = { s with todo := s.todo.erase x
+                        tasks := s.tasks ++ [{ start := x, started_ms := s.now_ms, inst := k }] }) ∨
+        (s.tasks.length < app.tasks_max ∧ x ∈ app.recur s.db s.now_ms (s.tasks.map (·.start)) ∧
+          s' = { s with tasks := s.tasks ++ [{ start := x, started_ms := s.now_ms, inst := k }] })) := by
+  simp only [Setup.startSteps, List.mem_append, List.mem_flatMap, List.mem_map, Prod.mk.injEq]
+  constructor
+  · rintro (⟨x, hx, k, hk, rfl, rfl⟩ | h)
+    · exact ⟨x, k, hk, rfl, .inl ⟨hx, rfl⟩⟩
+    · split at h
+      · next hlt =>
+        simp only [List.mem_flatMap, List.mem_map, Prod.mk.injEq] at h
+        obtain ⟨x, hx, k, hk, rfl, rfl⟩ := h
+        exact ⟨x, k, hk, rfl, .inr ⟨hlt, hx, rfl⟩⟩
+      · simp at h
+  · rintro ⟨x, k, hk, rfl, ⟨hx, rfl⟩ | ⟨hlt, hx, rfl⟩⟩
+    · exact .inl ⟨x, hx, k, hk, rfl, rfl⟩
+    · refine .inr ?_
+      simp only [hlt, ite_true, List.mem_flatMap, List.mem_map, Prod.mk.injEq]
+      exact ⟨x, hx, k, hk, rfl, rfl⟩
+
 /-- A step of the model keeps what every transaction of every task preserves. -/
-theorem next_db (hpres : ∀ t x, PreservesProgram I (app.runProgram t x)) {s s' : State X S A R D}
+theorem next_db (hpres : ∀ t x, PreservesProgram I (app.runProgram t x)) {s s' : State X S A R D M}
     {l : Label X A OE} (hs : I s.db) (h : (l, s') ∈ app.next s)
     (hcrash : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h) : I s'.db := by
   simp only [Setup.next, List.mem_append] at h
   rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
-  · simp only [Setup.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at h
-    rcases h with ⟨_, -, -, rfl⟩ | h
-    · exact hs
-    · split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
-      obtain ⟨_, -, -, rfl⟩ := h; exact hs
+  · obtain ⟨_, _, -, -, ⟨-, rfl⟩ | ⟨-, -, rfl⟩⟩ := (mem_startSteps app).mp h <;> exact hs
   · simp only [Setup.taskSteps, List.mem_flatMap] at h
     obtain ⟨_, -, h⟩ := h
     exact stepTask_db app hpres hs h
@@ -181,24 +267,17 @@ theorem next_db (hpres : ∀ t x, PreservesProgram I (app.runProgram t x)) {s s'
   · simp only [Setup.lateSteps, List.mem_map] at h
     obtain ⟨⟨r, i⟩, -, h⟩ := h
     have hleft : PreservesProgram I (app.left r) :=
-      PreservesProgram.restProgram r.seen (hpres r.started_ms r.start)
+      PreservesProgram.restProgram app.mem r.seen (hpres r.started_ms r.start)
     split at h
     · next c k heq =>
       rw [heq] at hleft
       obtain ⟨-, rfl⟩ := Prod.mk.inj h
       exact commit_db app hleft.1 hs
     all_goals obtain ⟨-, rfl⟩ := Prod.mk.inj h; exact hs
-  · simp only [Setup.eventSteps, List.mem_filterMap] at h
-    obtain ⟨_, -, h⟩ := h
-    split at h
-    · obtain ⟨_, -, h⟩ := Option.map_eq_some_iff.mp h
-      obtain ⟨-, rfl⟩ := Prod.mk.inj h; exact hs
-    · simp at h
+  · obtain ⟨_, _, _, _, -, -, -, -, -, rfl⟩ := (mem_eventSteps app).mp h; exact hs
   · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at h
     obtain ⟨_, -, -, rfl⟩ := h; exact hs
-  · unfold Setup.restartSteps at h
-    split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
-    obtain ⟨-, rfl⟩ := h; exact hs
+  · obtain ⟨_, -, -, -, -, rfl⟩ := (mem_restartSteps app).mp h; exact hs
   · unfold Setup.dbCrashSteps at h
     split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
     obtain ⟨-, rfl⟩ := h; exact hcrash s.db hs
@@ -235,36 +314,173 @@ theorem invariant (hinit : I app.db) (hpres : ∀ x, Preserves I (app.task x))
     (fun _ x => by simp [Setup.runProgram, htaskAt]; exact PreservesProgram.ofWorkflow (hpres x))
     hcrash
 
+/-! ## The memory of each instance -/
+
+omit [BEq X] in
+theorem commit_mems {β : Type} (c : TxnM S E β) (s : State X S A R D M) :
+    (app.commit c s).mems = s.mems := by
+  unfold Setup.commit
+  split <;> rfl
+
+omit [DbState S] [BEq X] in
+theorem storeFaults_mems {s s' : State X S A R D M} {i : Nat} {r : Running X S A M}
+    {lose : State X S A R D M → State X S A R D M} {l : Label X A OE}
+    (hlose : ∀ s, (lose s).mems = s.mems) (h : (l, s') ∈ Setup.storeFaults s i r lose) :
+    s'.mems = s.mems := by
+  simp only [Setup.storeFaults, List.mem_append] at h
+  rcases h with h | h <;> split at h <;> simp only [List.mem_singleton, Prod.mk.injEq,
+    List.not_mem_nil] at h
+  · obtain ⟨-, rfl⟩ := h; rfl
+  · obtain ⟨-, rfl⟩ := h; simp [Setup.put, hlose]
+
+omit [BEq X] in
+/-- A task's step leaves the memory of every instance as it was, or steps the memory of the
+task's own instance by one operation. -/
+theorem stepTask_mems {s s' : State X S A R D M} {i : Nat} {r : Running X S A M}
+    {l : Label X A OE} (h : (l, s') ∈ app.stepTask s i r) :
+    s'.mems = s.mems ∨ ∃ (β : Type) (op : L β),
+      s'.mems = s.mems.set r.inst (some (app.mem.step (app.memOf s r.inst) op).2) := by
+  unfold Setup.stepTask at h
+  split at h
+  · simp only [List.mem_singleton, Prod.mk.injEq] at h
+    obtain ⟨-, rfl⟩ := h; exact .inl rfl
+  · simp only [List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨-, rfl⟩ | h
+    · exact .inl rfl
+    · exact .inl (storeFaults_mems (fun _ => rfl) h)
+  · simp only [List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨-, rfl⟩ | h
+    · exact .inl (by simp [Setup.put, commit_mems])
+    · exact .inl (storeFaults_mems (lose := fun s => { s with lost := s.lost ++ [r] }) (fun _ => rfl) h)
+  · simp only [List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨-, rfl⟩ | h
+    · exact .inl rfl
+    · exact .inl (storeFaults_mems (fun _ => rfl) h)
+  · split at h
+    · simp only [List.mem_singleton, Prod.mk.injEq] at h
+      obtain ⟨-, rfl⟩ := h; exact .inl rfl
+    · simp only [List.mem_append, List.mem_filterMap, Option.map_eq_some_iff, Prod.mk.injEq] at h
+      rcases h with ⟨_, -, _, -, -, rfl⟩ | h
+      · exact .inl rfl
+      · split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
+        obtain ⟨-, rfl⟩ := h; exact .inl rfl
+  · simp only [List.mem_map, Prod.mk.injEq] at h
+    obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
+  · next op _ _ =>
+    simp only [List.mem_singleton, Prod.mk.injEq] at h
+    obtain ⟨-, rfl⟩ := h
+    exact .inr ⟨_, op, rfl⟩
+
+/-- A step leaves the memory of every instance as it was, steps one instance's memory by one
+operation, or restarts one instance, which forgets its memory. -/
+theorem next_mems {s s' : State X S A R D M} {l : Label X A OE} (h : (l, s') ∈ app.next s) :
+    s'.mems = s.mems ∨ (∃ k, s'.mems = s.mems.set k none) ∨
+      ∃ (k : Nat) (β : Type) (op : L β),
+        s'.mems = s.mems.set k (some (app.mem.step (app.memOf s k) op).2) := by
+  simp only [Setup.next, List.mem_append] at h
+  rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
+  · obtain ⟨_, _, -, -, ⟨-, rfl⟩ | ⟨-, -, rfl⟩⟩ := (mem_startSteps app).mp h <;> exact .inl rfl
+  · simp only [Setup.taskSteps, List.mem_flatMap] at h
+    obtain ⟨⟨r, _⟩, -, h⟩ := h
+    rcases stepTask_mems app h with h | ⟨β, op, h⟩
+    · exact .inl h
+    · exact .inr (.inr ⟨r.inst, β, op, h⟩)
+  · unfold Setup.crashSteps at h
+    split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
+    obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
+  · simp only [Setup.lateSteps, List.mem_map] at h
+    obtain ⟨⟨r, i⟩, -, h⟩ := h
+    split at h
+    · obtain ⟨-, rfl⟩ := Prod.mk.inj h
+      exact .inl (commit_mems app _ _)
+    all_goals obtain ⟨-, rfl⟩ := Prod.mk.inj h; exact .inl rfl
+  · obtain ⟨_, _, _, _, -, -, -, -, -, rfl⟩ := (mem_eventSteps app).mp h; exact .inl rfl
+  · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at h
+    obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
+  · obtain ⟨k, -, -, -, -, rfl⟩ := (mem_restartSteps app).mp h
+    exact .inr (.inl ⟨k, rfl⟩)
+  · unfold Setup.dbCrashSteps at h
+    split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
+    obtain ⟨-, rfl⟩ := h; exact .inl rfl
+
+/-- Every memory an instance has changed satisfies `J`. -/
+def MemsHold (J : M → Prop) (s : State X S A R D M) : Prop :=
+  ∀ o ∈ s.mems, ∀ m, o = some m → J m
+
+omit [BEq X] in
+theorem MemsHold.memOf {J : M → Prop} (hJ : app.mem.Preserves J) {s : State X S A R D M}
+    (h : MemsHold J s) (k : Nat) : J (app.memOf s k) := by
+  unfold Setup.memOf
+  cases hk : s.mems.getD k none with
+  | none => exact hJ.init
+  | some m =>
+    have hmem : some m ∈ s.mems := by
+      rw [List.getD_eq_getElem?_getD] at hk
+      cases hget : s.mems[k]? with
+      | none => simp [hget] at hk
+      | some o => simp only [hget, Option.getD_some] at hk; exact hk ▸ List.mem_of_getElem? hget
+    exact h _ hmem m rfl
+
+/-- **An invariant of the memory holds of every instance's memory.** If the memory keeps `J`
+(`Model.Mem.Preserves`), the memory of every instance satisfies `J` in every reachable state of
+`Service.model`: under every interleaving of the tasks' steps, crash, restart of an instance
+(which forgets its memory), database crash, failed or unanswered call, late commit, outside event
+and move of the clock. -/
+theorem memInvariant {J : M → Prop} (hJ : app.mem.Preserves J) :
+    (model app).toSpec.Invariant fun s => ∀ k, J (app.memOf s k) := by
+  have hold : (model app).toSpec.Invariant (MemsHold J) := by
+    refine Lanes.Model.Spec.Invariant.of_inductive ?_ ?_
+    · intro s hs
+      simp only [Machine.toSpec, model, List.mem_singleton] at hs
+      subst hs
+      intro o ho m hm
+      simp only [Setup.init, List.mem_map] at ho
+      obtain ⟨_, -, rfl⟩ := ho
+      cases hm
+    · intro s l s' hs htr
+      rcases next_mems app htr with h | ⟨k, h⟩ | ⟨k, β, op, h⟩ <;> unfold MemsHold <;> rw [h] <;>
+        intro o ho m hm
+      · exact hs o ho m hm
+      · rcases List.mem_or_eq_of_mem_set ho with ho | rfl
+        · exact hs o ho m hm
+        · cases hm
+      · rcases List.mem_or_eq_of_mem_set ho with ho | rfl
+        · exact hs o ho m hm
+        · cases hm
+          exact hJ.step _ op (MemsHold.memOf app hJ hs k)
+  intro s hs k
+  exact MemsHold.memOf app hJ (hold s hs) k
+
 /-! ## The bounds of a run: tasks in flight, and faults -/
 
 /-- The tasks still to start are among those the application starts with, and with the tasks in
 flight they are at most `tasks_max` more. -/
-def Within (s : State X S A R D) : Prop :=
+def Within (s : State X S A R D M) : Prop :=
   s.todo.length ≤ app.todo.length ∧
     s.tasks.length + s.todo.length ≤ app.tasks_max + app.todo.length
 
 /-- What the faults still to come can take: two steps for each fault left, since a transaction
 not answered may commit late, and one for each transaction that may yet commit late. -/
-def owed (s : State X S A R D) : Nat :=
+def owed (s : State X S A R D M) : Nat :=
   2 * (s.faults.crashes + s.faults.restarts + s.faults.dbCrashes + s.faults.storeFails
     + s.faults.storeUnknowns + s.faults.callUnknowns) + s.lost.length
 
 omit [BEq X] in
-theorem commit_sizes {β : Type} (c : TxnM S E β) (s : State X S A R D) :
+theorem commit_sizes {β : Type} (c : TxnM S E β) (s : State X S A R D M) :
     (app.commit c s).tasks = s.tasks ∧ (app.commit c s).todo = s.todo
       ∧ (app.commit c s).faults = s.faults ∧ (app.commit c s).lost = s.lost := by
   unfold Setup.commit
   split <;> simp
 
 /-- What a step leaves of the tasks: as many, or one fewer and those the finished one starts. -/
-def Sized (s s' : State X S A R D) : Prop :=
+def Sized (s s' : State X S A R D M) : Prop :=
   s'.todo = s.todo ∧
     (s'.tasks.length = s.tasks.length ∨
       ∃ x r, s'.tasks.length + 1 = s.tasks.length + (app.follow x r).length)
 
 omit [BEq X] in
-theorem storeFaults_sized {s s' : State X S A R D} {i : Nat} {r : Running X S A}
-    {lose : State X S A R D → State X S A R D} {l : Label X A OE}
+theorem storeFaults_sized {s s' : State X S A R D M} {i : Nat} {r : Running X S A M}
+    {lose : State X S A R D M → State X S A R D M} {l : Label X A OE}
     (hlose : ∀ s, (lose s).tasks = s.tasks ∧ (lose s).todo = s.todo)
     (h : (l, s') ∈ Setup.storeFaults s i r lose) : Sized app s s' := by
   simp only [Setup.storeFaults, List.mem_append] at h
@@ -274,7 +490,7 @@ theorem storeFaults_sized {s s' : State X S A R D} {i : Nat} {r : Running X S A}
   · obtain ⟨-, rfl⟩ := h; exact ⟨by simp [Setup.put, hlose], .inl (by simp [Setup.put, hlose])⟩
 
 omit [BEq X] in
-theorem stepTask_sized {s s' : State X S A R D} {i : Nat} {r : Running X S A} {l : Label X A OE}
+theorem stepTask_sized {s s' : State X S A R D M} {i : Nat} {r : Running X S A M} {l : Label X A OE}
     (hi : i < s.tasks.length) (h : (l, s') ∈ app.stepTask s i r) : Sized app s s' := by
   unfold Setup.stepTask at h
   split at h
@@ -307,22 +523,21 @@ theorem stepTask_sized {s s' : State X S A R D} {i : Nat} {r : Running X S A} {l
         obtain ⟨-, rfl⟩ := h; exact ⟨rfl, .inl (by simp [Setup.put])⟩
   · simp only [List.mem_map, Prod.mk.injEq] at h
     obtain ⟨_, -, -, rfl⟩ := h; exact ⟨rfl, .inl (by simp [Setup.put])⟩
+  · simp only [List.mem_singleton, Prod.mk.injEq] at h
+    obtain ⟨-, rfl⟩ := h; exact ⟨rfl, .inl (by simp [Setup.put])⟩
 
 /-- A step keeps the tasks within their bound, where a finished task starts at most one. -/
-theorem next_within [LawfulBEq X] (hfollow : ∀ x r, (app.follow x r).length ≤ 1) {s s' : State X S A R D}
+theorem next_within [LawfulBEq X] (hfollow : ∀ x r, (app.follow x r).length ≤ 1) {s s' : State X S A R D M}
     {l : Label X A OE} (hs : Within app s) (h : (l, s') ∈ app.next s) : Within app s' := by
   unfold Within at hs ⊢
   simp only [Setup.next, List.mem_append] at h
   rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
-  · simp only [Setup.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at h
-    rcases h with ⟨x, hx, -, rfl⟩ | h
+  · obtain ⟨x, _, -, -, ⟨hx, rfl⟩ | ⟨hlt, -, rfl⟩⟩ := (mem_startSteps app).mp h
     · have hmem : x ∈ s.todo := List.mem_eraseDups.mp hx
       have hpos : 0 < s.todo.length := List.length_pos_of_mem hmem
       simp only [List.length_append, List.length_singleton, List.length_erase_of_mem hmem]
       omega
-    · split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
-      obtain ⟨_, -, -, rfl⟩ := h
-      simp only [List.length_append, List.length_singleton]
+    · simp only [List.length_append, List.length_singleton]
       omega
   · simp only [Setup.taskSteps, List.mem_flatMap] at h
     obtain ⟨⟨r, i⟩, hmem, h⟩ := h
@@ -346,21 +561,14 @@ theorem next_within [LawfulBEq X] (hfollow : ∀ x r, (app.follow x r).length �
     · obtain ⟨-, rfl⟩ := Prod.mk.inj h
       simpa only [commit_sizes] using hs
     all_goals obtain ⟨-, rfl⟩ := Prod.mk.inj h; exact hs
-  · simp only [Setup.eventSteps, List.mem_filterMap] at h
-    obtain ⟨⟨e, xs⟩, -, h⟩ := h
-    dsimp only at h
-    split at h
-    · obtain ⟨_, -, h⟩ := Option.map_eq_some_iff.mp h
-      obtain ⟨-, rfl⟩ := Prod.mk.inj h
-      simp only [List.length_append, List.length_map]
-      omega
-    · simp at h
+  · obtain ⟨_, _, _, _, -, hfit, -, -, -, rfl⟩ := (mem_eventSteps app).mp h
+    simp only [List.length_append, List.length_map]
+    omega
   · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at h
     obtain ⟨_, -, -, rfl⟩ := h; exact hs
-  · unfold Setup.restartSteps at h
-    split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
-    obtain ⟨-, rfl⟩ := h
-    simp only [List.length_nil]
+  · obtain ⟨k, -, -, -, -, rfl⟩ := (mem_restartSteps app).mp h
+    have := List.length_filter_le (fun r : Running X S A M => r.inst != k) s.tasks
+    dsimp only
     omega
   · unfold Setup.dbCrashSteps at h
     split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
@@ -390,8 +598,8 @@ theorem tasks_le [LawfulBEq X] (htodo : app.todo = []) (hfollow : ∀ x r, (app.
   omega
 
 omit [DbState S] [BEq X] in
-theorem storeFaults_owed {s s' : State X S A R D} {i : Nat} {r : Running X S A}
-    {lose : State X S A R D → State X S A R D} {l : Label X A OE}
+theorem storeFaults_owed {s s' : State X S A R D M} {i : Nat} {r : Running X S A M}
+    {lose : State X S A R D M → State X S A R D M} {l : Label X A OE}
     (hlose : ∀ s, (lose s).faults = s.faults ∧ (lose s).lost.length ≤ s.lost.length + 1)
     (h : (l, s') ∈ Setup.storeFaults s i r lose) : owed s' < owed s := by
   simp only [Setup.storeFaults, List.mem_append] at h
@@ -408,7 +616,7 @@ theorem storeFaults_owed {s s' : State X S A R D} {i : Nat} {r : Running X S A}
     omega
 
 omit [BEq X] in
-theorem stepTask_owed {s s' : State X S A R D} {i : Nat} {r : Running X S A} {l : Label X A OE}
+theorem stepTask_owed {s s' : State X S A R D M} {i : Nat} {r : Running X S A M} {l : Label X A OE}
     (h : (l, s') ∈ app.stepTask s i r) : owed s' ≤ owed s ∧ (l.role = .fault → owed s' < owed s) := by
   unfold Setup.stepTask at h
   split at h
@@ -445,19 +653,18 @@ theorem stepTask_owed {s s' : State X S A R D} {i : Nat} {r : Running X S A} {l 
   · simp only [List.mem_map, Prod.mk.injEq] at h
     obtain ⟨_, -, rfl, rfl⟩ := h
     simp [owed, Setup.put, Label.role]
+  · simp only [List.mem_singleton, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    simp [owed, Setup.put, Label.role]
 
 /-- **The faults of a run are spent.** No step of the model adds to what its faults can still
 take (`owed`), and each fault step, a late commit among them, takes from it: a run has at most
 `owed app.init` fault steps. -/
-theorem next_owed {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') ∈ app.next s) :
+theorem next_owed {s s' : State X S A R D M} {l : Label X A OE} (h : (l, s') ∈ app.next s) :
     owed s' ≤ owed s ∧ (l.role = .fault → owed s' < owed s) := by
   simp only [Setup.next, List.mem_append] at h
   rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
-  · simp only [Setup.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at h
-    rcases h with ⟨_, -, rfl, rfl⟩ | h
-    · simp [owed, Label.role]
-    · split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
-      obtain ⟨_, -, rfl, rfl⟩ := h
+  · obtain ⟨_, _, -, rfl, ⟨-, rfl⟩ | ⟨-, -, rfl⟩⟩ := (mem_startSteps app).mp h <;>
       simp [owed, Label.role]
   · simp only [Setup.taskSteps, List.mem_flatMap] at h
     obtain ⟨_, -, h⟩ := h
@@ -477,24 +684,13 @@ theorem next_owed {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') ∈ a
       all_goals simp only [owed, commit_sizes, List.length_eraseIdx, hi, ite_true]
       all_goals omega
     exact ⟨Nat.le_of_lt this, fun _ => this⟩
-  · simp only [Setup.eventSteps, List.mem_filterMap] at h
-    obtain ⟨_, -, h⟩ := h
-    split at h
-    · obtain ⟨_, -, h⟩ := Option.map_eq_some_iff.mp h
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj h
-      simp [owed, Label.role]
-    · simp at h
+  · obtain ⟨_, _, _, _, -, -, -, -, rfl, rfl⟩ := (mem_eventSteps app).mp h
+    simp [owed, Label.role]
   · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at h
     obtain ⟨_, -, rfl, rfl⟩ := h
     simp [owed, Label.role]
-  · unfold Setup.restartSteps at h
-    split at h
-    · next hcond =>
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
-      simp only [List.mem_singleton, Prod.mk.injEq] at h
-      obtain ⟨-, rfl⟩ := h
-      refine ⟨?_, fun _ => ?_⟩ <;> simp only [owed] <;> omega
-    · simp at h
+  · obtain ⟨_, hpos, -, -, -, rfl⟩ := (mem_restartSteps app).mp h
+    refine ⟨?_, fun _ => ?_⟩ <;> simp only [owed] <;> omega
   · unfold Setup.dbCrashSteps at h
     split at h
     · next hcond =>
@@ -506,39 +702,38 @@ theorem next_owed {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') ∈ a
 /-! ## Which steps there are -/
 
 /-- What fairness owes a start is what a start step starts. -/
-theorem startable_iff {s : State X S A R D} {x : X} :
+theorem startable_iff {s : State X S A R D M} {x : X} :
     x ∈ app.startable s ↔ ∃ s', (Label.start x, s') ∈ app.startSteps s := by
-  by_cases hlt : s.tasks.length < app.tasks_max
-  · simp only [Setup.startable, Setup.startSteps, hlt, ite_true, List.mem_append, List.mem_map,
-      Prod.mk.injEq, Label.start.injEq]
-    constructor
-    · rintro (h | h)
-      · exact ⟨_, .inl ⟨x, h, rfl, rfl⟩⟩
-      · exact ⟨_, .inr ⟨x, h, rfl, rfl⟩⟩
-    · rintro ⟨_, ⟨y, h, rfl, -⟩ | ⟨y, h, rfl, -⟩⟩
-      · exact .inl h
-      · exact .inr h
-  · simp only [Setup.startable, Setup.startSteps, hlt, ite_false, List.append_nil, List.mem_map,
-      Prod.mk.injEq, Label.start.injEq]
-    constructor
-    · exact fun h => ⟨_, x, h, rfl, rfl⟩
-    · rintro ⟨_, y, h, rfl, -⟩
-      exact h
+  constructor
+  · intro h
+    simp only [Setup.startable, List.mem_append] at h
+    rcases h with h | h
+    · exact ⟨_, (mem_startSteps app).mpr ⟨x, 0, zero_mem_instanceIds app, rfl, .inl ⟨h, rfl⟩⟩⟩
+    · split at h
+      · next hlt =>
+        exact ⟨_, (mem_startSteps app).mpr ⟨x, 0, zero_mem_instanceIds app, rfl, .inr ⟨hlt, h, rfl⟩⟩⟩
+      · simp at h
+  · rintro ⟨_, h⟩
+    obtain ⟨y, _, -, hl, ⟨hy, -⟩ | ⟨hlt, hy, -⟩⟩ := (mem_startSteps app).mp h
+    · injection hl with hl; subst hl
+      exact List.mem_append_left _ hy
+    · injection hl with hl; subst hl
+      simp only [Setup.startable, List.mem_append, hlt, ite_true]
+      exact .inr hy
 
 omit [BEq X] in
 /-- An event whose tasks leave the tasks in flight at most `tasks_max` is taken. -/
-theorem eventSteps_fits {s : State X S A R D} {e : OE} {xs : List X} {d : D}
+theorem eventSteps_fits {s : State X S A R D M} {e : OE} {xs : List X} {d : D}
     (hmem : (e, xs) ∈ app.events s.outside) (hfit : s.tasks.length + xs.length ≤ app.tasks_max)
     (hd : app.outside.event s.outside e = some d) :
     (Label.event e,
       { s with outside := d, tasks := s.tasks ++ xs.map ({ start := ·, started_ms := s.now_ms }) })
       ∈ app.eventSteps s := by
-  simp only [Setup.eventSteps, List.mem_filterMap]
-  exact ⟨(e, xs), hmem, by simp [hfit, hd]⟩
+  exact (mem_eventSteps app).mpr ⟨e, xs, d, 0, hmem, hfit, hd, zero_mem_instanceIds app, rfl, rfl⟩
 
 omit [BEq X] in
 /-- The clock moves to each later time the application gives, and only so. -/
-theorem tickSteps_iff {s s' : State X S A R D} {t : Nat} :
+theorem tickSteps_iff {s s' : State X S A R D M} {t : Nat} :
     (Label.tick t, s') ∈ app.tickSteps s
       ↔ t ∈ app.clock s.db s.now_ms ∧ s.now_ms < t ∧ s' = { s with now_ms := t } := by
   simp only [Setup.tickSteps, List.mem_map, List.mem_filter, decide_eq_true_eq, Prod.mk.injEq,
@@ -793,7 +988,7 @@ private theorem PreservesProgram.map {OQ OA R R' : Type} (f : R → R') :
   | .offload (.bytes _) _, h => fun b => PreservesProgram.map f (h b)
 
 /-- A route program satisfying `Handler.Preserves` folds to a `Service.Program` that preserves `I`
-for every `RandomOp.bytes` draw. -/
+for every `LocalOp.bytes` draw. -/
 theorem Routes.foldProgram_preserves {Cmd : Type → Type v} {OQ OA C A : Type}
     (rt : Routes S E Cmd OQ OA C A)
     (hcmd : ∀ {β : Type} (c : Cmd β), (rt.cmd c).Preserves I) {α : Type w}
