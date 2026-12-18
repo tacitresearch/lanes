@@ -396,8 +396,8 @@ Assumed of every C file (`native/`):
 `Lanes/Runtime/IO/Runner.lean`, 229 lines\
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 39 lines\
-`Lanes/Web/IO/Router/Run.lean`, 79 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 1091 lines\
+`Lanes/Web/IO/Router/Run.lean`, 81 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 1093 lines\
 `Lanes/Web/IO/App.lean`, 439 lines
 
 - **Assumed:** For an endpoint in `Http.RouterOptions.publicSnapshots`, the application
@@ -405,7 +405,8 @@ Assumed of every C file (`native/`):
   independent of the request, including middleware. After routing and policy checks,
   a hit or a coalesced waiter can resume directly with a prior public response marked
   no-store, skipping the driver's query and its continuation. The IO shell checks for
-  reuse less than one second from the original query start using monotonic time.
+  reuse before the configured window expires from the original query start using
+  monotonic time. Each endpoint opts into a window of 1–5000 ms (default 1000 ms).
   This bounds eligibility at lookup, not delivery time or database freshness. A failed
   refresh can refuse waiters. The pure model does not prove this substitution safe.
 - **Assumed:** Apart from this substitution, `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
