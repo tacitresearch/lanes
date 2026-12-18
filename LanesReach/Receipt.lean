@@ -533,10 +533,21 @@ private structure MemLine where
   state : Expr
   boundedBy : List Name
 
+/-- Whether a theorem of type `type` states `Mem.Preserves` of `mem`: its conclusion, under its
+binders, is that, and not a hypothesis it takes or a proposition that names it otherwise (such as
+its negation). -/
+def concludesPreserves (mem type : Expr) : MetaM Bool :=
+  Meta.forallTelescope type fun _ concl =>
+    pure (concl.isAppOfArity `Lanes.Mem.Preserves 4 && concl.getArg! 2 == mem)
+
+/-- `concludesPreserves`, run in `env`. -/
+def concludesPreservesIn (env : Environment) (mem type : Expr) : IO Bool :=
+  return (← runMeta env (concludesPreserves mem type)).getD false
+
 /-- What the router or sub-router `c` keeps in process memory: from the operations its type names
 (`L`, its last argument), none for `Mem.None`, else the memory its `Mem.Of` instance gives and the
-theorems of `gated` that state a `Mem.Preserves` of it. `none` when its type or its instance was
-not read. -/
+theorems of `gated` that conclude a `Mem.Preserves` of it (`concludesPreserves`). `none` when its
+type or its instance was not read. -/
 private def memoryOf (c : Name) (gated : List Name) : MetaM (Option (Option MemLine)) := do
   let info ← getConstInfo c
   Meta.forallTelescope info.type fun _ ty => do
@@ -552,8 +563,9 @@ private def memoryOf (c : Name) (gated : List Name) : MetaM (Option (Option MemL
     let state ← instantiateMVars state
     let mem ← Meta.withTransparency .instances <| Meta.whnf (mkApp3 (mkConst `Lanes.Mem.Of.mem) ops state inst)
     let env ← getEnv
-    let boundedBy := gated.filter fun t => (env.find? t).any fun thm =>
-      (thm.type.find? fun e => e.isAppOfArity `Lanes.Mem.Preserves 4 && e.getArg! 2 == mem).isSome
+    let boundedBy ← gated.filterM fun t => match env.find? t with
+      | some thm => concludesPreserves mem thm.type
+      | none => pure false
     return some (some { mem, state, boundedBy })
 
 /-- The lines every receipt starts with: what it is, and what it does not show. -/

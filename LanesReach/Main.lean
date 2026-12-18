@@ -169,6 +169,20 @@ def examples (root : System.FilePath) : IO (List String) := do
       found := s!"examples/{entry.fileName}" :: found
   return Generated.sortStrings found
 
+/-- Whether `Receipt.concludesPreserves` counts, as a statement of what the memory `mine` keeps
+within: its `Mem.Preserves`; the same under a binder; it taken as a hypothesis; its negation; and
+another memory's. -/
+def preservesCases (env : Environment) : IO (List Bool) := do
+  let preserves (mem : Expr) := mkApp4 (mkConst `Lanes.Mem.Preserves) (mkConst `Op) (mkConst `M) mem
+    (mkConst `J)
+  let mine := mkConst `mine
+  let arrow (a b : Expr) := Expr.forallE `h a b .default
+  [ preserves mine,
+    Expr.forallE `n (mkConst ``Nat) (preserves mine) .default,
+    arrow (preserves mine) (mkConst ``True),
+    arrow (preserves mine) (mkConst ``False),
+    preserves (mkConst `other) ].mapM (Receipt.concludesPreservesIn env mine)
+
 /-- A library: `serve` is its server. -/
 def fixture (root : System.FilePath) : Package :=
   let ns := `LanesReach.Fixture
@@ -670,6 +684,10 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
                 ("line 2 is not what `shop --env-example` prints\n  - old\n  + new\n  run "
                   ++ "`lake exe shop --env-example > .env.example` in it and commit it")
             && (Receipt.envExampleHint "shop" none "a\n").any (·.startsWith "there is no `.env.example`")),
+        ("receipt: a memory is kept within by a theorem that concludes a `Mem.Preserves` of it, "
+          ++ "under any binders, and not by one that takes it as a hypothesis, denies it, or is of "
+          ++ "another memory",
+          (← preservesCases siteFacts.env) == [true, true, false, false, false]),
         ("receipt: the same text on each run, with the gated statements and their docstrings, no "
           ++ "timing and no count of lines",
           siteReceipt == siteReceiptAgain

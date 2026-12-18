@@ -171,14 +171,15 @@ local instance : Hashable Empty := ⟨fun e => nomatch e⟩
 instance : DecidableEq State := Check.Service.instDecidableEqState
 instance : BEq State := instBEqOfDecidableEq
 
-/-- Four requests for `a` on one instance, at most three at a time, with three calls the bucket
-does not answer: enough for the breaker to open and refuse the last. -/
-def breakerChecked := service [("a", bytes "A")] (List.replicate 4 (get "a")) 1 { callUnknowns := 3 }
+/-- Four requests for `a`, an empty object, on one instance, at most three at a time, with three
+calls the bucket does not answer: enough for the breaker to open and refuse the last. -/
+def breakerChecked := service [("a", .empty)] (List.replicate 4 (get "a")) 1 { callUnknowns := 3 }
 
-/-- Two requests for `a` and one for `b` on two instances, with a restart: each instance keeps its
-own cache, and a file is served under its own name. -/
+/-- Two requests for `a` and one for `b`, whose bytes are no UTF-8, on two instances, with a
+restart: each instance keeps its own cache, and a file is served under its own name, byte for
+byte. -/
 def instancesChecked :=
-  service [("a", bytes "A"), ("b", bytes "B")] [get "a", get "a", get "b"] 2 { restarts := 1 }
+  service [("a", bytes "A"), ("b", ⟨#[0xff, 0xfe]⟩)] [get "a", get "a", get "b"] 2 { restarts := 1 }
 
 def breakerCheck : IO Testing.Result := do
   let report := Check.search (Service.model breakerChecked)

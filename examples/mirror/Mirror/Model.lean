@@ -57,16 +57,19 @@ def appBucket (files : List (String × ByteArray)) :
     | .route a => (bucket files).answer d id a
     | .worker .. => none
 
-/-- What the model check reads off an answer: its status, its body as text, and whether the cache
-served it (`x-mirror-cache`). -/
+/-- What the model check reads off an answer: its status, its bytes, and whether the cache served
+it (`x-mirror-cache`). -/
 structure Answered where
   status : Nat
-  body : String
+  body : ByteArray
   cache : Option String
-  deriving DecidableEq, Hashable, Repr
+  deriving DecidableEq, Hashable
+
+instance : Repr Answered where
+  reprPrec a _ := s!"⟨{a.status}, {a.body.size} bytes, {a.cache}⟩"
 
 def Answered.of (r : Http.Response) : Answered :=
-  ⟨r.status, (String.fromUTF8? r.body).getD "", r.headers.lookup "x-mirror-cache"⟩
+  ⟨r.status, r.body, r.headers.lookup "x-mirror-cache"⟩
 
 /-- `GET /f/<name>`. -/
 def get (name : String) : Http.Request := { method := .get, path := ["f", name] }
@@ -112,7 +115,7 @@ def safety (requests : Nat) : List (Check.Property State) :=
   [ .always "every file served holds bytes a put sent to the bucket under its name" fun s =>
       (answeredFor s).all fun (name, a) =>
         a.status != 200 || s.outside.sent.any fun (n, body) =>
-          n == name && String.fromUTF8? body == some a.body,
+          n == name && body == a.body,
     .always "the calls are never more than the requests not served from the cache nor refused"
       fun s => s.nextCall + ((answered s).filter (!·.called)).length ≤ requests,
     .always "once every request is answered, the calls are as many as the requests answered from \
