@@ -38,7 +38,15 @@ def timerQueueTests : List (String × Bool) :=
   let qBig := scrambled.foldl (fun q (d, v) => q.push d v) (TimerQueue.empty : TimerQueue Nat)
   let popped := drainAll qBig
   let (halfDue, halfRem) := qBig.popDue 25
-  [ ("timer queue: empty queue has size 0, peek? none, pop? none, popDue empty",
+  let timers : Http.Cores.SocketTimers := {}
+  let timers := timers.update 1 (some (1, some 9)) |>.update 2 (some (2, some 9))
+  let later := timers.update 1 (some (1, some 15))
+  let reused := later.update 2 none |>.update 2 (some (3, none))
+  [ ("socket deadlines: tied, rescheduled, closed and reused sockets",
+      (timers.due 8).isEmpty && timers.due 9 == [(1,1), (2,2)]
+        && later.due 9 == [(2,2)] && reused.due 15 == [(1,1)]
+        && reused.ordered.size == 1 && reused.active.size == 2),
+    ("timer queue: empty queue has size 0, peek? none, pop? none, popDue empty",
       empty.isEmpty && empty.size == 0 && empty.peek?.isNone && empty.nextDue?.isNone
         && empty.pop?.isNone && (empty.popDue 100).1.isEmpty),
     ("timer queue: popDue drains entries <= now in non-decreasing order and preserves remainder",

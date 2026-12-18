@@ -87,6 +87,30 @@ inductive Slot where
 
 instance : Inhabited Slot := ⟨.free⟩
 
+/-- Each active generation has at most one deadline. Updating or closing a connection
+removes the old key, even if the OS immediately reuses the descriptor. -/
+structure SocketTimers where
+  active : Std.TreeMap UInt32 (Nat × Option Nat) := {}
+  ordered : Std.TreeSet (Nat × UInt32) (fun a b => (compare a.1 b.1).then (compare a.2 b.2)) := {}
+
+def SocketTimers.update (t : SocketTimers) (fd : UInt32) (entry : Option (Nat × Option Nat)) :
+    SocketTimers := Id.run do
+  let old := t.active[fd]?
+  if old == entry then return t
+  let mut ordered := t.ordered
+  if let some (_, some atMs) := old then ordered := ordered.erase (atMs, fd)
+  if let some (_, some atMs) := entry then ordered := ordered.insert (atMs, fd)
+  return { ordered, active := match entry with
+    | none => t.active.erase fd
+    | some value => t.active.insert fd value }
+
+def SocketTimers.due (t : SocketTimers) (now : Nat) : List (UInt32 × Nat) := Id.run do
+  let mut ready := []
+  for (atMs, fd) in t.ordered do
+    if now < atMs then break
+    if let some (gen, _) := t.active[fd]? then ready := (fd, gen) :: ready
+  return ready.reverse
+
 inductive Work where
   | arrive (who : Who) (request : Request) (answer : Response → BaseIO Unit)
   | answer (who : Who) (reply : who.kind.Answer)
@@ -114,9 +138,8 @@ structure Core where
   ops : Ops
   served : Served
   /-- By socket. -/
-  slots : IO.Ref (Array Slot)
-  /-- Active HTTP/WebSocket sockets mapped to their monotonic generation (`O(open)` scans). -/
-  active : IO.Ref (Std.HashMap UInt32 Nat)
+  slots : IO.Ref (Array (IO.Ref Slot))
+  timers : IO.Ref SocketTimers
   /-- Active SSE/stream head ids mapped to their generational connection handles. -/
   streams : IO.Ref (Std.HashMap ReqId ConnHandle)
   /-- Active upgraded WebSocket ids mapped to their generational connection handles. -/
@@ -161,15 +184,16 @@ structure Core where
 
 export Lanes.Runtime.Socket (push flush)
 
-private def take (slots : IO.Ref (Array Slot)) (socket : UInt32) : BaseIO Slot :=
-  slots.modifyGet fun slots =>
-    if socket.toNat < slots.size then slots.swapAt! socket.toNat .free else (.free, slots)
+private def take (slots : IO.Ref (Array (IO.Ref Slot))) (socket : UInt32) : BaseIO Slot := do
+  match (← slots.get)[socket.toNat]? with
+  | some cell => cell.swap .free
+  | none => return .free
 
-def put (slots : IO.Ref (Array Slot)) (socket : UInt32) (slot : Slot) : BaseIO Unit :=
-  slots.modify fun slots =>
-    let slots := if socket.toNat < slots.size then slots
-      else slots ++ Array.replicate (socket.toNat + 1 - slots.size) Slot.free
-    slots.set! socket.toNat slot
+def put (slots : IO.Ref (Array (IO.Ref Slot))) (socket : UInt32) (slot : Slot) : BaseIO Unit := do
+  while (← slots.get).size ≤ socket.toNat do
+    let cell ← IO.mkRef Slot.free
+    slots.modify (·.push cell)
+  if let some cell := (← slots.get)[socket.toNat]? then cell.set slot
 
 /-- The peer's address, from the bytes the socket gave. -/
 private def peerOf (bytes : ByteArray) : Option Ip.Addr :=
@@ -397,7 +421,7 @@ private def pump (core : Core) (socket : UInt32) (line : Line) : BaseIO Line := 
   return line
 
 def leave (core : Core) (socket : UInt32) (streamId : Option ReqId := none) : BaseIO Unit := do
-  core.active.modify (·.erase socket)
+  core.timers.modify (·.update socket none)
   core.closedBatch.modify (·.insert socket)
   if let some hid := streamId then core.closeStream hid
   core.net.close socket
@@ -411,13 +435,19 @@ private def settling (line : Line) : Channel.Settle :=
   Channel.settle line.closing (line.sent < line.out.size) line.ended line.tls.isSome line.farewell
     line.lingerUntil_ms.isSome
 
+private def keepHttp (core : Core) (socket : UInt32) (line : Line) : BaseIO Unit := do
+  let wake := line.lingerUntil_ms <|> Conn.earlier (line.conn.deadline core.conn) (line.conn.wakeAt core.conn)
+  let due := Conn.earlier wake (line.waiting_ms.map (· + core.config.write_ms))
+  core.timers.modify (·.update socket (some (line.use, due)))
+  put core.slots socket (.http line)
+
 /-- Keep the connection, or end it once what it wrote is sent. -/
 def settle (core : Core) (socket : UInt32) (line : Line) : BaseIO Unit := do
   let line : Line ← match settling line with
     | .farewell => core.emit socket { line with farewell := true } (← Channel.farewell line.tls)
     | .keep | .leave | .linger | .wait => pure line
   match settling line with
-  | .keep | .wait | .farewell => put core.slots socket (.http line)
+  | .keep | .wait | .farewell => core.keepHttp socket line
   | .leave =>
     core.releaseHeads line
     core.leave socket line.streamId
@@ -428,7 +458,7 @@ def settle (core : Core) (socket : UInt32) (line : Line) : BaseIO Unit := do
     core.net.shutdown socket
     let until_ms := (← core.now_ms.get) + core.config.linger_ms
     let line ← core.pump socket { line with lingerUntil_ms := some until_ms }
-    if line.ended then core.leave socket line.streamId else put core.slots socket (.http line)
+    if line.ended then core.leave socket line.streamId else core.keepHttp socket line
 
 private def httpReady (core : Core) (socket : UInt32) (line : Line) (flags : UInt64) : BaseIO Unit := do
   let mut line := line
@@ -534,6 +564,8 @@ private def wsSettle (core : Core) (socket : UInt32) (line : WsLine) : BaseIO Un
     core.served.wsClosed line.id
     core.leave socket
   else
+    let due := Conn.earlier (line.session.wakeAt line.cfg) (line.waiting_ms.map (· + core.config.write_ms))
+    core.timers.modify (·.update socket (some (line.use, due)))
     put core.slots socket (.ws line)
 
 private def wsReady (core : Core) (socket : UInt32) (line : WsLine) (flags : UInt64) : BaseIO Unit := do
@@ -645,7 +677,6 @@ private def admitSocket (core : Core) (socket : UInt32) : BaseIO Unit := do
     core.leave socket
   else
     let use ← core.uses.modifyGet fun n => (n + 1, n + 1)
-    core.active.modify (·.insert socket use)
     let peer := peerOf (← core.net.peer socket)
     let line : Line :=
       { conn := { since_ms := ← core.now_ms.get }, use
@@ -795,7 +826,7 @@ private def halt (core : Core) : BaseIO Unit := do
   if let some l := core.listener then
     core.net.close l
     core.feedEnded.set true
-  for (socket, gen) in (← core.active.get).toList do
+  for (socket, (gen, _)) in (← core.timers.get).active.toList do
     match ← take core.slots socket with
     | .http line =>
       if line.use == gen then
@@ -839,7 +870,7 @@ def tick (core : Core) : BaseIO Unit := do
   let stopped ← core.stopped.get
   if phase == .stopping && !stopped then core.halt
   core.expireCalls
-  for (socket, gen) in (← core.active.get).toList do
+  for (socket, gen) in (← core.timers.get).due now do
     match ← take core.slots socket with
     | .http line =>
       if line.use != gen then
@@ -951,7 +982,10 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
   let loop ← net.new
   if loop == Loop.failed then throw (IO.userError s!"lanes: core {index} has no loop")
   try
-    unless ← net.add loop feed do throw (IO.userError s!"lanes: core {index} has no feed")
+    -- Direct listeners never receive descriptors. Watching the unused pipe after
+    -- its writer closes can report EOF continuously on kqueue.
+    if listener.isNone then
+      unless ← net.add loop feed do throw (IO.userError s!"lanes: core {index} has no feed")
     unless ← net.add loop wake do throw (IO.userError s!"lanes: core {index} has no wake pipe")
     if let some l := listener then
       unless ← net.add loop l do throw (IO.userError s!"lanes: core {index} has no listener")
@@ -991,7 +1025,7 @@ def start (index cores : Nat) (config : ServerConfig) (prepare : Request → Req
           wake waker holders ops.offloadExpired work tell net }
     let core : Core := {
       index, config, prepare, loop, feed, listener, shared, dealt, left, slots, work, now_ms, wall_ms
-      active := ← IO.mkRef {}, streams := ← IO.mkRef {}, wsConns := ← IO.mkRef {}, wsConfigs
+      timers := ← IO.mkRef {}, streams := ← IO.mkRef {}, wsConns := ← IO.mkRef {}, wsConfigs
       entered := ← IO.mkRef {}, closedBatch
       conn := config.conn
       gate := { config.gate with pending_max := config.perCorePending_max cores }

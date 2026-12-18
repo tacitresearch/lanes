@@ -272,6 +272,20 @@ def cancel (core : Core) (reqId : ReqId) : BaseIO Unit := do
   core.step (.cancel reqId (← core.place.now_ms))
 
 def stop (core : Core) : BaseIO Unit := do
+  -- A timeout may be followed immediately by runner shutdown. A connecting
+  -- cancel socket is not writable yet. Give the whole set one bounded wait
+  -- for readiness, then let the normal stop transition close any leftovers.
+  let pending := (← core.state.get).cancels
+  unless pending.isEmpty do
+    let loop ← core.net.new
+    if loop != Loop.failed then
+      for (fd, _) in pending do discard <| core.net.add loop fd
+      let events ← core.net.wait loop .empty 50
+      for i in [0:events.size / 8] do
+        let ev := core.net.event events i.toUSize
+        let fd := (ev >>> 8).toUInt32
+        if (← core.state.get).cancels.contains fd then core.ready fd (ev &&& 0xff)
+      core.net.close loop
   core.step (.stop (← core.place.now_ms))
   core.hosts.release
 

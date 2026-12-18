@@ -371,3 +371,15 @@ Only apps declaring `live table`s and `HandlerM.live` enable `/_lanes/live`
 - **WebSocket routes behind a proxy:** forward the `Upgrade` and `Connection` headers on HTTP/1.1,
   keep the proxy's idle timeout above `WebSocket.Session.Config.ping_ms` (20 s), and set
   `LANES_ORIGIN`: a browser's upgrade from another origin is refused (`docs/LIVE.md`).
+
+## Monitoring serializable transactions
+
+Use `scripts/postgres-pressure.sql` from a read-only monitoring session while exercising
+a workload. Compare the age of the oldest transaction, idle transactions, and SIReadLock
+counts by relation with the store conflict and unavailable counters. A sample can miss a
+short peak. SIReadLocks can survive commit while overlapping transactions finish. A count
+of visible locks is not a direct measurement of bytes left in the shared lock table.
+
+For a separate local comparison, set `LANES_TEST_PREDICATE_LOCKS=256` when running
+`scripts/with-postgres`. The fixture otherwise uses 64. This changes only the disposable
+cluster. Check slow transactions and retry rates before increasing shared memory.

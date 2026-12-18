@@ -10,6 +10,9 @@ Every service rests on four pure abstractions: (1) bidirectional `Http.Route` va
 
 1. **Accept (`Http.Acceptor`):** One thread accepts TCP sockets and hands each connection to the
    core loop holding the fewest connections, where `Http.Conn.step` frames the request.
+   With reusePort, each loop can instead accept directly. Each descriptor has an independent
+   mutable slot on its owning core. An ordered deadline index holds at most one timer per
+   active generation. A tick visits the due prefix, while shutdown enumerates all connections.
 2. **Ops & admission gate (`Http.Ops`, `Http.Gate.Pending.admit`):** `/healthz`, `/readyz`, and
    `/metrics` are answered ahead of the gate. Every other request is admitted with a deadline or
    refused `503` when `pending_max` is full.

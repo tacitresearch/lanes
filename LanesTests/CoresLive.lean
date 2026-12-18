@@ -918,6 +918,26 @@ def appServeLive : IO (List (String × Bool)) := do
       ("Site.serve: Ops.front records access logs and metrics for HTTP and streams",
         hasStreamLog && (mBody.splitOn "lanes_http_requests_total").length > 1) ]
 
+open PublicSnapshot in
+private def snapshotGenerations : IO Bool := do
+  let cache ← Std.Mutex.new ({} : Cache)
+  let key : Key := ("sample", ["sample"])
+  let claim := acquire cache key (pure 42)
+  let .refresh first ← claim | return false
+  let waiter ← BaseIO.asTask claim (prio := .dedicated)
+  let .wait ticket := waiter.get | return false
+  let .pending ← poll cache key ticket (pure 42) | return false
+  complete cache key first none
+  let .refresh second ← claim | return false
+  let .wait fresh ← claim | return false
+  complete cache key first (some (.text "old" 200))
+  complete cache key second (some (.text "new" 200))
+  let .lost ← poll cache key ticket (pure 42) | return false
+  let .ready hit ← poll cache key fresh (pure 1041) | return false
+  let .lost ← poll cache key fresh (pure 1042) | return false
+  let .refresh _ ← acquire cache key (pure 1042) | return false
+  return first != second && hit.body == "new".toUTF8
+
 /-- Live regressions for Track F2:
 1. `Request.peerAddr` is populated on real TCP (`127.0.0.1`) and IP `RateLimit` fires on `.pure`
    routes mounted under a `SubRouter`.
@@ -967,6 +987,11 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
   let dbSub : SubRouter Db.Sql.Schema String (Db.TxnM Db.Sql.Schema String) Unit := {
     name := "db"
     endpoints := [
+      Endpoint.read "sample" (.get (.seg "sample")) .anon
+        (policy := some { securityHeaders := false }) fun _ => do
+          match ← HandlerM.query (getKv 7) with
+          | .ok v => return (Response.text (v.map (·.2) |>.getD "missing")).withHeader "cache-control" "public, max-age=1"
+          | .error e => return Response.text e 400,
       Endpoint.write "put" (.post ("kv" /> .int64)) .anon (policy := some { csrf := false, securityHeaders := false })
         fun r => do
           let body := r.request.text?.getD ""
@@ -982,7 +1007,8 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
   }
   let router : Router Db.Sql.Schema String (Db.TxnM Db.Sql.Schema String) :=
     Router.of [rlSub.mount, dbSub.mount]
-  let server ← Http.serve (Site.serve router (mem.store Db.Sql.Schema String) id)
+  let server ← Http.serve (Site.serve router (mem.store Db.Sql.Schema String) id
+    (opts := { publicSnapshots := [{ endpoint := "sample", path := ["sample"] }] }))
     { port := 0, cores := 1, offload_max := 0 }
   let port := server.port
   stopOnThrow server do
@@ -991,8 +1017,20 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     let p3 ← Client.fetch port { method := .get, path := ["rl", "peer"] }
     let wRes ← Client.fetch port { method := .post, path := ["kv", "7"], body := "on-loop".toUTF8 }
     let rRes ← Client.fetch port { method := .get, path := ["kv", "7"] }
+    let initial ← get port "sample"
+    let update ← Client.fetch port { method := .post, path := ["kv", "7"], body := "new".toUTF8 }
+    let hit ← get port "sample"
+    let bypass ← Client.fetch port { method := .get, path := ["sample"], headers := [("cache-control", "no-cache")] }
+    let cookie ← Client.fetch port { method := .get, path := ["sample"], headers := [("cookie", "x=y")] }
+    IO.sleep 1050
+    let expired ← get port "sample"
     server.stop.block
     return [
+      ("Site.serve: concurrent waiters cannot cross failed refreshes in one clock tick", ← snapshotGenerations),
+      ("Site.serve: public snapshot expires, credentials and explicit reloads bypass it",
+        update.status == 201 && initial.body == "on-loop".toUTF8 && hit.body == initial.body
+        && hit.header? "cache-control" == some "no-store" && bypass.body == "new".toUTF8
+        && cookie.body == bypass.body && expired.body == bypass.body),
       ("loop: lanes_loop_close(0) guards stdin from accidental closure", stdinAlive),
       ("cores: Request.peerAddr is populated on real TCP and SubRouter.rateLimit triggers 429 on .pure routes",
         p1.status == 200 && String.fromUTF8? p1.body == some "127.0.0.1"

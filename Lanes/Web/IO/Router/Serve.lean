@@ -92,6 +92,73 @@ private def CoreChanges.pushTopic (cap : Nat) (hub : WsTopic.ChangeHub) (key : W
     let q' := hs.foldl (fun q h => q.push cap h) t.queue
     { topics := WsTopic.ChangeHub.upsertTopic key { t with queue := q' } hub.topics }
 
+namespace PublicSnapshot
+
+abbrev Key := String × List String
+
+structure Entry where
+  generation : Nat
+  expires : Nat
+  response : Option Response := none
+
+structure Cache where
+  next : Nat := 0
+  entries : Std.HashMap Key Entry := {}
+
+inductive Lookup where
+  | refresh (generation : Nat)
+  | wait (generation : Nat)
+  | hit (response : Response)
+
+/-- Allocate a generation even when a failed refresh is replaced in the same millisecond.
+Read the clock under the lock so time spent acquiring it cannot extend eligibility. -/
+def acquire (cache : Std.Mutex Cache) (key : Key) (clock : BaseIO Nat) : BaseIO Lookup :=
+  cache.atomically do
+    let state ← get
+    let now ← clock
+    if let some entry := state.entries[key]? then
+      if now < entry.expires then
+        return match entry.response with
+          | none => .wait entry.generation
+          | some r => .hit r
+    let generation := state.next
+    set ({ next := generation + 1, entries := state.entries.insert key { generation, expires := now + 1000 } } : Cache)
+    return .refresh generation
+
+def complete (cache : Std.Mutex Cache) (key : Key) (generation : Nat)
+    (result : Option Response) : BaseIO Unit :=
+  cache.atomically do
+    let state ← get
+    if let some entry := state.entries[key]? then
+      if entry.generation == generation && entry.response.isNone then
+        let entries := match result with
+          | some r => state.entries.insert key { entry with response := some r }
+          | none => state.entries.erase key
+        set { state with entries }
+
+inductive Poll where
+  | pending
+  | lost
+  | ready (response : Response)
+
+def poll (cache : Std.Mutex Cache) (key : Key) (generation : Nat) (clock : BaseIO Nat) :
+    BaseIO Poll :=
+  cache.atomically do
+    let some entry := (← get).entries[key]? | return .lost
+    let now ← clock
+    if entry.generation != generation || now ≥ entry.expires then return .lost
+    return match entry.response with
+      | some r => .ready r
+      | none => .pending
+
+end PublicSnapshot
+
+private def shareable (spec : PublicSnapshot) (r : Response) : Bool :=
+  r.status == 200 && r.body.size ≤ 1048576 &&
+    r.headers.all (fun (k, _) => k == "content-type" || k == "cache-control" ||
+      (k.startsWith "x-" && spec.metadata.contains k)) &&
+    headerValues r.headers "cache-control" == ["public, max-age=1"]
+
 /-- What a core of a router server holds in IO beside `Serving.State`: its store driver, shared
 cross-core sharded rate limiters, the work it sent off the core by request, the sources of the
 streams it holds, and active WebSocket cursors. -/
@@ -99,6 +166,9 @@ private structure Shell (S E : Type) [DbState S] (Cmd : Type → Type v) (C A : 
   cfg : Serving.Config S E Cmd C A
   driver : Cores.Driver S E Cmd
   opts : RouterOptions C A
+  samples : Std.Mutex PublicSnapshot.Cache
+  /-- At most one entry per admitted request. Never move request callbacks between cores. -/
+  sampling : IO.Ref (Std.HashMap ReqId (PublicSnapshot.Key × Nat))
   live : Option Live.Shell
   place : Cores.Place
   topLimiter : Option ShardedLimiter
@@ -727,6 +797,7 @@ private partial def Shell.perform (sh : Shell S E Cmd C A) :
     return none
   | .release id => do
     sh.driver.cancel id
+    sh.sampling.modify (·.erase id)
     sh.sources.modify (·.erase id)
     sh.wsConnectEpochs.modify (·.erase id)
     if let some cancel ← sh.away.modifyGet fun m => (m[id]?, m.erase id) then cancel
@@ -745,7 +816,32 @@ private partial def Shell.ask (sh : Shell S E Cmd C A) (id : ReqId) (request : R
     {γ : Type} → Db.Workflow.Ask (QueryM S E) Cmd OffloadOp E C A γ →
     (γ → Serving.RouteM S E Cmd C A) → Bool → BaseIO Unit
   | _, .query q, k, _ => do
-    sh.driver.query id kind (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
+    -- Serving has already routed and checked policy and limits. Never intercept
+    -- commands, authentication queries, or reads for callers sending credentials.
+    let key := (kind, request.path)
+    let spec? := sh.opts.publicSnapshots.find? fun spec => spec.endpoint == kind && spec.path == request.path
+    let some spec := spec?.filter (fun _ => request.method == .get && request.query.isEmpty && request.body.isEmpty &&
+      !request.headers.any (fun (name, _) => ["cookie", "authorization", "cache-control"].contains name) &&
+      ((sh.cfg.router.route request).endpoint.any fun ep =>
+        ep.name == kind && ep.auth == .anon && ep.allowHead && ep.cors.isNone)) | do
+      sh.driver.query id kind (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
+      return
+    match ← PublicSnapshot.acquire sh.samples key IO.monoMsNow with
+    | .hit hit => discard <| sh.feed (.resumed id (.done (.response hit)))
+    | .wait generation => sh.sampling.modify (·.insert id (key, generation))
+    | .refresh generation =>
+      sh.driver.query id kind (← sh.moment) q fun o => do
+        let next := k o
+        let result := match next with
+          | .done (.response r) =>
+            if shareable spec r then
+              some { r with headers := r.headers.map fun (name,v) =>
+                (name, if name == "cache-control" then "no-store" else v) }
+            else none
+          | .done (.stream ..) | .done (.streamPull ..) | .done (.ws ..)
+          | .query .. | .txn .. | .call .. | .watch .. | .offload .. => none
+        PublicSnapshot.complete sh.samples key generation result
+        discard <| sh.feed (.resumed id next)
   | _, .txn c, k, _ => do
     sh.driver.txn id (← sh.moment) c fun o => discard <| sh.feed (.resumed id (k o))
   | _, .watch q, k, _ => do
@@ -807,6 +903,21 @@ private partial def Shell.source (sh : Shell S E Cmd C A) (id : ReqId)
           | none => return .away
 
 end
+
+/-- Wait only for the same generation. A failed, cancelled or slow refresh cannot
+serve a stale board. Each waiting request also retains its normal gate deadline. -/
+private def Shell.finishSamples (sh : Shell S E Cmd C A) : BaseIO Unit := do
+  let waiting ← sh.sampling.get
+  if waiting.isEmpty then return
+  for (id, (key, generation)) in waiting do
+    match ← PublicSnapshot.poll sh.samples key generation IO.monoMsNow with
+    | .pending => continue
+    | .ready r =>
+      sh.sampling.modify (·.erase id)
+      discard <| sh.feed (.resumed id (.done (.response r)))
+    | .lost =>
+      sh.sampling.modify (·.erase id)
+      discard <| sh.feed (.lost id .refused)
 
 /-- Re-run read-only `watch` queries for per-socket watches and active coalesced topics on this core. -/
 private def Shell.pollWsWatches (sh : Shell S E Cmd C A) : BaseIO Unit := do
@@ -901,6 +1012,7 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
                 history := hist' } : CoreChanges)
           wsEpoch.modify (· + 1)
       | none => pure (pure ())
+    let samples ← Std.Mutex.new ({} : PublicSnapshot.Cache)
     return {
       prepare := Router.lowercaseHeaders
       metrics := opts.metrics
@@ -915,7 +1027,8 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
           cfg := { router, live := live.isSome
                    liveOffCore := live.any (·.checkSession.isSome)
                    script := Live.scriptResponse?, watches := driver.watchQuery.isSome }
-          driver, opts, live, place, topLimiter, mountLimiters
+          sampling := ← IO.mkRef {}
+          driver, opts, samples, live, place, topLimiter, mountLimiters
           state := ← IO.mkRef {}, away := ← IO.mkRef {}, sources := ← IO.mkRef {}
           ws := ← IO.mkRef {}, wsTopics := ← IO.mkRef {}, topicMeta := ← IO.mkRef {}
           wsChanges, changeMeta := ← IO.mkRef {}, wsConnectEpochs := ← IO.mkRef {}
@@ -940,6 +1053,7 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
           ready := driver.ready
           tick := do
             driver.tick
+            sh.finishSamples
             let ep ← sh.wsEpoch.get
             let now ← sh.place.now_ms
             let lastPoll ← sh.lastWsPollMs.get

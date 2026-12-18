@@ -608,7 +608,8 @@ def serve : IO (List (String × Bool)) := do
   let cfg := base
   let errors ← (Database.once cfg (Postgres.reset LanesTests.LiveServe.LiveNotesDb.schema [serveMigration.1])).block
   unless errors.isEmpty do return [(s!"postgres live serve: reset: {errors}", false)]
-  let db ← Database.open { pool := ← Pool.new cfg, migrations := [serveMigration] }
+  let cores ← Lanes.Http.Cores.count {}
+  let db ← Database.open { pool := ← Pool.new cfg { max := Postgres.fitMax 10 1 cores }, migrations := [serveMigration] }
   let liveTables := [LanesTests.LiveServe.notes.table.name]
   let prep ← (db.prepareSchema LanesTests.LiveServe.LiveNotesDb.schema liveTables).block
   unless prep.isEmpty do return [(s!"postgres live serve: prepareSchema: {prep}", false)]

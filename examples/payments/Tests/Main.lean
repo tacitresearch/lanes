@@ -313,7 +313,7 @@ open Std.Async in
 def startShop (pg : Postgres.Client.Config) (config : Shop.Config) (stripe : Stripe.Account) :
     Async (Except String StartedShop) := do
   let db ← Postgres.Database.open
-    { pool := ← Postgres.Pool.new pg,
+    { pool := ← Postgres.Pool.new pg { max := Postgres.fitMax 10 1 (← Lanes.Http.Cores.count {}) },
       migrations := Db.Migration.postgresFiles migrations,
       source := some { sequence := {} } }
   let problems ← db.prepareSchema ShopDb.schema

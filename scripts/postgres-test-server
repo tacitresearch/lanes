@@ -26,6 +26,7 @@
 set -euo pipefail
 dir=$1
 port=$2
+case "${LANES_TEST_PREDICATE_LOCKS:-64}" in *[!0-9]*) echo "expected a numeric predicate lock budget" >&2; exit 2;; esac
 tls=${3:-}
 initdb -D "$dir/data" -U postgres --auth=trust -E UTF8 --locale=C.UTF-8 > "$dir/initdb.log"
 cat > "$dir/data/pg_hba.conf" <<'EOF'
@@ -40,6 +41,7 @@ port = $port
 listen_addresses = '127.0.0.1'
 unix_socket_directories = '$dir'
 max_prepared_transactions = 4
+max_pred_locks_per_transaction = ${LANES_TEST_PREDICATE_LOCKS:-64}
 EOF
 if [ "$tls" = tls ]; then
   (
