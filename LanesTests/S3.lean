@@ -192,8 +192,17 @@ def interpretTests : List (String × Bool) :=
     ("s3 answer: an object, whole or a range",
       interpret (.get k) (r 200 [("content-type", "text/plain")] "hello")
           == .object { size := 5, contentType := some "text/plain" } (bytes "hello")
-        && interpret (.get k (some (.starting 1))) (r 206 [] "ello")
+        && interpret (.get k (some (.starting 1))) (r 206 [("Content-Range", "bytes 1-4/5")] "ello")
           == .object { size := 4 } (bytes "ello")),
+    ("s3 answer: a 206 is an object only when it is the range asked for, whole",
+      interpret (.get k (some (.starting 1))) (r 206 [] "ello") == .unreadable
+        && interpret (.get k (some (.span 0 9 (by decide)))) (r 206 [("content-range", "bytes 0-1/50")] "he")
+          == .unreadable
+        && interpret (.get k (some (.span 0 9 (by decide)))) (r 206 [("content-range", "bytes 0-4/5")] "hel")
+          == .unreadable
+        && interpret (.get k (some (.span 0 9 (by decide)))) (r 206 [("content-range", "bytes 0-4/5")] "hello")
+          == .object { size := 5 } (bytes "hello")
+        && interpret (.get k) (r 206 [("content-range", "bytes 0-4/5")] "hello") == .unreadable),
     ("s3 answer: a head's size is its Content-Length",
       interpret (.head k) (r 200 [("content-length", "12")]) == .found { size := 12 }
         && interpret (.head k) (r 200) == .unreadable),

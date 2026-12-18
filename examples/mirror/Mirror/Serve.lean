@@ -16,7 +16,8 @@ def response_headers_max : Nat := 64 * 1024
 /-- `bucket`'s answer to `call` within `deadline_ms`: the object's bytes, none when it answers
 `416` (no range from the first byte is in an empty object); `missing` when it holds none under
 that key; `refused` when it answered with another error of its own below `500`, with a body it
-does not mean, or with an object larger than `file_max_bytes` (the call asks for one byte more, so
+does not mean (a `206` that is not the range asked for: `S3.rangeAnswered`), or with an object
+larger than `file_max_bytes` (the call asks for one byte more, so
 it never reads a larger one whole); or `unknown` when it gave no answer in time, answered with an
 error of `500` or above, or answered neither (a thrown error is no answer). -/
 def performCall (bucket : S3.Bucket) (creds : SigV4.Credentials) (call : MirrorCall) (deadline_ms : Nat) :

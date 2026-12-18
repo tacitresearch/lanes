@@ -431,13 +431,22 @@ def info (r : Response) (size : Nat) : Info :=
 
 def refusal (r : Response) : Answer := .refused r.status (errorCode r.body)
 
+/-- Whether `r`, a `206`, is the range `range` a get asked for: one `Content-Range` that matches it
+(`validateDownloadHead`), and as many bytes as that covers. -/
+def rangeAnswered (range : Option Range) (r : Response) : Bool :=
+  match validateDownloadHead range r.status (r.headers.map fun (k, v) => (k.toLower, v)) with
+  | some (some n) => n == r.body.size
+  | _ => false
+
 -- A `HEAD` answer has no body, so its `404` cannot say that the bucket is gone.
+-- A `206` is an object only when it is the range asked for: else the bytes may be part of one.
 @[no_expose] def interpret (op : Op) (r : Response) : Answer :=
   let ok := r.status == 200
   match op with
   | .put .. | .uploadPart .. => if ok then .stored (r.header? "etag") else refusal r
-  | .get .. =>
-    if ok || r.status == 206 then .object (info r r.body.size) r.body
+  | .get _ range =>
+    if ok || (r.status == 206 && rangeAnswered range r) then .object (info r r.body.size) r.body
+    else if r.status == 206 then .unreadable
     else if r.status == 404 && errorCode r.body ∈ ["NoSuchKey", ""] then .missing
     else refusal r
   | .head .. =>
