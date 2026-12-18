@@ -860,7 +860,7 @@ def checkC (root file : System.FilePath) (trusted : List String) : List Finding 
   let relative := relativeTo root file
   if trusted.contains relative then []
   else [⟨relative, 1, "unproved-listed",
-    "C in a file that TRUST.md does not list with its line count, or as third-party with its checksum"⟩]
+    "Native code in a file that TRUST.md does not list with its line count, or as third-party with its checksum"⟩]
 
 /-- `layering`, in Lanes itself (a project with `Lanes.lean` and `LanesCli/Layers.lean`): each
 module of `Lanes/` is in a package of `Layers.homes`, imports modules of Lanes only from that
@@ -1863,8 +1863,8 @@ def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
   let files ← sourceFiles root
   let vendored := (Generated.thirdParty
     (← if ← trustedFile.pathExists then IO.FS.readFile trustedFile else pure "")).map (·.1)
-  findings := findings ++ (← sourceFiles root "c").toList.flatMap (checkC root · (trusted ++ vendored))
-  findings := findings ++ (← sourceFiles root "h").toList.flatMap (checkC root · (trusted ++ vendored))
+  for ext in ["c", "cpp", "h"] do
+    findings := findings ++ (← sourceFiles root ext).toList.flatMap (checkC root · (trusted ++ vendored))
   let mut seams : List (String × List Nat) := []
   for file in files do
     let (found, path, catchAlls) ← checkFile root file trusted fullLanesRepo

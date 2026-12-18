@@ -7,7 +7,7 @@ tables, pure transition systems, a proved per-core runtime, a model checker, pro
 
 `AGENTS.md` lists the build, test, lint, and reachability commands that gate every change;
 `docs/ARCHITECTURE.md` and `docs/APP_LAYOUT.md` describe the architecture and layout. A clone needs
-elan and a C compiler (`README.md`).
+elan and compilers for C and C++17 (`README.md`).
 
 ## Mutants
 

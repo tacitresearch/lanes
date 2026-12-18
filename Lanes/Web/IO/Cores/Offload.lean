@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Lib.Metrics
 public import Lanes.Lib.Net.IO.Loop
 public import Lanes.Lib.TimerQueue
 public import Lanes.Runtime.Offload
@@ -35,6 +36,7 @@ private structure JobQueueState where
   size : Nat := 0
   closed : Bool := false
   spawned : Nat := 0
+  started : Nat := 0
   idle : Nat := 0
 
 /-- Bounded FIFO offload queue backed by `Std.Mutex` + `Std.Condvar` (`notifyOne`), growing worker
@@ -107,6 +109,29 @@ private def recv (q : JobQueue) : BaseIO (Option Job) :=
         return some j
       | [] => return none
 
+/-- Capture counters together under the queue lock. A reserved spawn only counts
+once the worker enters its loop. The scrape itself can occupy a worker. -/
+def metrics (q : JobQueue) : BaseIO (List Metrics.Family) := do
+  let (started, idle, queued) ← q.mu.atomically do
+    let st ← get
+    return (st.started, st.idle, st.size)
+  return [
+    { name := "lanes_http_offload_workers_created_total"
+      help := "Offload workers started by this HTTP server."
+      series := .counter [([], started)] },
+    { name := "lanes_http_offload_workers_active"
+      help := "Started workers outside the idle wait, including a metrics renderer."
+      series := .gauge [([], started - idle)] },
+    { name := "lanes_http_offload_workers_idle"
+      help := "Workers waiting on the offload queue."
+      series := .gauge [([], idle)] },
+    { name := "lanes_http_offload_workers_limit"
+      help := "Maximum workers in the shared HTTP offload pool."
+      series := .gauge [([], q.maxWorkers)] },
+    { name := "lanes_http_offload_queued"
+      help := "Jobs waiting for an offload worker."
+      series := .gauge [([], queued)] } ]
+
 def close (q : JobQueue) : BaseIO Unit := do
   q.mu.atomically (modify fun st => { st with closed := true })
   q.cv.notifyAll
@@ -129,6 +154,7 @@ its deadline passed, or it was cancelled (`Offload.runs`). The core that started
 to one CPU, which the thread would inherit, so it unpins itself first. -/
 def worker (phase : IO.Ref Phase) (jobs : JobQueue) : BaseIO Unit := do
   Loop.unpin
+  jobs.mu.atomically (modify fun st => { st with started := st.started + 1 })
   repeat
     let some job ← jobs.recv | break
     let now ← IO.monoMsNow

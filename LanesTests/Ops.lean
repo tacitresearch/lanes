@@ -259,6 +259,19 @@ def readyTest : Async (List (String × Bool)) := do
       status page == "200" && page.contains ("content-type: " ++ Metrics.contentType)),
     ("ops: the page holds the metrics the configuration reads, after the server's own",
       valueOf page "app_orders_total" == some 7),
+    ("ops: process counters come from the live server and the sampled peak covers this reading",
+      let current := (valueOf page "lanes_process_threads").getD 0
+      let high := (valueOf page "lanes_process_threads_peak").getD 0
+      current > 0 && high ≥ current &&
+        (valueOf encoded "lanes_process_threads_peak").getD 0 ≥ high &&
+        (valueOf page "lanes_process_resident_memory_bytes").getD 0 > 0 &&
+        (valueOf page "lanes_process_virtual_memory_bytes").getD 0 > 0),
+    ("ops: metrics rendering occupies a worker and the pool snapshot balances",
+      let created := (valueOf page "lanes_http_offload_workers_created_total").getD 0
+      let active := (valueOf page "lanes_http_offload_workers_active").getD 0
+      active > 0 && valueOf page "lanes_http_offload_workers_idle" == some (created - active)
+        && active ≤ created && created ≤ (valueOf page "lanes_http_offload_workers_limit").getD 0
+        && valueOf page "lanes_http_offload_queued" == some 0),
     ("ops: its path is matched once decoded",
       status encoded == "200" && encoded.contains "lanes_ready 1"),
     ("ops: it counts what was answered, by method and status class",

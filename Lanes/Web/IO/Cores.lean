@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std.Async
+public import Lanes.Runtime.IO.Resources
 public import Lanes.Runtime.IO.Signal
 public import Lanes.Web.Http.Shutdown
 public import Lanes.Web.IO.Cores.LogRing
@@ -128,6 +129,7 @@ def serve (site : Site) (config : ServerConfig := {}) : IO Running := do
       releaseOnSetupError
       throw e
   let (root, acceptorOps) ← try
+      let peak ← IO.mkRef 0
       let metrics := config.ops.metrics
       let dropFamily : BaseIO Metrics.Family := return {
         name := "lanes_http_access_log_dropped_total"
@@ -135,7 +137,10 @@ def serve (site : Site) (config : ServerConfig := {}) : IO Running := do
         series := .counter [([], ← logRing.dropped)] }
       let root ← Ops.new { config.ops with
         accessLog := logRing.sink
-        metrics := return (← dropFamily) :: ((← metrics) ++ (← started.metrics)) }
+        metrics := do
+          let resources ← Runtime.Resources.metrics peak
+          let workers ← shared.jobs.metrics
+          return (← dropFamily) :: (resources ++ workers ++ (← metrics) ++ (← started.metrics)) }
       pure (root, ← root.part)
     catch e =>
       started.stop

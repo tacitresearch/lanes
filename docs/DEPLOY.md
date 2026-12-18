@@ -187,6 +187,40 @@ gate and logs access lines to stderr:
 
 ---
 
+### Thread and memory diagnostics
+
+Each authorized scrape of a core server includes these gauges when the OS exposes them.
+
+| Metric | Meaning |
+|---|---|
+| `lanes_process_threads`, `lanes_process_threads_peak` | OS threads now and highest count observed on a scrape since server start. Short spikes between scrapes can be missed. |
+| `lanes_process_resident_memory_bytes`, `lanes_process_virtual_memory_bytes` | Resident memory and virtual address space, including reserved stacks. |
+| `lanes_process_nproc_limit`, `lanes_process_address_space_limit_bytes`, `lanes_process_stack_limit_bytes` | Finite soft limits for the real user's processes, address space and main stack. |
+| `lanes_cgroup_pids_current`, `lanes_cgroup_pids_limit` | Linux cgroup v2 task count and finite local limit, including other processes in the group. |
+| `lanes_cgroup_memory_bytes`, `lanes_cgroup_memory_limit_bytes` | Current cgroup charge and finite local memory cap. Ancestors can impose tighter limits. |
+| `lanes_http_offload_workers_active`, `lanes_http_offload_workers_idle`, `lanes_http_offload_workers_limit`, `lanes_http_offload_queued` | Workers outside the idle wait, workers waiting, configured pool cap and queued jobs. Rendering this page usually occupies one worker. |
+
+The counter `lanes_http_offload_workers_created_total` counts actual starts in the shared HTTP
+offload pool. It excludes core loops, database listeners and Lean scheduler workers. Compare its
+growth with the OS thread count. Unavailable or unlimited values are omitted. The Linux adapter
+reads procfs and the current unified cgroup under `/sys/fs/cgroup`. macOS reports process metrics.
+
+Serving via `App.run` installs a process-wide C++ termination reporter before opening the store.
+It writes a resource snapshot and, on glibc Linux and macOS, up to 48 native frames to stderr,
+then calls the previous terminate handler. Diagnostics can be dropped if stderr fills or closes.
+Use a regular file or nonblocking pipe. Linux can also reopen a blocking pipe through procfs
+with independent nonblocking flags. macOS skips blocking pipes and terminals.
+The reporter cannot report an OS kill, a failure before installation
+or every fatal signal. Keep stderr private and retain the exact unstripped executable and debug
+symbols for each build. For a Linux PIE executable, look up a logged module offset with
+`addr2line -Cf -e ./app 0xOFFSET`.
+
+`LEAN_NUM_THREADS` controls the regular Lean task pool. Dedicated Lanes loops and workers have
+separate stacks. On Lean 4.37.0-rc1, `LEAN_STACK_SIZE_KB=32768` requests a 32 MiB stack plus the
+runtime buffer per Lean thread. Exercise deep recursion and representative traffic before reducing
+the stack size. A smaller stack reduces virtual reservations and can cause stack overflow in code
+that previously required a larger stack.
+
 ## PostgreSQL, outbox, & live-SSE specifics
 
 The sections below apply only to shapes using PostgreSQL, SQL migrations, outbox/idempotency tables,

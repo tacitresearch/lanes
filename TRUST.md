@@ -74,8 +74,8 @@ code, and theorems from the claims below.
 
 ## Assumed of every Lean program
 
-The Lean kernel, compiler and runtime, `Std.Async`, `Std.Sync`, `Std.Net`, libuv, the C
-toolchain, the operating system and the hardware.
+The Lean kernel, compiler and runtime, `Std.Async`, `Std.Sync`, `Std.Net`, libuv, the C and C++
+toolchains, the operating system and the hardware.
 
 ## Native C bindings and vendored C
 
@@ -271,14 +271,16 @@ Assumed of every C file (`native/`):
 ### The server on loops
 
 `Lanes/Web/CoresTypes.lean`, 146 lines\
-`Lanes/Web/IO/Cores.lean`, 256 lines\
+`Lanes/Web/IO/Cores.lean`, 261 lines\
 `Lanes/Web/IO/Cores/LogRing.lean`, 98 lines\
-`Lanes/Web/IO/Cores/Offload.lean`, 214 lines\
+`Lanes/Web/IO/Cores/Offload.lean`, 240 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 96 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 139 lines\
 `Lanes/Web/IO/Cores/Loop.lean`, 1031 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 182 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 72 lines\
+`Lanes/Runtime/IO/Resources.lean`, 39 lines\
+`native/resources.cpp`, 225 lines\
 `native/loop.c`, 566 lines
 
 - **Does:** `Http.serve` serves a `Site` on threads, each on a CPU of its own with a loop over its
@@ -290,7 +292,12 @@ Assumed of every C file (`native/`):
   `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions return, and reads and ends a
   connection, in the clear or through its TLS session, as `Channel.next`, `Channel.drained` and
   `Channel.settle` return.
+- **Tested:** `LanesTests.Ops.readyTest` checks process and worker gauges on the live metrics
+  route. `scripts/test_resources.py` checks report output and chaining to the prior handler.
 - **Assumed:**
+  - *Process diagnostics.* The OS reports resource usage and limits accurately when available.
+    Scrapes can miss transient peaks. A native termination report is best effort and depends on
+    the C++ runtime, unwinder, dynamic loader and stderr still working. It has no role in admission.
   - *The C.* It reads and writes the bytes it is given, and reports a socket each time it
     becomes readable or writable. A socket that failed or hung up is reported readable.
   - *Readiness.* A socket is read until a read gives fewer bytes than asked or none, and one
@@ -391,7 +398,7 @@ Assumed of every C file (`native/`):
 `Lanes/Runtime/IO/Socket.lean`, 39 lines\
 `Lanes/Web/IO/Router/Run.lean`, 67 lines\
 `Lanes/Web/IO/Router/Serve.lean`, 977 lines\
-`Lanes/Web/IO/App.lean`, 438 lines
+`Lanes/Web/IO/App.lean`, 439 lines
 
 - **Assumed:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
   effect gives back, on the core's thread, and only answers each ask: `.query`, `.watch`, and `.txn` on each

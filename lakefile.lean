@@ -47,6 +47,13 @@ target verify pkg : FilePath := do
   buildO (pkg.buildDir / "native" / "verify.o") (src.zipWith (fun c _ => c) abi)
     #["-isystem", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "native").toString] cFlags
 
+/-- Process snapshots and a native termination report, with no Lean calls on the failure path. -/
+target resources pkg : FilePath := do
+  let src ← inputTextFile (pkg.dir / "native" / "resources.cpp")
+  buildO (pkg.buildDir / "native" / "resources.o") src
+    #["-isystem", (← getLeanIncludeDir).toString]
+    ((cFlags.erase "-Wstrict-prototypes").push "-std=c++17")
+
 /-- `native/loop.c`: non-blocking sockets and their readiness, for the loop a core runs. -/
 target loop pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "loop.c")
@@ -74,7 +81,7 @@ lean_lib Lanes where
 lean_lib LanesLib where
   roots := #[`Lanes.Data, `Lanes.Lib]
   globs := #[.submodules `Lanes.Data, .submodules `Lanes.Lib]
-  moreLinkObjs := #[native, tls, verify, aead, loop]
+  moreLinkObjs := #[native, tls, verify, aead, loop, resources]
 
 /-- Low-level runtime primitives: clock, environment, logging, signals, offload, socket I/O, and loop hooks (`Lanes/Runtime/`). -/
 @[default_target]
