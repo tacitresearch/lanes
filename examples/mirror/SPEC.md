@@ -30,6 +30,17 @@ Commands (the top-level write transactions):
   ```lean
   Lanes.Http.Router.routesDisjoint Mirror.Web.router = true
   ```
+- `Mirror.Web.file_not_key`: **A name that is no key of the bucket is no file**: the handler answers `noFile` and leaves the instance as it was, its memory and the bucket untouched.
+  ```lean
+  ∀
+    (lb :
+      Lanes.Http.Loopback Unit Empty Lanes.Db.NoCmd Mirror.Web.MirrorCall Mirror.Web.MirrorReply
+        Mirror.Web.MemOp)
+    {name : String} {now_ms : Nat},
+    Lanes.S3.Key.of? name = none →
+      lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms)) =
+        (lb, Except.ok Mirror.Web.noFile)
+  ```
 - `Mirror.Web.file_cached`: **A file in the cache is served with no call**: run in `Loopback` on an instance whose cache holds `e` for `name` at `now_ms`, the handler answers with its bytes, marked as the cache's, and asks the bucket nothing.
   ```lean
   ∀
@@ -37,12 +48,13 @@ Commands (the top-level write transactions):
       Lanes.Http.Loopback Unit Empty Lanes.Db.NoCmd Mirror.Web.MirrorCall Mirror.Web.MirrorReply
         Mirror.Web.MemOp)
     {breaker : Lanes.Mem.Breaker.State} {cache : List (Lanes.Mem.Cache.Entry String ByteArray)}
-    {name : String} {now_ms : Nat} {e : Lanes.Mem.Cache.Entry String ByteArray},
+    {name : String} {key : Lanes.S3.Key} {now_ms : Nat} {e : Lanes.Mem.Cache.Entry String ByteArray},
     Mirror.Web.Holds lb breaker cache →
-      List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = some e →
-        have run := lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms));
-        run.snd = Except.ok (Mirror.Web.served e.value "hit") ∧
-          run.fst.nextCall = lb.nextCall ∧ run.fst.outside = lb.outside
+      Lanes.S3.Key.of? name = some key →
+        List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = some e →
+          have run := lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms));
+          run.snd = Except.ok (Mirror.Web.served e.value "hit") ∧
+            run.fst.nextCall = lb.nextCall ∧ run.fst.outside = lb.outside
   ```
 - `Mirror.Web.file_refused_while_open`: **While the breaker is open, a file not in the cache is refused with no call**: run in `Loopback` on an instance whose breaker is shut at `now_ms` and whose cache holds nothing for `name` then, the handler answers `shut`, and asks the bucket nothing.
   ```lean
@@ -51,13 +63,14 @@ Commands (the top-level write transactions):
       Lanes.Http.Loopback Unit Empty Lanes.Db.NoCmd Mirror.Web.MirrorCall Mirror.Web.MirrorReply
         Mirror.Web.MemOp)
     {breaker : Lanes.Mem.Breaker.State} {cache : List (Lanes.Mem.Cache.Entry String ByteArray)}
-    {name : String} {now_ms : Nat},
+    {name : String} {key : Lanes.S3.Key} {now_ms : Nat},
     Mirror.Web.Holds lb breaker cache →
-      List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
-        breaker.Shut now_ms →
-          have run := lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms));
-          run.snd = Except.ok Mirror.Web.shut ∧
-            run.fst.nextCall = lb.nextCall ∧ run.fst.outside = lb.outside
+      Lanes.S3.Key.of? name = some key →
+        List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
+          breaker.Shut now_ms →
+            have run := lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms));
+            run.snd = Except.ok Mirror.Web.shut ∧
+              run.fst.nextCall = lb.nextCall ∧ run.fst.outside = lb.outside
   ```
 - `Mirror.Web.file_calls_when_allowed`: **While the breaker is not open, a file not in the cache is read from the bucket**: run in `Loopback` on an instance whose breaker is not shut at `now_ms` and whose cache holds nothing for `name` then, the handler makes one call.
   ```lean
@@ -66,57 +79,94 @@ Commands (the top-level write transactions):
       Lanes.Http.Loopback Unit Empty Lanes.Db.NoCmd Mirror.Web.MirrorCall Mirror.Web.MirrorReply
         Mirror.Web.MemOp)
     {breaker : Lanes.Mem.Breaker.State} {cache : List (Lanes.Mem.Cache.Entry String ByteArray)}
-    {name : String} {now_ms : Nat},
+    {name : String} {key : Lanes.S3.Key} {now_ms : Nat},
     Mirror.Web.Holds lb breaker cache →
-      List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
-        ¬breaker.Shut now_ms →
-          (lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms))).fst.nextCall =
-            lb.nextCall + 1
+      Lanes.S3.Key.of? name = some key →
+        List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
+          ¬breaker.Shut now_ms →
+            (lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms))).fst.nextCall =
+              lb.nextCall + 1
   ```
-- `Mirror.Web.file_answered`: **A file the bucket answers with closes the breaker and is kept in the cache when it is small enough**: run in `Loopback` on an instance whose breaker lets a call go at `now_ms` and whose cache holds nothing for `name` then, when the bucket answers with `body`, the handler serves it, the breaker is closed with no failure counted, and the cache holds `body` under `name` unless it is larger than `cacheable_bytes`.
+- `Mirror.Web.file_answered`: **A file the bucket answers with closes the breaker and is kept in the cache when it is small enough**: run in `Loopback` on an instance whose breaker lets a call go at `now_ms` and whose cache holds nothing for `name` then, when the bucket answers with `body`, the handler serves it, the breaker the call left is closed with no failure counted, and the cache holds `body` under `name` unless it is larger than `cacheable_bytes`.
   ```lean
   ∀
     (lb :
       Lanes.Http.Loopback Unit Empty Lanes.Db.NoCmd Mirror.Web.MirrorCall Mirror.Web.MirrorReply
         Mirror.Web.MemOp)
     {breaker : Lanes.Mem.Breaker.State} {cache : List (Lanes.Mem.Cache.Entry String ByteArray)}
-    {name : String} {now_ms : Nat} {body : ByteArray},
+    {name : String} {key : Lanes.S3.Key} {now_ms : Nat} {body : ByteArray},
     Mirror.Web.Holds lb breaker cache →
-      List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
-        ¬breaker.Shut now_ms →
-          (lb.outside.step
-                  (Lanes.Rpc.Calls.call
-                    { id := lb.nextCall, deadline_ms := Mirror.Web.get_ms,
-                      request := Mirror.Web.MirrorCall.get name })).fst =
-              Lanes.Rpc.Reply.answer (Mirror.Web.MirrorReply.object body) →
-            have run := lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms));
-            run.snd = Except.ok (Mirror.Web.served body "miss") ∧
-              Mirror.Web.Holds run.fst (Lanes.Mem.Breaker.State.closed 0)
-                (if body.size ≤ Mirror.Web.cacheable_bytes then
-                  (Lanes.Mem.Cache.step Mirror.Web.cacheConfig (Lanes.Mem.Cache.live now_ms cache)
-                      (Lanes.Mem.Cache.Op.put now_ms name body)).snd
-                else Lanes.Mem.Cache.live now_ms cache)
+      Lanes.S3.Key.of? name = some key →
+        List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
+          ¬breaker.Shut now_ms →
+            (lb.outside.step
+                    (Lanes.Rpc.Calls.call
+                      { id := lb.nextCall, deadline_ms := Mirror.Web.get_ms,
+                        request := Mirror.Web.MirrorCall.get key })).fst =
+                Lanes.Rpc.Reply.answer (Mirror.Web.MirrorReply.object body) →
+              have run := lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms));
+              run.snd = Except.ok (Mirror.Web.served body "miss") ∧
+                Mirror.Web.Holds run.fst
+                  (have __src :=
+                    (Lanes.Mem.Breaker.step Mirror.Web.breakerConfig breaker
+                        (Lanes.Mem.Breaker.Op.allow now_ms)).snd;
+                  { round := __src.round, phase := Lanes.Mem.Breaker.Phase.closed 0 })
+                  (if body.size ≤ Mirror.Web.cacheable_bytes then
+                    (Lanes.Mem.Cache.step Mirror.Web.cacheConfig (Lanes.Mem.Cache.live now_ms cache)
+                        (Lanes.Mem.Cache.Op.put now_ms name body)).snd
+                  else Lanes.Mem.Cache.live now_ms cache)
   ```
-- `Mirror.Web.file_unanswered_opens`: **The calls in a row the bucket does not answer open the breaker**: run in `Loopback` on an instance whose breaker has counted one failure fewer than `breakerConfig.failures` and whose cache holds nothing for `name` at `now_ms`, when the bucket does not answer, the handler answers `unanswered`, and the breaker is open until `open_ms` from now.
+- `Mirror.Web.file_refused_by_bucket`: **The bucket's refusal is an answer**: run as in `file_answered`, when the bucket answers `refused`, the handler answers `refused`, and the breaker the call left is closed with no failure counted, the cache as the get left it.
   ```lean
   ∀
     (lb :
       Lanes.Http.Loopback Unit Empty Lanes.Db.NoCmd Mirror.Web.MirrorCall Mirror.Web.MirrorReply
         Mirror.Web.MemOp)
-    {cache : List (Lanes.Mem.Cache.Entry String ByteArray)} {name : String} {now_ms : Nat},
-    Mirror.Web.Holds lb (Lanes.Mem.Breaker.State.closed (Mirror.Web.breakerConfig.failures - 1))
-        cache →
-      List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
-        (lb.outside.step
-                (Lanes.Rpc.Calls.call
-                  { id := lb.nextCall, deadline_ms := Mirror.Web.get_ms,
-                    request := Mirror.Web.MirrorCall.get name })).fst =
-            Lanes.Rpc.Reply.unknown →
-          have run := lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms));
-          run.snd = Except.ok Mirror.Web.unanswered ∧
-            Mirror.Web.Holds run.fst
-              (Lanes.Mem.Breaker.State.opened (now_ms + Mirror.Web.breakerConfig.open_ms))
-              (Lanes.Mem.Cache.live now_ms cache)
+    {breaker : Lanes.Mem.Breaker.State} {cache : List (Lanes.Mem.Cache.Entry String ByteArray)}
+    {name : String} {key : Lanes.S3.Key} {now_ms : Nat},
+    Mirror.Web.Holds lb breaker cache →
+      Lanes.S3.Key.of? name = some key →
+        List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
+          ¬breaker.Shut now_ms →
+            (lb.outside.step
+                    (Lanes.Rpc.Calls.call
+                      { id := lb.nextCall, deadline_ms := Mirror.Web.get_ms,
+                        request := Mirror.Web.MirrorCall.get key })).fst =
+                Lanes.Rpc.Reply.answer Mirror.Web.MirrorReply.refused →
+              have run := lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms));
+              run.snd = Except.ok Mirror.Web.refused ∧
+                Mirror.Web.Holds run.fst
+                  (have __src :=
+                    (Lanes.Mem.Breaker.step Mirror.Web.breakerConfig breaker
+                        (Lanes.Mem.Breaker.Op.allow now_ms)).snd;
+                  { round := __src.round, phase := Lanes.Mem.Breaker.Phase.closed 0 })
+                  (Lanes.Mem.Cache.live now_ms cache)
+  ```
+- `Mirror.Web.file_unanswered_opens`: **The calls in a row the bucket does not answer open the breaker**: run in `Loopback` on an instance whose breaker has counted one failure fewer than `breakerConfig.failures` and whose cache holds nothing for `name` at `now_ms`, when the bucket does not answer, the handler answers `unanswered`, and the breaker is open, in a round of its own, until `open_ms` after the call's deadline.
+  ```lean
+  ∀
+    (lb :
+      Lanes.Http.Loopback Unit Empty Lanes.Db.NoCmd Mirror.Web.MirrorCall Mirror.Web.MirrorReply
+        Mirror.Web.MemOp)
+    {breaker : Lanes.Mem.Breaker.State} {cache : List (Lanes.Mem.Cache.Entry String ByteArray)}
+    {name : String} {key : Lanes.S3.Key} {now_ms : Nat},
+    Mirror.Web.Holds lb breaker cache →
+      breaker.phase = Lanes.Mem.Breaker.Phase.closed (Mirror.Web.breakerConfig.failures - 1) →
+        Lanes.S3.Key.of? name = some key →
+          List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
+            (lb.outside.step
+                    (Lanes.Rpc.Calls.call
+                      { id := lb.nextCall, deadline_ms := Mirror.Web.get_ms,
+                        request := Mirror.Web.MirrorCall.get key })).fst =
+                Lanes.Rpc.Reply.unknown →
+              have run := lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms));
+              run.snd = Except.ok Mirror.Web.unanswered ∧
+                Mirror.Web.Holds run.fst
+                  { round := breaker.round + 1,
+                    phase :=
+                      Lanes.Mem.Breaker.Phase.opened
+                        (now_ms + Mirror.Web.get_ms + Mirror.Web.breakerConfig.open_ms) }
+                  (Lanes.Mem.Cache.live now_ms cache)
   ```
 - `Mirror.memory_preserves`: Each step of the mirror's memory keeps it within its bounds.
   ```lean

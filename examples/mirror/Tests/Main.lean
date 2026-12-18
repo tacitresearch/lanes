@@ -24,20 +24,27 @@ def sized (n : Nat) : ByteArray := ⟨Array.replicate n 7⟩
 def files : List (String × ByteArray) :=
   [("a", bytes "A"), ("big", sized cacheable_bytes), ("huge", sized (cacheable_bytes + 1))]
 
-/-- The bucket's answer to each call: none to the calls `down`, and to the others the first answer
-the model allows, so the file its name holds, or `missing`. -/
-def answering (down : List Nat) (d : BucketState) (c : Rpc.Call MirrorCall) : Option MirrorReply :=
-  if c.id ∈ down then none else (bucketAnswers d c.id).head?
+/-- The bucket's answer to each call: none to the calls `down`, `refused` to the calls `refusing`,
+and to the others the first answer the model allows, so the file its name holds, or `missing`. -/
+def answering (down refusing : List Nat) (d : BucketState) (c : Rpc.Call MirrorCall) :
+    Option MirrorReply :=
+  if c.id ∈ down then none else if c.id ∈ refusing then some .refused else (bucketAnswers d c.id).head?
 
-/-- The mirror in `Loopback`, the bucket holding `files` and leaving the calls `down` unanswered. -/
-def mirror (down : List Nat := []) : Loopback Unit Empty Db.NoCmd MirrorCall MirrorReply MemOp :=
-  Loopback.ofUnit router (Mem.held ((bucket files).fake (answering down)))
+/-- The mirror in `Loopback`, the bucket holding `files`, leaving the calls `down` unanswered and
+refusing the calls `refusing`. -/
+def mirror (down : List Nat := []) (refusing : List Nat := []) :
+    Loopback Unit Empty Db.NoCmd MirrorCall MirrorReply MemOp :=
+  Loopback.ofUnit router (Mem.held ((bucket files).fake (answering down refusing)))
+
+/-- A name one byte longer than any key of S3. -/
+def longName : String := String.ofList (List.replicate 1025 'x')
 
 def cache? (r : Response) : Option String := r.header? "x-mirror-cache"
 
 /-- Each answer of the router in order, the bucket leaving calls 1, 2 and 3 unanswered. -/
 def loopback : List (String × Bool) :=
   let lb := mirror [1, 2, 3]
+  let start_ms := lb.now_ms
   let (lb, first) := lb.send (get "a")
   let (lb, again) := lb.send (get "a")
   let callsAfterHit := lb.nextCall
@@ -47,7 +54,10 @@ def loopback : List (String × Bool) :=
   let (lb, refused) := lb.send (get "b")
   let callsWhileOpen := lb.nextCall
   let (lb, cachedWhileOpen) := lb.send (get "a")
-  let lb := lb.atTime (lb.now_ms + breakerConfig.open_ms)
+  let opened_ms := start_ms + get_ms + breakerConfig.open_ms
+  let (lb, stillOpen) := (lb.atTime (opened_ms - 1)).send (get "b")
+  let callsStillOpen := lb.nextCall
+  let lb := lb.atTime opened_ms
   let (lb, tried) := lb.send (get "b")
   let (lb, closed) := lb.send (get "b")
   let (_, fresh) := lb.restart.send (get "a")
@@ -55,6 +65,20 @@ def loopback : List (String × Bool) :=
   let expired := (warm.atTime (warm.now_ms + cacheConfig.ttl_ms)).send (get "a")
   let atBound := (mirror.send (get "big")).1.send (get "big")
   let pastBound := (mirror.send (get "huge")).1.send (get "huge")
+  let notKey :=
+    let lb := ((mirror [0, 1, 2]).send (get "b")).1
+    let lb := (lb.send (get "b")).1
+    let (lb, long) := lb.send (get longName)
+    let callsAfterLong := lb.nextCall
+    let lb := (lb.send (get "b")).1
+    let (lb, after) := lb.send (get "b")
+    (long, callsAfterLong, after, lb.nextCall)
+  let refusals :=
+    let lb := ((mirror [] [0, 1, 2]).send (get "b")).1
+    let (lb, refused₂) := lb.send (get "b")
+    let lb := (lb.send (get "b")).1
+    let (lb, fourth) := lb.send (get "b")
+    (refused₂, fourth, lb.nextCall)
   [ ("mirror: a file not in the cache is read from the bucket",
       first.status == 200 && first.body == bytes "A" && cache? first == some "miss"),
     ("mirror: a file asked for again is served from the cache, with no call",
@@ -66,14 +90,21 @@ def loopback : List (String × Bool) :=
       refused.status == 503 && callsWhileOpen == 4),
     ("mirror: while the breaker is open, a file in the cache is still served",
       cachedWhileOpen.status == 200 && cache? cachedWhileOpen == some "hit"),
-    ("mirror: once open_ms has passed, one call tries the bucket, and its answer closes the breaker",
+    ("mirror: the breaker stays open until open_ms after the deadline of the call that opened it",
+      stillOpen.status == 503 && callsStillOpen == 4),
+    ("mirror: then one call tries the bucket, and its answer closes the breaker",
       tried.status == 404 && closed.status == 404),
     ("mirror: a restart empties the cache", fresh.status == 200 && cache? fresh == some "miss"),
     ("mirror: a file is read from the bucket again once ttl_ms has passed",
       expired.2.status == 200 && cache? expired.2 == some "miss" && expired.1.nextCall == 2),
     ("mirror: a file of cacheable_bytes is kept in the cache",
       cache? atBound.2 == some "hit" && atBound.1.nextCall == 1),
-    ("mirror: a file a byte larger is not", cache? pastBound.2 == some "miss" && pastBound.1.nextCall == 2) ]
+    ("mirror: a file a byte larger is not", cache? pastBound.2 == some "miss" && pastBound.1.nextCall == 2),
+    ("mirror: a name that is no key of the bucket is no file (404), with no call, and the breaker \
+      is as it was",
+      notKey.1.status == 404 && notKey.2.1 == 2 && notKey.2.2.1.status == 503 && notKey.2.2.2 == 3),
+    ("mirror: the bucket's refusal is 502 and is an answer: three refusals leave the breaker closed",
+      refusals.1.status == 502 && refusals.2.1.status == 404 && refusals.2.2 == 4) ]
 
 /-! ## Served on a port, against a fake S3 -/
 
@@ -93,8 +124,17 @@ def live : IO (List (String × Bool)) := do
         let fetch (name : String) := Client.fetch server.port (get name)
         let first ← fetch "a"
         let again ← fetch "a"
-        let noKey ← fetch ""
+        let noKey ← fetch longName
         let noObject ← fetch "b"
+        let some largeKey := S3.Key.of? "large" | return [("mirror served: `large` is a key", false)]
+        let some fullKey := S3.Key.of? "full" | return [("mirror served: `full` is a key", false)]
+        let _ ← (S3.exchange s3.bucket creds (.put largeKey (sized (file_max_bytes + 1)) none)).block
+        let _ ← (S3.exchange s3.bucket creds (.put fullKey (sized file_max_bytes) none)).block
+        -- Fetched with room for a larger object, so that a mirror serving one fails the test.
+        let fetchLarge (name : String) := Client.fetch server.port (get name)
+          { maxResponseBytes := 2 * file_max_bytes + Serve.response_headers_max }
+        let large ← [fetchLarge "large", fetchLarge "large", fetchLarge "large"].mapM id
+        let full ← fetchLarge "full"
         s3.refuse 4
         let refused ← [fetch "b", fetch "b", fetch "b"].mapM id
         let shut ← fetch "b"
@@ -106,6 +146,9 @@ def live : IO (List (String × Bool)) := do
             first.status == 200 && first.body == bytes "A" && cache? first == some "miss"
               && again.status == 200 && cache? again == some "hit"),
           ("mirror served: a name no key can be is no file (404)", noKey.status == 404),
+          ("mirror served: an object larger than file_max_bytes is 502, three times, and leaves the \
+            breaker closed; one of file_max_bytes is served",
+            large.all (·.status == 502) && full.status == 200 && full.body.size == file_max_bytes),
           ("mirror served: a name the bucket holds no object under is no file (404)",
             noObject.status == 404),
           ("mirror served: three refusals of the bucket are 504, and the fourth request is refused \
@@ -123,19 +166,21 @@ local instance : Hashable Empty := ⟨fun e => nomatch e⟩
 instance : DecidableEq State := Check.Service.instDecidableEqState
 instance : BEq State := instBEqOfDecidableEq
 
-/-- Four requests for `a` on one instance, at most three at a time, with three calls the bucket does
-not answer: enough for the breaker to open and refuse the last. -/
+/-- Four requests for `a` on one instance, at most three at a time, with three calls the bucket
+does not answer: enough for the breaker to open and refuse the last. -/
 def breakerChecked := service [("a", bytes "A")] (List.replicate 4 (get "a")) 1 { callUnknowns := 3 }
 
-/-- Three requests for `a` on two instances, with a restart: each instance keeps its own cache. -/
-def instancesChecked := service [("a", bytes "A")] (List.replicate 3 (get "a")) 2 { restarts := 1 }
+/-- Two requests for `a` and one for `b` on two instances, with a restart: each instance keeps its
+own cache, and a file is served under its own name. -/
+def instancesChecked :=
+  service [("a", bytes "A"), ("b", bytes "B")] [get "a", get "a", get "b"] 2 { restarts := 1 }
 
 def breakerCheck : IO Testing.Result := do
   let report := Check.search (Service.model breakerChecked)
     (safety 4 ++
       [ .sometimes "the cache serves a file" fun s => (answered s).any (·.cache == some "hit"),
         .sometimes "the breaker refuses a request" fun s => (answered s).any (·.status == 503) ])
-    { constraint := fun s => s.tasks.length ≤ 3, states_max := 400_000 } Service.Label.kind
+    { constraint := fun s => s.tasks.length ≤ 3, states_max := 500_000 } Service.Label.kind
   return .check "mirror in the service model, one instance: every file served is one the bucket \
     was sent, and a file from the cache and a request the breaker refuses make no call, with \
     requests three at a time and three calls unanswered"
@@ -144,10 +189,11 @@ def breakerCheck : IO Testing.Result := do
 def instancesCheck : IO Testing.Result := do
   let report := Check.search (Service.model instancesChecked)
     (safety 3 ++
-      [ .sometimes "each of two instances reads the file from the bucket" fun s =>
-          idle s && s.nextCall == 3 && (answered s).all (·.cache == some "miss"),
+      [ .sometimes "each of two instances keeps the file in its own cache" fun s =>
+          idle s && (List.range 2).all fun k =>
+            (instancesChecked.memOf s k).2.any (·.key == "a"),
         .sometimes "the cache serves a file" fun s => (answered s).any (·.cache == some "hit") ])
-    { states_max := 50_000 } Service.Label.kind
+    { states_max := 200_000 } Service.Label.kind
   return .check "mirror in the service model, two instances: every file served is one the bucket \
     was sent, and a file from the cache makes no call, with a restart"
     report (report.render (fun s => reprStr (answered s)) Service.Label.kind)

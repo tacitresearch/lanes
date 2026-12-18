@@ -21,23 +21,24 @@ def stocked (files : List (String × ByteArray)) : BucketState :=
     sent := files }
 
 /-- The bucket as the mirror calls it: `Outside.ObjectStore.server` from `stocked files`, a
-`MirrorCall.get` its get, answered with an object it may hold or, when it may hold none,
-`missing`. -/
+`MirrorCall.get` its get of the key's name, answered with an object it may hold, `missing` when it
+may hold none, or `refused`, which it may answer to any get. -/
 def bucket (files : List (String × ByteArray)) :
     Model.Rpc.Server BucketState MirrorCall MirrorReply Empty where
   init := stocked files
   receive d c := match c.request with
-    | .get name => Outside.ObjectStore.server.receive d ⟨c.id, c.deadline_ms, .get name⟩
+    | .get key => Outside.ObjectStore.server.receive d ⟨c.id, c.deadline_ms, .get key.val⟩
   answer d id
     | .object body => Outside.ObjectStore.server.answer d id (.found body)
     | .missing => Outside.ObjectStore.server.answer d id .missing
+    | .refused => Outside.ObjectStore.server.answer d id .refused
 
-/-- The answers `bucket` may give to the open call `id`: each object its name may hold, and
-`missing` when it may hold none. -/
+/-- The answers `bucket` may give to the open call `id`: each object its name may hold,
+`missing` when it may hold none, and `refused`. -/
 def bucketAnswers (d : BucketState) (id : Nat) : List MirrorReply :=
   match d.open_.find? (·.call == id) with
   | some ⟨_, .get name, _⟩ =>
-    (d.possible name).map fun | some body => .object body | none => .missing
+    (d.possible name).map (fun | some body => .object body | none => .missing) ++ [.refused]
   | _ => []
 
 /-- The mirror writes nothing. -/
@@ -88,19 +89,33 @@ abbrev State := Service.State (Service.AppTask writes) Unit (Service.AppReply wr
 def answered (s : State) : List Answered :=
   s.results.filterMap fun | (_, .response a) => some a | _ => none
 
+/-- The answers given so far, each with the name its request asked for. -/
+def answeredFor (s : State) : List (String × Answered) :=
+  s.results.filterMap fun
+    | (.request req, .response a) => some (req.path.getLast?.getD "", a)
+    | _ => none
+
+/-- Whether the request answered `a` called the bucket: all but a file the cache served and a
+request the breaker refused. -/
+def Answered.called (a : Answered) : Bool := !(a.cache == some "hit" || a.status == 503)
+
 /-- Every task has ended. -/
 def idle (s : State) : Bool := s.todo.isEmpty && s.tasks.isEmpty && s.lost.isEmpty
 
 /-- What every state of the model check must hold, over `requests` requests: every file served,
-from the bucket or the cache, holds bytes a put sent to the bucket; and a file the cache serves
-and a request the breaker refuses each make no call, so the calls, the files the cache served and
-the requests refused together are never more than the requests. -/
+from the bucket or the cache, holds bytes a put sent to the bucket under its name; the calls are
+never more than the requests not served from the cache nor refused; and once every request is
+answered, there was a call for each request answered from the bucket and for no other. -/
 def safety (requests : Nat) : List (Check.Property State) :=
-  [ .always "every file served holds bytes a put sent to the bucket" fun s =>
-      (answered s).all fun a =>
-        a.status != 200 || s.outside.sent.any fun (_, body) => String.fromUTF8? body == some a.body,
-    .always "a file the cache serves and a request the breaker refuses make no call" fun s =>
-      s.nextCall + ((answered s).filter fun a => a.cache == some "hit" || a.status == 503).length
-        ≤ requests ]
+  [ .always "every file served holds bytes a put sent to the bucket under its name" fun s =>
+      (answeredFor s).all fun (name, a) =>
+        a.status != 200 || s.outside.sent.any fun (n, body) =>
+          n == name && String.fromUTF8? body == some a.body,
+    .always "the calls are never more than the requests not served from the cache nor refused"
+      fun s => s.nextCall + ((answered s).filter (!·.called)).length ≤ requests,
+    .always "once every request is answered, each answered from the bucket made a call, and no \
+        other did" fun s =>
+      !(idle s && (answered s).length == requests)
+        || s.nextCall == ((answered s).filter (·.called)).length ]
 
 end Mirror

@@ -1,4 +1,5 @@
 import Lanes
+import Lanes.Services.S3.Basic
 
 /-!
 # The mirror on the web
@@ -17,19 +18,22 @@ namespace Mirror.Web
 
 open Lanes
 
-/-- A call to the bucket: the bytes of the object `name`. -/
+/-- A call to the bucket: the bytes of the object under `key`. -/
 inductive MirrorCall where
-  | get (name : String)
+  | get (key : S3.Key)
   deriving DecidableEq, Repr, Hashable
 
 /-- The bucket's answer to a `MirrorCall`. -/
 inductive MirrorReply where
   | object (body : ByteArray)
   | missing
+  /-- It answered with no object the mirror serves: an error of its own (such as `403`, when the
+  credentials may not read the object), or an object larger than `file_max_bytes`. -/
+  | refused
   deriving DecidableEq, Hashable
 
 /-- When the breaker in front of the bucket opens: after 3 calls in a row the bucket did not
-answer, for 10 s. -/
+answer, until 10 s after the last one's deadline. -/
 def breakerConfig : Mem.Breaker.Config := { failures := 3, open_ms := 10_000 }
 
 /-- The cache: at most 64 files, each for 30 s after it was read. -/
@@ -41,6 +45,9 @@ def cacheable_bytes : Nat := 64 * 1024
 
 /-- How long a call to the bucket may take. -/
 def get_ms : Nat := 5_000
+
+/-- The largest file the mirror serves: the bucket's answer with a larger object is `refused`. -/
+def file_max_bytes : Nat := 1024 * 1024
 
 /-- What an instance's memory is asked: its breaker (`left`) or its cache (`right`). -/
 abbrev MemOp := Mem.Both Mem.Breaker.Op (Mem.Cache.Op String ByteArray)
@@ -75,22 +82,28 @@ def noFile : Http.Response := Http.Response.text "No such file." 404
 /-- The answer when the bucket gave no answer in time. -/
 def unanswered : Http.Response := Http.Response.text "The bucket did not answer." 504
 
-/-- The file `name`, at `now_ms`: from the cache when it holds it; else from the bucket, when the
-breaker lets a call go, keeping it in the cache when it is small enough; the breaker is told
-whether the bucket answered. -/
+/-- The answer when the bucket answered with no file the mirror serves. -/
+def refused : Http.Response := Http.Response.text "The bucket did not give the file." 502
+
+/-- The file `name`, at `now_ms`: no file when `name` is no key of the bucket; else from the cache
+when it holds it; else from the bucket, when the breaker lets a call go, keeping it in the cache
+when it is small enough. The breaker is told, with the ticket it gave, whether the bucket
+answered. A route reads no clock after its call, so it tells the breaker the call ended at its
+deadline, `get_ms` after the request arrived: the breaker stays open `open_ms` after that. -/
 def file (name : String) (now_ms : Nat) :
     Http.HandlerM.Of Unit Empty Db.NoCmd MirrorCall MirrorReply MemOp Http.Response := do
+  let some key := S3.Key.of? name | return noFile
   if let some body ← Http.HandlerM.mem (.right (.get now_ms name)) then
     return served body "hit"
-  unless ← Http.HandlerM.mem (.left (.allow now_ms)) do
-    return shut
-  let reply ← Http.HandlerM.call (.get name) get_ms
-  Http.HandlerM.mem (.left (.report now_ms (reply matches .answer _)))
+  let some ticket ← Http.HandlerM.mem (.left (.allow now_ms)) | return shut
+  let reply ← Http.HandlerM.call (.get key) get_ms
+  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) (reply matches .answer _)))
   match reply with
   | .answer (.object body) =>
     if body.size ≤ cacheable_bytes then Http.HandlerM.mem (.right (.put now_ms name body))
     return served body "miss"
   | .answer .missing => return noFile
+  | .answer .refused => return refused
   | .unknown => return unanswered
 
 /-- The router's type: no table, no abort and no command; calls to the bucket, and the memory. -/

@@ -20,14 +20,24 @@ S3_BUCKET=files AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… lake exe mirror 
 
 ## Over HTTP
 
-- `GET /f/<name>`: the bytes of the object `name` in the bucket. From the cache when it holds them
-  (`x-mirror-cache: hit`, no call); else, when the breaker lets a call go, from the bucket
-  (`x-mirror-cache: miss`), kept in the cache for 30 s when no larger than `Web.cacheable_bytes`
-  (64 KiB), the cache holding at most 64 files (`Web.cacheConfig`). An object the bucket does not
-  hold is `404`, and a call it does not answer within `Web.get_ms` (5 s) is `504`.
+- `GET /f/<name>`: the bytes of the object `name` in the bucket.
+  - A name that is no S3 key (longer than 1024 bytes) is `404`, with no call and the memory as it
+    was.
+  - From the cache when it holds them (`x-mirror-cache: hit`), with no call.
+  - Else, when the breaker lets a call go, from the bucket (`x-mirror-cache: miss`). It is kept in
+    the cache for 30 s when no larger than `Web.cacheable_bytes` (64 KiB), the cache holding at
+    most 64 files (`Web.cacheConfig`).
+  - An object the bucket does not hold is `404`. An object larger than `Web.file_max_bytes` (1 MiB),
+    or an error of the bucket's own below `500` (such as `403`), is `502`: the bucket answered, so
+    the breaker counts it as an answer. A call it does not answer within `Web.get_ms` (5 s), or
+    answers with an error of `500` or above, is `504`.
 - After 3 calls in a row the bucket did not answer, a request for a file not in the cache is `503`
-  with no call, for 10 s (`Web.breakerConfig`); then one call tries the bucket, and its answer
-  closes the breaker.
+  with no call, until 10 s after the last call's deadline (`Web.breakerConfig`). Then one call tries
+  the bucket, and its answer closes the breaker.
+  - Each call the breaker lets go carries its ticket, so a call that went before the breaker opened
+    and is answered late changes nothing.
+  - A route reads no clock after its call, so the call is reported as ended at its deadline, counted
+    from the request's arrival.
 
 ## Environment
 
@@ -51,19 +61,23 @@ memory is the application's `Mem.Of`, one instance for every request.
 
 `SPEC.md` lists the gated theorems; `lanesReach --app .` fails when it is not this build's.
 
+- `Web.file_not_key`: a name that is no key is no file, with the memory and the bucket untouched.
 - `Web.file_cached`: a file in the cache is served from it, with no call.
 - `Web.file_refused_while_open`: while the breaker is open, a file not in the cache is refused
   (`Web.shut`), with no call.
 - `Web.file_calls_when_allowed`: while it is not, a file not in the cache is read with one call.
 - `Web.file_answered`: a file the bucket answers with closes the breaker and is kept in the cache,
   unless it is larger than `Web.cacheable_bytes`.
+- `Web.file_refused_by_bucket`: the bucket's refusal is `502`, and closes the breaker.
 - `Web.file_unanswered_opens`: the call that makes 3 in a row the bucket did not answer opens the
-  breaker.
+  breaker until `open_ms` after its deadline.
 - `memory_bounded`: in every state of the model, on any number of instances, under crashes,
   restarts and unanswered calls, each instance's breaker counts fewer failures than its threshold
   and its cache holds at most `capacity` files.
 
 The tests run the router in `Loopback` against a fake of the bucket built from its model
-(`Model.Rpc.Server.fake`), serve it on a port against the test kit's fake S3 (whose refusals open
-the breaker), and model-check it on one instance with three calls unanswered, and on two
-instances with a restart.
+(`Model.Rpc.Server.fake`). They serve it on a port against the test kit's fake S3, whose `503`s
+open the breaker and whose too-large objects do not. They model-check it on one instance with three
+calls unanswered, and on two instances with a restart, the bucket able to refuse any call. The
+model runs every request at one time, so the cache's expiry and the breaker's try are checked in
+`Loopback`, one request at a time.

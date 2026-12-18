@@ -348,15 +348,31 @@ MUTANTS = [
      "    if body.size ≤ cacheable_bytes then Http.HandlerM.mem",
      "    if body.size ≤ cacheable_bytes + 1 then Http.HandlerM.mem"),
     ("mirror breaker: a call goes while the breaker is open", "examples/mirror/Mirror/Web.lean",
-     "  unless ← Http.HandlerM.mem (.left (.allow now_ms)) do",
-     "  unless ← (pure true : Http.HandlerM.Of Unit Empty Db.NoCmd MirrorCall MirrorReply MemOp Bool) do"),
+     "  let some ticket ← Http.HandlerM.mem (.left (.allow now_ms)) | return shut",
+     "  let some ticket ← (pure (some ⟨0⟩) : Http.HandlerM.Of Unit Empty Db.NoCmd MirrorCall "
+     "MirrorReply MemOp (Option Mem.Breaker.Ticket)) | return shut"),
     ("mirror breaker: a call the bucket does not answer is reported answered",
      "examples/mirror/Mirror/Web.lean",
-     "  Http.HandlerM.mem (.left (.report now_ms (reply matches .answer _)))",
-     "  Http.HandlerM.mem (.left (.report now_ms true))"),
+     "  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) (reply matches .answer _)))",
+     "  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) true))"),
     ("mirror breaker: no call is reported", "examples/mirror/Mirror/Web.lean",
-     "  Http.HandlerM.mem (.left (.report now_ms (reply matches .answer _)))",
+     "  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) (reply matches .answer _)))",
      "  pure ()"),
+    ("mirror breaker: a call is reported as ended when its request arrived",
+     "examples/mirror/Mirror/Web.lean",
+     "  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) (reply matches .answer _)))",
+     "  Http.HandlerM.mem (.left (.report ticket now_ms (reply matches .answer _)))"),
+    ("mirror breaker: a call is reported with another round's ticket",
+     "examples/mirror/Mirror/Web.lean",
+     "  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) (reply matches .answer _)))",
+     "  Http.HandlerM.mem (.left (.report ⟨0⟩ (now_ms + get_ms) (reply matches .answer _)))"),
+    ("mirror key: a name that is no key is refused as if the breaker were open",
+     "examples/mirror/Mirror/Web.lean",
+     "  let some key := S3.Key.of? name | return noFile",
+     "  let some key := S3.Key.of? name | return shut"),
+    ("mirror refused: the bucket's refusal is said to be no file", "examples/mirror/Mirror/Web.lean",
+     "  | .answer .refused => return refused",
+     "  | .answer .refused => return noFile"),
     ("mirror router: two routes answer one request", "examples/mirror/Mirror/Web.lean",
      "    .read \"file\" Routes.file .anon fun r => file r.captures.text r.arrived_ms ]",
      "    .read \"file\" Routes.file .anon fun r => file r.captures.text r.arrived_ms,\n"
@@ -365,6 +381,10 @@ MUTANTS = [
      "examples/mirror/Mirror/Serve.lean",
      "  | some .missing => return .answer .missing",
      "  | some .missing => return .unknown"),
+    ("mirror serve: an object larger than file_max_bytes is served",
+     "examples/mirror/Mirror/Serve.lean",
+     "    return .answer (if body.size ≤ file_max_bytes then .object body else .refused)",
+     "    return .answer (.object body)"),
 
     # examples/payments: the commands `place` and `webhook`, what the charge worker records,
     # whether an attempt is sent (`Shop.Config.send`), and the webhook's signature at the router.
@@ -830,6 +850,9 @@ TESTED = {
         "`performCall` is the IO adapter, which no theorem states (the theorems are of the route "
         "given the bucket's answer): the served test asks the fake S3 for a name it holds nothing "
         "under, and for `404`",
+    "mirror serve: an object larger than file_max_bytes is served":
+        "as the mutant before: `performCall` is the IO adapter, so the served test puts an object "
+        "one byte larger than `file_max_bytes` in the fake S3, and asks for `502`",
     "counter increment: the page answered at the limit has no element the form's htmx targets":
         "a view's markup has no theorem: that each `hx-target` id is on the page it is rendered "
         "on is `Page.missingTargets`, which the test asks of the page answered at the limit",

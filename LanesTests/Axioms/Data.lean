@@ -16,6 +16,8 @@ lanes_gate [
   Lanes.Mem.Breaker.allow_trying,
   Lanes.Mem.Breaker.report_opens,
   Lanes.Mem.Breaker.report_counts,
+  Lanes.Mem.Breaker.report_ok,
+  Lanes.Mem.Breaker.report_stale,
   Lanes.Mem.Breaker.preserves_bounded
 ]
 
