@@ -22,8 +22,8 @@ Each operation reads its entries in turn, newest first: it is for a cache of hun
 not millions.
 
 Proved (`Lanes/Data/Mem/CacheSound.lean`): it never holds more than `capacity` entries
-(`Cache.preserves_bounded`); a get answers only a value put under its key whose time has not
-passed (`Cache.get_fresh`); and a get right after a put, within `ttl_ms` of it, answers what it
+(`Cache.preserves_bounded`); a get answers only a value one of its entries holds under the key
+whose time has not passed (`Cache.get_fresh`); and a get right after a put, within `ttl_ms` of it, answers what it
 put (`Cache.get_put`).
 -/
 

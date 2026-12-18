@@ -56,7 +56,8 @@ def Server.any (Q A : Type) : Server Unit Q A Empty where
 `choose` of the model's state and the call when the model allows that answer there. With no
 choice, or one the model forbids, the call goes unanswered (`unknown`) and stays open in the
 model, as a call whose answer is lost does. So the fake gives no answer the model forbids
-(`Server.fake_answer`), and its state is always one the model reaches (`Server.fake_unknown`).
+(`Server.fake_answer`), and each of its steps is one of the model's: the answer step after the
+model receives the call, or the receive alone, the call left open (`Server.fake_unknown`).
 It starts at `start`, by default the model's start: a test that lets another party call first
 (a browser's upload) starts it after that call is received. -/
 def Server.fake {S Q A E : Type} (server : Server S Q A E) (choose : S → Call Q → Option A)

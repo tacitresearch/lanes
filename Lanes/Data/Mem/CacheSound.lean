@@ -10,8 +10,8 @@ public import Lanes.Model.Mem
 /-!
 # Soundness of the bounded cache (`Mem.cache`)
 
-It never holds more than `capacity` entries, a get answers only a value put under its key whose
-time has not passed, and a get right after a put, within `ttl_ms` of it, answers what it put.
+It never holds more than `capacity` entries, a get answers only a value one of its entries holds
+under the key whose time has not passed, and a get right after a put, within `ttl_ms` of it, answers what it put.
 -/
 
 @[expose] public section
