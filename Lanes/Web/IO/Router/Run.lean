@@ -27,6 +27,8 @@ structure PublicSnapshot where
   endpoint : String
   path : List String
   metadata : List String := []
+  /-- Server reuse window from query start, clamped to 1–5000 ms. -/
+  windowMs : Nat := 1000
 
 /-- Runtime options for serving a `Router S E Cmd C A` on per-core event loops.
 DB `.query`, `.watch`, and `.txn` run directly on each core's `Cores.Driver` (zero offload hop);
@@ -45,7 +47,7 @@ structure RouterOptions (C : Type := Empty) (A : Type := Empty) where
   wsTopics : WsTopic.Config := {}
   /-- Opt in only fixed, request-independent anonymous GET endpoints consisting of a
   single query followed by a public response. One entry per (endpoint, literal path)
-  per site, reusable for one second from query start. An expired entry can remain
+  per site, reusable for one second by default. An expired entry can remain
   until replacement or site shutdown. Never use for personalized data. -/
   publicSnapshots : List PublicSnapshot := []
 

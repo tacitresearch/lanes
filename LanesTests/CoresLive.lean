@@ -919,6 +919,20 @@ def appServeLive : IO (List (String × Bool)) := do
         hasStreamLog && (mBody.splitOn "lanes_http_requests_total").length > 1) ]
 
 open PublicSnapshot in
+private def snapshotWindow (windowMs expected : Nat) : IO Bool := do
+  let cache ← Std.Mutex.new ({} : Cache)
+  let key : Key := ("sample", ["sample"])
+  let claim := fun now => acquire cache key (pure now) windowMs
+  let .refresh generation ← claim 42 | return false
+  let .wait ticket ← claim (41 + expected) | return false
+  complete cache key generation (some (.text "ok" 200))
+  let .hit _ ← claim (41 + expected) | return false
+  let .ready _ ← poll cache key ticket (pure (41 + expected)) | return false
+  let .lost ← poll cache key ticket (pure (42 + expected)) | return false
+  let .refresh _ ← claim (42 + expected) | return false
+  return true
+
+open PublicSnapshot in
 private def snapshotGenerations : IO Bool := do
   let cache ← Std.Mutex.new ({} : Cache)
   let key : Key := ("sample", ["sample"])
@@ -1008,7 +1022,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
   let router : Router Db.Sql.Schema String (Db.TxnM Db.Sql.Schema String) :=
     Router.of [rlSub.mount, dbSub.mount]
   let server ← Http.serve (Site.serve router (mem.store Db.Sql.Schema String) id
-    (opts := { publicSnapshots := [{ endpoint := "sample", path := ["sample"] }] }))
+    (opts := { publicSnapshots := [{ endpoint := "sample", path := ["sample"], windowMs := 500 }] }))
     { port := 0, cores := 1, offload_max := 0 }
   let port := server.port
   stopOnThrow server do
@@ -1022,10 +1036,13 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     let hit ← get port "sample"
     let bypass ← Client.fetch port { method := .get, path := ["sample"], headers := [("cache-control", "no-cache")] }
     let cookie ← Client.fetch port { method := .get, path := ["sample"], headers := [("cookie", "x=y")] }
-    IO.sleep 1050
+    IO.sleep 650
     let expired ← get port "sample"
     server.stop.block
     return [
+      ("Site.serve: snapshot windows bound both hits and waiters from query start",
+        ← [(0, 1), (1, 1), (2500, 2500), (5000, 5000), (5001, 5000)].allM
+          fun (windowMs, expected) => snapshotWindow windowMs expected),
       ("Site.serve: concurrent waiters cannot cross failed refreshes in one clock tick", ← snapshotGenerations),
       ("Site.serve: public snapshot expires, credentials and explicit reloads bypass it",
         update.status == 201 && initial.body == "on-loop".toUTF8 && hit.body == initial.body

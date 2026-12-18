@@ -112,7 +112,8 @@ inductive Lookup where
 
 /-- Allocate a generation even when a failed refresh is replaced in the same millisecond.
 Read the clock under the lock so time spent acquiring it cannot extend eligibility. -/
-def acquire (cache : Std.Mutex Cache) (key : Key) (clock : BaseIO Nat) : BaseIO Lookup :=
+def acquire (cache : Std.Mutex Cache) (key : Key) (clock : BaseIO Nat)
+    (windowMs : Nat := 1000) : BaseIO Lookup :=
   cache.atomically do
     let state ← get
     let now ← clock
@@ -122,7 +123,8 @@ def acquire (cache : Std.Mutex Cache) (key : Key) (clock : BaseIO Nat) : BaseIO 
           | none => .wait entry.generation
           | some r => .hit r
     let generation := state.next
-    set ({ next := generation + 1, entries := state.entries.insert key { generation, expires := now + 1000 } } : Cache)
+    let expires := now + min 5000 (max 1 windowMs)
+    set ({ next := generation + 1, entries := state.entries.insert key { generation, expires } } : Cache)
     return .refresh generation
 
 def complete (cache : Std.Mutex Cache) (key : Key) (generation : Nat)
@@ -826,7 +828,7 @@ private partial def Shell.ask (sh : Shell S E Cmd C A) (id : ReqId) (request : R
         ep.name == kind && ep.auth == .anon && ep.allowHead && ep.cors.isNone)) | do
       sh.driver.query id kind (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
       return
-    match ← PublicSnapshot.acquire sh.samples key IO.monoMsNow with
+    match ← PublicSnapshot.acquire sh.samples key IO.monoMsNow spec.windowMs with
     | .hit hit => discard <| sh.feed (.resumed id (.done (.response hit)))
     | .wait generation => sh.sampling.modify (·.insert id (key, generation))
     | .refresh generation =>

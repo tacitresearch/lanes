@@ -86,9 +86,12 @@ optional `Query` argument for typed query parameters (`Query.optInt64 "after"`, 
 
 For a fixed anonymous GET whose entire handler is one query and a request-independent
 response, list its endpoint name and literal path in `Http.RouterOptions.publicSnapshots`.
-Each site shares a successful response for one second from the start of the query. An
-overlapping request waits on its own core with its original gate deadline. A failed or
-expired refresh can refuse waiters. An abandoned refresh expires after one second.
+Each site shares a successful response for one second from query start by default.
+Set `Http.PublicSnapshot.windowMs` per endpoint to change this server reuse window.
+Values are clamped to 1–5000 ms. Opt into longer windows only if the endpoint can
+tolerate that delay. The same window applies to abandoned refreshes and waiters.
+An overlapping request waits on its own core with its original gate deadline.
+A failed or expired refresh can refuse waiters.
 Expiry prevents reuse. Each site retains at most one entry per configured endpoint
 and literal path, including expired entries until replacement or site shutdown.
 Each cached response includes its headers and up to 1 MiB of body data.
@@ -98,6 +101,8 @@ Use only for data that every caller can read. Declare `cache-control: public, ma
 on a 200 response of at most 1 MiB with only content-type, cache-control and explicitly
 listed lowercase x- metadata headers. Never opt in if a handler, middleware or response
 depends on the caller, headers, origin, tenant, or credentials. Cookies, authorization,
-cache-control requests, bodies and query parameters bypass sharing. Hits carry no-store.
+cache-control requests, bodies and query parameters bypass sharing.
+The server window does not change client caching. The original response retains its
+HTTP directive and all shared responses carry no-store.
 The server still runs route and rate checks. The loopback model executes the original
 query each time, so test freshness and coalescing on a live server.
