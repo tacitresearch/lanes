@@ -92,6 +92,25 @@ private def CoreChanges.pushTopic (cap : Nat) (hub : WsTopic.ChangeHub) (key : W
     let q' := hs.foldl (fun q h => q.push cap h) t.queue
     { topics := WsTopic.ChangeHub.upsertTopic key { t with queue := q' } hub.topics }
 
+/-- Snapshot and cursor are one immutable response. Use the query start time, so
+a delayed completion cannot overwrite a newer sample or extend its lifetime. -/
+private abbrev SampleKey := String × List String
+
+private inductive Sample where
+  | loading (started : Nat)
+  | ready (started : Nat) (response : Response)
+
+private abbrev Samples := Std.Mutex (Std.HashMap SampleKey Sample)
+
+private def Sample.fresh (now : Nat) : Sample → Bool
+  | .loading start | .ready start _ => now < start + 1000
+
+private def shareable (spec : PublicSnapshot) (r : Response) : Bool :=
+  r.status == 200 && r.body.size ≤ 1048576 &&
+    r.headers.all (fun (k, _) => k == "content-type" || k == "cache-control" ||
+      (k.startsWith "x-" && spec.metadata.contains k)) &&
+    headerValues r.headers "cache-control" == ["public, max-age=1"]
+
 /-- What a core of a router server holds in IO beside `Serving.State`: its store driver, shared
 cross-core sharded rate limiters, the work it sent off the core by request, the sources of the
 streams it holds, and active WebSocket cursors. -/
@@ -99,6 +118,9 @@ private structure Shell (S E : Type) [DbState S] (Cmd : Type → Type v) (C A : 
   cfg : Serving.Config S E Cmd C A
   driver : Cores.Driver S E Cmd
   opts : RouterOptions C A
+  samples : Samples
+  /-- At most one entry per admitted request. Never move request callbacks between cores. -/
+  sampling : IO.Ref (Std.HashMap ReqId (SampleKey × Nat))
   live : Option Live.Shell
   place : Cores.Place
   topLimiter : Option ShardedLimiter
@@ -727,6 +749,7 @@ private partial def Shell.perform (sh : Shell S E Cmd C A) :
     return none
   | .release id => do
     sh.driver.cancel id
+    sh.sampling.modify (·.erase id)
     sh.sources.modify (·.erase id)
     sh.wsConnectEpochs.modify (·.erase id)
     if let some cancel ← sh.away.modifyGet fun m => (m[id]?, m.erase id) then cancel
@@ -745,7 +768,43 @@ private partial def Shell.ask (sh : Shell S E Cmd C A) (id : ReqId) (request : R
     {γ : Type} → Db.Workflow.Ask (QueryM S E) Cmd OffloadOp E C A γ →
     (γ → Serving.RouteM S E Cmd C A) → Bool → BaseIO Unit
   | _, .query q, k, _ => do
-    sh.driver.query id kind (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
+    -- Serving has already routed and checked policy and limits. Never intercept
+    -- commands, authentication queries, or reads for callers sending credentials.
+    let key := (kind, request.path)
+    let spec? := sh.opts.publicSnapshots.find? fun spec => spec.endpoint == kind && spec.path == request.path
+    let some spec := spec?.filter (fun _ => request.method == .get && request.query.isEmpty && request.body.isEmpty &&
+      !request.headers.any (fun (name, _) => ["cookie", "authorization", "cache-control"].contains name) &&
+      ((sh.cfg.router.route request).endpoint.any fun ep =>
+        ep.name == kind && ep.auth == .anon && ep.allowHead && ep.cors.isNone)) | do
+      sh.driver.query id kind (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
+      return
+    let start ← IO.monoMsNow
+    let prior ← sh.samples.atomically do
+      if let some sample := (← get)[key]? then
+        if sample.fresh start then return some sample
+      modify (·.insert key (.loading start))
+      return none
+    match prior with
+    | some (.ready _ hit) => discard <| sh.feed (.resumed id (.done (.response hit)))
+    | some (.loading since) => sh.sampling.modify (·.insert id (key, since))
+    | none =>
+      sh.driver.query id kind (← sh.moment) q fun o => do
+        let next := k o
+        let result := match next with
+          | .done (.response r) =>
+            if shareable spec r then
+              some { r with headers := r.headers.map fun (name,v) =>
+                (name, if name == "cache-control" then "no-store" else v) }
+            else none
+          | .done (.stream ..) | .done (.streamPull ..) | .done (.ws ..)
+          | .query .. | .txn .. | .call .. | .watch .. | .offload .. => none
+        sh.samples.atomically do
+          if let some (.loading since) := (← get)[key]? then
+            if since == start then
+              match result with
+              | some hit => modify (·.insert key (.ready start hit))
+              | none => modify (·.erase key)
+        discard <| sh.feed (.resumed id next)
   | _, .txn c, k, _ => do
     sh.driver.txn id (← sh.moment) c fun o => discard <| sh.feed (.resumed id (k o))
   | _, .watch q, k, _ => do
@@ -807,6 +866,26 @@ private partial def Shell.source (sh : Shell S E Cmd C A) (id : ReqId)
           | none => return .away
 
 end
+
+/-- Wait only for the same generation. A failed, cancelled or slow refresh cannot
+serve a stale board. Each waiting request also retains its normal gate deadline. -/
+private def Shell.finishSamples (sh : Shell S E Cmd C A) : BaseIO Unit := do
+  let waiting ← sh.sampling.get
+  if waiting.isEmpty then return
+  let now ← IO.monoMsNow
+  let samples ← sh.samples.atomically get
+  for (id, (key, start)) in waiting do
+    match samples[key]? with
+    | some (.loading t) =>
+      if t == start && now < start + 1000 then continue
+    | some (.ready t r) =>
+      if t == start && now < start + 1000 then
+        sh.sampling.modify (·.erase id)
+        discard <| sh.feed (.resumed id (.done (.response r)))
+        continue
+    | none => pure ()
+    sh.sampling.modify (·.erase id)
+    discard <| sh.feed (.lost id .refused)
 
 /-- Re-run read-only `watch` queries for per-socket watches and active coalesced topics on this core. -/
 private def Shell.pollWsWatches (sh : Shell S E Cmd C A) : BaseIO Unit := do
@@ -901,6 +980,7 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
                 history := hist' } : CoreChanges)
           wsEpoch.modify (· + 1)
       | none => pure (pure ())
+    let samples ← Std.Mutex.new ({} : Std.HashMap (String × List String) Sample)
     return {
       prepare := Router.lowercaseHeaders
       metrics := opts.metrics
@@ -915,7 +995,8 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
           cfg := { router, live := live.isSome
                    liveOffCore := live.any (·.checkSession.isSome)
                    script := Live.scriptResponse?, watches := driver.watchQuery.isSome }
-          driver, opts, live, place, topLimiter, mountLimiters
+          sampling := ← IO.mkRef {}
+          driver, opts, samples, live, place, topLimiter, mountLimiters
           state := ← IO.mkRef {}, away := ← IO.mkRef {}, sources := ← IO.mkRef {}
           ws := ← IO.mkRef {}, wsTopics := ← IO.mkRef {}, topicMeta := ← IO.mkRef {}
           wsChanges, changeMeta := ← IO.mkRef {}, wsConnectEpochs := ← IO.mkRef {}
@@ -940,6 +1021,7 @@ def Site.serveBackend (router : Router S E Cmd C A) (backend : Cores.Backend S E
           ready := driver.ready
           tick := do
             driver.tick
+            sh.finishSamples
             let ep ← sh.wsEpoch.get
             let now ← sh.place.now_ms
             let lastPoll ← sh.lastWsPollMs.get

@@ -276,7 +276,7 @@ Assumed of every C file (`native/`):
 `Lanes/Web/IO/Cores/Offload.lean`, 240 lines\
 `Lanes/Web/IO/Cores/Types.lean`, 96 lines\
 `Lanes/Web/IO/Cores/Acceptor.lean`, 139 lines\
-`Lanes/Web/IO/Cores/Loop.lean`, 1031 lines\
+`Lanes/Web/IO/Cores/Loop.lean`, 1065 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 182 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 72 lines\
 `Lanes/Runtime/IO/Resources.lean`, 39 lines\
@@ -396,8 +396,8 @@ Assumed of every C file (`native/`):
 `Lanes/Runtime/IO/Runner.lean`, 229 lines\
 `Lanes/Db/IO/Prune.lean`, 76 lines\
 `Lanes/Runtime/IO/Socket.lean`, 39 lines\
-`Lanes/Web/IO/Router/Run.lean`, 67 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 977 lines\
+`Lanes/Web/IO/Router/Run.lean`, 78 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 1059 lines\
 `Lanes/Web/IO/App.lean`, 439 lines
 
 - **Assumed:** `Http.Site.serve` performs what `Serving.step` returns and feeds it what each
@@ -705,7 +705,7 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Core.lean`, 340 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 354 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 208 lines\
 `Lanes/Services/Postgres/IO/App.lean`, 54 lines
 

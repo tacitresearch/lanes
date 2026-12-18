@@ -479,7 +479,7 @@ def live : IO (List (String × Bool)) := do
     let onPostgres ← Postgres.Testing.withReset "shelf on postgres" ShelfDb.schema migrations
         fun pg => Lanes.block do
       let db ← Postgres.Database.open
-        { pool := ← Postgres.Pool.new pg, migrations := Db.Migration.postgresFiles migrations
+        { pool := ← Postgres.Pool.new pg { max := Postgres.fitMax 10 1 (← Lanes.Http.Cores.count {}) }, migrations := Db.Migration.postgresFiles migrations
           source := some { sequence := {} } }
       try
         let problems ← db.prepareSchema ShelfDb.schema

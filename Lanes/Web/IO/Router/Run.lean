@@ -21,6 +21,13 @@ namespace Lanes.Http
 
 open Lanes.Db Std.Async
 
+/-- One literal, public GET representation whose body and headers do not depend on
+request data. Extra response headers are opt-in (for example a snapshot cursor). -/
+structure PublicSnapshot where
+  endpoint : String
+  path : List String
+  metadata : List String := []
+
 /-- Runtime options for serving a `Router S E Cmd C A` on per-core event loops.
 DB `.query`, `.watch`, and `.txn` run directly on each core's `Cores.Driver` (zero offload hop);
 `.call` and `.compute` offload off the core thread. -/
@@ -36,6 +43,10 @@ structure RouterOptions (C : Type := Empty) (A : Type := Empty) where
   metrics : BaseIO (List Metrics.Family) := pure []
   /-- Per-core WebSocket topic coalescing bounds (`WsWatch.topic`). -/
   wsTopics : WsTopic.Config := {}
+  /-- Opt in only fixed, request-independent anonymous GET endpoints consisting of a
+  single query followed by a public response. One entry per (endpoint, literal path)
+  per site, retained for at most one second. Never use for personalized data. -/
+  publicSnapshots : List PublicSnapshot := []
 
 def execOffloadIO {β : Type} (mint : String → Db.Version → List Db.Span → IO LiveToken) :
     OffloadOp β → IO β
