@@ -62,7 +62,18 @@ def s3Tests : List (String × Bool) :=
       S3.range? "bytes=2-5" 10 == some (2, 6) && S3.range? "bytes=-3" 10 == some (7, 10)
         && S3.range? "bytes=4-" 10 == some (4, 10) && S3.range? "items=1-2" 10 == none
         && S3.range? "bytes=9-12" 10 == some (9, 10) && S3.range? "bytes=10-12" 10 == none),
-    ("kit s3: an empty object has no range S3 answers", S3.range? "bytes=0-5" 0 == none) ]
+    ("kit s3: an empty object has no range S3 answers", S3.range? "bytes=0-5" 0 == none),
+    ("kit s3: a 416 says the object's size, so only an empty object's reads as the empty object",
+      let objects : S3.Objects :=
+        [("e", .empty, "text/plain", S3.etag .empty, none), ("a", "body".toUTF8, "text/plain", S3.etag "body".toUTF8, none)]
+      let got (k range : String) : S3.Answer :=
+        let i := link (S3.presign bucket creds at_ .get (key k) ⟨600, by decide⟩)
+        let request := { i.request with headers := i.request.headers ++ [("range", range)] }
+        S3.interpret (.get (key k) (some (S3.Range.span 0 5 (by decide))))
+          (S3.serve creds "test" "us-east-1" objects (S3.verb i) request).1
+      got "e" "bytes=0-5" == .object { size := 0 } .empty
+        && got "a" "items=0-5" == .refused 416 "InvalidRange"
+        && got "a" "bytes=0-5" matches .object _ _) ]
 
 /-- A form posted to the fake's bucket. -/
 def formPost (fields : List (String × String)) (file : ByteArray) : Request.Incoming :=

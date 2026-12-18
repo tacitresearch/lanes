@@ -203,6 +203,20 @@ def interpretTests : List (String × Bool) :=
         && interpret (.get k (some (.span 0 9 (by decide)))) (r 206 [("content-range", "bytes 0-4/5")] "hello")
           == .object { size := 5 } (bytes "hello")
         && interpret (.get k) (r 206 [("content-range", "bytes 0-4/5")] "hello") == .unreadable),
+    ("s3 answer: a 416 is the empty object only when it says the object holds no bytes",
+      let span := some (Range.span 0 9 (by decide))
+      let invalid (size : String) :=
+        s!"<Error><Code>InvalidRange</Code><ActualObjectSize>{size}</ActualObjectSize></Error>"
+      interpret (.get k span) (r 416 [] (invalid "0")) == .object { size := 0 } .empty
+        && interpret (.get k span) (r 416 [("content-range", "bytes */0")]) == .object { size := 0 } .empty
+        && interpret (.get k span) (r 416 [] (invalid "5")) == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416 [("content-range", "bytes */5")]) == .refused 416 ""
+        && interpret (.get k span) (r 416 [] "<Error><Code>InvalidRange</Code></Error>")
+          == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416) == .refused 416 ""
+        && interpret (.get k span) (r 416 [] "<Error><Code>AccessDenied</Code><ActualObjectSize>0</ActualObjectSize></Error>")
+          == .refused 416 "AccessDenied"
+        && interpret (.get k) (r 416 [] (invalid "0")) == .refused 416 "InvalidRange"),
     ("s3 answer: a head's size is its Content-Length",
       interpret (.head k) (r 200 [("content-length", "12")]) == .found { size := 12 }
         && interpret (.head k) (r 200) == .unreadable),

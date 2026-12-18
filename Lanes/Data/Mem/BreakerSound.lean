@@ -60,13 +60,13 @@ theorem allow_open_phase {s : State} {now_ms : Nat} (h : ¬ s.Shut now_ms) (u : 
 
 /-- **A report of an earlier round changes nothing**: a call that went before the breaker last
 opened or last tried the service neither closes it nor counts against it. -/
-theorem report_stale {s : State} {t : Ticket} {now_ms : Nat} {ok : Bool} (h : t ≠ s.ticket) :
-    step cfg s (.report t now_ms ok) = ((), s) := by
+theorem report_stale {s : State} {t : Ticket} {now_ms : Nat} {outcome : Outcome} (h : t ≠ s.ticket) :
+    step cfg s (.report t now_ms outcome) = ((), s) := by
   simp [step, h]
 
-/-- A call of this round that succeeds closes the breaker. -/
-theorem report_ok {s : State} (hs : ∀ u, s.phase ≠ .opened u) (now_ms : Nat) :
-    step cfg s (.report s.ticket now_ms true) = ((), { s with phase := .closed 0 }) := by
+/-- A call of this round that the service answers closes the breaker. -/
+theorem report_answered {s : State} (hs : ∀ u, s.phase ≠ .opened u) (now_ms : Nat) :
+    step cfg s (.report s.ticket now_ms .answered) = ((), { s with phase := .closed 0 }) := by
   rcases s with ⟨r, _ | u | u⟩
   · simp [step]
   · exact absurd rfl (hs u)
@@ -75,17 +75,17 @@ theorem report_ok {s : State} (hs : ∀ u, s.phase ≠ .opened u) (now_ms : Nat)
 /-- **That many failures in a row open it**: from `n` failures, one more that reaches the
 threshold opens it for `open_ms`, in a round of its own. -/
 theorem report_opens {s : State} {n now_ms : Nat} (hs : s.phase = .closed n) (h : cfg.threshold ≤ n + 1) :
-    step cfg s (.report s.ticket now_ms false) = ((), ⟨s.round + 1, .opened (now_ms + cfg.open_ms)⟩) := by
+    step cfg s (.report s.ticket now_ms .unanswered) = ((), ⟨s.round + 1, .opened (now_ms + cfg.open_ms)⟩) := by
   rcases s with ⟨r, p⟩; subst hs; simp [step, Nat.not_lt.mpr h]
 
 /-- A failure below the threshold is counted. -/
 theorem report_counts {s : State} {n now_ms : Nat} (hs : s.phase = .closed n) (h : n + 1 < cfg.threshold) :
-    step cfg s (.report s.ticket now_ms false) = ((), { s with phase := .closed (n + 1) }) := by
+    step cfg s (.report s.ticket now_ms .unanswered) = ((), { s with phase := .closed (n + 1) }) := by
   rcases s with ⟨r, p⟩; subst hs; simp [step, h]
 
-/-- The call that tried the service failed: the breaker opens again for `open_ms`. -/
+/-- The service did not answer the call that tried it: the breaker opens again for `open_ms`. -/
 theorem report_trying_fails {s : State} {until_ms : Nat} (hs : s.phase = .trying until_ms) (now_ms : Nat) :
-    step cfg s (.report s.ticket now_ms false) = ((), ⟨s.round + 1, .opened (now_ms + cfg.open_ms)⟩) := by
+    step cfg s (.report s.ticket now_ms .unanswered) = ((), ⟨s.round + 1, .opened (now_ms + cfg.open_ms)⟩) := by
   rcases s with ⟨r, p⟩; subst hs; simp [step]
 
 /-- The count of failures stays below the threshold. -/
@@ -111,11 +111,11 @@ theorem preserves_bounded : (breaker cfg).Preserves (Bounded cfg) where
       cases p with
       | closed n => exact hs
       | opened u | trying u => by_cases h : now_ms < u <;> simp [step, h, Bounded]
-    | report t now_ms ok =>
+    | report t now_ms outcome =>
       by_cases ht : t = ⟨r⟩
       · subst ht
-        cases p <;> cases ok
-        case closed.false n =>
+        cases p <;> cases outcome
+        case closed.unanswered n =>
           by_cases h : n + 1 < cfg.threshold <;> simp [step, State.ticket, h, Bounded]
         all_goals simp [step, State.ticket, Bounded, threshold_pos]
       · simpa [step, State.ticket, ht] using hs

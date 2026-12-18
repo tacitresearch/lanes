@@ -11,9 +11,10 @@ public import Lanes.Data.Mem
 
 A breaker in front of an outside service: before a call, ask it whether the call may go
 (`Breaker.Op.allow`), which answers with a ticket when it may, and after, tell it with that ticket
-whether the service answered (`Breaker.Op.report`). `failures` failures in a row open it: no call
-goes for `open_ms`. Then one call may go to try the service, and no other until it is told how
-that call ended, or `open_ms` passes again, when another may try. A call that succeeds closes it.
+whether the service answered (`Breaker.Op.report`, with a `Breaker.Outcome`). `failures` calls in a
+row that the service does not answer open it: no call goes for `open_ms`. Then one call may go to
+try the service, and no other until it is told how that call ended, or `open_ms` passes again, when
+another may try. A call the service answers closes it.
 
 A ticket names the round the call went in, and the breaker starts a new round each time it opens
 and each time a call goes to try the service: a report with a ticket of an earlier round changes
@@ -70,12 +71,20 @@ structure Ticket where
 /-- The ticket of a call that goes in state `s`. -/
 def State.ticket (s : State) : Ticket := ⟨s.round⟩
 
+/-- How a call the breaker let go ended. -/
+inductive Outcome where
+  /-- The service answered it, whatever it answered: a refusal is an answer. -/
+  | answered
+  /-- The service gave no answer by the call's deadline. -/
+  | unanswered
+  deriving DecidableEq, Repr, Hashable
+
 /-- What a breaker is asked. -/
 inductive Op : Type → Type where
   /-- Whether a call may go at `now_ms`: its ticket when it may. -/
   | allow (now_ms : Nat) : Op (Option Ticket)
-  /-- The call given `ticket` ended at `now_ms`: `ok` when the service answered it. -/
-  | report (ticket : Ticket) (now_ms : Nat) (ok : Bool) : Op Unit
+  /-- The call given `ticket` ended at `now_ms`, with `outcome`. -/
+  | report (ticket : Ticket) (now_ms : Nat) (outcome : Outcome) : Op Unit
 
 /-- Whether `s` lets no call go at `now_ms`. -/
 def State.Shut (s : State) (now_ms : Nat) : Prop :=
@@ -97,14 +106,14 @@ def step (cfg : Config) {β : Type} (s : State) : Op β → β × State
     | .opened until_ms | .trying until_ms =>
       if now_ms < until_ms then (Option.none, s)
       else (some ⟨s.round + 1⟩, ⟨s.round + 1, .trying (now_ms + cfg.open_ms)⟩)
-  | .report ticket now_ms ok =>
+  | .report ticket now_ms outcome =>
     if ticket ≠ s.ticket then ((), s)
-    else match s.phase, ok with
-      | .closed _, true | .trying _, true => ((), { s with phase := .closed 0 })
-      | .closed n, false =>
+    else match s.phase, outcome with
+      | .closed _, .answered | .trying _, .answered => ((), { s with phase := .closed 0 })
+      | .closed n, .unanswered =>
         if n + 1 < cfg.threshold then ((), { s with phase := .closed (n + 1) })
         else ((), ⟨s.round + 1, .opened (now_ms + cfg.open_ms)⟩)
-      | .trying _, false => ((), ⟨s.round + 1, .opened (now_ms + cfg.open_ms)⟩)
+      | .trying _, .unanswered => ((), ⟨s.round + 1, .opened (now_ms + cfg.open_ms)⟩)
       | .opened _, _ => ((), s)
 
 end Breaker

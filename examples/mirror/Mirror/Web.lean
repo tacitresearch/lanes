@@ -97,7 +97,8 @@ def file (name : String) (now_ms : Nat) :
     return served body "hit"
   let some ticket ← Http.HandlerM.mem (.left (.allow now_ms)) | return shut
   let reply ← Http.HandlerM.call (.get key) get_ms
-  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) (reply matches .answer _)))
+  let outcome : Mem.Breaker.Outcome := match reply with | .answer _ => .answered | .unknown => .unanswered
+  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) outcome))
   match reply with
   | .answer (.object body) =>
     if body.size ≤ cacheable_bytes then Http.HandlerM.mem (.right (.put now_ms name body))

@@ -148,8 +148,8 @@ private def listXml (objects : Objects) (query : List (String × String)) : Byte
         else "") ++ "</ListBucketResult>").toUTF8
 
 /-- The bytes `[first, stop)` of an object of `size` bytes that the `Range` header `header` asks
-for, or none when S3 answers it `416`: a header it does not read, or a range with no byte of the
-object in it, as every range of an empty object is. -/
+for, or none when S3 answers it `416` with `InvalidRange` and the object's size: a header it does
+not read, or a range with no byte of the object in it, as every range of an empty object is. -/
 def range? (header : String) (size : Nat) : Option (Nat × Nat) :=
   let span? : Option (Nat × Nat) :=
     match (header.drop 6).toString.splitOn "-", header.startsWith "bytes=" with
@@ -191,7 +191,10 @@ def range? (header : String) (size : Nat) : Option (Nat × Nat) :=
         | some (some (first, stop)) =>
           let contentRange := s!"bytes {first}-{stop - 1}/{body.size}"
           (answer 206 [("Content-Type", type), ("Content-Range", contentRange)] (body.extract first stop), objects)
-        | some none => (failure 416 "InvalidRange", objects)
+        | some none =>
+          (answer 416 [("Content-Type", "application/xml")]
+            (s!"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>InvalidRange</Code>"
+              ++ s!"<ActualObjectSize>{body.size}</ActualObjectSize></Error>").toUTF8, objects)
         | none => (answer 200 [("Content-Type", type), ("ETag", e)] body, objects)
       | "HEAD", some (body, type, e, sum) =>
         let asked := r.headers.lookup "x-amz-checksum-mode" == some "ENABLED"

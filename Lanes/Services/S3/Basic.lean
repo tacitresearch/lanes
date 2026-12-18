@@ -438,8 +438,21 @@ def rangeAnswered (range : Option Range) (r : Response) : Bool :=
   | some (some n) => n == r.body.size
   | _ => false
 
+/-- Whether `r`, a `416`, shows that the object holds no bytes, so every range of it is empty: a
+`Content-Range` of `bytes */0` (RFC 9110 §14.4), or S3's `InvalidRange` with an `ActualObjectSize`
+of `0`. -/
+def emptyShown (r : Response) : Bool :=
+  r.status == 416 &&
+    (r.header? "content-range" == some "bytes */0" ||
+      match (String.fromUTF8? r.body).bind Xml.parse with
+      | some root =>
+        root.name == "Error" && root.text? "Code" == some "InvalidRange"
+          && (root.text? "ActualObjectSize").bind decimal? == some 0
+      | none => false)
+
 -- A `HEAD` answer has no body, so its `404` cannot say that the bucket is gone.
 -- A `206` is an object only when it is the range asked for: else the bytes may be part of one.
+-- A `416` to a range is the empty object only when it shows the object holds no bytes.
 @[no_expose] def interpret (op : Op) (r : Response) : Answer :=
   let ok := r.status == 200
   match op with
@@ -447,6 +460,7 @@ def rangeAnswered (range : Option Range) (r : Response) : Bool :=
   | .get _ range =>
     if ok || (r.status == 206 && rangeAnswered range r) then .object (info r r.body.size) r.body
     else if r.status == 206 then .unreadable
+    else if range.isSome && emptyShown r then .object { size := 0 } .empty
     else if r.status == 404 && errorCode r.body ∈ ["NoSuchKey", ""] then .missing
     else refusal r
   | .head .. =>

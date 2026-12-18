@@ -161,8 +161,9 @@ def routeTests : List (String × Bool) :=
 /-- The breaker and the cache at their bounds and one past them. -/
 def libraryTests : List (String × Bool) :=
   let b := Mem.breaker { failures := 2, open_ms := 100 }
-  let report (s : Mem.Breaker.State) (t : Nat) (ok : Bool) := (b.step s (.report s.ticket t ok)).2
-  let fail (s : Mem.Breaker.State) (t : Nat) := report s t false
+  let report (s : Mem.Breaker.State) (t : Nat) (outcome : Mem.Breaker.Outcome) :=
+    (b.step s (.report s.ticket t outcome)).2
+  let fail (s : Mem.Breaker.State) (t : Nat) := report s t .unanswered
   let allow (s : Mem.Breaker.State) (t : Nat) := b.step s (.allow t)
   let once := fail b.init 0
   let twice := fail once 10
@@ -170,10 +171,10 @@ def libraryTests : List (String × Bool) :=
   let (tries, trying) := allow twice 110
   let (second, _) := allow trying 111
   let (afterTry, _) := allow (fail trying 120) 219
-  let (closedAgain, _) := allow (report trying 121 true) 122
-  let (lateClosed, _) := allow (b.step twice (.report b.init.ticket 50 true)).2 51
+  let (closedAgain, _) := allow (report trying 121 .answered) 122
+  let (lateClosed, _) := allow (b.step twice (.report b.init.ticket 50 .answered)).2 51
   let (_, retrying) := allow trying 210
-  let (lateTry, _) := allow (b.step retrying (.report trying.ticket 211 true)).2 212
+  let (lateTry, _) := allow (b.step retrying (.report trying.ticket 211 .answered)).2 212
   let c := Mem.cache String Nat { capacity := 2, ttl_ms := 50 }
   let put (s : List (Mem.Cache.Entry String Nat)) (t : Nat) (k : String) (v : Nat) := (c.step s (.put t k v)).2
   let get (s : List (Mem.Cache.Entry String Nat)) (t : Nat) (k : String) := (c.step s (.get t k)).1
@@ -185,9 +186,9 @@ def libraryTests : List (String × Bool) :=
     ("Mem.breaker: no second call goes while one tries", second.isNone),
     ("Mem.breaker: a failed try opens it again", afterTry.isNone),
     ("Mem.breaker: a try that succeeds closes it", closedAgain.isSome),
-    ("Mem.breaker: a late success of a call that went before it opened does not close it",
+    ("Mem.breaker: a late answer to a call that went before it opened does not close it",
       lateClosed.isNone),
-    ("Mem.breaker: a late success of an earlier try does not end the next", lateTry.isNone),
+    ("Mem.breaker: a late answer to an earlier try does not end the next", lateTry.isNone),
     ("Mem.cache: at capacity it holds every entry", get two 3 "a" == some 1 && get two 3 "b" == some 2),
     ("Mem.cache: one past capacity forgets the oldest", get three 3 "a" == none && three.length == 2),
     ("Mem.cache: a value is answered until its time passes, and not after",

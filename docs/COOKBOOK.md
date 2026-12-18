@@ -489,9 +489,9 @@ state (`Check.Service.memInvariant`).
 The library has two memories to start from, each with its bounds proved: `Mem.cache K V cfg`
 (at most `capacity` entries, each for at most `ttl_ms`: `Mem.Cache.preserves_bounded`,
 `Mem.Cache.get_put`) and `Mem.breaker cfg` (no call while open: `Mem.Breaker.allow_shut`; opened
-by `failures` in a row: `Mem.Breaker.report_opens`). A call the breaker lets go gets a ticket, which
-its report names, so a late report of a call from before the breaker last opened changes nothing
-(`Mem.Breaker.report_stale`). `Mem.both` keeps two side by side, its operations `.left` and
+by `failures` calls in a row reported `.unanswered`: `Mem.Breaker.report_opens`). A call the breaker
+lets go gets a ticket, which its report names, so a late report of a call from before the breaker
+last opened changes nothing (`Mem.Breaker.report_stale`). `Mem.both` keeps two side by side, its operations `.left` and
 `.right`, and `Mem.Preserves.both` keeps each one's invariant:
 
 ```lean
@@ -507,7 +507,8 @@ def file (name : String) (now_ms : Nat) : Http.HandlerM.Of Unit Empty Db.NoCmd C
   let some ticket ← Http.HandlerM.mem (.left (.allow now_ms)) | return shut
   let reply ← Http.HandlerM.call (.get key) 5_000
   -- No clock is read after a call: it is reported as ended at its deadline.
-  Http.HandlerM.mem (.left (.report ticket (now_ms + 5_000) (reply matches .answer _)))
+  let outcome : Mem.Breaker.Outcome := match reply with | .answer _ => .answered | .unknown => .unanswered
+  Http.HandlerM.mem (.left (.report ticket (now_ms + 5_000) outcome))
   ...
 ```
 

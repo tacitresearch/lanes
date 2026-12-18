@@ -88,7 +88,7 @@ theorem file_answered (lb : Loopback Unit Empty Db.NoCmd MirrorCall MirrorReply 
   simp only at hfound
   by_cases hsize : body.size ≤ cacheable_bytes <;>
     simp [file, memory, hkey, hmiss, Mem.Breaker.allow_open hopen, hfound, hsize, Holds,
-      Mem.Breaker.report_ok (Mem.Breaker.allow_open_phase hopen)]
+      Mem.Breaker.report_answered (Mem.Breaker.allow_open_phase hopen)]
 
 /-- **The bucket's refusal is an answer**: run as in `file_answered`, when the bucket answers
 `refused`, the handler answers `refused`, and the breaker the call left is closed with no failure
@@ -107,7 +107,7 @@ theorem file_refused_by_bucket (lb : Loopback Unit Empty Db.NoCmd MirrorCall Mir
   cases lb; dsimp only [Holds] at hmem; subst hmem
   simp only at hrefused
   simp [file, memory, hkey, hmiss, Mem.Breaker.allow_open hopen, hrefused, Holds,
-    Mem.Breaker.report_ok (Mem.Breaker.allow_open_phase hopen)]
+    Mem.Breaker.report_answered (Mem.Breaker.allow_open_phase hopen)]
 
 /-- **The calls in a row the bucket does not answer open the breaker**: run in `Loopback` on an
 instance whose breaker has counted one failure fewer than `breakerConfig.failures` and whose cache
