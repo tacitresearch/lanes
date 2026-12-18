@@ -759,6 +759,7 @@ lanes_gate [
   Lanes.Http.AuthScheme.resolves_of_admittedBy,
   Lanes.Http.Loopback.ReadFault.answer_answers,
   Lanes.Http.Loopback.ofSchema_runQuery_answers,
+  Lanes.Http.Loopback.restart_outside,
   Lanes.Http.PathPat.disjoint_sound,
   Lanes.Http.Route.disjoint_of_pattern,
   Lanes.Http.MountedEndpoint.disjoint_sound,

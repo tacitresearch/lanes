@@ -11,9 +11,9 @@ lanes_gate [Lanes.Secret.toString_eq]
 
 -- Lanes.Data.Mem.BreakerSound
 lanes_gate [
-  Lanes.Mem.Breaker.admit_shut,
-  Lanes.Mem.Breaker.admit_open,
-  Lanes.Mem.Breaker.admit_trying,
+  Lanes.Mem.Breaker.allow_shut,
+  Lanes.Mem.Breaker.allow_open,
+  Lanes.Mem.Breaker.allow_trying,
   Lanes.Mem.Breaker.report_opens,
   Lanes.Mem.Breaker.report_counts,
   Lanes.Mem.Breaker.preserves_bounded

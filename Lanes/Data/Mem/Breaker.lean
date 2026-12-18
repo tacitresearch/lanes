@@ -10,7 +10,7 @@ public import Lanes.Data.Mem
 # A circuit breaker in process memory
 
 A breaker in front of an outside service: before a call, ask it whether the call may go
-(`Breaker.Op.admit`), and after, tell it whether the service answered (`Breaker.Op.report`).
+(`Breaker.Op.allow`), and after, tell it whether the service answered (`Breaker.Op.report`).
 `failures` failures in a row open it: no call goes for `open_ms`. Then one call may go to try
 the service, and no other until it is told how that call ended, or `open_ms` passes again, when
 another may try. A call that succeeds closes it.
@@ -20,9 +20,9 @@ what a breaker is for: an instance that keeps calling a service that does not an
 request for each call's whole deadline, and the breaker answers at once instead.
 
 Proved (`Lanes/Data/Mem/BreakerSound.lean`): no call goes while it is open
-(`Breaker.admit_shut`); the count of failures stays below `failures` (`Breaker.preserves_bounded`);
+(`Breaker.allow_shut`); the count of failures stays below `failures` (`Breaker.preserves_bounded`);
 that many failures in a row open it (`Breaker.report_opens`); and a call goes when it is not open
-(`Breaker.admit_open`).
+(`Breaker.allow_open`).
 -/
 
 @[expose] public section
@@ -52,7 +52,7 @@ inductive State where
 /-- What a breaker is asked. -/
 inductive Op : Type → Type where
   /-- Whether a call may go at `now_ms`. -/
-  | admit (now_ms : Nat) : Op Bool
+  | allow (now_ms : Nat) : Op Bool
   /-- A call that went ended at `now_ms`: `ok` when the service answered it. -/
   | report (now_ms : Nat) (ok : Bool) : Op Unit
 
@@ -69,7 +69,7 @@ def Config.threshold (cfg : Config) : Nat := max cfg.failures 1
 
 /-- Answer `op` in state `s`. -/
 def step (cfg : Config) {β : Type} (s : State) : Op β → β × State
-  | .admit now_ms =>
+  | .allow now_ms =>
     match s with
     | .closed n => (true, .closed n)
     | .opened until_ms | .trying until_ms =>

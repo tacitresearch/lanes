@@ -24,6 +24,21 @@ variable {K V : Type} [BEq K] {cfg : Config}
 @[simp] theorem cache_step {β : Type} (s : List (Entry K V)) (op : Op K V β) :
     (cache K V cfg).step s op = step cfg s op := rfl
 
+/-- A get answers the value of the first live entry under its key, and forgets the entries whose
+time has passed. -/
+@[simp] theorem step_get (s : List (Entry K V)) (now_ms : Nat) (key : K) :
+    step cfg s (.get now_ms key) = ((live now_ms s |>.find? (·.key == key)).map (·.value), live now_ms s) :=
+  rfl
+
+/-- A put holds its value first, in place of any under its key, and keeps at most `capacity`. -/
+@[simp] theorem step_put (s : List (Entry K V)) (now_ms : Nat) (key : K) (value : V) :
+    step cfg s (.put now_ms key value) =
+      ((), (⟨key, value, now_ms + cfg.ttl_ms⟩ :: (live now_ms s).filter (!·.key == key)).take cfg.capacity) :=
+  rfl
+
+@[simp] theorem step_erase (s : List (Entry K V)) (key : K) :
+    step cfg s (.erase key) = ((), s.filter (!·.key == key)) := rfl
+
 /-- **The cache never holds more than `capacity` entries**, in every state it reaches. -/
 theorem preserves_bounded : (cache K V cfg).Preserves (fun s => s.length ≤ cfg.capacity) where
   init := Nat.zero_le _

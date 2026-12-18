@@ -300,6 +300,7 @@ jobs:
             packages: >-
               examples/payments
               examples/shelf
+              examples/mirror
           - group: web
             packages: >-
               examples/chat

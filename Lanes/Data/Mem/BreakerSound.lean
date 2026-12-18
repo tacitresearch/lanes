@@ -26,24 +26,24 @@ variable {cfg : Config}
 
 /-- **No call goes while the breaker is open**: asked at a time it is shut, it answers `false`
 and stays as it was. -/
-theorem admit_shut {s : State} {now_ms : Nat} (h : s.Shut now_ms) :
-    step cfg s (.admit now_ms) = (false, s) := by
+theorem allow_shut {s : State} {now_ms : Nat} (h : s.Shut now_ms) :
+    step cfg s (.allow now_ms) = (false, s) := by
   cases s <;> simp_all [State.Shut, step]
 
 /-- **A call goes when the breaker is not open.** -/
-theorem admit_open {s : State} {now_ms : Nat} (h : ¬ s.Shut now_ms) :
-    (step cfg s (.admit now_ms)).1 = true := by
+theorem allow_open {s : State} {now_ms : Nat} (h : ¬ s.Shut now_ms) :
+    (step cfg s (.allow now_ms)).1 = true := by
   cases s with
   | closed => rfl
   | opened u | trying u => simp only [State.Shut] at h; simp [step, h]
 
-@[simp] theorem admit_closed (n now_ms : Nat) : step cfg (.closed n) (.admit now_ms) = (true, .closed n) :=
+@[simp] theorem allow_closed (n now_ms : Nat) : step cfg (.closed n) (.allow now_ms) = (true, .closed n) :=
   rfl
 
 /-- A call that goes after the breaker was open tries the service, and holds it shut for
 `open_ms`: no other call goes before then. -/
-theorem admit_trying {s : State} {now_ms : Nat} (hs : ∀ n, s ≠ .closed n) (h : ¬ s.Shut now_ms) :
-    (step cfg s (.admit now_ms)).2 = .trying (now_ms + cfg.open_ms) := by
+theorem allow_trying {s : State} {now_ms : Nat} (hs : ∀ n, s ≠ .closed n) (h : ¬ s.Shut now_ms) :
+    (step cfg s (.allow now_ms)).2 = .trying (now_ms + cfg.open_ms) := by
   cases s with
   | closed n => exact absurd rfl (hs n)
   | opened u | trying u => simp only [State.Shut] at h; simp [step, h]
@@ -76,12 +76,16 @@ def Bounded (cfg : Config) : State → Prop
 theorem threshold_pos (cfg : Config) : 0 < cfg.threshold :=
   Nat.lt_of_lt_of_le Nat.one_pos (Nat.le_max_right _ _)
 
+/-- A breaker set to open after at least one failure opens after that many. -/
+theorem threshold_of_pos {cfg : Config} (h : 0 < cfg.failures) : cfg.threshold = cfg.failures :=
+  Nat.max_eq_left h
+
 /-- **The breaker's count of failures stays below its threshold**, in every state it reaches. -/
 theorem preserves_bounded : (breaker cfg).Preserves (Bounded cfg) where
   init := threshold_pos cfg
   step s op hs := by
     cases op with
-    | admit now_ms =>
+    | allow now_ms =>
       cases s with
       | closed n => exact hs
       | opened u | trying u => by_cases h : now_ms < u <;> simp [step, h, Bounded]

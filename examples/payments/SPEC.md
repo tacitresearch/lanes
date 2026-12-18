@@ -27,6 +27,7 @@ Commands (the top-level write transactions):
   - GET `/orders/:int64` (`orderStatus`): anonymous
   - POST `/stripe/webhook` (`stripeWebhook`): anonymous, CSRF check off
   - Auth scheme in `Shop.Web.subRouter`: none (no request is logged in)
+  - Process memory: none
 
 ## 4. Gated theorems (statements, without proofs)
 - `Shop.charged_at_most_once`: **An order is charged at most once.** In every state `Check.Service.model` reaches of the shop's charge workers beside any tasks that commit only the shop's router commands and call nothing outside, and the payment service's model: the service has made at most one payment for each order, seen or not. Every interleaving of the tasks' steps is a run, with crashes, store calls failed or not answered that commit late or never, attempts not answered, webhooks, and moves of the clock. The payment service's model keeps every idempotency key for good; beside a Stripe that forgets them, see `Shop.Expiry.charged_at_most_once`.

@@ -1,0 +1,106 @@
+import Lanes.Check
+import Lanes.Outside.ObjectStore
+import Mirror.Web
+
+/-! The mirror as `Check.Service.ofApp` runs it, on as many instances as asked, each with its own
+memory, against its bucket modelled as `Outside.ObjectStore.server`, and the properties its model
+check searches. The proofs and the tests import it; `Main` does not. -/
+
+namespace Mirror
+
+open Lanes Lanes.Check Web
+
+/-- What the bucket may hold under each name, and the calls to it still open. -/
+abbrev BucketState := Outside.ObjectStore.State String ByteArray
+
+/-- A bucket that holds `files`, as if a put of each had been answered before the mirror
+started. -/
+def stocked (files : List (String × ByteArray)) : BucketState :=
+  { Outside.ObjectStore.server.init with
+    settled := files.map fun (name, body) => (name, [some body])
+    sent := files }
+
+/-- The bucket as the mirror calls it: `Outside.ObjectStore.server` from `stocked files`, a
+`MirrorCall.get` its get, answered with an object it may hold or, when it may hold none,
+`missing`. -/
+def bucket (files : List (String × ByteArray)) :
+    Model.Rpc.Server BucketState MirrorCall MirrorReply Empty where
+  init := stocked files
+  receive d c := match c.request with
+    | .get name => Outside.ObjectStore.server.receive d ⟨c.id, c.deadline_ms, .get name⟩
+  answer d id
+    | .object body => Outside.ObjectStore.server.answer d id (.found body)
+    | .missing => Outside.ObjectStore.server.answer d id .missing
+
+/-- The answers `bucket` may give to the open call `id`: each object its name may hold, and
+`missing` when it may hold none. -/
+def bucketAnswers (d : BucketState) (id : Nat) : List MirrorReply :=
+  match d.open_.find? (·.call == id) with
+  | some ⟨_, .get name, _⟩ =>
+    (d.possible name).map fun | some body => .object body | none => .missing
+  | _ => []
+
+/-- The mirror writes nothing. -/
+abbrev writes : App.Writes Unit Empty Db.NoCmd := App.Writes.unit
+
+/-- `bucket` as `Service.ofApp` calls it: a route's call is the bucket's; the mirror has no
+workers to call it. -/
+def appBucket (files : List (String × ByteArray)) :
+    Model.Rpc.Server BucketState (Service.AppCall writes MirrorCall)
+      (Service.AppReply writes MirrorReply) Empty where
+  init := (bucket files).init
+  receive d c := match c.request with
+    | .route q => (bucket files).receive d ⟨c.id, c.deadline_ms, q⟩
+    | .worker .. => d
+  answer d id
+    | .route a => (bucket files).answer d id a
+    | .worker .. => none
+
+/-- What the model check reads off an answer: its status, its body as text, and whether the cache
+served it (`x-mirror-cache`). -/
+structure Answered where
+  status : Nat
+  body : String
+  cache : Option String
+  deriving DecidableEq, Hashable, Repr
+
+def Answered.of (r : Http.Response) : Answered :=
+  ⟨r.status, (String.fromUTF8? r.body).getD "", r.headers.lookup "x-mirror-cache"⟩
+
+/-- `GET /f/<name>`. -/
+def get (name : String) : Http.Request := { method := .get, path := ["f", name] }
+
+/-- The bytes of `text`. -/
+def bytes (text : String) : ByteArray := text.toUTF8
+
+/-- The mirror as `Check.Service.model` runs it: `requests` through `Web.router` on `instances`
+instances, under `faults`, against a bucket holding `files`. -/
+def service (files : List (String × ByteArray)) (requests : List Http.Request)
+    (instances : Nat := 1) (faults : Service.Faults := {}) :=
+  Service.ofApp writes router () requests Answered.of { faults, instances } (appBucket files)
+    fun d id => (bucketAnswers d id).map .route
+
+/-- A state of `service`'s runs. -/
+abbrev State := Service.State (Service.AppTask writes) Unit (Service.AppReply writes MirrorReply)
+  (Service.AppResult writes Answered) BucketState MemState
+
+/-- The answers given so far. -/
+def answered (s : State) : List Answered :=
+  s.results.filterMap fun | (_, .response a) => some a | _ => none
+
+/-- Every task has ended. -/
+def idle (s : State) : Bool := s.todo.isEmpty && s.tasks.isEmpty && s.lost.isEmpty
+
+/-- What every state of the model check must hold, over `requests` requests: every file served,
+from the bucket or the cache, holds bytes a put sent to the bucket; and a file the cache serves
+and a request the breaker refuses each make no call, so the calls, the files the cache served and
+the requests refused together are never more than the requests. -/
+def safety (requests : Nat) : List (Check.Property State) :=
+  [ .always "every file served holds bytes a put sent to the bucket" fun s =>
+      (answered s).all fun a =>
+        a.status != 200 || s.outside.sent.any fun (_, body) => String.fromUTF8? body == some a.body,
+    .always "a file the cache serves and a request the breaker refuses make no call" fun s =>
+      s.nextCall + ((answered s).filter fun a => a.cache == some "hit" || a.status == 503).length
+        ≤ requests ]
+
+end Mirror

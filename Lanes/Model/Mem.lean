@@ -86,6 +86,9 @@ namespace Held
 @[simp] theorem step_now {β : Type} (h : Held Op) (op : Op β) :
     (h.step op).2.now = (h.mem.step h.now op).2 := rfl
 @[simp] theorem restart_now (h : Held Op) : h.restart.now = h.mem.init := rfl
+/-- A memory held as `m` at `s` answers `op` as `m` does there. -/
+@[simp] theorem step_mk {β : Type} (m : Mem Op M) (s : M) (op : Op β) :
+    (⟨M, m, s⟩ : Held Op).step op = ((m.step s op).1, ⟨M, m, (m.step s op).2⟩) := rfl
 
 end Held
 

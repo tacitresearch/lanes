@@ -47,6 +47,7 @@ Commands (the top-level write transactions):
   - GET `/api/u/:any` (`api-profile`): anonymous
   - Auth scheme in `Rookery.Web.apiSubRouter`: `Rookery.Web.apiAuth`
   - Auth scheme in `Rookery.Web.browserSubRouter`: `Rookery.Web.browserAuth`
+  - Process memory: none
 
 ## 4. Gated theorems (statements, without proofs)
 - `Rookery.others_kept`: **A command changes only its account's rows.** A command that commits leaves every other account's rows as they were, in the six tables of accounts, and every failed log-in row but its visitor's when it is a log-in, and every one when it is not.
@@ -274,7 +275,7 @@ Commands (the top-level write transactions):
                       ∀ (g : Rookery.Generation), c.op.token? = some g → g = raw.user.generation)
               eff
   ```
-- `Rookery.Web.profile_confidential`: **Per-route read confidentiality on `GET /u/<name>` (`Rookery.Web.profile_confidential`).** Across any two `Loopback` states serving `Web.router s` at the same `now_ms`, `rngCounter`, `nextCall`, `runCall`, and `mint`, whose stores may fail or not answer a read by one rule (`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row but whether it is there (its hash, token and API counter included), `failures`, `apiKeys`, `windows`, every other account's posts, every other session, and every follow row but the viewer's of `whom` differ arbitrarily — if `lb₁.db` and `lb₂.db` agree on whether `whom` has an account (`members.contains`, the one thing of its row a profile reads), on `whom`'s posts and, for the member and session the request's cookie names (`AuthScheme.extract`), on that session's row and whether the member follows `whom`, `Loopback.send` produces the exact same `Http.Response`.
+- `Rookery.Web.profile_confidential`: **Per-route read confidentiality on `GET /u/<name>` (`Rookery.Web.profile_confidential`).** Across any two `Loopback` states serving `Web.router s` at the same `now_ms`, `rngCounter`, `nextCall`, `outside`, and `mint`, whose stores may fail or not answer a read by one rule (`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row but whether it is there (its hash, token and API counter included), `failures`, `apiKeys`, `windows`, every other account's posts, every other session, and every follow row but the viewer's of `whom` differ arbitrarily — if `lb₁.db` and `lb₂.db` agree on whether `whom` has an account (`members.contains`, the one thing of its row a profile reads), on `whom`'s posts and, for the member and session the request's cookie names (`AuthScheme.extract`), on that session's row and whether the member follows `whom`, `Loopback.send` produces the exact same `Http.Response`.
   ```lean
   ∀ (s : Rookery.Web.Settings)
     (lb₁ lb₂ : Lanes.Http.Loopback Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd)

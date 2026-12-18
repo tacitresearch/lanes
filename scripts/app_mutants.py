@@ -328,6 +328,44 @@ MUTANTS = [
      "def delete : Route FileId := .post (\"files\" /> file </ \"delete\")",
      "def delete : Route FileId := .post (\"files\" /> file </ \"uploaded\")"),
 
+    # examples/mirror has no store and no command: its route reads a file through the instance's
+    # cache and breaker (`Mem`), and the call that reads it from S3.
+    ("mirror cache: a file in the cache is not served from it", "examples/mirror/Mirror/Web.lean",
+     "  if let some body ← Http.HandlerM.mem (.right (.get now_ms name)) then",
+     "  if let some body ← (pure none : Http.HandlerM.Of Unit Empty Db.NoCmd MirrorCall MirrorReply "
+     "MemOp (Option ByteArray)) then"),
+    ("mirror cache: a file whose time has passed is served", "examples/mirror/Mirror/Web.lean",
+     "  if let some body ← Http.HandlerM.mem (.right (.get now_ms name)) then",
+     "  if let some body ← Http.HandlerM.mem (.right (.get 0 name)) then"),
+    ("mirror cache: a file from the cache is said to come from the bucket",
+     "examples/mirror/Mirror/Web.lean",
+     "    return served body \"hit\"",
+     "    return served body \"miss\""),
+    ("mirror cache: a file the bucket answers with is not kept", "examples/mirror/Mirror/Web.lean",
+     "    if body.size ≤ cacheable_bytes then Http.HandlerM.mem (.right (.put now_ms name body))",
+     "    if body.size ≤ cacheable_bytes then pure ()"),
+    ("mirror cache: a file larger than cacheable_bytes is kept", "examples/mirror/Mirror/Web.lean",
+     "    if body.size ≤ cacheable_bytes then Http.HandlerM.mem",
+     "    if body.size ≤ cacheable_bytes + 1 then Http.HandlerM.mem"),
+    ("mirror breaker: a call goes while the breaker is open", "examples/mirror/Mirror/Web.lean",
+     "  unless ← Http.HandlerM.mem (.left (.allow now_ms)) do",
+     "  unless ← (pure true : Http.HandlerM.Of Unit Empty Db.NoCmd MirrorCall MirrorReply MemOp Bool) do"),
+    ("mirror breaker: a call the bucket does not answer is reported answered",
+     "examples/mirror/Mirror/Web.lean",
+     "  Http.HandlerM.mem (.left (.report now_ms (reply matches .answer _)))",
+     "  Http.HandlerM.mem (.left (.report now_ms true))"),
+    ("mirror breaker: no call is reported", "examples/mirror/Mirror/Web.lean",
+     "  Http.HandlerM.mem (.left (.report now_ms (reply matches .answer _)))",
+     "  pure ()"),
+    ("mirror router: two routes answer one request", "examples/mirror/Mirror/Web.lean",
+     "    .read \"file\" Routes.file .anon fun r => file r.captures.text r.arrived_ms ]",
+     "    .read \"file\" Routes.file .anon fun r => file r.captures.text r.arrived_ms,\n"
+     "    .read \"again\" Routes.file .anon fun _ => return shut ]"),
+    ("mirror serve: an object the bucket does not hold is said not answered",
+     "examples/mirror/Mirror/Serve.lean",
+     "  | some .missing => return .answer .missing",
+     "  | some .missing => return .unknown"),
+
     # examples/payments: the commands `place` and `webhook`, what the charge worker records,
     # whether an attempt is sent (`Shop.Config.send`), and the webhook's signature at the router.
     ("payments place: the order is stored as paid", "examples/payments/Shop/Domain.lean",
@@ -788,6 +826,10 @@ TESTED = {
     "rookery logIn: the newest session is closed, not the oldest":
         "`logIn_commits` leaves open which sessions a log-in at the limit closes: "
         "the order is a merge sort of a scan, with no lemma about either",
+    "mirror serve: an object the bucket does not hold is said not answered":
+        "`performCall` is the IO adapter, which no theorem states (the theorems are of the route "
+        "given the bucket's answer): the served test asks the fake S3 for a name it holds nothing "
+        "under, and for `404`",
     "counter increment: the page answered at the limit has no element the form's htmx targets":
         "a view's markup has no theorem: that each `hx-target` id is on the page it is rendered "
         "on is `Page.missingTargets`, which the test asks of the page answered at the limit",

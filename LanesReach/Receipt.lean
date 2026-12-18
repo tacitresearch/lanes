@@ -526,6 +526,36 @@ private def subRoutersOf (facts : Facts) (isSub : Name → Bool) (c : Name) : Li
       if (moduleOf facts.env n).any facts.scope.judged then work := n :: work
   return (found.qsort (·.toString < ·.toString)).toList
 
+/-- What a router keeps in process memory: the memory its `Mem.Of` instance gives, the state it
+holds, and the gated theorems that say what it keeps within (`Mem.Preserves` of it). -/
+private structure MemLine where
+  mem : Expr
+  state : Expr
+  boundedBy : List Name
+
+/-- What the router or sub-router `c` keeps in process memory: from the operations its type names
+(`L`, its last argument), none for `Mem.None`, else the memory its `Mem.Of` instance gives and the
+theorems of `gated` that state a `Mem.Preserves` of it. `none` when its type or its instance was
+not read. -/
+private def memoryOf (c : Name) (gated : List Name) : MetaM (Option (Option MemLine)) := do
+  let info ← getConstInfo c
+  Meta.forallTelescope info.type fun _ ty => do
+    let mut ty := ty
+    for _ in [0:16] do
+      if ty.isAppOf `Lanes.Http.Router || ty.isAppOf `Lanes.Http.SubRouter then break
+      let some unfolded ← Meta.unfoldDefinition? ty | return none
+      ty := unfolded
+    let some ops := ty.getAppArgs.back? | return none
+    if ops.isConstOf `Lanes.Mem.None then return some none
+    let state ← Meta.mkFreshTypeMVar
+    let some inst ← Meta.synthInstance? (mkApp2 (mkConst `Lanes.Mem.Of) ops state) | return none
+    let state ← instantiateMVars state
+    let mem ← Meta.withTransparency .instances <| Meta.whnf (mkApp3 (mkConst `Lanes.Mem.Of.mem) ops state inst)
+    let env ← getEnv
+    let boundedBy := gated.filter fun t => (env.find? t).any fun thm =>
+      (thm.type.find? fun e => e.isAppOfArity `Lanes.Mem.Preserves 4 && e.getArg! 2 == mem).isSome
+    return some (some { mem, state, boundedBy })
+
 /-- The lines every receipt starts with: what it is, and what it does not show. -/
 def header (appName : String) : List String :=
   [s!"# What is proved of `{appName}`",
@@ -623,6 +653,15 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
       let some (.defnInfo def_) := env.find? d | continue
       for scheme in ← authSchemes env def_.value do
         out := out.push s!"  - Auth scheme in `{d}`: {scheme}"
+    match (← runMeta env (memoryOf c gated)).join with
+    | none => out := out.push "  - Its process memory was not read: its type, or its `Mem.Of` instance, did not reduce."
+    | some none => out := out.push "  - Process memory: none"
+    | some (some line) =>
+      let kept := if line.boundedBy.isEmpty then
+          "**no gated theorem says what it keeps within** (`Mem.Preserves`)"
+        else "kept within by " ++ ", ".intercalate (line.boundedBy.map fun t => s!"`{t}`")
+      out := out.push s!"  - Process memory: `{← ppType env appModule line.mem}`, holding \
+        `{← ppType env appModule line.state}`, each instance's own and lost when it restarts; {kept}"
   out := out.push ""
 
   out := out.push "## 4. Gated theorems (statements, without proofs)"

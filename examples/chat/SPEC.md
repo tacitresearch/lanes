@@ -25,6 +25,7 @@ Commands (the top-level write transactions):
   - POST `/say` (`say`): anonymous, CSRF checked
   - GET `/style.css`, `/_lanes/htmx.js` (`assets`): anonymous
   - Auth scheme in `Chat.Web.subRouter`: none (no request is logged in)
+  - Process memory: none
 
 ## 4. Gated theorems (statements, without proofs)
 - `Chat.cmd_preserves`: Every command keeps every stored line valid text under its own id, and the room within `config.kept` lines.

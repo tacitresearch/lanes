@@ -162,20 +162,20 @@ def routeTests : List (String × Bool) :=
 def libraryTests : List (String × Bool) :=
   let b := Mem.breaker { failures := 2, open_ms := 100 }
   let fail (s : Mem.Breaker.State) (t : Nat) := (b.step s (.report t false)).2
-  let admit (s : Mem.Breaker.State) (t : Nat) := b.step s (.admit t)
+  let allow (s : Mem.Breaker.State) (t : Nat) := b.step s (.allow t)
   let once := fail b.init 0
   let twice := fail once 10
-  let (tooSoon, _) := admit twice 109
-  let (tries, trying) := admit twice 110
-  let (second, _) := admit trying 111
-  let (afterTry, _) := admit (fail trying 120) 219
-  let (closedAgain, _) := admit (b.step trying (.report 121 true)).2 122
+  let (tooSoon, _) := allow twice 109
+  let (tries, trying) := allow twice 110
+  let (second, _) := allow trying 111
+  let (afterTry, _) := allow (fail trying 120) 219
+  let (closedAgain, _) := allow (b.step trying (.report 121 true)).2 122
   let c := Mem.cache String Nat { capacity := 2, ttl_ms := 50 }
   let put (s : List (Mem.Cache.Entry String Nat)) (t : Nat) (k : String) (v : Nat) := (c.step s (.put t k v)).2
   let get (s : List (Mem.Cache.Entry String Nat)) (t : Nat) (k : String) := (c.step s (.get t k)).1
   let two := put (put c.init 0 "a" 1) 1 "b" 2
   let three := put two 2 "c" 3
-  [ ("Mem.breaker: one failure below the threshold lets calls go", (admit once 1).1),
+  [ ("Mem.breaker: one failure below the threshold lets calls go", (allow once 1).1),
     ("Mem.breaker: the threshold's failures open it until open_ms has passed", !tooSoon),
     ("Mem.breaker: when open_ms has passed one call tries the service", tries),
     ("Mem.breaker: no second call goes while one tries", !second),

@@ -227,6 +227,7 @@ the same slots (`docs/APP_LAYOUT.md`). Every package in `examples/` is standalon
 | **Multi-replica live SSR app** | Read-your-writes `TxnM`, bounded table, stateless `/_lanes/live` SSE + HTMX, multi-replica catch-up model check | `examples/chat` |
 | **Transactional outbox, `--worker-only`, & CLI** | Lease-fenced workers, idempotency keys, sealed `App.withStore` CLI, proved at-most-once Stripe charging | `examples/payments` |
 | **Full-stack social app + JSON API** | Mounted browser & bearer-API `Http.SubRouter`s, Argon2id, CSRF, migrations, per-account write isolation & read confidentiality | `examples/rookery` |
+| **Process memory over an outside service** | A per-instance cache and circuit breaker (`Mem.cache`, `Mem.breaker`) around an S3 `GET`, proved post-states in `Loopback`, bounded memory on every instance of the model, a stateful fake of the bucket from its model (`Model.Rpc.Server.fake`) | `examples/mirror` |
 | **OAuth/OIDC + S3 presigned uploads** | `OAuth.subRouter`, direct-to-S3 presigned POST/GET, in-route `HandlerM.call` S3 `HEAD`, `AuthScheme`, per-owner delete proof | `examples/shelf` |
 | **Cloud & infra integrations** | Opt-in `Lanes.Services.{Postgres,Sqlite,S3,Redis,Oidc}` with proved S3 presigned/multipart, OAuth state, and wire codecs | `Lanes/Services/README.md` |
 

@@ -124,6 +124,12 @@ instance : Monad (Of Q Cmd Op E C A) where
     (f : R → Of Q Cmd Op E C A R') : (Of.query q k).bind f = .query q fun o => (k o).bind f := rfl
 @[simp] theorem txn_bind {R : Type r} {R' : Type r'} {β : Type} (c : Cmd β) (k : Outcome E β → Of Q Cmd Op E C A R)
     (f : R → Of Q Cmd Op E C A R') : (Of.txn c k).bind f = .txn c fun o => (k o).bind f := rfl
+@[simp] theorem watch_bind {R : Type r} {R' : Type r'} {β : Type} (q : Q β)
+    (k : Outcome E (β × Version × List Span) → Of Q Cmd Op E C A R) (f : R → Of Q Cmd Op E C A R') :
+    (Of.watch q k).bind f = .watch q fun o => (k o).bind f := rfl
+@[simp] theorem call_bind {R : Type r} {R' : Type r'} (request : C) (deadline_ms : Nat)
+    (k : Rpc.Reply A → Of Q Cmd Op E C A R) (f : R → Of Q Cmd Op E C A R') :
+    (Of.call request deadline_ms k).bind f = .call request deadline_ms fun r => (k r).bind f := rfl
 
 @[simp] theorem offload_bind {R : Type r} {R' : Type r'} {β : Type} (op : Op β) (k : β → Of Q Cmd Op E C A R)
     (f : R → Of Q Cmd Op E C A R') : (Of.offload op k).bind f = .offload op fun b => (k b).bind f := rfl

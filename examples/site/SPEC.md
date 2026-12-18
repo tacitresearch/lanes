@@ -26,6 +26,7 @@ Commands (the top-level write transactions):
   - GET `/posts/:any` (`post`): anonymous
   - GET `/style.css` (`assets`): anonymous
   - Auth scheme in `Site.Web.exportRouter`: none (no request is logged in)
+  - Process memory: none
 - `Site.Web.router` (`Site/Web.lean`)
   - GET `/` (`home`): anonymous
   - GET `/about` (`about`): anonymous
@@ -33,6 +34,7 @@ Commands (the top-level write transactions):
   - POST `/theme` (`theme`): anonymous, CSRF checked
   - GET `/style.css` (`assets`): anonymous
   - Auth scheme in `Site.Web.subRouter`: none (no request is logged in)
+  - Process memory: none
 
 ## 4. Gated theorems (statements, without proofs)
 - `Site.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and the sub-router's name is its own**: what a server checks before it starts, proved, so a route or a sub-router copied under a name already there does not build.

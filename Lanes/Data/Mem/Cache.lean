@@ -9,7 +9,7 @@ public import Lanes.Data.Mem
 /-!
 # A bounded cache in process memory
 
-Values by key, each kept for `ttl_ms` after it was put, and at most `capacity` of them: a put
+Values by key, each held `ttl_ms` from when it was put, and at most `capacity` of them: a put
 that would hold one more forgets the one put longest ago. A get answers only a value whose time
 has not passed, and forgets those whose time has. An erase forgets a key at once, for a value the
 application knows has changed.
