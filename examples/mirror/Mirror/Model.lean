@@ -82,11 +82,20 @@ def get (name : String) : Http.Request := { method := .get, path := ["f", name] 
 def bytes (text : String) : ByteArray := text.toUTF8
 
 /-- The mirror as `Check.Service.model` runs it: `requests` through `Web.router` on `instances`
-instances, each keeping its memory under `cfg`, under `faults`, against a bucket holding `files`. -/
+instances, each keeping its memory under `cfg`, under `faults`, against a bucket holding `files`,
+with the clock moving to each time of `ticks` (none by default: every request arrives at 0). -/
 def service (files : List (String × ByteArray)) (requests : List Http.Request)
-    (instances : Nat := 1) (faults : Service.Faults := {}) (cfg : MemConfig := memConfig) :=
-  Service.ofApp writes router () requests Answered.of { faults, instances } (appBucket files)
+    (instances : Nat := 1) (faults : Service.Faults := {}) (cfg : MemConfig := memConfig)
+    (ticks : List Nat := []) :=
+  Service.ofApp writes router () requests Answered.of
+    { faults, instances, clock := fun _ _ => ticks } (appBucket files)
     (fun d id => (bucketAnswers d id).map .route) (memory cfg)
+
+/-- The times a model check's clock moves to, for `cfg`: past every entry the cache holds from 0
+(`ttl_ms`), and from there past a breaker opened by a call from that time (`get_ms + open_ms`
+later), so that a request may find a file expired and the breaker trying the bucket. -/
+def ticks (cfg : MemConfig) : List Nat :=
+  [cfg.cache.ttl_ms, cfg.cache.ttl_ms + get_ms + cfg.breaker.open_ms]
 
 /-- A state of `service`'s runs. -/
 abbrev State := Service.State (Service.AppTask writes) Unit (Service.AppReply writes MirrorReply)

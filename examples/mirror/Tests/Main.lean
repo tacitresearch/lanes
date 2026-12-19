@@ -230,6 +230,87 @@ byte. -/
 def instancesChecked :=
   service [("a", bytes "A"), ("b", ⟨#[0xff, 0xfe]⟩)] [get "a", get "a", get "b"] 2 { restarts := 1 }
 
+/-- The breaker opened by one call the bucket leaves unanswered, as `ticks` reads it. -/
+def openedByOne : MemConfig := { memConfig with breaker := { memConfig.breaker with failures := 1 } }
+
+/-- Three requests for `a` on one instance, with one call the bucket does not answer and one
+restart, while the clock moves past the cache's time and past the breaker's: a file may expire
+from the cache, and the breaker may let one call try the bucket. -/
+def clockChecked :=
+  service [("a", bytes "A")] (List.replicate 3 (get "a")) 1 { callUnknowns := 1, restarts := 1 }
+    openedByOne (ticks openedByOne)
+
+/-- The memory of the one instance of `clockChecked` in `s`. -/
+def heldBy (s : State) : MemState := clockChecked.memOf s 0
+
+/-- `clockChecked`'s model, run on from `s`: what a run that reached `s` may go on to do. -/
+def runOnFrom (s : State) := { Service.model clockChecked with init := [s] }
+
+def expires : String := "a file the cache holds expires, with a request yet to start"
+
+def tries : String :=
+  "the breaker, open past its time, lets a request try the bucket, before its call and with a \
+    request yet to start"
+
+/-- From `expired`, a state where the cache holds `a` past its time: with no restart since, a
+request finds it expired, calls the bucket and is served `a` from it (a `200` the cache did not
+serve), and the cache keeps `a` again, until a later time. -/
+def refetched (expired : State) : List (Check.Property State) :=
+  let old := (heldBy expired).cache.filterMap fun e => if e.key == "a" then some e.until_ms else none
+  let fetched (s : State) := ((answeredFor s).filter fun (name, a) =>
+    name == "a" && a.status == 200 && a.cache == some "miss").length
+  safety 3 ++
+    [ .sometimes "with no restart since, the expired file is fetched from the bucket anew and \
+          cached again" fun s =>
+        s.faults.restarts == expired.faults.restarts
+          && expired.nextCall < s.nextCall && fetched expired < fetched s
+          && (heldBy s).cache.any fun e => e.key == "a" && old.all (· < e.until_ms) ]
+
+/-- From `trying`, a state where the breaker tries the bucket and the trying call has not gone:
+while it tries, in the same round, at most one call goes, and of the requests answered then at
+most one was answered from the bucket, the rest served from the cache or refused; and a request
+that misses the cache then is refused. These are counts: which request makes the call is what
+`Web.file_calls_when_allowed` and `Web.file_refused_while_open` state, request by request. -/
+def oneTry (trying : State) : List (Check.Property State) :=
+  let same (s : State) := (heldBy s).breaker == (heldBy trying).breaker
+  let refusals (s : State) := ((answered s).filter (·.status == 503)).length
+  let fromBucket (s : State) := ((answered s).filter (·.called)).length
+  safety 3 ++
+    [ .always "while the breaker tries, at most one call goes" fun s =>
+        !same s || s.nextCall ≤ trying.nextCall + 1,
+      .always "while the breaker tries, at most one request answered is answered from the bucket, \
+          the rest served from the cache or refused" fun s =>
+        !same s || fromBucket s ≤ fromBucket trying + 1,
+      .sometimes "the trying call goes" fun s => same s && s.nextCall == trying.nextCall + 1,
+      .sometimes "a request that misses the cache while the breaker tries is refused" fun s =>
+        same s && refusals trying < refusals s ]
+
+def clockCheck : IO Testing.Result := do
+  let opts : Check.Options State := { states_max := 500_000 }
+  let reached := Check.search (Service.model clockChecked)
+    (safety 3 ++
+      [ .sometimes expires fun s =>
+          !s.todo.isEmpty && (heldBy s).cache.any fun e => e.key == "a" && e.until_ms ≤ s.now_ms,
+        .sometimes tries fun s =>
+          !s.todo.isEmpty && s.nextCall == 1 && match (heldBy s).breaker.phase with
+            | .trying until_ms => s.now_ms < until_ms
+            | _ => false ])
+    opts Service.Label.kind
+  let last (p : String) := (reached.witnesses.lookup p).map (·.last)
+  -- Each claim is of one run: the state a witness reached, and what a run goes on to from it.
+  let reports := match last expires, last tries with
+    | some expired, some trying =>
+      [reached, Check.search (runOnFrom expired) (refetched expired) opts Service.Label.kind,
+        Check.search (runOnFrom trying) (oneTry trying) opts Service.Label.kind]
+    | _, _ => [reached]
+  let shown := (reports.find? (·.verdict != .complete)).getD reached
+  return .check "mirror in the service model, with the clock: every file served is one the \
+    bucket was sent, and the calls are no more than the requests not served from the cache nor \
+    refused; in one run, a file expires from the cache and is fetched anew, and in another the \
+    breaker lets one call try the bucket and refuses a request meanwhile, with a call unanswered \
+    and a restart"
+    shown (shown.render (fun s => reprStr (answered s)) Service.Label.kind)
+
 def breakerCheck : IO Testing.Result := do
   let report := Check.search (Service.model breakerChecked)
     (safety 4 ++
@@ -261,4 +342,4 @@ def main (args : List String) : IO UInt32 :=
   Lanes.Testing.run args
     [ .build "the proofs and their axiom gate" ["Proofs.Axioms"],
       .tests [pure loopback, pure configured, live],
-      .checks [breakerCheck, instancesCheck] ]
+      .checks [breakerCheck, instancesCheck, clockCheck] ]
