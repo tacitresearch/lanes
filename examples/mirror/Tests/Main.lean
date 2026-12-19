@@ -267,18 +267,19 @@ def refetched (expired : State) : List (Check.Property State) :=
           && (heldBy s).cache.any fun e => e.key == "a" && old.all (· < e.until_ms) ]
 
 /-- From `trying`, a state where the breaker tries the bucket and the trying call has not gone:
-while it tries, in the same round, at most that one call goes, and every request answered then
-but the trying one is served from the cache or refused; and a request that misses the cache then
-is refused. -/
+while it tries, in the same round, at most one call goes, and of the requests answered then at
+most one was answered from the bucket, the rest served from the cache or refused; and a request
+that misses the cache then is refused. These are counts: which request makes the call is what
+`Web.file_calls_when_allowed` and `Web.file_refused_while_open` state, request by request. -/
 def oneTry (trying : State) : List (Check.Property State) :=
   let same (s : State) := (heldBy s).breaker == (heldBy trying).breaker
   let refusals (s : State) := ((answered s).filter (·.status == 503)).length
   let fromBucket (s : State) := ((answered s).filter (·.called)).length
   safety 3 ++
-    [ .always "while the breaker tries, no call goes but the trying one" fun s =>
+    [ .always "while the breaker tries, at most one call goes" fun s =>
         !same s || s.nextCall ≤ trying.nextCall + 1,
-      .always "while the breaker tries, every request answered but the trying one is served from \
-          the cache or refused" fun s =>
+      .always "while the breaker tries, at most one request answered is answered from the bucket, \
+          the rest served from the cache or refused" fun s =>
         !same s || fromBucket s ≤ fromBucket trying + 1,
       .sometimes "the trying call goes" fun s => same s && s.nextCall == trying.nextCall + 1,
       .sometimes "a request that misses the cache while the breaker tries is refused" fun s =>
