@@ -1002,9 +1002,9 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     name := "db"
     endpoints := [
       Endpoint.read "sample" (.get (.seg "sample")) .anon
-        (policy := some { securityHeaders := false }) fun _ => do
+        (policy := some { securityHeaders := false, cache := some (.publicFor 1) }) fun _ => do
           match ← HandlerM.query (getKv 7) with
-          | .ok v => return (Response.text (v.map (·.2) |>.getD "missing")).withHeader "cache-control" "public, max-age=1"
+          | .ok v => return Response.text (v.map (·.2) |>.getD "missing")
           | .error e => return Response.text e 400,
       Endpoint.write "put" (.post ("kv" /> .int64)) .anon (policy := some { csrf := false, securityHeaders := false })
         fun r => do

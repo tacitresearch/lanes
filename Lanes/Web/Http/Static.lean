@@ -140,8 +140,10 @@ def url (a : Asset) : String :=
 
 end Asset
 
-/-- Whether an `If-None-Match` header value matches `etag` (exact, weak `W/` prefix, or `*`). -/
-private def matchesEtag (header etag : String) : Bool :=
+/-- Whether an `If-None-Match` header value matches `etag` (exact, weak `W/` prefix, or `*`): the
+weak comparison RFC 9110 §13.1.2 asks of `If-None-Match`, for static assets and for the routes that
+declare a `Freshness` (`Cache.revalidate`) alike. -/
+def matchesEtag (header etag : String) : Bool :=
   header == etag || (header.splitOn ",").any fun part =>
     let item := part.trimAscii.toString
     item == "*" || item == etag || item == "W/" ++ etag

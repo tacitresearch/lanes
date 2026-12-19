@@ -1129,7 +1129,8 @@ theorem _root_.Lanes.Http.SubRouter.mountEndpoint_run_eq {U Env Cred : Type}
       some ((guard sub.auth e.auth ((e.policy.or sub.defaultPolicy).getD {}) e.authz
         sub.formatError (sub.auth.context cfg req sub.env) (sub.auth.extract req)
         (fn sub.formatError (sub.auth.context cfg req sub.env))).mapResponse
-        (fun resp => Cors.applyOpt sub.cors req (sub.middleware req resp))) := by
+        (fun resp => Cache.respond e.auth ((e.policy.or sub.defaultPolicy).getD {}).cache req
+          (Cors.applyOpt sub.cors req (sub.middleware req resp)))) := by
   simp [SubRouter.mountEndpoint, hstrip, hmatch, hnotWs]
 
 /-- **Unique-endpoint dispatch (`Router.decide_eq_of_unique`)**: when a non-preflight,
@@ -1160,7 +1161,8 @@ theorem decide_eq_of_unique {U Env Cred : Type}
       let prog :=
         (guard sub.auth e.auth effPolicy e.authz sub.formatError ctx (sub.auth.extract normReq)
           (fn sub.formatError ctx)).mapResponse
-          (fun resp => Cors.applyOpt sub.cors normReq (sub.middleware normReq resp))
+          (fun resp => Cache.respond e.auth effPolicy.cache normReq
+            (Cors.applyOpt sub.cors normReq (sub.middleware normReq resp)))
       match router.cors with
       | none => prog
       | some cfg => prog.mapResponse (cfg.apply req) := by
@@ -1191,7 +1193,8 @@ theorem decide_link {U Env Cred α β : Type}
       let prog :=
         (guard sub.auth ep.auth effPolicy ep.authz sub.formatError ctx (sub.auth.extract req)
           (fn sub.formatError ctx)).mapResponse
-          (fun resp => Cors.applyOpt sub.cors req (sub.middleware req resp))
+          (fun resp => Cache.respond ep.auth effPolicy.cache req
+            (Cors.applyOpt sub.cors req (sub.middleware req resp)))
       match router.cors with
       | none => prog
       | some cfg => prog.mapResponse (cfg.apply req) := by
@@ -1251,7 +1254,8 @@ theorem decide_read_link {U Env Cred α β : Type} {R : Type r_u} [RouteEnd S E 
                 (fun c => nomatch c)
             | .ok _, .error msg => .done (.response (sub.formatError ctx.request 400 msg))
             | .error (st, msg), _ => .done (.response (sub.formatError ctx.request st msg))).mapResponse
-          (fun resp => Cors.applyOpt sub.cors req (sub.middleware req resp))
+          (fun resp => Cache.respond access.readMode effPolicy.cache req
+            (Cors.applyOpt sub.cors req (sub.middleware req resp)))
       match router.cors with
       | none => prog
       | some cfg => prog.mapResponse (cfg.apply req) := by

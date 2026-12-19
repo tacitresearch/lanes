@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.Router.Policy
+public import Lanes.Web.Http.Router.Cache
 public import Lanes.Web.Http.Router.WebSocket
 
 /-!
@@ -573,6 +574,8 @@ structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type
   policy : RoutePolicy
   cors : Option Cors.Config
   rateLimit : Option RateLimitPolicy
+  /-- What the sub-router does to each answer (middleware, `Cors`), then what the cache is told of
+  it (`Cache.respond` of `policy.cache`). -/
   postProcess : Request → Response → Response
   pathPattern : PathPat
   matchPath : List String → Bool
@@ -680,9 +683,10 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
     (Http.Endpoint.stripPrefix sub.prefixSegs req.path).map fun rest => { req with path := rest }
   let matchSub (req : Request) :=
     (subReq req).bind ep.match?
-  let post (req : Request) (resp : Response) : Response :=
-    Cors.applyOpt sub.cors req (sub.middleware req resp)
   let effPolicy : RoutePolicy := (ep.policy.or sub.defaultPolicy).getD {}
+  -- The cache is told last, so no middleware sets a cookie on an answer it was told it may keep.
+  let post (req : Request) (resp : Response) : Response :=
+    Cache.respond ep.auth effPolicy.cache req (Cors.applyOpt sub.cors req (sub.middleware req resp))
   { name := ep.name
     subRouter := sub.name
     method := ep.method

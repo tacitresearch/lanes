@@ -11,6 +11,7 @@ import LanesTests.Oracle.Service.Sqlite
 import LanesTests.Json
 import LanesTests.Html
 import LanesTests.Router
+import LanesTests.Caching
 import LanesTests.GatePending
 import LanesTests.Web
 import LanesTests.Csrf
@@ -177,6 +178,7 @@ def live (json : Bool) : IO (List (String × Bool)) := do
     ++ (← safely "database refusals" LanesTests.PostgresCores.refusals)
     ++ (← safely "credentials" Checks.Imds.live)
     ++ (← safely "router" LanesTests.Router.liveTests)
+    ++ (← group "cache" LanesTests.Caching.tests) ++ (← group "cache live" LanesTests.Caching.live)
     ++ (← safely "typed-db" LanesTests.TypedDb.live)
     ++ (← safely "dbm jobs worker" LanesTests.DbM.live)
     ++ (← safely "store parity" LanesTests.StoreParity.live)

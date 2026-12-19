@@ -22,7 +22,8 @@ namespace Lanes.Http
 open Lanes.Db Std.Async
 
 /-- One literal, public GET representation whose body and headers do not depend on
-request data. Extra response headers are opt-in (for example a snapshot cursor). -/
+request data, of an anonymous endpoint whose policy declares a public freshness
+(`RoutePolicy.cache`). Extra response headers are opt-in (for example a snapshot cursor). -/
 structure PublicSnapshot where
   endpoint : String
   path : List String

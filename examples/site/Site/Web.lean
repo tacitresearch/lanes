@@ -236,10 +236,17 @@ def theme (s : Settings) (now_s : Nat) (request : Http.Request) : Http.Response 
   | some cookie => back.setCookie cookie
   | none => back
 
-/-- The pages, the theme form's route and the stylesheet, each write checked against `s.origin`. -/
+/-- What a cache may keep of a page: a browser for a minute, a CDN for ten, since the posts change
+only when the site is built again. A reader whose cookie picks a theme is sent the page as private,
+and the answer of `POST /theme`, which sets the cookie, is never stored (`Http.Cache.effective`). -/
+def pageFreshness : Http.Freshness := .publicFor 60 (some 600)
+
+/-- The pages, the theme form's route and the stylesheet, each write checked against `s.origin`,
+each answer cached as `pageFreshness` says. -/
 def subRouter (s : Settings) : Http.SubRouter Unit Empty Db.NoCmd where
   name := "site"
   auth := { origin := some s.origin }
+  defaultPolicy := some { cache := some pageFreshness }
   endpoints := pages .server (readPrefs s) ++ [
     .write "theme" Routes.theme .anon fun r => return theme s r.arrived_s r.request,
     .static "assets" [stylesheet]

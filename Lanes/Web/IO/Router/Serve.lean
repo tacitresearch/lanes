@@ -155,11 +155,13 @@ def poll (cache : Std.Mutex Cache) (key : Key) (generation : Nat) (clock : BaseI
 
 end PublicSnapshot
 
+/-- Whether the answer of an endpoint that declares a public freshness (checked where the snapshot
+is looked up) may be shared: a `200` of at most 1 MiB whose headers are only those `Cache.answer`
+writes and the listed metadata, so it sets no cookie. -/
 private def shareable (spec : PublicSnapshot) (r : Response) : Bool :=
   r.status == 200 && r.body.size ≤ 1048576 &&
-    r.headers.all (fun (k, _) => k == "content-type" || k == "cache-control" ||
-      (k.startsWith "x-" && spec.metadata.contains k)) &&
-    headerValues r.headers "cache-control" == ["public, max-age=1"]
+    r.headers.all (fun (k, _) => k == "content-type" || k == "cache-control" || k == "etag" ||
+      k == "vary" || (k.startsWith "x-" && spec.metadata.contains k))
 
 /-- What a core of a router server holds in IO beside `Serving.State`: its store driver, shared
 cross-core sharded rate limiters, the work it sent off the core by request, the sources of the
@@ -828,7 +830,8 @@ private partial def Shell.ask (sh : Shell S E Cmd C A L) (id : ReqId) (request :
     let some spec := spec?.filter (fun _ => request.method == .get && request.query.isEmpty && request.body.isEmpty &&
       !request.headers.any (fun (name, _) => ["cookie", "authorization", "cache-control"].contains name) &&
       ((sh.cfg.router.route request).endpoint.any fun ep =>
-        ep.name == kind && ep.auth == .anon && ep.allowHead && ep.cors.isNone)) | do
+        ep.name == kind && ep.auth == .anon && ep.allowHead && ep.cors.isNone &&
+          ep.policy.cache.any (·.isPublic))) | do
       sh.driver.query id kind (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
       return
     match ← PublicSnapshot.acquire sh.samples key IO.monoMsNow spec.windowMs with
