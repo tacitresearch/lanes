@@ -186,7 +186,7 @@ A property that holds only when nothing fails does not pass.
 | Unlogged tables | A database crash empties them (`DbState.clearUnlogged`). | `invariant_sql` asks that the invariant survive the emptying |
 | Instance memory (`Lanes.Mem`) | A restart of the instance. Each instance keeps its own. | It starts from `init` on every instance (`Mem.Preserves`) |
 | Redis | Eviction, expiry, failover: the model allows all three by default (`Redis.Model.server`). | Read it as a cache that may forget |
-| Outside services | Their own. A call may go unanswered, or be answered late. | A job's call takes at most one effect per run, at a receiver that honours idempotency keys (`Lease.claimedOnly_oncePerRun`) |
+| Outside services | Their own. A call may go unanswered, or be answered late. | A job's call takes at most one effect per run, at a receiver that honours idempotency keys and keeps them for the run (`Lease.claimedOnly_oncePerRun`). One that expires a key sooner may take the effect twice (`Outside.Idempotent.expire_allows_duplicate`) |
 | Client tokens (`Auth.Box`) | The client may lose one, or send back any it was given, until it expires. | Sealed, and bound to its purpose, scope and expiry |
 
 So memory does not break durability. It holds only what may be lost, such as a cache or a
@@ -201,7 +201,10 @@ lists each one, and the unproved lines.
 - **The runtime:** it performs what the pure code decides. This is tested against the model, not
   proved.
 - **Outside services:** each does no more than its model allows. `lake exe lanesServiceOracle`
-  checks the models against the real services.
+  runs the clients against real PostgreSQL and Redis servers, and against Moto, a reference
+  implementation of S3 rather than AWS, and checks each run against the model. Past that, the
+  models of S3, Stripe and OIDC are assumed from the services' contracts (`TRUST.md`, "Models of
+  external services").
 
 ## The verification ladder
 
