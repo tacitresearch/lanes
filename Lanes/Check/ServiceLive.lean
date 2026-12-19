@@ -64,8 +64,8 @@ def Client.cutFetch {R : Type} (k : Client R) : Client R :=
   if k.fetching then { k with fetching := false, due := true } else k
 
 def wipesTasks {X A OE : Type} : Service.Label X A OE → Bool
-  | .restart | .dbCrash => true
-  | .start _ | .step .. | .crash .. | .late .. | .event _ | .tick _ => false
+  | .restart _ | .dbCrash => true
+  | .start .. | .step .. | .crash .. | .late .. | .event .. | .tick _ => false
 
 /-- An event of its stream: told, it fetches again; refused, it stops watching; over its client's
 share of watches, it sends its watch again later; with no room for its stream, it opens one again. -/
@@ -200,35 +200,35 @@ def init : State X S A R D where
 
 /-- The changes of the transaction a step commits. -/
 def committed (s : Service.State X S A R D) : Service.Label X A OE → List Change
-  | .step i _ .ran =>
-    match s.tasks[i]? with
+  | .step j x .ran =>
+    match s.tasks.find? (·.key == (x, j)) with
     | some r =>
       match lv.served.left r with
       | .txn c _ => lv.app.changes c s
       | .done _ | .query .. | .watch .. | .call .. | .offload .. => []
     | none => []
-  | .late i _ =>
-    match s.lost[i]? with
+  | .late j x =>
+    match s.lost.find? (·.key == (x, j)) with
     | some r =>
       match lv.served.left r with
       | .txn c _ => lv.app.changes c s
       | .done _ | .query .. | .watch .. | .call .. | .offload .. => []
     | none => []
-  | .start _ | .step _ _ .failed | .step _ _ .unknown | .step _ _ .sent | .step _ _ (.replied _)
-  | .step _ _ (.drew _) | .step _ _ .stepped | .crash .. | .restart | .dbCrash | .event _
+  | .start .. | .step _ _ .failed | .step _ _ .unknown | .step _ _ .sent | .step _ _ (.replied _)
+  | .step _ _ (.drew _) | .step _ _ .stepped | .crash .. | .restart _ | .dbCrash | .event ..
   | .tick _ => []
 
 /-- The response a step ends a subscriber's fetch with. -/
 def fetched (s : Service.State X S A R D) : Service.Label X A OE → Option (Nat × Option R)
-  | .step i _ .ran =>
-    (s.tasks[i]?).bind fun r =>
+  | .step j x .ran =>
+    (s.tasks.find? (·.key == (x, j))).bind fun r =>
       (lv.sub? r.start).bind fun c =>
         match lv.served.left r with
         | .done result => some (c, some result)
         | .query .. | .txn .. | .watch .. | .call .. | .offload .. => none
   | .crash _ x => (lv.sub? x).map (·, none)
-  | .start _ | .step _ _ .failed | .step _ _ .unknown | .step _ _ .sent | .step _ _ (.replied _)
-  | .step _ _ (.drew _) | .step _ _ .stepped | .restart | .dbCrash | .late .. | .event _
+  | .start .. | .step _ _ .failed | .step _ _ .unknown | .step _ _ .sent | .step _ _ (.replied _)
+  | .step _ _ (.drew _) | .step _ _ .stepped | .restart _ | .dbCrash | .late .. | .event ..
   | .tick _ => none
 
 def _root_.Lanes.Check.Service.Live.State.setClient (s : State X S A R D) (c : Nat) (f : Client R → Client R) : State X S A R D :=
@@ -250,8 +250,8 @@ def commits (s : State X S A R D) (l : Service.Label X A OE) (b : Service.State 
                | .dbCrash => s.instances.map fun k =>
                  { k.hears lv.machine (.lost (.ofCount b.commits)) with
                    heard := s.announced.length }
-               | .start _ | .step .. | .crash .. | .restart | .late ..
-               | .event _ | .tick _ => s.instances }
+               | .start .. | .step .. | .crash .. | .restart _ | .late ..
+               | .event .. | .tick _ => s.instances }
 
 /-- A step of the service `before` as the subscribers see it: a fetch that ended is taken, and
 one cut short is made again. -/
@@ -273,14 +273,14 @@ def observe (s : State X S A R D) (l : Service.Label X A OE) (b : Service.State 
 def baseSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
   (lv.served.next s.base).filterMap fun (l, b) =>
     match l with
-    | .start x =>
+    | .start x _ =>
       match lv.sub? x with
       | some c =>
         if (s.clients[c]?).any (fun k => k.due && !k.fetching) then
           some (.base l, (lv.commits s l b).setClient c ({ · with due := false, fetching := true }))
         else none
       | none => some (.base l, lv.observe s l b)
-    | .step .. | .crash .. | .restart | .dbCrash | .late .. | .event _ | .tick _ =>
+    | .step .. | .crash .. | .restart _ | .dbCrash | .late .. | .event .. | .tick _ =>
       some (.base l, lv.observe s l b)
 
 def instanceSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
@@ -391,7 +391,7 @@ def fairness (lv : Served X S E Q A R D OE) : Fairness (State X S A R D) (Label 
     (((Service.fairness lv.served).due s.base).filter fun
         | .start x =>
           (lv.sub? x).all fun c => (s.clients[c]?).any fun k => k.due && !k.fetching
-        | .run _ | .tick => true).map .base
+        | .run .. | .tick => true).map .base
       ++ s.instances.zipIdx.flatMap (fun (k, i) =>
         (if (s.announced[k.heard]?).isSome then [Due.hear i] else [])
           ++ (if k.marked then [Due.flush i] else []))

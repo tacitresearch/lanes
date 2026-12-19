@@ -113,8 +113,70 @@ theorem NoCalls.imp {Txn Txn' : ∀ {β : Type}, TxnM S E β → Prop}
   | .watch _ _, hp => fun o => NoCalls.imp h (hp o)
   | .call .., hp => hp
 
-variable (app : Setup X S E Q A R D OE L M) {I : S → Prop}
+/-! ## The identities of the tasks -/
 
+/-- The least number not held is not held. -/
+theorem leastFree_not_mem (held : List Nat) : leastFree held ∉ held := by
+  unfold leastFree
+  cases h : (List.range (held.length + 1)).find? (· ∉ held) with
+  | some n => simpa using List.find?_some h
+  | none =>
+    have hall : List.range (held.length + 1) ⊆ held := fun n hn => by
+      simpa using List.find?_eq_none.mp h n hn
+    have := List.Nodup.length_le_of_subset List.nodup_range hall
+    simp only [List.length_range] at this
+    omega
+
+/-- The identity `fresh` gives a start is held by no other with that start. -/
+theorem fresh_not_mem {X : Type} [BEq X] [LawfulBEq X] (held : List (X × Nat)) (x : X) :
+    (x, fresh held x) ∉ held := fun h =>
+  leastFree_not_mem (idsOf held x) (List.mem_filterMap.mpr ⟨_, h, by simp [fresh]⟩)
+
+omit [DbState S] in
+@[simp] theorem length_launch [BEq X] (held : List (X × Nat)) (t k : Nat) :
+    ∀ xs : List X, (launch (S := S) (A := A) (M := M) held t k xs).length = xs.length
+  | [] => rfl
+  | _ :: xs => congrArg (· + 1) (length_launch _ t k xs)
+
+omit [DbState S] in
+@[simp] theorem launch_map_start [BEq X] (held : List (X × Nat)) (t k : Nat) :
+    ∀ xs : List X, (launch (S := S) (A := A) (M := M) held t k xs).map (·.start) = xs
+  | [] => rfl
+  | x :: xs => by simp only [launch, List.map_cons, launch_map_start _ t k xs]
+
+omit [DbState S] in
+/-- A task just started has seen nothing, waits on no call and runs where and when it started. -/
+theorem mem_launch [BEq X] {held : List (X × Nat)} {t k : Nat} :
+    ∀ {xs : List X} {r : Running X S A M}, r ∈ launch held t k xs →
+      r.start ∈ xs ∧ r.seen = [] ∧ r.call = none ∧ r.inst = k ∧ r.started_ms = t
+  | [], _, h => nomatch h
+  | x :: xs, r, h => by
+    simp only [launch, List.mem_cons] at h
+    rcases h with rfl | h
+    · exact ⟨List.mem_cons_self .., rfl, rfl, rfl, rfl⟩
+    · obtain ⟨hx, h⟩ := mem_launch h
+      exact ⟨List.mem_cons_of_mem _ hx, h⟩
+
+omit [DbState S] in
+/-- The tasks started take identities none of `held` holds, each its own. -/
+theorem launch_ids [BEq X] [LawfulBEq X] (held : List (X × Nat)) (t k : Nat) :
+    ∀ xs : List X,
+      ((launch (S := S) (A := A) (M := M) held t k xs).map (·.key)).Nodup ∧
+      ∀ r ∈ launch (S := S) (A := A) (M := M) held t k xs, r.key ∉ held
+  | [] => ⟨.nil, fun _ h => nomatch h⟩
+  | x :: xs => by
+    obtain ⟨hnd, hfree⟩ := launch_ids ((x, fresh held x) :: held) t k xs
+    refine ⟨List.nodup_cons.mpr ⟨fun h => ?_, hnd⟩, fun r hr => ?_⟩
+    · obtain ⟨r, hr, heq⟩ := List.mem_map.mp h
+      exact hfree r hr (heq ▸ List.mem_cons_self ..)
+    · simp only [launch, List.mem_cons] at hr
+      rcases hr with rfl | hr
+      · exact fresh_not_mem held x
+      · exact fun h => hfree r hr (List.mem_cons_of_mem _ h)
+
+variable (app : Setup X S E Q A R D OE L M) {I : S → Prop} [BEq X]
+
+omit [BEq X] in
 theorem commit_db {β : Type} {c : TxnM S E β} (hc : c.Preserves I) {s : State X S A R D M}
     (hs : I s.db) : I (app.commit c s).db := by
   unfold Setup.commit
@@ -122,7 +184,7 @@ theorem commit_db {β : Type} {c : TxnM S E β} (hc : c.Preserves I) {s : State 
   · next hrun => exact hc.run_ok hs hrun
   · exact hs
 
-omit [DbState S] in
+omit [DbState S] [BEq X] in
 theorem storeFaults_db {s s' : State X S A R D M} {i : Nat} {r : Running X S A M}
     {lose : State X S A R D M → State X S A R D M} {l : Label X A OE}
     (hlose : ∀ s, (lose s).db = s.db) (h : (l, s') ∈ Setup.storeFaults s i r lose) : s'.db = s.db := by
@@ -151,7 +213,7 @@ theorem stepTask_db (hpres : ∀ t x, PreservesProgram I (app.runProgram t x)) {
     rcases h with ⟨-, rfl⟩ | h
     · exact commit_db app hleft.1 hs
     · have hdb : s'.db = s.db :=
-        storeFaults_db (lose := fun s => { s with lost := s.lost ++ [r] }) (fun _ => rfl) h
+        storeFaults_db (lose := State.lose r) (fun _ => rfl) h
       exact hdb ▸ hs
   · simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨-, rfl⟩ | h
@@ -170,6 +232,7 @@ theorem stepTask_db (hpres : ∀ t x, PreservesProgram I (app.runProgram t x)) {
   · simp only [List.mem_singleton, Prod.mk.injEq] at h
     obtain ⟨-, rfl⟩ := h; exact hs
 
+omit [BEq X] in
 theorem zero_mem_instanceIds : 0 ∈ app.instanceIds :=
   List.mem_range.mpr (by omega)
 
@@ -177,9 +240,9 @@ theorem zero_mem_instanceIds : 0 ∈ app.instanceIds :=
 theorem mem_eventSteps {s s' : State X S A R D M} {l : Label X A OE} :
     (l, s') ∈ app.eventSteps s ↔ ∃ e xs d k, (e, xs) ∈ app.events s.outside ∧
       s.tasks.length + xs.length ≤ app.tasks_max ∧ app.outside.event s.outside e = some d ∧
-      k ∈ app.instanceIds ∧ l = .event e ∧
+      k ∈ app.instanceIds ∧ l = .event e k ∧
       s' = { s with outside := d
-                    tasks := s.tasks ++ xs.map ({ start := ·, started_ms := s.now_ms, inst := k }) } := by
+                    tasks := s.tasks ++ launch s.held s.now_ms k xs } := by
   simp only [Setup.eventSteps, List.mem_flatMap]
   constructor
   · rintro ⟨⟨e, xs⟩, hmem, h⟩
@@ -198,11 +261,12 @@ theorem mem_eventSteps {s s' : State X S A R D M} {l : Label X A OE} :
     simp only [hfit, ↓reduceIte, hd]
     exact List.mem_map.mpr ⟨k, hk, rfl⟩
 
+omit [BEq X] in
 /-- A restart step: an instance with a task in flight or memory it changed restarts, ending its
 tasks and forgetting its memory. -/
 theorem mem_restartSteps {s s' : State X S A R D M} {l : Label X A OE} :
     (l, s') ∈ app.restartSteps s ↔ ∃ k, 0 < s.faults.restarts ∧ k ∈ app.instanceIds ∧
-      (s.tasks.any (·.inst == k) || (s.mems.getD k none).isSome) = true ∧ l = .restart ∧
+      (s.tasks.any (·.inst == k) || (s.mems.getD k none).isSome) = true ∧ l = .restart k ∧
       s' = { s with tasks := s.tasks.filter (·.inst != k)
                     mems := s.mems.set k none
                     faults := { s.faults with restarts := s.faults.restarts - 1 } } := by
@@ -225,16 +289,14 @@ theorem mem_restartSteps {s s' : State X S A R D M} {l : Label X A OE} :
     intro _ h
     exact absurd h hpos
 
-variable [BEq X]
-
 /-- A start step: a task to start, or one the application starts anew, starts on one instance. -/
 theorem mem_startSteps {s s' : State X S A R D M} {l : Label X A OE} :
-    (l, s') ∈ app.startSteps s ↔ ∃ x k, k ∈ app.instanceIds ∧ l = .start x ∧
+    (l, s') ∈ app.startSteps s ↔ ∃ x k, k ∈ app.instanceIds ∧ l = .start x k ∧
       ((x ∈ s.todo.eraseDups ∧
           s' = { s with todo := s.todo.erase x
-                        tasks := s.tasks ++ [{ start := x, started_ms := s.now_ms, inst := k }] }) ∨
+                        tasks := s.tasks ++ launch s.held s.now_ms k [x] }) ∨
         (s.tasks.length < app.tasks_max ∧ x ∈ app.recur s.db s.now_ms (s.tasks.map (·.start)) ∧
-          s' = { s with tasks := s.tasks ++ [{ start := x, started_ms := s.now_ms, inst := k }] })) := by
+          s' = { s with tasks := s.tasks ++ launch s.held s.now_ms k [x] })) := by
   simp only [Setup.startSteps, List.mem_append, List.mem_flatMap, List.mem_map, Prod.mk.injEq]
   constructor
   · rintro (⟨x, hx, k, hk, rfl, rfl⟩ | h)
@@ -333,7 +395,6 @@ theorem storeFaults_mems {s s' : State X S A R D M} {i : Nat} {r : Running X S A
   · obtain ⟨-, rfl⟩ := h; rfl
   · obtain ⟨-, rfl⟩ := h; simp [Setup.put, hlose]
 
-omit [BEq X] in
 /-- A task's step leaves the memory of every instance as it was, or steps the memory of the
 task's own instance by one operation. -/
 theorem stepTask_mems {s s' : State X S A R D M} {i : Nat} {r : Running X S A M}
@@ -351,7 +412,7 @@ theorem stepTask_mems {s s' : State X S A R D M} {i : Nat} {r : Running X S A M}
   · simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨-, rfl⟩ | h
     · exact .inl (by simp [Setup.put, commit_mems])
-    · exact .inl (storeFaults_mems (lose := fun s => { s with lost := s.lost ++ [r] }) (fun _ => rfl) h)
+    · exact .inl (storeFaults_mems (lose := State.lose r) (fun _ => rfl) h)
   · simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨-, rfl⟩ | h
     · exact .inl rfl
@@ -489,7 +550,6 @@ theorem storeFaults_sized {s s' : State X S A R D M} {i : Nat} {r : Running X S 
   · obtain ⟨-, rfl⟩ := h; exact ⟨rfl, .inl (by simp [Setup.put])⟩
   · obtain ⟨-, rfl⟩ := h; exact ⟨by simp [Setup.put, hlose], .inl (by simp [Setup.put, hlose])⟩
 
-omit [BEq X] in
 theorem stepTask_sized {s s' : State X S A R D M} {i : Nat} {r : Running X S A M} {l : Label X A OE}
     (hi : i < s.tasks.length) (h : (l, s') ∈ app.stepTask s i r) : Sized app s s' := by
   unfold Setup.stepTask at h
@@ -498,7 +558,7 @@ theorem stepTask_sized {s s' : State X S A R D M} {i : Nat} {r : Running X S A M
     simp only [List.mem_singleton, Prod.mk.injEq] at h
     obtain ⟨-, rfl⟩ := h
     refine ⟨rfl, .inr ⟨r.start, result, ?_⟩⟩
-    simp only [Setup.finish, List.length_append, List.length_eraseIdx, hi, ite_true, List.length_map]
+    simp only [Setup.finish, List.length_append, List.length_eraseIdx, hi, ite_true, length_launch]
     omega
   · simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨-, rfl⟩ | h
@@ -507,7 +567,7 @@ theorem stepTask_sized {s s' : State X S A R D M} {i : Nat} {r : Running X S A M
   · simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨-, rfl⟩ | h
     · exact ⟨by simp [Setup.put, commit_sizes], .inl (by simp [Setup.put, commit_sizes])⟩
-    · exact storeFaults_sized app (lose := fun s => { s with lost := s.lost ++ [r] })
+    · exact storeFaults_sized app (lose := State.lose r)
         (fun _ => ⟨rfl, rfl⟩) h
   · simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨-, rfl⟩ | h
@@ -535,9 +595,10 @@ theorem next_within [LawfulBEq X] (hfollow : ∀ x r, (app.follow x r).length �
   · obtain ⟨x, _, -, -, ⟨hx, rfl⟩ | ⟨hlt, -, rfl⟩⟩ := (mem_startSteps app).mp h
     · have hmem : x ∈ s.todo := List.mem_eraseDups.mp hx
       have hpos : 0 < s.todo.length := List.length_pos_of_mem hmem
-      simp only [List.length_append, List.length_singleton, List.length_erase_of_mem hmem]
+      simp only [List.length_append, length_launch, List.length_singleton,
+        List.length_erase_of_mem hmem]
       omega
-    · simp only [List.length_append, List.length_singleton]
+    · simp only [List.length_append, length_launch, List.length_singleton]
       omega
   · simp only [Setup.taskSteps, List.mem_flatMap] at h
     obtain ⟨⟨r, i⟩, hmem, h⟩ := h
@@ -562,7 +623,7 @@ theorem next_within [LawfulBEq X] (hfollow : ∀ x r, (app.follow x r).length �
       simpa only [commit_sizes] using hs
     all_goals obtain ⟨-, rfl⟩ := Prod.mk.inj h; exact hs
   · obtain ⟨_, _, _, _, -, hfit, -, -, -, rfl⟩ := (mem_eventSteps app).mp h
-    simp only [List.length_append, List.length_map]
+    simp only [List.length_append, length_launch]
     omega
   · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at h
     obtain ⟨_, -, -, rfl⟩ := h; exact hs
@@ -615,7 +676,6 @@ theorem storeFaults_owed {s s' : State X S A R D M} {i : Nat} {r : Running X S A
     dsimp only at hlost ⊢
     omega
 
-omit [BEq X] in
 theorem stepTask_owed {s s' : State X S A R D M} {i : Nat} {r : Running X S A M} {l : Label X A OE}
     (h : (l, s') ∈ app.stepTask s i r) : owed s' ≤ owed s ∧ (l.role = .fault → owed s' < owed s) := by
   unfold Setup.stepTask at h
@@ -631,8 +691,8 @@ theorem stepTask_owed {s s' : State X S A R D M} {i : Nat} {r : Running X S A M}
   · simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨rfl, rfl⟩ | h
     · simp [owed, Setup.put, commit_sizes, Label.role]
-    · have := storeFaults_owed (lose := fun s => { s with lost := s.lost ++ [r] })
-        (fun _ => ⟨rfl, by simp⟩) h
+    · have := storeFaults_owed (lose := State.lose r)
+        (fun _ => ⟨rfl, by simp [State.lose]⟩) h
       exact ⟨Nat.le_of_lt this, fun _ => this⟩
   · simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨rfl, rfl⟩ | h
@@ -699,21 +759,208 @@ theorem next_owed {s s' : State X S A R D M} {l : Label X A OE} (h : (l, s') ∈
       refine ⟨?_, fun _ => ?_⟩ <;> simp only [owed, List.length_nil] <;> omega
     · simp at h
 
+/-! ## Each task its own identity -/
+
+section Identity
+
+variable [LawfulBEq X]
+
+/-- No two tasks in flight or transactions that may commit late hold one identity
+(`State.held`): a label names one of them. -/
+def Distinct (s : State X S A R D M) : Prop := s.held.Nodup
+
+omit [DbState S] [BEq X] in
+theorem map_id_set {l : List (Running X S A M)} {i : Nat} {r r' : Running X S A M}
+    (hi : l[i]? = some r) (hid : r'.key = r.key) :
+    (l.set i r').map (·.key) = l.map (·.key) := by
+  apply List.ext_getElem?
+  intro j
+  simp only [List.getElem?_map, List.getElem?_set]
+  split
+  · next hij =>
+    subst hij
+    obtain ⟨hlt, hget⟩ := List.getElem?_eq_some_iff.mp hi
+    simp only [hlt, ↓reduceIte, hi, Option.map_some, hid]
+  · rfl
+
+omit [DbState S] [BEq X] in
+/-- Tasks and transactions that keep their identities, or end, keep them distinct. -/
+theorem Distinct.sub {s s' : State X S A R D M} (h : Distinct s)
+    (htasks : (s'.tasks.map (·.key)).Sublist (s.tasks.map (·.key)))
+    (hlost : (s'.lost.map (·.key)).Sublist (s.lost.map (·.key))) : Distinct s' :=
+  (htasks.append hlost).nodup h
+
+omit [DbState S] [BEq X] in
+/-- Tasks started beside those in flight under identities none holds keep them distinct. -/
+theorem Distinct.add {s s' : State X S A R D M} {new : List (Running X S A M)} (h : Distinct s)
+    (htasks : s'.tasks = s.tasks ++ new) (hlost : s'.lost = s.lost)
+    (hnew : (new.map (·.key)).Nodup) (hfree : ∀ r ∈ new, r.key ∉ s.held) : Distinct s' := by
+  unfold Distinct State.held at *
+  rw [htasks, hlost]
+  have hperm : List.Perm ((s.tasks ++ new).map (·.key) ++ s.lost.map (·.key))
+      ((s.tasks.map (·.key) ++ s.lost.map (·.key)) ++ new.map (·.key)) := by
+    simp only [List.map_append, List.append_assoc]
+    exact List.Perm.append_left _ List.perm_append_comm
+  refine hperm.nodup_iff.mpr (List.nodup_append.mpr ⟨h, hnew, fun a ha b hb hab => ?_⟩)
+  obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hb
+  exact hfree r hr (hab ▸ ha)
+
+omit [DbState S] in
+theorem Distinct.launch {s s' : State X S A R D M} {t k : Nat} {xs : List X} (h : Distinct s)
+    (htasks : s'.tasks = s.tasks ++ launch s.held t k xs) (hlost : s'.lost = s.lost) :
+    Distinct s' :=
+  h.add htasks hlost (launch_ids _ t k xs).1 (launch_ids _ t k xs).2
+
+omit [DbState S] [BEq X] in
+/-- A task that goes on under its identity keeps them distinct. -/
+theorem Distinct.set {s s' : State X S A R D M} {i : Nat} {r r' : Running X S A M}
+    (h : Distinct s) (hi : s.tasks[i]? = some r) (htasks : s'.tasks = s.tasks.set i r')
+    (hlost : s'.lost = s.lost) (hid : r'.key = r.key) : Distinct s' := by
+  refine h.sub ?_ (by rw [hlost]; exact List.Sublist.refl _)
+  rw [htasks, map_id_set hi hid]
+  exact List.Sublist.refl _
+
+omit [DbState S] in
+/-- A task that goes on under its identity, its transaction kept under one none holds
+(`State.lose`), keeps them distinct. -/
+theorem Distinct.lose {s s' : State X S A R D M} {i : Nat} {r r' : Running X S A M}
+    (h : Distinct s) (hi : s.tasks[i]? = some r) (htasks : s'.tasks = s.tasks.set i r')
+    (hlost : s'.lost = s.lost ++ [{ r with id := fresh s.held r.start }]) (hid : r'.key = r.key) :
+    Distinct s' := by
+  unfold Distinct State.held at *
+  rw [htasks, hlost, map_id_set hi hid, List.map_append, ← List.append_assoc]
+  refine List.nodup_append.mpr ⟨h, by simp, fun a ha b hb hab => ?_⟩
+  simp only [List.map_cons, List.map_nil, List.mem_singleton] at hb
+  subst hb hab
+  exact fresh_not_mem s.held r.start ha
+
+omit [DbState S] in
+theorem storeFaults_distinct {s s' : State X S A R D M} {i : Nat} {r : Running X S A M}
+    {lose : State X S A R D M → State X S A R D M} {l : Label X A OE} (h : Distinct s)
+    (hi : s.tasks[i]? = some r)
+    (hlose : ∀ s₀ : State X S A R D M, s₀.tasks = s.tasks → s₀.lost = s.lost → s₀.held = s.held →
+      (lose s₀).tasks = s.tasks ∧
+        ((lose s₀).lost = s.lost ∨ (lose s₀).lost = s.lost ++ [{ r with id := fresh s.held r.start }]))
+    (hstep : (l, s') ∈ Setup.storeFaults s i r lose) : Distinct s' := by
+  simp only [Setup.storeFaults, List.mem_append] at hstep
+  rcases hstep with hstep | hstep <;> split at hstep <;>
+    simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at hstep
+  · obtain ⟨-, rfl⟩ := hstep
+    exact h.set hi rfl rfl rfl
+  · obtain ⟨-, rfl⟩ := hstep
+    obtain ⟨htasks, hlost | hlost⟩ :=
+      hlose { s with faults := { s.faults with storeUnknowns := s.faults.storeUnknowns - 1 } } rfl rfl rfl
+    · exact h.set hi (congrArg (List.set · i _) htasks) hlost rfl
+    · exact h.lose hi (congrArg (List.set · i _) htasks) hlost rfl
+
+theorem stepTask_distinct {s s' : State X S A R D M} {i : Nat} {r : Running X S A M}
+    {l : Label X A OE} (h : Distinct s) (hi : s.tasks[i]? = some r)
+    (hstep : (l, s') ∈ app.stepTask s i r) : Distinct s' := by
+  have hsame : ∀ s₀ : State X S A R D M, s₀.tasks = s.tasks → s₀.lost = s.lost →
+      s₀.held = s.held → (id s₀).tasks = s.tasks ∧
+        ((id s₀).lost = s.lost ∨ (id s₀).lost = s.lost ++ [{ r with id := fresh s.held r.start }]) :=
+    fun _ ht hl _ => ⟨ht, .inl hl⟩
+  unfold Setup.stepTask at hstep
+  split at hstep
+  · simp only [List.mem_singleton, Prod.mk.injEq] at hstep
+    obtain ⟨-, rfl⟩ := hstep
+    have herased : Distinct { s with tasks := s.tasks.eraseIdx i } :=
+      h.sub ((List.eraseIdx_sublist ..).map _) (List.Sublist.refl _)
+    exact herased.launch rfl rfl
+  · simp only [List.mem_cons, Prod.mk.injEq] at hstep
+    rcases hstep with ⟨-, rfl⟩ | hstep
+    · exact h.set hi rfl rfl rfl
+    · exact storeFaults_distinct h hi hsame hstep
+  · simp only [List.mem_cons, Prod.mk.injEq] at hstep
+    rcases hstep with ⟨-, rfl⟩ | hstep
+    · next c _ _ =>
+      exact h.set hi (congrArg (List.set · i _) (commit_sizes app c s).1)
+        (commit_sizes app c s).2.2.2 rfl
+    · refine storeFaults_distinct (lose := State.lose r) h hi (fun s₀ ht hl hh => ⟨ht, .inr ?_⟩) hstep
+      simp [State.lose, hl, hh]
+  · simp only [List.mem_cons, Prod.mk.injEq] at hstep
+    rcases hstep with ⟨-, rfl⟩ | hstep
+    · exact h.set hi rfl rfl rfl
+    · exact storeFaults_distinct h hi hsame hstep
+  · split at hstep
+    · simp only [List.mem_singleton, Prod.mk.injEq] at hstep
+      obtain ⟨-, rfl⟩ := hstep
+      exact h.set hi rfl rfl rfl
+    · simp only [List.mem_append, List.mem_filterMap, Option.map_eq_some_iff, Prod.mk.injEq] at hstep
+      rcases hstep with ⟨_, -, _, -, -, rfl⟩ | hstep
+      · exact h.set hi rfl rfl rfl
+      · split at hstep <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at hstep
+        obtain ⟨-, rfl⟩ := hstep
+        exact h.set hi rfl rfl rfl
+  · simp only [List.mem_map, Prod.mk.injEq] at hstep
+    obtain ⟨_, -, -, rfl⟩ := hstep
+    exact h.set hi rfl rfl rfl
+  · simp only [List.mem_singleton, Prod.mk.injEq] at hstep
+    obtain ⟨-, rfl⟩ := hstep
+    exact h.set hi rfl rfl rfl
+
+/-- A step of the model keeps the identities distinct. -/
+theorem next_distinct {s s' : State X S A R D M} {l : Label X A OE} (h : Distinct s)
+    (hstep : (l, s') ∈ app.next s) : Distinct s' := by
+  simp only [Setup.next, List.mem_append] at hstep
+  rcases hstep with ((((((hstep | hstep) | hstep) | hstep) | hstep) | hstep) | hstep) | hstep
+  · obtain ⟨_, _, -, -, ⟨-, rfl⟩ | ⟨-, -, rfl⟩⟩ := (mem_startSteps app).mp hstep <;>
+      exact h.launch rfl rfl
+  · simp only [Setup.taskSteps, List.mem_flatMap] at hstep
+    obtain ⟨⟨r, i⟩, hmem, hstep⟩ := hstep
+    exact stepTask_distinct app h (List.mem_zipIdx_iff_getElem?.mp hmem) hstep
+  · unfold Setup.crashSteps at hstep
+    split at hstep <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at hstep
+    obtain ⟨_, -, -, rfl⟩ := hstep
+    exact h.sub ((List.eraseIdx_sublist ..).map _) (List.Sublist.refl _)
+  · simp only [Setup.lateSteps, List.mem_map] at hstep
+    obtain ⟨⟨r, i⟩, -, hstep⟩ := hstep
+    have hsub := (List.eraseIdx_sublist s.lost i).map (·.key)
+    split at hstep
+    · obtain ⟨-, rfl⟩ := Prod.mk.inj hstep
+      exact h.sub (by simp [commit_sizes]) (by simpa [commit_sizes] using hsub)
+    all_goals obtain ⟨-, rfl⟩ := Prod.mk.inj hstep; exact h.sub (List.Sublist.refl _) hsub
+  · obtain ⟨_, _, _, _, -, -, -, -, -, rfl⟩ := (mem_eventSteps app).mp hstep
+    exact h.launch rfl rfl
+  · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at hstep
+    obtain ⟨_, -, -, rfl⟩ := hstep
+    exact h
+  · obtain ⟨_, -, -, -, -, rfl⟩ := (mem_restartSteps app).mp hstep
+    exact h.sub (List.filter_sublist.map _) (List.Sublist.refl _)
+  · unfold Setup.dbCrashSteps at hstep
+    split at hstep <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at hstep
+    obtain ⟨-, rfl⟩ := hstep
+    exact h.sub (by simp) (by simp)
+
+/-- **Each task its own identity.** In every reachable state of `Service.model`, no two tasks in
+flight and no two transactions that may commit late hold one identity, nor a task and a
+transaction: each step, crash or late commit a label names is of one of them. -/
+theorem distinct : (model app).toSpec.Invariant Distinct := by
+  refine Lanes.Model.Spec.Invariant.of_inductive ?_ ?_
+  · intro s hs
+    simp only [Machine.toSpec, model, List.mem_singleton] at hs
+    subst hs
+    simp [Distinct, State.held, Setup.init]
+  · intro s l s' hs htr
+    exact next_distinct app hs htr
+
+end Identity
+
 /-! ## Which steps there are -/
 
-/-- What fairness owes a start is what a start step starts. -/
+/-- What fairness owes a start is what a start step starts, on some instance. -/
 theorem startable_iff {s : State X S A R D M} {x : X} :
-    x ∈ app.startable s ↔ ∃ s', (Label.start x, s') ∈ app.startSteps s := by
+    x ∈ app.startable s ↔ ∃ k s', (Label.start x k, s') ∈ app.startSteps s := by
   constructor
   · intro h
     simp only [Setup.startable, List.mem_append] at h
     rcases h with h | h
-    · exact ⟨_, (mem_startSteps app).mpr ⟨x, 0, zero_mem_instanceIds app, rfl, .inl ⟨h, rfl⟩⟩⟩
+    · exact ⟨0, _, (mem_startSteps app).mpr ⟨x, 0, zero_mem_instanceIds app, rfl, .inl ⟨h, rfl⟩⟩⟩
     · split at h
       · next hlt =>
-        exact ⟨_, (mem_startSteps app).mpr ⟨x, 0, zero_mem_instanceIds app, rfl, .inr ⟨hlt, h, rfl⟩⟩⟩
+        exact ⟨0, _, (mem_startSteps app).mpr ⟨x, 0, zero_mem_instanceIds app, rfl, .inr ⟨hlt, h, rfl⟩⟩⟩
       · simp at h
-  · rintro ⟨_, h⟩
+  · rintro ⟨_, _, h⟩
     obtain ⟨y, _, -, hl, ⟨hy, -⟩ | ⟨hlt, hy, -⟩⟩ := (mem_startSteps app).mp h
     · injection hl with hl; subst hl
       exact List.mem_append_left _ hy
@@ -721,13 +968,13 @@ theorem startable_iff {s : State X S A R D M} {x : X} :
       simp only [Setup.startable, List.mem_append, hlt, ite_true]
       exact .inr hy
 
-omit [BEq X] in
-/-- An event whose tasks leave the tasks in flight at most `tasks_max` is taken. -/
+/-- An event whose tasks leave the tasks in flight at most `tasks_max` is taken, on the first
+instance among others. -/
 theorem eventSteps_fits {s : State X S A R D M} {e : OE} {xs : List X} {d : D}
     (hmem : (e, xs) ∈ app.events s.outside) (hfit : s.tasks.length + xs.length ≤ app.tasks_max)
     (hd : app.outside.event s.outside e = some d) :
-    (Label.event e,
-      { s with outside := d, tasks := s.tasks ++ xs.map ({ start := ·, started_ms := s.now_ms }) })
+    (Label.event e 0,
+      { s with outside := d, tasks := s.tasks ++ launch s.held s.now_ms 0 xs })
       ∈ app.eventSteps s := by
   exact (mem_eventSteps app).mpr ⟨e, xs, d, 0, hmem, hfit, hd, zero_mem_instanceIds app, rfl, rfl⟩
 

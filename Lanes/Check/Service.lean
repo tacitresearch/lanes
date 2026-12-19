@@ -168,8 +168,16 @@ def restProgram {S E Q A R M : Type} [DbState S] {L : Type → Type} (mem : Mem 
     | .offload (.mem op) k, .replied _ | .offload (.mem op) k, .drew _ =>
       .offload (.mem op) k
 
+/-- The least number not in `held`. -/
+def leastFree (held : List Nat) : Nat :=
+  ((List.range (held.length + 1)).find? (· ∉ held)).getD held.length
+
 structure Running (X S A : Type) (M : Type := Unit) where
   start : X
+  /-- Which of the tasks with its start it is while in flight (`launch`): with `start`, its
+  identity, which names its steps, its crash and what fairness owes it, while its place among the
+  tasks in flight moves as others finish. -/
+  id : Nat
   started_ms : Nat := 0
   seen : List (Seen S A M) := []
   /-- The outside call it waits on. -/
@@ -256,8 +264,8 @@ structure State (X S A R D : Type) (M : Type := Unit) where
   db : S
   outside : D
   /-- The memory of each instance (`Setup.instanceIds`): `none` while it is as the instance
-  started it (`Setup.mem.init`). -/
-  mems : List (Option M) := []
+  started it (`Setup.mem.init`). It has no default: `Setup.init` gives each instance its own. -/
+  mems : List (Option M)
   now_ms : Nat
   nextId : Int64
   nextCall : Nat := 0
@@ -266,7 +274,9 @@ structure State (X S A R D : Type) (M : Type := Unit) where
   commits : Nat := 0
   todo : List X
   tasks : List (Running X S A M) := []
-  /-- Tasks as they were when a transaction of theirs was answered `unknown`: it may commit yet. -/
+  /-- Tasks as they were when a transaction of theirs was answered `unknown`: it may commit yet.
+  Each is kept under an identity of its own, which no task in flight and no other kept
+  transaction holds (`State.held`, `State.lose`). -/
   lost : List (Running X S A M) := []
   results : List (X × R) := []
   faults : Faults
@@ -283,27 +293,71 @@ inductive How (A : Type) where
   | stepped
   deriving DecidableEq, Hashable, Repr
 
+/-- A task's identity: its start and its number. -/
+def Running.key {X S A M : Type} (r : Running X S A M) : X × Nat := (r.start, r.id)
+
+/-- The numbers `held` gives start `x`. -/
+def idsOf {X : Type} [BEq X] (held : List (X × Nat)) (x : X) : List Nat :=
+  held.filterMap fun (y, n) => if y == x then some n else none
+
+/-- The identity a task with start `x` takes beside `held`: the least number no other with
+start `x` holds. Tasks of distinct starts all take `0`, so a task's identity depends on the
+history of its run only through the tasks with its start. -/
+def fresh {X : Type} [BEq X] (held : List (X × Nat)) (x : X) : Nat :=
+  leastFree (idsOf held x)
+
+/-- Tasks `xs` started at `started_ms` on instance `inst`, each with the identity `fresh` gives
+it beside `held` and the ones started before it. -/
+def launch {X S A M : Type} [BEq X] (held : List (X × Nat)) (started_ms inst : Nat) :
+    List X → List (Running X S A M)
+  | [] => []
+  | x :: xs =>
+    { start := x, id := fresh held x, started_ms, inst }
+      :: launch ((x, fresh held x) :: held) started_ms inst xs
+
+namespace State
+
+/-- The identities held, each a start and a number: by the tasks in flight and by the
+transactions that may commit late. -/
+def held {X S A R D M : Type} (s : State X S A R D M) : List (X × Nat) :=
+  s.tasks.map (·.key) ++ s.lost.map (·.key)
+
+/-- Task `r`'s transaction, answered `unknown`, is kept as `r` was when it sent it, under the
+identity `fresh` gives it beside the tasks in flight and the other kept transactions: it may
+commit late. -/
+def lose {X S A R D M : Type} [BEq X] (r : Running X S A M) (s : State X S A R D M) :
+    State X S A R D M :=
+  { s with lost := s.lost ++ [{ r with id := fresh s.held r.start }] }
+
+end State
+
+/-- A step of the model. A task is named by its identity, its start `x` and its number
+(`Running.id`); a transaction that may commit late by the identity it is kept under; and an
+instance by its number. -/
 inductive Label (X A OE : Type) where
-  | start (x : X)
-  | step (i : Nat) (x : X) (how : How A)
-  | crash (i : Nat) (x : X)
-  | restart
+  /-- `x` starts on instance `inst`. -/
+  | start (x : X) (inst : Nat)
+  /-- The task `x` numbered `task` takes a step. -/
+  | step (task : Nat) (x : X) (how : How A)
+  | crash (task : Nat) (x : X)
+  | restart (inst : Nat)
   | dbCrash
-  | late (i : Nat) (x : X)
-  | event (e : OE)
+  | late (task : Nat) (x : X)
+  /-- `e` reaches instance `inst`, where the tasks it starts run. -/
+  | event (e : OE) (inst : Nat)
   | tick (now_ms : Nat)
   deriving DecidableEq, Hashable, Repr
 
 def Label.role {X A OE : Type} : Label X A OE → Dst.Role
-  | .start _ | .event _ => .input
+  | .start .. | .event .. => .input
   | .step _ _ .ran | .step _ _ .sent | .step _ _ (.replied (.answer _)) | .step _ _ (.drew _)
   | .step _ _ .stepped => .progress
   | .step _ _ .failed | .step _ _ .unknown | .step _ _ (.replied .unknown) => .fault
-  | .crash .. | .restart | .dbCrash | .late .. => .fault
+  | .crash .. | .restart _ | .dbCrash | .late .. => .fault
   | .tick _ => .clock
 
 def Label.kind {X A OE : Type} : Label X A OE → String
-  | .start _ => "start"
+  | .start .. => "start"
   | .step _ _ .ran => "ran"
   | .step _ _ .failed => "failed"
   | .step _ _ .unknown => "unknown"
@@ -313,10 +367,10 @@ def Label.kind {X A OE : Type} : Label X A OE → String
   | .step _ _ (.drew _) => "drew"
   | .step _ _ .stepped => "stepped"
   | .crash .. => "crash"
-  | .restart => "restart"
+  | .restart _ => "restart"
   | .dbCrash => "db_crash"
   | .late .. => "late"
-  | .event _ => "event"
+  | .event .. => "event"
   | .tick _ => "tick"
 
 section Model
@@ -395,12 +449,13 @@ def runProgram (t : Nat) (x : X) : Program S E Q A R L :=
 def left (r : Running X S A M) : Program S E Q A R L :=
   restProgram app.mem r.seen (app.runProgram r.started_ms r.start)
 
-/-- Task `i`, `r`, finished with `result`: the tasks it starts run on its instance. -/
+/-- Task `i`, `r`, finished with `result`: the tasks it starts run on its instance, and its
+identity is free again. -/
 def finish (s : State X S A R D M) (i : Nat) (r : Running X S A M) (result : R) :
     State X S A R D M :=
-  { s with
-    tasks := s.tasks.eraseIdx i ++
-      (app.follow r.start result).map ({ start := ·, started_ms := s.now_ms, inst := r.inst })
+  let s₁ := { s with tasks := s.tasks.eraseIdx i }
+  { s₁ with
+    tasks := s₁.tasks ++ launch s₁.held s.now_ms r.inst (app.follow r.start result)
     results := if app.keep r.start then s.results ++ [(r.start, result)] else s.results }
 
 def put (s : State X S A R D M) (i : Nat) (r : Running X S A M) : State X S A R D M :=
@@ -413,24 +468,23 @@ def startable (s : State X S A R D M) : List X :=
 /-- A task may start on any instance. -/
 def startSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M) :=
   (s.todo.eraseDups.flatMap fun x => app.instanceIds.map fun k =>
-      (.start x,
+      (.start x k,
         { s with todo := s.todo.erase x
-                 tasks := s.tasks ++ [{ start := x, started_ms := s.now_ms, inst := k }] }))
+                 tasks := s.tasks ++ launch s.held s.now_ms k [x] }))
     ++ (if s.tasks.length < app.tasks_max then
       (app.recur s.db s.now_ms (s.tasks.map (·.start))).flatMap fun x => app.instanceIds.map fun k =>
-        (.start x,
-          { s with tasks := s.tasks ++ [{ start := x, started_ms := s.now_ms, inst := k }] })
+        (.start x k, { s with tasks := s.tasks ++ launch s.held s.now_ms k [x] })
     else [])
 
 def storeFaults (s : State X S A R D M) (i : Nat) (r : Running X S A M)
     (lose : State X S A R D M → State X S A R D M) : List (Label X A OE × State X S A R D M) :=
   (if 0 < s.faults.storeFails then
-      [(.step i r.start .failed,
+      [(.step r.id r.start .failed,
         put { s with faults := { s.faults with storeFails := s.faults.storeFails - 1 } } i
           { r with seen := r.seen ++ [.failed] })]
     else [])
     ++ (if 0 < s.faults.storeUnknowns then
-      [(.step i r.start .unknown,
+      [(.step r.id r.start .unknown,
         put
           (lose { s with faults := { s.faults with storeUnknowns := s.faults.storeUnknowns - 1 } }) i
           { r with seen := r.seen ++ [.unknown] })]
@@ -440,20 +494,20 @@ def stepTask (s : State X S A R D M) (i : Nat) (r : Running X S A M) :
     List (Label X A OE × State X S A R D M) :=
   let ran : Seen S A M := .ran s.db (app.moment s) s.nextId
   match app.left r with
-  | .done result => [(.step i r.start .ran, app.finish s i r result)]
+  | .done result => [(.step r.id r.start .ran, app.finish s i r result)]
   | .query _ _ =>
-    (.step i r.start .ran, put s i { r with seen := r.seen ++ [ran] })
+    (.step r.id r.start .ran, put s i { r with seen := r.seen ++ [ran] })
       :: storeFaults s i r id
   | .txn c _ =>
-    (.step i r.start .ran, put (app.commit c s) i { r with seen := r.seen ++ [ran] })
-      :: storeFaults s i r fun s => { s with lost := s.lost ++ [r] }
+    (.step r.id r.start .ran, put (app.commit c s) i { r with seen := r.seen ++ [ran] })
+      :: storeFaults s i r (State.lose r)
   | .watch q _ =>
-    (.step i r.start .ran, put s i { r with seen := r.seen ++ [app.watched q s] })
+    (.step r.id r.start .ran, put s i { r with seen := r.seen ++ [app.watched q s] })
       :: storeFaults s i r id
   | .call request deadline_ms _ =>
     match r.call with
     | none =>
-      [(.step i r.start .sent,
+      [(.step r.id r.start .sent,
         { s with
           outside := app.outside.receive s.outside ⟨s.nextCall, deadline_ms, request⟩
           nextCall := s.nextCall + 1
@@ -461,11 +515,11 @@ def stepTask (s : State X S A R D M) (i : Nat) (r : Running X S A M) :
     | some id =>
       ((app.answers s.outside id).filterMap fun a =>
         (app.outside.answer s.outside id a).map fun d =>
-          (.step i r.start (.replied (.answer a)),
+          (.step r.id r.start (.replied (.answer a)),
             put { s with outside := d } i
               { r with seen := r.seen ++ [.replied (.answer a)], call := none }))
       ++ (if 0 < s.faults.callUnknowns then
-        [(.step i r.start (.replied .unknown),
+        [(.step r.id r.start (.replied .unknown),
           put { s with faults := { s.faults with callUnknowns := s.faults.callUnknowns - 1 } } i
             { r with seen := r.seen ++ [.replied .unknown], call := none })]
       else [])
@@ -479,10 +533,10 @@ def stepTask (s : State X S A R D M) (i : Nat) (r : Running X S A M) :
         if alphabet.isEmpty then [.empty] else alphabet
     let draws := (candidates.map fun raw => (Http.OffloadOp.sliceOrPad raw n).val).eraseDups
     draws.map fun b =>
-      (.step i r.start (.drew b), put s i { r with seen := r.seen ++ [.drew b] })
+      (.step r.id r.start (.drew b), put s i { r with seen := r.seen ++ [.drew b] })
   | .offload (.mem op) _ =>
     let m := app.memOf s r.inst
-    [(.step i r.start .stepped,
+    [(.step r.id r.start .stepped,
       put { s with mems := s.mems.set r.inst (some (app.mem.step m op).2) } i
         { r with seen := r.seen ++ [.stepped m] })]
 
@@ -492,7 +546,7 @@ def taskSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M)
 def crashSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M) :=
   if 0 < s.faults.crashes then
     s.tasks.zipIdx.map fun (r, i) =>
-      (.crash i r.start,
+      (.crash r.id r.start,
         { s with tasks := s.tasks.eraseIdx i
                  faults := { s.faults with crashes := s.faults.crashes - 1 } })
   else []
@@ -504,7 +558,7 @@ def restartSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D
   if 0 < s.faults.restarts then
     app.instanceIds.filterMap fun k =>
       if s.tasks.any (·.inst == k) || (s.mems.getD k none).isSome then
-        some (.restart,
+        some (.restart k,
           { s with tasks := s.tasks.filter (·.inst != k)
                    mems := s.mems.set k none
                    faults := { s.faults with restarts := s.faults.restarts - 1 } })
@@ -525,8 +579,8 @@ def lateSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M)
   s.lost.zipIdx.map fun (r, i) =>
     let s' := { s with lost := s.lost.eraseIdx i }
     match app.left r with
-    | .txn c _ => (.late i r.start, app.commit c s')
-    | .done _ | .query .. | .watch .. | .call .. | .offload .. => (.late i r.start, s')
+    | .txn c _ => (.late r.id r.start, app.commit c s')
+    | .done _ | .query .. | .watch .. | .call .. | .offload .. => (.late r.id r.start, s')
 
 /-- An outside event reaches one instance, where the tasks it starts run. -/
 def eventSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M) :=
@@ -535,9 +589,9 @@ def eventSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M
       match app.outside.event s.outside e with
       | some d =>
         app.instanceIds.map fun k =>
-          (.event e,
+          (.event e k,
             { s with outside := d
-                     tasks := s.tasks ++ xs.map ({ start := ·, started_ms := s.now_ms, inst := k }) })
+                     tasks := s.tasks ++ launch s.held s.now_ms k xs })
       | none => []
     else []
 
@@ -560,27 +614,28 @@ def model (app : Setup X S E Q A R D OE L M) : Machine (State X S A R D M) (Labe
 moves when it may. -/
 inductive Due (X : Type) where
   | start (x : X)
-  | run (x : X)
+  /-- The task in flight `x` numbered `task` (`Running.id`) takes a step. -/
+  | run (x : X) (task : Nat)
   | tick
   deriving DecidableEq, Hashable, Repr
 
-/-- Weak fairness of starts, of the steps of the tasks in flight and of the clock. Steps are owed
-to a start value (`Due.run`), not to each task: tasks in flight with one start value, on one
-instance or on two, share one obligation, so a run that keeps stepping one of them while another
-that can step never does counts as fair. A liveness check that passes therefore holds of every run
-fair to each task; one that fails may fail only on such a run. The faults are not owed, and are
-finitely many (`Faults`). -/
+/-- Weak fairness of starts, of the steps of each task in flight and of the clock. Steps are owed
+to each task by its identity (`Due.run`): of two tasks with one start value, on one instance or
+on two, a run that keeps stepping one while the other can step and never does is not fair. A
+start is owed to a start value, on any instance. The faults are not owed, and are finitely many
+(`Faults`). -/
 def fairness (app : Setup X S E Q A R D OE L M) : Fairness (State X S A R D M) (Label X A OE) (Due X) where
   due s :=
     (app.startable s).map .start
-      ++ (s.tasks.zipIdx.filter fun (r, i) => !(app.stepTask s i r).isEmpty).map (.run ·.1.start)
+      ++ (s.tasks.zipIdx.filter fun (r, i) => !(app.stepTask s i r).isEmpty).map (fun (r, _) => .run r.start r.id)
       ++ (if (app.tickSteps s).isEmpty then [] else [.tick])
   takes
-    | .start x, .start y | .step _ x _, .run y => x == y
+    | .start x _, .start y => x == y
+    | .step j x _, .run y k => j == k && x == y
     | .tick _, .tick => true
-    | .start _, .run _ | .start _, .tick | .step .., .start _ | .step .., .tick
-    | .tick _, .start _ | .tick _, .run _ | .crash .., _ | .restart, _ | .dbCrash, _
-    | .late .., _ | .event _, _ => false
+    | .start .., .run .. | .start .., .tick | .step .., .start _ | .step .., .tick
+    | .tick _, .start _ | .tick _, .run .. | .crash .., _ | .restart _, _ | .dbCrash, _
+    | .late .., _ | .event .., _ => false
 
 end Model
 

@@ -137,7 +137,7 @@ structure Tasks (app : Setup X S E Q A R D OE L M) where
 
 namespace Tasks
 
-variable {app : Setup X S E Q A R D OE L M} (p : Tasks app)
+variable {app : Setup X S E Q A R D OE L M} (p : Tasks app) [BEq X]
 
 /-- What the proof gives of a state of the model. -/
 structure Holds (s : State X S A R D M) : Prop where
@@ -177,6 +177,7 @@ theorem pairwise_set {α : Type} {rel : α → α → Prop} (hsymm : ∀ {a b}, 
 
 variable {s s' : State X S A R D M}
 
+omit [BEq X] in
 /-- Task `i` goes on as `r'`, and the world as that of `s'`. -/
 theorem Holds.replace (h : p.Holds s) {i : Nat} {r r' : Running X S A M} (hi : s.tasks[i]? = some r)
     (htasks : s'.tasks = s.tasks.set i r')
@@ -208,10 +209,37 @@ theorem Holds.replace (h : p.Holds s) {i : Nat} {r r' : Running X S A M} (hi : s
   lost := hlost
   todo := htodo ▸ h.todo
 
-/-- Task `i` ends, and `xs` start on instance `k`. -/
+omit [BEq X] in
+/-- A task that has seen nothing and waits on no call is at the start of its program. -/
+theorem seat_fresh {r : Running X S A M} (hseen : r.seen = []) (hcall : r.call = none) :
+    app.seat r = ⟨r.start, none, app.task r.start⟩ := by
+  unfold Setup.seat Setup.leftWorkflow
+  rw [hseen, hcall]
+  rfl
+
+omit [DbState S] in
+/-- Tasks just started (`launch`) have seen nothing and wait on no call. -/
+theorem launch_fresh {held : List (X × Nat)} {t k : Nat} {xs : List X} :
+    ∀ r ∈ launch (S := S) (A := A) (M := M) held t k xs, r.seen = [] ∧ r.call = none :=
+  fun _ hr => ⟨(mem_launch hr).2.1, (mem_launch hr).2.2.1⟩
+
+omit [BEq X] in
+theorem pairwise_fresh {new : List (Running X S A M)} {xs : List X}
+    (hnew : ∀ r ∈ new, r.seen = [] ∧ r.call = none) (hstart : new.map (·.start) = xs)
+    (hpair : xs.Pairwise fun y y' => p.Apart ⟨y, none, app.task y⟩ ⟨y', none, app.task y'⟩) :
+    new.Pairwise fun r r' => p.Apart (app.seat r) (app.seat r') := by
+  subst hstart
+  rw [List.pairwise_map] at hpair
+  refine hpair.imp_of_mem fun ha hb hab => ?_
+  rw [seat_fresh (hnew _ ha).1 (hnew _ ha).2, seat_fresh (hnew _ hb).1 (hnew _ hb).2]
+  exact hab
+
+omit [BEq X] in
+/-- Task `i` ends, and tasks `new`, of starts `xs`, start. -/
 theorem Holds.swap (h : p.Holds s) {i : Nat} {r : Running X S A M} (hi : s.tasks[i]? = some r)
-    {xs : List X} {k : Nat}
-    (htasks : s'.tasks = s.tasks.eraseIdx i ++ xs.map ({ start := ·, started_ms := s.now_ms, inst := k }))
+    {xs : List X} {new : List (Running X S A M)}
+    (htasks : s'.tasks = s.tasks.eraseIdx i ++ new)
+    (hnew : ∀ r ∈ new, r.seen = [] ∧ r.call = none) (hstart : new.map (·.start) = xs)
     (hdb : s'.db = s.db) (hout : s'.outside = s.outside) (hcall : s'.nextCall = s.nextCall)
     (hxs : ∀ x ∈ xs, p.Task s.db s.outside s.nextCall ⟨x, none, app.task x⟩ ∧
       ∀ z, p.Task s.db s.outside s.nextCall z → p.Apart (app.seat r) z →
@@ -222,30 +250,32 @@ theorem Holds.swap (h : p.Holds s) {i : Nat} {r : Running X S A M} (hi : s.tasks
   world := by rw [hdb, hout, hcall]; exact h.world
   task r₀ hr₀ := by
     rw [hdb, hout, hcall]
-    rw [htasks, List.mem_append, List.mem_map] at hr₀
-    rcases hr₀ with hmem | ⟨x, hx, rfl⟩
+    rw [htasks, List.mem_append] at hr₀
+    rcases hr₀ with hmem | hmem
     · exact h.task _ ((List.eraseIdx_sublist ..).subset hmem)
-    · exact (hxs x hx).1
+    · rw [seat_fresh (hnew _ hmem).1 (hnew _ hmem).2]
+      exact (hxs _ (hstart ▸ List.mem_map_of_mem hmem)).1
   apart := by
     rw [htasks, List.pairwise_append]
-    refine ⟨h.apart.sublist (List.eraseIdx_sublist ..), ?_, ?_⟩
-    · rw [List.pairwise_map]; exact hpair
-    · intro a ha b hb
-      obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hb
-      obtain ⟨j, hne, hj⟩ := List.mem_eraseIdx_iff_getElem?.mp ha
-      exact p.symm ((hxs x hx).2 _ (h.task _ (List.mem_of_getElem? hj))
-        (pairwise_getElem? p.symm h.apart hi hj (Ne.symm hne)))
+    refine ⟨h.apart.sublist (List.eraseIdx_sublist ..), pairwise_fresh p hnew hstart hpair, ?_⟩
+    intro a ha b hb
+    obtain ⟨j, hne, hj⟩ := List.mem_eraseIdx_iff_getElem?.mp ha
+    rw [seat_fresh (hnew _ hb).1 (hnew _ hb).2]
+    exact p.symm ((hxs _ (hstart ▸ List.mem_map_of_mem hb)).2 _ (h.task _ (List.mem_of_getElem? hj))
+      (pairwise_getElem? p.symm h.apart hi hj (Ne.symm hne)))
   fed r₀ hr₀ := by
-    rw [htasks, List.mem_append, List.mem_map] at hr₀
-    rcases hr₀ with hmem | ⟨x, -, rfl⟩
+    rw [htasks, List.mem_append] at hr₀
+    rcases hr₀ with hmem | hmem
     · exact h.fed _ ((List.eraseIdx_sublist ..).subset hmem)
-    · trivial
+    · rw [(hnew _ hmem).1]; trivial
   lost := by rw [hlost, hdb, hout]; exact h.lost
   todo := htodo ▸ h.todo
 
-/-- Tasks `xs` start on instance `k` beside those in flight. -/
-theorem Holds.add (h : p.Holds s) {xs : List X} {k : Nat}
-    (htasks : s'.tasks = s.tasks ++ xs.map ({ start := ·, started_ms := s.now_ms, inst := k }))
+omit [BEq X] in
+/-- Tasks `new`, of starts `xs`, start beside those in flight. -/
+theorem Holds.add (h : p.Holds s) {xs : List X} {new : List (Running X S A M)}
+    (htasks : s'.tasks = s.tasks ++ new)
+    (hnew : ∀ r ∈ new, r.seen = [] ∧ r.call = none) (hstart : new.map (·.start) = xs)
     (hworld : p.World s'.db s'.outside s'.nextCall)
     (hstable : ∀ z, p.Task s.db s.outside s.nextCall z → p.Task s'.db s'.outside s'.nextCall z)
     (hxs : ∀ x ∈ xs, p.Task s'.db s'.outside s'.nextCall ⟨x, none, app.task x⟩ ∧
@@ -257,25 +287,26 @@ theorem Holds.add (h : p.Holds s) {xs : List X} {k : Nat}
     (htodo : ∀ x ∈ s'.todo, x ∈ s.todo) : p.Holds s' where
   world := hworld
   task r₀ hr₀ := by
-    rw [htasks, List.mem_append, List.mem_map] at hr₀
-    rcases hr₀ with hmem | ⟨x, hx, rfl⟩
+    rw [htasks, List.mem_append] at hr₀
+    rcases hr₀ with hmem | hmem
     · exact hstable _ (h.task _ hmem)
-    · exact (hxs x hx).1
+    · rw [seat_fresh (hnew _ hmem).1 (hnew _ hmem).2]
+      exact (hxs _ (hstart ▸ List.mem_map_of_mem hmem)).1
   apart := by
     rw [htasks, List.pairwise_append]
-    refine ⟨h.apart, ?_, ?_⟩
-    · rw [List.pairwise_map]; exact hpair
-    · intro a ha b hb
-      obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hb
-      exact p.symm ((hxs x hx).2 _ (h.task _ ha))
+    refine ⟨h.apart, pairwise_fresh p hnew hstart hpair, ?_⟩
+    intro a ha b hb
+    rw [seat_fresh (hnew _ hb).1 (hnew _ hb).2]
+    exact p.symm ((hxs _ (hstart ▸ List.mem_map_of_mem hb)).2 _ (h.task _ ha))
   fed r₀ hr₀ := by
-    rw [htasks, List.mem_append, List.mem_map] at hr₀
-    rcases hr₀ with hmem | ⟨x, -, rfl⟩
+    rw [htasks, List.mem_append] at hr₀
+    rcases hr₀ with hmem | hmem
     · exact h.fed _ hmem
-    · trivial
+    · rw [(hnew _ hmem).1]; trivial
   lost r hr _ t k hleft := hlate t (h.lost r (hlost ▸ hr) t k hleft)
   todo x hx := h.todo x (htodo x hx)
 
+omit [BEq X] in
 theorem left_saw {r : Running X S A M} {saw : Seen S A M}
     (hfed : Fed r.seen (app.task r.start)) :
     app.leftWorkflow { r with seen := r.seen ++ [saw] } = rest [saw] (app.leftWorkflow r) :=
@@ -300,7 +331,7 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A M} {l : Labe
     simp only [List.mem_singleton, Prod.mk.injEq] at hstep
     obtain ⟨-, rfl⟩ := hstep
     obtain ⟨hys, hpair⟩ := p.done h.world hT
-    refine h.swap p hi rfl rfl rfl rfl (fun y hy => ⟨(hys y hy).1, fun z hz hz' => ?_⟩) hpair rfl rfl
+    refine h.swap p hi rfl launch_fresh (launch_map_start ..) rfl rfl rfl (fun y hy => ⟨(hys y hy).1, fun z hz hz' => ?_⟩) hpair rfl rfl
     exact (hys y hy).2 z hz (by simpa [Setup.seat, heq] using hz')
   | @query β q k =>
     simp only [heq, Program.ofWorkflow] at hstep
@@ -335,7 +366,8 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A M} {l : Labe
         rest [saw] (app.leftWorkflow r) = k o → Fed [saw] (app.leftWorkflow r) → ∀ {s₁ : State X S A R D M},
         s₁.db = s.db → s₁.outside = s.outside → s₁.nextCall = s.nextCall →
         s₁.tasks = s.tasks.set i { r with seen := r.seen ++ [saw] } →
-        (s₁.lost = s.lost ∨ s₁.lost = s.lost ++ [r]) → s₁.todo = s.todo → p.Holds s₁ := by
+        (s₁.lost = s.lost ∨ ∃ n, s₁.lost = s.lost ++ [{ r with id := n }]) → s₁.todo = s.todo →
+        p.Holds s₁ := by
       intro saw o hne hrest hfed' s₁ hdb hout hcall htasks hlost htodo
       have hleft : app.leftWorkflow { r with seen := r.seen ++ [saw] } = k o := (left_saw hfed).trans hrest
       obtain ⟨hT', hA⟩ := hother o hne
@@ -346,11 +378,12 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A M} {l : Labe
       · simpa [Setup.seat, Setup.put, hleft] using hA z (by simpa [Setup.seat, heq] using hz)
       · intro r₀ hr₀ β' t k' hleft₀
         rw [hdb, hout]
-        rcases hlost with hlost | hlost <;> rw [hlost] at hr₀
+        rcases hlost with hlost | ⟨n, hlost⟩ <;> rw [hlost] at hr₀
         · exact h.lost r₀ hr₀ t k' hleft₀
         · rcases List.mem_append.mp hr₀ with hr₀ | hr₀
           · exact h.lost r₀ hr₀ t k' hleft₀
           · obtain rfl := List.mem_singleton.mp hr₀
+            change app.leftWorkflow r = _ at hleft₀
             rw [heq] at hleft₀
             cases hleft₀
             exact htxn
@@ -386,7 +419,7 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A M} {l : Labe
           (by rw [heq]; trivial) rfl rfl rfl rfl (.inl rfl) rfl
       · obtain ⟨-, rfl⟩ := hstep
         exact hsaw .unknown (.unknown Outcome.lostCommit) (fun _ h => by cases h) (by rw [heq]; rfl)
-          (by rw [heq]; trivial) rfl rfl rfl rfl (.inr rfl) rfl
+          (by rw [heq]; trivial) rfl rfl rfl rfl (.inr ⟨_, rfl⟩) rfl
   | @watch β q k =>
     simp only [heq, Program.ofWorkflow] at hstep
     rw [heq] at hT
@@ -452,7 +485,7 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A M} {l : Labe
         · simpa [Setup.seat, Setup.put, hleft] using hT'
         · simpa [Setup.seat, Setup.put, hleft] using hA z (by simpa [Setup.seat, heq, hcall] using hz)
 
-variable [BEq X] [LawfulBEq X]
+variable [LawfulBEq X]
 
 theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.next s)
     (hfits : p.fits s'.db = true) : p.Holds s' := by
@@ -460,11 +493,11 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
   rcases hstep with ((((((hstep | hstep) | hstep) | hstep) | hstep) | hstep) | hstep) | hstep
   · obtain ⟨x, k, -, -, ⟨hx, rfl⟩ | ⟨-, hx, rfl⟩⟩ := (mem_startSteps app).mp hstep
     · have hx' : x ∈ app.todo := h.todo x (List.mem_eraseDups.mp hx)
-      refine h.add p (xs := [x]) (k := k) rfl h.world (fun _ hz => hz) (fun y hy => ?_)
+      refine h.add p (xs := [x]) rfl launch_fresh (launch_map_start ..) h.world (fun _ hz => hz) (fun y hy => ?_)
         (List.pairwise_singleton ..) rfl (fun _ ht => ht) fun y hy => (List.erase_subset ..) hy
       obtain rfl := List.mem_singleton.mp hy
       exact p.begin h.world (.inl hx')
-    · refine h.add p (xs := [x]) (k := k) rfl h.world (fun _ hz => hz) (fun y hy => ?_)
+    · refine h.add p (xs := [x]) rfl launch_fresh (launch_map_start ..) h.world (fun _ hz => hz) (fun y hy => ?_)
         (List.pairwise_singleton ..) rfl (fun _ ht => ht) fun _ hy => hy
       obtain rfl := List.mem_singleton.mp hy
       exact p.begin h.world (.inr ⟨_, _, hx⟩)
@@ -474,7 +507,8 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
   · unfold Setup.crashSteps at hstep
     split at hstep <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at hstep
     obtain ⟨⟨r, i⟩, hmem, -, rfl⟩ := hstep
-    exact h.swap p (xs := []) (k := 0) (List.mem_zipIdx_iff_getElem?.mp hmem) (by simp) rfl rfl rfl
+    exact h.swap p (xs := []) (new := []) (List.mem_zipIdx_iff_getElem?.mp hmem) (by simp)
+      (fun _ h => nomatch h) rfl rfl rfl rfl
       (fun _ hx => by cases hx) .nil rfl rfl
   · simp only [Setup.lateSteps, List.mem_map] at hstep
     obtain ⟨⟨r, i⟩, hmem, hstep⟩ := hstep
@@ -514,7 +548,7 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
       obtain ⟨-, rfl⟩ := Prod.mk.inj hstep; exact hsame
   · obtain ⟨e, xs, d', k, hmem, -, hevent, -, -, rfl⟩ := (mem_eventSteps app).mp hstep
     obtain ⟨hworld, hstable, hxs, hpair, hlate⟩ := p.event h.world hmem hevent
-    exact h.add p (k := k) rfl hworld hstable hxs hpair rfl hlate fun _ hy => hy
+    exact h.add p rfl launch_fresh (launch_map_start ..) hworld hstable hxs hpair rfl hlate fun _ hy => hy
   · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at hstep
     obtain ⟨_, -, -, rfl⟩ := hstep
     exact { h with }
