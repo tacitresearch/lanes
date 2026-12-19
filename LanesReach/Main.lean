@@ -169,6 +169,12 @@ def examples (root : System.FilePath) : IO (List String) := do
       found := s!"examples/{entry.fileName}" :: found
   return Generated.sortStrings found
 
+/-- Whether the starts read are one `Mem.held` not applied in full, read as a start whose memory was
+not read. -/
+def partlyStarted (r : List (Option Name × Option Expr × Expr × Option Name)) : Bool :=
+  r.length == 1 && r.all fun (n, st, e, d) => n.isNone && st.isNone && d.isSome
+    && e.getAppFn.isConstOf `Lanes.Mem.held && e.getAppNumArgs < 3
+
 /-- What `Receipt.concludesPreserves` makes of statements about the operations `Op`: whether each
 says what a memory of them keeps within, and if so of which memory and of which memories its
 binders range over. In order: a `Mem.Preserves` of one memory; of the memory a binder names; of it
@@ -516,6 +522,11 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
   let memoryReceipt ← Receipt.render none memory.name memory.gated memoryFacts
     (analyse memoryFacts memory.roots memory.gated)
   let memoryLines := (memoryReceipt.splitOn "\n").filter (·.startsWith "  - ")
+  let pileOp := mkConst `LanesReach.Fixture.Memory.PileOp
+  let partlyStarts ← Receipt.startedMemories memoryFacts.env
+    #[`LanesReach.Fixture.Memory.pileStarts] pileOp
+  let bareStarts ← Receipt.startedMemories memoryFacts.env
+    #[`LanesReach.Fixture.Memory.bareStarts] pileOp
   let writesTy := Expr.forallE `cfg (.const `Nat [])
     (.mdata {} (mkApp3 (.const `Lanes.App.Writes []) (.const `Nat []) (.const `Nat []) (.const `Nat [])))
     .default
@@ -812,6 +823,9 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
             "  - It has no route.",
             s!"  - Process memory: `{fx}.TimeOp`, its stores `now`{kept}`{fx}.clock_preserves` "
               ++ s!"({one}); **which memory `main` starts was not read**"]),
+        ("receipt: a `Mem.held` not applied in full, to fewer arguments or none (passed to a "
+          ++ "function), is a start whose memory was not read, and reading it does not panic",
+          partlyStarted partlyStarts && partlyStarted bareStarts),
         ("receipt: the same text on each run, with the gated statements and their docstrings, no "
           ++ "timing and no count of lines",
           siteReceipt == siteReceiptAgain

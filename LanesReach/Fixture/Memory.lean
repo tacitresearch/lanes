@@ -187,6 +187,18 @@ def pile : Mem PileOp Nat :=
 /-- **The pile is kept within.** -/
 theorem pile_preserves : pile.Preserves (fun _ => True) := ⟨trivial, fun _ _ _ => trivial⟩
 
+/-- A start of a pile not applied to it, which `main` does not reach: read alone. -/
+def pileStarts : List (Mem.Held PileOp) := [pile].map (@Mem.held PileOp Nat)
+
+/-- What starts a pile through a start of any memory. -/
+def bareStart (start : {Op : Type → Type} → {M : Type} → Mem Op M → Mem.Held Op) :
+    List (Mem.Held PileOp) :=
+  [start pile]
+
+/-- `bareStart` given `Mem.held` itself, applied to nothing, which `main` does not reach: read
+alone. -/
+def bareStarts : List (Mem.Held PileOp) := bareStart @Mem.held
+
 /-- The operations of a clock no theorem keeps. -/
 inductive TickOp : Type → Type where
   | tick : TickOp Nat

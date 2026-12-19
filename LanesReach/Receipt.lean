@@ -677,18 +677,19 @@ def startedMemories (env : Environment) (defs : Array Name) (ops : Expr) :
     for e in ← starts.get do
       -- Operations not given, or that name a variable of the definition, may be these.
       let opened := e.getAppArgs[0]?.all fun o => o.hasLooseBVars || o.hasFVar
-      let same : Option Bool ←
-        if opened then pure none else runMeta env (Meta.isDefEq (e.getArg! 0) ops)
+      let same : Option Bool ← match opened, e.getAppArgs[0]? with
+        | false, some o => runMeta env (Meta.isDefEq o ops)
+        | _, _ => pure none
       unless opened || same.getD false do continue
       -- A start not applied in full (passed to a function) starts a memory not read.
       let full := e.getAppNumArgs == if e.getAppFn.isConstOf `Lanes.Mem.held then 3 else 4
-      let state := e.getArg! 1
-      let mem := e.getArg! 2
       let entry : Option Name × Option Expr × Expr × Option Name :=
-        if !full then (none, none, e, some d)
-        else (if opened then none else mem.getAppFn.constName?,
-          if opened || state.hasLooseBVars || state.hasFVar then none else some state, mem,
-          if opened || mem.hasLooseBVars || mem.hasFVar then some d else none)
+        match full, e.getAppArgs[1]?, e.getAppArgs[2]? with
+        | true, some state, some mem =>
+          (if opened then none else mem.getAppFn.constName?,
+            if opened || state.hasLooseBVars || state.hasFVar then none else some state, mem,
+            if opened || mem.hasLooseBVars || mem.hasFVar then some d else none)
+        | _, _, _ => (none, none, e, some d)
       found.modify fun acc => if acc.contains entry then acc else acc.push entry
   return (← found.get).toList
 
