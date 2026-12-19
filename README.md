@@ -145,9 +145,11 @@ patterns to learn (the outbox, leases).
 
 ### One transaction at a time
 
-Every write is one `SERIALIZABLE` transaction (`TxnM`), and every read is `SERIALIZABLE READ ONLY`
-(`QueryM`). Serializable means concurrent transactions have the effect of running one at a time, in
-some order. So you prove each transaction alone, from any state that satisfies the invariant, for
+Every write an application makes is one `SERIALIZABLE` transaction (`TxnM`), and every read is
+`SERIALIZABLE READ ONLY` (`QueryM`). Serializable means concurrent transactions have the effect of
+running one at a time, in some order. One write of the library is not: on PostgreSQL, a worker
+claims due jobs in one `READ COMMITTED` update with `FOR UPDATE SKIP LOCKED`, which is proved to
+keep the queue's lease invariants on its own and relies on PostgreSQL's row lock (`TRUST.md`). So you prove each transaction alone, from any state that satisfies the invariant, for
 everything the application writes with: its commands, its workers' steps and its pruning
 (`App.Writes.Preserves`). Add that the invariant holds of the database you start from and survives
 a crash emptying `unlogged` tables, and `App.Writes.invariant_sql` gives it of every database the
