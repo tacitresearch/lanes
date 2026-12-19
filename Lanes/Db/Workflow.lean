@@ -15,7 +15,7 @@ public import Lanes.Db.Version
 
 namespace Lanes.Db
 
-universe u v v' w r r' r'' x
+universe u v v' w w' r r' r'' x
 
 /-- Uninhabited command family for read-only route programs (`Http.Endpoint.read`) and store-less
 or read-only applications (`App.Writes.unit`). -/
@@ -182,6 +182,16 @@ def mapCall {C' A' : Type} (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc
     .call (toCall request) deadline_ms fun reply => (k (fromReply reply)).mapCall toCall fromReply
   | .offload op k => .offload op fun b => (k b).mapCall toCall fromReply
 
+/-- Map every local operation in `p` through `f`. -/
+def mapOp {Op' : Type → Type w'} (f : ∀ {β : Type}, Op β → Op' β) {R : Type r} :
+    Of Q Cmd Op E C A R → Of Q Cmd Op' E C A R
+  | .done result => .done result
+  | .query q k => .query q fun o => (k o).mapOp f
+  | .txn c k => .txn c fun o => (k o).mapOp f
+  | .watch q k => .watch q fun o => (k o).mapOp f
+  | .call request deadline_ms k => .call request deadline_ms fun reply => (k reply).mapOp f
+  | .offload op k => .offload (f op) fun b => (k b).mapOp f
+
 @[simp] theorem mapCmd_isDone {Cmd' : Type → Type v'}
     (f : ∀ {β : Type}, Cmd β → Cmd' β) {R : Type r} (p : Of Q Cmd Op E C A R) :
     (p.mapCmd f).isDone = p.isDone := by
@@ -191,6 +201,25 @@ def mapCall {C' A' : Type} (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc
     (fromReply : Rpc.Reply A' → Rpc.Reply A) {R : Type r} (p : Of Q Cmd Op E C A R) :
     (p.mapCall toCall fromReply).isDone = p.isDone := by
   cases p <;> rfl
+
+@[simp] theorem mapOp_isDone {Op' : Type → Type w'} (f : ∀ {β : Type}, Op β → Op' β) {R : Type r}
+    (p : Of Q Cmd Op E C A R) : (p.mapOp f).isDone = p.isDone := by
+  cases p <;> rfl
+
+theorem mapOp_map {Op' : Type → Type w'} (f : ∀ {β : Type}, Op β → Op' β) {R : Type r} {R' : Type r'}
+    (g : R → R') (p : Of Q Cmd Op E C A R) : (p.map g).mapOp f = (p.mapOp f).map g := by
+  induction p with
+  | done => rfl
+  | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih =>
+    simp only [map, mapOp]; congr; funext a; exact ih a
+
+theorem mapOp_bind {Op' : Type → Type w'} (f : ∀ {β : Type}, Op β → Op' β) {R : Type r} {R' : Type r'}
+    (p : Of Q Cmd Op E C A R) (g : R → Of Q Cmd Op E C A R') :
+    (p.bind g).mapOp f = (p.mapOp f).bind fun r => (g r).mapOp f := by
+  induction p with
+  | done => rfl
+  | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih =>
+    simp only [bind, mapOp]; congr; funext a; exact ih a
 
 /-- Folding a program bound to `f` folds the program, finishing with the fold of what `f` makes of
 its result. -/

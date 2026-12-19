@@ -277,7 +277,7 @@ Commands (the top-level write transactions):
     Shop.ShopInv initDb →
       (Lanes.Check.Service.model
               (Lanes.Check.Service.ofApp (Shop.writes config) (Shop.Web.router config) initDb requests
-                observe scenario outside answers)).toSpec.Invariant
+                observe scenario outside answers Lanes.Mem.none)).toSpec.Invariant
         fun s ↦ Shop.ShopInv s.db
   ```
 - `Shop.onChargeAnswered_saves`: **A payment made is saved on its order.** When Stripe answers a charge with a payment made and the charge's order is stored under its id, `onChargeAnswered` commits, saves the PaymentIntent's id on that order, and leaves every other order and every other table as it was.
@@ -455,7 +455,9 @@ Commands (the top-level write transactions):
           (Lanes.Http.Endpoint.read "orderStatus" Shop.Web.Routes.orderStatus Lanes.Http.Access.anon
             (fun r ↦ Shop.Web.orderStatus r.captures) (some Lanes.Http.RoutePolicy.api) ⋯) ∈
         Lanes.Http.Router.endpoints (Shop.Web.router config) ∧
-      have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
+      have lb :=
+        Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db
+          (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.none.held;
       (lb.runProgram (Lanes.Http.HandlerM.run (Shop.Web.orderStatus order))).snd =
         Except.ok
           (match db.orders.get order with

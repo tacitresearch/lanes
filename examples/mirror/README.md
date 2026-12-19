@@ -4,9 +4,10 @@ Files served from an S3 bucket, through what each instance keeps in its memory: 
 files it served last (`Mem.cache`), so a file asked for again makes no call, and a circuit breaker
 in front of the bucket (`Mem.breaker`), so that while the bucket does not answer a request is
 refused at once rather than held for the call's whole deadline. Both are process memory (`Mem`):
-each instance has its own, and a restart empties the cache and closes the breaker. The application
-declares them once, as its `Mem.Of`, and the server, `Http.Loopback` and the model check
-(`Check.Service.ofApp`) each run them from there.
+each instance has its own, and a restart empties the cache and closes the breaker. They are two
+stores of one memory (`Web.memory`), each operation naming its store (`Web.MemOp`), configured from
+the environment at start; the server, `Http.Loopback` and the model check (`Check.Service.ofApp`)
+are each given that memory.
 
 Lanes' API docs, <https://tacitresearch.github.io/lanes/Lanes.html>, document each library module this
 application uses: search them before writing a helper.
@@ -26,13 +27,14 @@ S3_BUCKET=files AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… lake exe mirror 
   - From the cache when it holds them (`x-mirror-cache: hit`), with no call.
   - Else, when the breaker lets a call go, from the bucket (`x-mirror-cache: miss`). It is kept in
     the cache for up to 30 s when no larger than `Web.cacheable_bytes` (64 KiB), the cache holding at
-    most 64 files (`Web.cacheConfig`).
+    most 64 files (`MIRROR_CACHE_TTL_MS`, `MIRROR_CACHE_FILES`).
   - An object the bucket does not hold is `404`. An object larger than `Web.file_max_bytes` (1 MiB),
     or an error of the bucket's own below `500` (such as `403`), is `502`: the bucket answered, so
     the breaker counts it as an answer. A call it does not answer within `Web.get_ms` (5 s), or
     answers with an error of `500` or above, is `504`.
 - After 3 calls in a row the bucket did not answer, a request for a file not in the cache is `503`
-  with no call, until 10 s after the last call's deadline (`Web.breakerConfig`). Then one call tries
+  with no call, until 10 s after the last call's deadline (`MIRROR_BREAKER_FAILURES`,
+  `MIRROR_BREAKER_OPEN_MS`). Then one call tries
   the bucket, and its answer closes the breaker.
   - Each call the breaker lets go carries its ticket, so a call that went before the breaker opened
     and is answered late changes nothing.
@@ -53,9 +55,12 @@ prints. The mirror's own:
 | `S3_HOST` | `s3.us-east-1.amazonaws.com` | The bucket's endpoint host |
 | `AWS_ACCESS_KEY_ID` | required | Key ID the bucket is read with |
 | `AWS_SECRET_ACCESS_KEY` | required | Its secret |
+| `MIRROR_BREAKER_FAILURES` | `3` | Calls in a row the bucket does not answer that open an instance's breaker (1 to 100) |
+| `MIRROR_BREAKER_OPEN_MS` | `10000` | How long the breaker stays open after the last call's deadline (1 to 600000) |
+| `MIRROR_CACHE_FILES` | `64` | Most files an instance's cache keeps (at most 4096; `0` keeps none) |
+| `MIRROR_CACHE_TTL_MS` | `30000` | How long the cache serves a file after it was read (at most 3600000) |
 
-The cache and the breaker are fixed in the program (`Web.cacheConfig`, `Web.breakerConfig`): the
-memory is the application's `Mem.Of`, one instance for every request.
+The last four configure each instance's memory (`MemConfig`; `memConfig` when none is set): `setup` reads them into `Setup.memory`, and `Serve.app` serves `Web.memory` of it.
 
 ## What is proved
 
@@ -69,10 +74,10 @@ memory is the application's `Mem.Of`, one instance for every request.
 - `Web.file_answered`: a file the bucket answers with closes the breaker and is kept in the cache,
   unless it is larger than `Web.cacheable_bytes`.
 - `Web.file_refused_by_bucket`: the bucket's refusal is `502`, and closes the breaker.
-- `Web.file_unanswered_opens`: the call that makes 3 in a row the bucket did not answer opens the
-  breaker until `open_ms` after its deadline.
-- `memory_bounded`: in every state of the model, on any number of instances, under crashes,
-  restarts and unanswered calls, each instance's breaker counts fewer failures than its threshold
+- `Web.file_unanswered_opens`: the call that makes `failures` in a row the bucket did not answer
+  opens the breaker until `open_ms` after its deadline, under every config.
+- `memory_bounded`: in every state of the model, on any number of instances, under every config,
+  crashes, restarts and unanswered calls, each instance's breaker counts fewer failures than its threshold
   and its cache holds at most `capacity` files.
 
 The tests run the router in `Loopback` against a fake of the bucket built from its model

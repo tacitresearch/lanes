@@ -470,47 +470,71 @@ restart, belongs in the database.
 inductive HitOp : Type → Type where
   | hit : HitOp Nat
 
-instance : Mem.Of HitOp Nat where
-  mem := { init := 0, step := fun n op => match op with | .hit => (n + 1, n + 1) }
+def hits : Mem HitOp Nat := { init := 0, step := fun n op => match op with | .hit => (n + 1, n + 1) }
 
 def countHit : Http.HandlerM.Of AppDb AppError Cmd Empty Empty HitOp Http.Response := do
   let n ← Http.HandlerM.mem HitOp.hit
   return .text s!"{n}"
 ```
 
-The router is a `Router AppDb AppError Cmd Empty Empty HitOp`. The instance `Mem.Of HitOp Nat` is
-the one place the memory is declared: `App.run`, `Loopback.ofSchema` (`Loopback.restart` starts
-it again), and `Check.Service.ofApp` each take it from there, so the server, the tests, and the
-model run the same `step`. Model-check it across instances and restarts with
-`Check.Service.ofApp writes router db requests observe { instances := 2, faults := { restarts := 1 } }`.
-An invariant every step keeps (`Mem.Preserves`) holds of every instance's memory in every
-state (`Check.Service.memInvariant`).
+The router is a `Router AppDb AppError Cmd Empty Empty HitOp`. The memory is a value, built at
+start and given to each runner, so the server, the tests, and the model run the same `step`:
+`App.Config`'s `memory := Mem.held hits` (or `App.start ... (memory := Mem.held hits)`),
+`Loopback.ofSchema router runCmd db (memory := Mem.held hits)` (`Loopback.restart` starts it
+again), and `Check.Service.ofApp writes router db requests observe { instances := 2, faults := { restarts := 1 } } (memory := hits)`
+to model-check it across instances and restarts. An application with no memory passes none. An
+invariant every step keeps (`Mem.Preserves`) holds of every instance's memory in every state
+(`Check.Service.memInvariant`).
 
 The library has two memories to start from, each with its bounds proved: `Mem.cache K V cfg`
 (at most `capacity` entries, each for at most `ttl_ms`: `Mem.Cache.preserves_bounded`,
 `Mem.Cache.get_put`) and `Mem.breaker cfg` (no call while open: `Mem.Breaker.allow_shut`; opened
 by `failures` calls in a row reported `.unanswered`: `Mem.Breaker.report_opens`). A call the breaker
 lets go gets a ticket, which its report names, so a late report of a call from before the breaker
-last opened changes nothing (`Mem.Breaker.report_stale`). `Mem.both` keeps two side by side, its operations `.left` and
-`.right`, and `Mem.Preserves.both` keeps each one's invariant:
+last opened changes nothing (`Mem.Breaker.report_stale`).
+
+An application with several stores names each: one constructor of its operations per store, one
+field of its state per store, and a `step` that steps the store an operation names and leaves the
+others as they were. Its config is a record read from the environment at start, so a deploy sets
+a cache's capacity or a breaker's threshold without a rebuild, and its theorems hold under every
+config:
 
 ```lean
-abbrev MemOp := Mem.Both Mem.Breaker.Op (Mem.Cache.Op String ByteArray)
+inductive MemOp : Type → Type where
+  | breaker {β : Type} (op : Mem.Breaker.Op β) : MemOp β
+  | cache {β : Type} (op : Mem.Cache.Op String ByteArray β) : MemOp β
 
-instance : Mem.Of MemOp (Mem.Breaker.State × List (Mem.Cache.Entry String ByteArray)) :=
-  ⟨Mem.both (Mem.breaker { failures := 3, open_ms := 10_000 })
-    (Mem.cache String ByteArray { capacity := 64, ttl_ms := 30_000 })⟩
+structure MemState where
+  breaker : Mem.Breaker.State
+  cache : List (Mem.Cache.Entry String ByteArray)
+
+structure MemConfig where
+  breaker : Mem.Breaker.Config
+  cache : Mem.Cache.Config
+
+def memory (cfg : MemConfig) : Mem MemOp MemState where
+  init := { breaker := (Mem.breaker cfg.breaker).init, cache := (Mem.cache String ByteArray cfg.cache).init }
+  step s
+    | .breaker op => let (r, b) := (Mem.breaker cfg.breaker).step s.breaker op; (r, { s with breaker := b })
+    | .cache op => let (r, c) := (Mem.cache String ByteArray cfg.cache).step s.cache op; (r, { s with cache := c })
 
 def file (name : String) (now_ms : Nat) : Http.HandlerM.Of Unit Empty Db.NoCmd Call Reply MemOp Http.Response := do
   let some key := S3.Key.of? name | return noFile
-  if let some body ← Http.HandlerM.mem (.right (.get now_ms name)) then return served body
-  let some ticket ← Http.HandlerM.mem (.left (.allow now_ms)) | return shut
+  if let some body ← Http.HandlerM.mem (.cache (.get now_ms name)) then return served body
+  let some ticket ← Http.HandlerM.mem (.breaker (.allow now_ms)) | return shut
   let reply ← Http.HandlerM.call (.get key) 5_000
   -- No clock is read after a call: it is reported as ended at its deadline.
   let outcome : Mem.Breaker.Outcome := match reply with | .answer _ => .answered | .unknown => .unanswered
-  Http.HandlerM.mem (.left (.report ticket (now_ms + 5_000) outcome))
+  Http.HandlerM.mem (.breaker (.report ticket (now_ms + 5_000) outcome))
   ...
 ```
+
+Each store's invariant is kept by the step that names it, so the memory's is their conjunction,
+proved a case per store from the library's (`Mem.Breaker.preserves_bounded`,
+`Mem.Cache.preserves_bounded`). A sub-router or route written with no memory (`Mem.None`) joins
+an application that has one by `SubRouter.mapMem Mem.None.elim` (`Endpoint.mapMem`,
+`RouteM.mapMem` for one route), and runs in `Loopback` as it did before, whatever the memory
+(`Loopback.runProgram_liftMem`).
 
 `examples/mirror` is this application whole, with its theorems in `Loopback` and its model check.
 

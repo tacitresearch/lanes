@@ -297,6 +297,35 @@ def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' : 
       (ep.match? req).map fun fn fmt ctx auth =>
         ((fn fmt ctx auth).mapCall toCall fromReply).map (·.mapCall toCall fromReply) := rfl
 
+/-- `ep` in an application whose memory's operations are `L'`: each memory operation its handler,
+or a WebSocket program it upgrades to, takes, mapped by `g`. `ep.mapMem (fun op => nomatch op)`
+lifts an endpoint that keeps no memory (`Mem.None`) into any application. -/
+def mapMem {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type} {L L' : Type → Type}
+    (g : ∀ {β : Type}, L β → L' β) (ep : Endpoint S E Cmd U Env C A L) :
+    Endpoint S E Cmd U Env C A L' :=
+  { ep with
+    match? := fun req => (ep.match? req).map fun fn fmt ctx auth =>
+      (RouteM.mapMem g (fn fmt ctx auth)).map (·.mapMem g)
+    fitsPattern := fun req hm => ep.fitsPattern req (by simpa using hm)
+    matchPath_of_match := fun req hm => ep.matchPath_of_match req (by simpa using hm) }
+
+section MapMem
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type} {L L' : Type → Type}
+  (g : ∀ {β : Type}, L β → L' β) (ep : Endpoint S E Cmd U Env C A L)
+
+@[simp] theorem mapMem_match? (req : Request) :
+    (ep.mapMem g).match? req =
+      (ep.match? req).map fun fn fmt ctx auth => (RouteM.mapMem g (fn fmt ctx auth)).map (·.mapMem g) :=
+  rfl
+@[simp] theorem mapMem_name : (ep.mapMem g).name = ep.name := rfl
+@[simp] theorem mapMem_method : (ep.mapMem g).method = ep.method := rfl
+@[simp] theorem mapMem_kind : (ep.mapMem g).kind = ep.kind := rfl
+@[simp] theorem mapMem_auth : (ep.mapMem g).auth = ep.auth := rfl
+@[simp] theorem mapMem_policy : (ep.mapMem g).policy = ep.policy := rfl
+@[simp] theorem mapMem_pathPattern : (ep.mapMem g).pathPattern = ep.pathPattern := rfl
+
+end MapMem
+
 /-- Any property `P` closed under `.done (.response _)` holds of an `Endpoint.read` route when it
 holds of the handler's program. -/
 theorem read_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type} {L : Type → Type}
@@ -555,6 +584,28 @@ variable {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' Cred 
     (sub.mapCall toCall fromReply).endpoints = sub.endpoints.map (·.mapCall toCall fromReply) := rfl
 
 end MapCall
+
+/-- `sub` in an application whose memory's operations are `L'`: each of its endpoints mapped by
+`g` (`Endpoint.mapMem`). `sub.mapMem (fun op => nomatch op)` lifts a sub-router that keeps no memory
+into any application, so adding memory to one route leaves the others as they are. -/
+def mapMem {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type} {L L' : Type → Type}
+    (g : ∀ {β : Type}, L β → L' β) (sub : SubRouter S E Cmd U Env C A Cred L) :
+    SubRouter S E Cmd U Env C A Cred L' :=
+  { sub with endpoints := sub.endpoints.map (·.mapMem g) }
+
+section MapMem
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type} {L L' : Type → Type}
+  (g : ∀ {β : Type}, L β → L' β) (sub : SubRouter S E Cmd U Env C A Cred L)
+
+@[simp] theorem mapMem_name : (sub.mapMem g).name = sub.name := rfl
+@[simp] theorem mapMem_prefixSegs : (sub.mapMem g).prefixSegs = sub.prefixSegs := rfl
+@[simp] theorem mapMem_auth : (sub.mapMem g).auth = sub.auth := rfl
+@[simp] theorem mapMem_cors : (sub.mapMem g).cors = sub.cors := rfl
+@[simp] theorem mapMem_defaultPolicy : (sub.mapMem g).defaultPolicy = sub.defaultPolicy := rfl
+@[simp] theorem mapMem_rateLimit : (sub.mapMem g).rateLimit = sub.rateLimit := rfl
+@[simp] theorem mapMem_endpoints : (sub.mapMem g).endpoints = sub.endpoints.map (·.mapMem g) := rfl
+
+end MapMem
 
 end SubRouter
 

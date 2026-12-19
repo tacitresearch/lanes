@@ -29,9 +29,6 @@ def counter : Mem CountOp Nat where
     | .incr => (m + 1, m + 1)
     | .get => (m, m)
 
-/-- The application's memory: what `Http.Loopback`, the server and `Service.ofApp` keep. -/
-instance : Mem.Of CountOp Nat := ⟨counter⟩
-
 /-- Adds one to its instance's count, and finishes with the count it saw. -/
 def incr : Service.Program CounterDb String Unit Unit Nat CountOp :=
   .offload (.mem .incr) .done
@@ -79,22 +76,25 @@ def modelTests : List (String × Bool) :=
     [ .sometimes "a restart forgets one instance's memory and keeps the other's" fun s =>
         idle s && saw s == [1, 1, 2] && s.faults.restarts == 0
           && (app 3 2).memOf s 0 + (app 3 2).memOf s 1 == 2 ]
-  let both := Mem.both counter counter
-  let (a, m₁) := both.step both.init (.left .incr)
-  let (b, m₂) := both.step m₁ (.right .incr)
-  let (c, m₃) := both.step m₂ (.left .incr)
   [ ("Service.model: one instance keeps its memory between tasks", one.ok),
     ("Service.model: each of two instances keeps its own memory", two.ok),
     ("Service.model: a memory step is taken",
       (two.coverage.lookup "stepped").any (· > 0)),
     ("Service.model: a restart loses the memory of its instance", restarted.ok),
-    ("Service.model: a restart loses the memory of its instance alone", alone.ok),
-    ("Mem.both: each side steps its own memory",
-      a == 1 && b == 1 && c == 2 && m₃ == (2, 1)) ]
+    ("Service.model: a restart loses the memory of its instance alone", alone.ok) ]
 
 /-! ## A handler's memory -/
 
-/-- One endpoint that counts its hits in the memory of the instance serving it. -/
+/-- A sub-router written with no memory (`Mem.None`), as in an application that keeps none. -/
+def pingSub : Http.SubRouter CounterDb String TokenCmd Unit Unit Empty Empty Unit :=
+  { name := "ping"
+    endpoints := [
+      Http.Endpoint.read "ping" (.get (.seg "ping")) .anon fun _ => do
+        let bytes ← Http.HandlerM.randomBytes 1
+        return Http.Response.text s!"pong {bytes.1.size}" 200 ] }
+
+/-- One endpoint that counts its hits in the memory of the instance serving it, and the ping
+sub-router lifted into the counting application (`SubRouter.mapMem`). -/
 def hitsRouter : Http.Router CounterDb String TokenCmd Empty Empty CountOp :=
   Http.Router.of [({
     name := "hits"
@@ -102,15 +102,18 @@ def hitsRouter : Http.Router CounterDb String TokenCmd Empty Empty CountOp :=
       Http.Endpoint.write "hit" (.post (.seg "hit")) .anon (policy := Http.RoutePolicy.api) fun _ => do
         let n ← Http.HandlerM.mem CountOp.incr
         return Http.Response.text s!"{n}" 200
-    ] } : Http.SubRouter CounterDb String TokenCmd Unit Unit Empty Empty Unit CountOp).mount]
+    ] } : Http.SubRouter CounterDb String TokenCmd Unit Unit Empty Empty Unit CountOp).mount,
+    (pingSub.mapMem Mem.None.elim).mount]
 
 def hit : Http.Request := { method := .post, path := ["hit"] }
+
+def ping : Http.Request := { method := .get, path := ["ping"] }
 
 def body (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
 
 def hitsSetup (requests instances : Nat) (faults : Service.Faults := {}) :=
   Service.ofApp tokenWrites hitsRouter CounterDb.empty (List.replicate requests hit) body
-    { faults, instances }
+    { faults, instances } (memory := counter)
 
 abbrev HitsSt := Service.State (Service.AppTask tokenWrites) CounterDb
   (Service.AppReply tokenWrites Empty) (Service.AppResult tokenWrites String) Unit Nat
@@ -127,16 +130,19 @@ def hitsIdle (s : HitsSt) : Bool := s.todo.isEmpty && s.tasks.isEmpty && s.lost.
 next answers two, and after a restart the count starts again. -/
 theorem loopback_steps_memory :
     let lb := Http.Loopback.ofSchema hitsRouter tokenWrites.commands.run CounterDb.empty
+      (memory := Mem.held counter)
     let lb₁ := (lb.evalOffload (.mem CountOp.incr)).1
     (lb.evalOffload (.mem CountOp.incr)).2 = 1 ∧ (lb₁.evalOffload (.mem CountOp.incr)).2 = 2 ∧
       (lb₁.restart.evalOffload (.mem CountOp.incr)).2 = 1 := by
   simp only [Http.Loopback.evalOffload_mem, Http.Loopback.restart_memory, Http.Loopback.ofSchema_memory,
-    Mem.start, Mem.held, Mem.Held.step, Mem.Held.restart]
+    Mem.held, Mem.Held.step, Mem.Held.restart]
   exact ⟨rfl, rfl, rfl⟩
 
 def routeTests : List (String × Bool) :=
   let lb := Http.Loopback.ofSchema hitsRouter tokenWrites.commands.run CounterDb.empty
+    (memory := Mem.held counter)
   let (lb, first) := lb.send hit
+  let (lb, pinged) := lb.send ping
   let (lb, second) := lb.send hit
   let (_, fresh) := lb.restart.send hit
   let one := Check.search (Service.model (hitsSetup 2 1))
@@ -153,6 +159,8 @@ def routeTests : List (String × Bool) :=
     {} Service.Label.kind
   [ ("Loopback: a handler's memory step is kept for the next request",
       body first == "1" && body second == "2"),
+    ("SubRouter.mapMem: a route lifted from no memory answers, and the count goes on past it",
+      pinged.status == 200 && body pinged == "pong 1" && body second == "2"),
     ("Loopback.restart: the memory starts again", body fresh == "1"),
     ("Service.ofApp: a router's memory steps on one instance", one.ok),
     ("Service.ofApp: each instance of a router keeps its own memory", two.ok),

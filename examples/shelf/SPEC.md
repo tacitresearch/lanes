@@ -453,7 +453,9 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Shelf.Config) (s : Shelf.Web.Settings) (names : Lanes.Http.CsrfNames)
     (db : Shelf.ShelfDb) (me : Lanes.Http.AuthenticatedAs Shelf.Web.SessionUser) (at_s : Nat),
-    have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
+    have lb :=
+      Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db
+        (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.none.held;
     ∃ files,
       Lanes.Db.DbM.runQuery (Shelf.listed me.user.member) lb.moment db = Except.ok files ∧
         (lb.runProgram

@@ -246,13 +246,15 @@ structure BoundWorker (S E : Type) [Db.DbState S] where
   call : Db.Lease.Call worker.W → Nat → Async (Rpc.Reply worker.A)
 
 /-- Start `writes`'s workers and pruner on `store`, and serve `router`, whose commands `writes.commands`
-runs. Stopping the server stops them. -/
+runs, each request stepping `memory`, the server's process memory (none by default). Stopping the
+server stops them. -/
 def start {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type} {L : Type → Type}
-    {M : Type} [Mem.Of L M] (writes : Writes S E Cmd) (router : Http.Router S E Cmd C A L)
+    (writes : Writes S E Cmd) (router : Http.Router S E Cmd C A L)
     (store : Db.Store S E) (server : ServerConfig) (opts : RouterOptions C A L := by exact {})
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
     (workers : List (BoundWorker S E) := [])
-    (workers_eq : workers.map (·.worker) = writes.workers := by rfl) : IO Running := do
+    (workers_eq : workers.map (·.worker) = writes.workers := by rfl)
+    (memory : Mem.Held L := by exact Mem.held Mem.none) : IO Running := do
   let _ := workers_eq
   let runningWorkers ← workers.mapM fun bw =>
     Lanes.block (Db.Worker.start bw.worker.lease.jobs bw.worker.workflow store bw.call bw.worker.poll_ms
@@ -264,7 +266,7 @@ def start {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] 
     for w in runningWorkers do w.stop
   let stopped : BaseIO Unit := do discard <| IO.wait (← stopBg.toBaseIO)
   try
-    return (← Http.serve (Site.serve router store writes.commands.run kind opts) server).alsoStop stopped
+    return (← Http.serve (Site.serve router store writes.commands.run kind opts memory) server).alsoStop stopped
   catch e =>
     stopped
     throw e
@@ -304,6 +306,9 @@ structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKin
   workers_eq : workers.map (·.worker) = writes.workers := by rfl
   /-- The router for the public origin (defaults to the router of no sub-router, for worker-only binaries). -/
   router : String → Http.Router S E Cmd C A L := fun _ => Http.Router.of []
+  /-- The process memory each instance keeps (`Mem`), made from the configuration the binary reads
+  at its start, as it starts: none (`Mem.none`) by default, for a router that keeps none. -/
+  memory : Mem.Held L := by exact Mem.held Mem.none
   /-- Single-attempt adapter for modelled outside `.call request deadline_ms` steps. -/
   call : C → (deadline_ms : Nat) → IO (Lanes.Rpc.Reply A) := by intro c _; exact Empty.elim c
   /-- The databases the binary links; the store in memory is always there. -/
@@ -386,7 +391,7 @@ no route and no live updates, so neither an origin nor a live key. Either serves
 `/readyz`/`/healthz`/`/metrics` and announces where it listens. The arguments are read before the
 store is opened (`listening`: a port that is none ends with `2` and nothing opened). -/
 def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
-    {L : Type → Type} {M : Type} [Mem.Of L M] (cfg : Config S E Cmd C A L) (args : List String) :
+    {L : Type → Type} (cfg : Config S E Cmd C A L) (args : List String) :
     IO UInt32 := do
   let parsed := Args.parse args
   if let .cli command := parsed.mode then
@@ -411,6 +416,7 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
   let serve (router : Http.Router S E Cmd C A L) (opts : RouterOptions C A L) (store : Db.Store S E) :
       IO UInt32 := do
     let running ← start cfg.writes router store server opts cfg.kind cfg.workers cfg.workers_eq
+      cfg.memory
     IO.println s!"{cfg.name} listening on http://{hostText env.host}:{running.port}"
     (← IO.getStdout).flush
     match cfg.waitForStop with

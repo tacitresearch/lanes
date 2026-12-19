@@ -21,13 +21,18 @@ What it promises, and what it does not:
 - Instances do not share it: two instances that take the same operations in another order, or
   different operations, hold different states.
 
-An application declares its memory once, as the instance `Mem.Of L M` of its operations `L`:
-`Http.Loopback`, the server and `Check.Service.ofApp` each take it from there, so all three run
-the same memory. An application that keeps none has `Mem.Of Mem.None Unit`, which is given.
+An application's memory is a value, made at startup from its configuration: `App.Config.memory`,
+and the same value given to `Http.Loopback` and `Check.Service.ofApp`, so all three run the same
+memory. An application that keeps none gives nothing: each takes `Mem.none` by default.
+
+An application with several stores names them: an inductive of operations with one constructor
+per store, a structure of states with one field per store, and a `step` that steps the store an
+operation names and leaves the others as they were. A handler then takes `HandlerM.mem (.cache op)`.
 
 An invariant of the memory holds of every state an instance holds when it holds of `init` and
 each operation keeps it (`Mem.Preserves`, `Mem.Preserves.invariant`); a restart cannot break it.
-Two memories side by side (`Mem.both`) keep each one's invariants (`Mem.Preserves.both`).
+A route written with no memory lifts into an application that keeps one (`RouteM.mapMem`), and
+takes no step of it.
 -/
 
 @[expose] public section
@@ -45,35 +50,16 @@ namespace Mem
 /-- No operations. -/
 abbrev None : Type → Type := fun _ => Empty
 
+/-- No operation of `None` exists: the map from its operations into any memory's, which lifts a
+route that keeps no memory into an application that keeps one (`RouteM.mapMem Mem.None.elim`). -/
+def None.elim {L : Type → Type} {β : Type} (op : None β) : L β := nomatch (op : Empty)
+
 /-- No memory: what an application that keeps none holds. -/
 def none : Mem None Unit where
   init := ()
   step _ op := nomatch op
 
-/-- The operations of two memories side by side. -/
-inductive Both (Op₁ Op₂ : Type → Type) : Type → Type where
-  | left {β : Type} (op : Op₁ β) : Both Op₁ Op₂ β
-  | right {β : Type} (op : Op₂ β) : Both Op₁ Op₂ β
-
-variable {Op Op₁ Op₂ : Type → Type} {M M₁ M₂ : Type}
-
-/-- Two memories side by side: each operation changes its own and leaves the other as it was. -/
-def both (m₁ : Mem Op₁ M₁) (m₂ : Mem Op₂ M₂) : Mem (Both Op₁ Op₂) (M₁ × M₂) where
-  init := (m₁.init, m₂.init)
-  step
-    | (a, b), .left op => let (r, a') := m₁.step a op; (r, (a', b))
-    | (a, b), .right op => let (r, b') := m₂.step b op; (r, (a, b'))
-
-/-- The memory of an application whose operations are `L`: the one its instances keep, which
-`Http.Loopback`, the server and `Check.Service.ofApp` take. -/
-class Of (L : Type → Type) (M : outParam Type) where
-  mem : Mem L M
-
-/-- An application that keeps no memory. -/
-instance : Of None Unit := ⟨none⟩
-
-/-- Two memories side by side. -/
-instance [Of Op₁ M₁] [Of Op₂ M₂] : Of (Both Op₁ Op₂) (M₁ × M₂) := ⟨both Of.mem Of.mem⟩
+variable {Op : Type → Type} {M : Type}
 
 /-- A memory as one instance holds it: its contract, and the state it holds now. What
 `Http.Loopback` and a server keep, so that neither names the type of the state. -/
@@ -84,9 +70,6 @@ structure Held (Op : Type → Type) : Type 1 where
 
 /-- The memory `m` as an instance holds it when it starts. -/
 def held (m : Mem Op M) : Held Op := ⟨M, m, m.init⟩
-
-/-- The application's memory (`Mem.Of`) as an instance holds it when it starts. -/
-def start (Op : Type → Type) [Of Op M] : Held Op := held (Of.mem (L := Op))
 
 namespace Held
 

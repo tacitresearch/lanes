@@ -929,21 +929,22 @@ runs HTTP `requests` through `router` against `writes.commands`, `scenario.worke
 workers per entry in `writes.workers` (claiming due jobs, executing attempts against `outside`, and
 recording verdicts with `onEnd`/`onAnswer`), and one-shot `writes.prunes` passes for
 `scenario.pruneCutoffs`, defaulting `outside` to permissive `Model.Rpc.Server.any`, on
-`scenario.instances` instances, each keeping its own copy of the application's memory (`Mem.Of`). -/
+`scenario.instances` instances, each keeping its own copy of the application's `memory` (none by
+default), as the server does. -/
 def ofApp {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type} {L : Type → Type} {M : Type}
-    [Mem.Of L M] (writes : App.Writes S E Cmd) (router : Router S E Cmd C A L)
+    (writes : App.Writes S E Cmd) (router : Router S E Cmd C A L)
     (initDb : S) (requests : List Request) (observe : Response → R)
     (scenario : Scenario S := {})
     {D : Type} {OE : Type}
     (outside : Model.Rpc.Server D (AppCall writes C) (AppReply writes A) OE :=
       by exact Model.Rpc.Server.any _ _)
-    (answers : D → Nat → List (AppReply writes A) := fun _ _ => []) :
+    (answers : D → Nat → List (AppReply writes A) := fun _ _ => [])
+    (memory : Mem L M := by exact Mem.none) :
     Setup (AppTask writes) S E (AppCall writes C) (AppReply writes A) (AppResult writes R) D OE
       L M where
-  task x := (ofAppProgramAt writes router observe scenario.now_ms x).alone Mem.Of.mem
-    (Mem.Of.mem (L := L)).init
+  task x := (ofAppProgramAt writes router observe scenario.now_ms x).alone memory memory.init
   taskAt := some (ofAppProgramAt writes router observe)
-  mem := Mem.Of.mem
+  mem := memory
   instances := scenario.instances
   random := match scenario.random with
     | .stream f => .stream fun | .request req => f req | .worker .. | .prune .. => []

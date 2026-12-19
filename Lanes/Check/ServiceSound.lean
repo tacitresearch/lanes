@@ -1077,8 +1077,9 @@ database state `Service.model` reaches running `ofApp writes router initDb reque
 across all interleaved HTTP request steps (with live `s.now_ms`), background `writes.workers`
 claim/attempt/finish rounds, `writes.prunes` passes, arbitrary `randomBytes` draws (streamed or
 branched), every answer of each instance's process memory, outside `.call` replies, crashes,
-restarts of an instance, database crashes, store failures, and late `COMMIT`s. -/
-theorem ofApp_invariant {Cmd : Type → Type} {C : Type} [Mem.Of L M]
+restarts of an instance, database crashes, store failures, and late `COMMIT`s, whatever `memory`
+the setup keeps (read off the goal). -/
+theorem ofApp_invariant {Cmd : Type → Type} {C : Type}
     (writes : App.Writes S E Cmd) (router : Router S E Cmd C A L)
     (initDb : S) (requests : List Request) (observe : Response → R)
     (scenario : Scenario S := {})
@@ -1086,8 +1087,9 @@ theorem ofApp_invariant {Cmd : Type → Type} {C : Type} [Mem.Of L M]
       by exact Model.Rpc.Server.any _ _)
     (answers : D → Nat → List (AppReply writes A) := fun _ _ => [])
     (hinit : I initDb) (hpres : writes.Preserves I)
-    (hcrash : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h) :
-    (model (ofApp writes router initDb requests observe scenario outside answers)).toSpec.Invariant
+    (hcrash : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h)
+    {memory : Mem L M} :
+    (model (ofApp writes router initDb requests observe scenario outside answers memory)).toSpec.Invariant
       (fun s => I s.db) := by
   refine invariantProgram _ hinit (fun t x => ?_) hcrash
   cases x with

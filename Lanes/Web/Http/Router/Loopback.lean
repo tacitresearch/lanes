@@ -76,9 +76,12 @@ structure Loopback (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   subRateLimitTables : Std.HashMap String (RateLimit.Table String) := ∅
   /-- Monotonic counter for stable `WsConn.id` values inside `Loopback`. -/
   nextWsId : Nat := 1
-  /-- The process memory of the instance and what it holds now: the application's (`Mem.Of`) as
-  the instance starts it, then as each `OffloadOp.mem` step leaves it. -/
-  memory : Mem.Held L := by exact Mem.start _
+  /-- The process memory of the instance and what it holds now: the application's as the instance
+  starts it, then as each `OffloadOp.mem` step leaves it. None (`Mem.none`) by default, for a
+  router that keeps none. Its state's type is hidden (`Mem.Held`): the memory is a value the
+  application builds, so there is no one type to read it as. A proof states the value it holds
+  (`lb.memory = ⟨M, m, s⟩`), and a test steps an operation of the memory that answers it. -/
+  memory : Mem.Held L := by exact Mem.held Mem.none
 
 namespace Loopback
 
@@ -183,11 +186,13 @@ def send {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type
     | none => lb.execProgram routed.program
 
 /-- Construct a pure `Loopback` directly over a typed `Tables S` schema (`QueryM S E`, `Cmd`), with
-the application's memory (`Mem.Of`) as the instance starts it and `outside` answering its calls. -/
-def ofSchema {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type} {M : Type}
-    [Mem.Of L M] (router : Router S E Cmd C A L)
+the application's `memory` as the instance starts it (none by default) and `outside` answering its
+calls. -/
+def ofSchema {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L)
     (runCmd : ∀ {β : Type}, Cmd β → TxnM S E β) (init : S)
-    (outside : Mem.Held (Rpc.Calls C A) := Mem.held Rpc.Fake.unanswered) :
+    (outside : Mem.Held (Rpc.Calls C A) := Mem.held Rpc.Fake.unanswered)
+    (memory : Mem.Held L := by exact Mem.held Mem.none) :
     Loopback S E Cmd C A L where
   router := router
   runQuery m db q :=
@@ -201,21 +206,23 @@ def ofSchema {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : 
   cmdWrote m ids db c := (runCmd c).wrote m ids 0 db
   outside := outside
   db := init
-  memory := Mem.start L
+  memory := memory
 
 /-- Construct a pure `Loopback` for a store-less or read-only `Router Unit E Db.NoCmd C A L`. -/
-def ofUnit {E : Type} {C A : Type} {L : Type → Type} {M : Type} [Mem.Of L M]
+def ofUnit {E : Type} {C A : Type} {L : Type → Type}
     (router : Router Unit E Db.NoCmd C A L)
-    (outside : Mem.Held (Rpc.Calls C A) := Mem.held Rpc.Fake.unanswered) :
+    (outside : Mem.Held (Rpc.Calls C A) := Mem.held Rpc.Fake.unanswered)
+    (memory : Mem.Held L := by exact Mem.held Mem.none) :
     Loopback Unit E Db.NoCmd C A L :=
-  ofSchema router (fun c => nomatch c) () outside
+  ofSchema router (fun c => nomatch c) () outside memory
 
 /-- Construct a pure `Loopback` for a stateless `Router Unit E Db.NoCmd C A L`. -/
-abbrev stateless {E : Type} {C A : Type} {L : Type → Type} {M : Type} [Mem.Of L M]
+abbrev stateless {E : Type} {C A : Type} {L : Type → Type}
     (router : Router Unit E Db.NoCmd C A L)
-    (outside : Mem.Held (Rpc.Calls C A) := Mem.held Rpc.Fake.unanswered) :
+    (outside : Mem.Held (Rpc.Calls C A) := Mem.held Rpc.Fake.unanswered)
+    (memory : Mem.Held L := by exact Mem.held Mem.none) :
     Loopback Unit E Db.NoCmd C A L :=
-  ofUnit router outside
+  ofUnit router outside memory
 
 /-- Active pure WebSocket connection inside `Loopback` (zero sockets, zero actors). -/
 structure WsConn (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)

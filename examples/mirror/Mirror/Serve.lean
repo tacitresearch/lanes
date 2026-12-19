@@ -38,10 +38,11 @@ def performCall (bucket : S3.Bucket) (creds : SigV4.Credentials) (call : MirrorC
   | _ => return .unknown
 
 /-- The mirror as `App.run` serves it under `s`: no store, its route's calls to the bucket, and its
-memory (`Web.memory`, the instance `Mem.Of`). Pure, so the tests serve what `main` serves. -/
+memory under the config `s` read (`Web.memory`). Pure, so the tests serve what `main` serves. -/
 def app (s : Setup) : App.Config Unit Empty Db.NoCmd MirrorCall MirrorReply MemOp :=
   { name := "mirror", writes := App.Writes.unit, env := some s.env
     router := fun _ => router
+    memory := Mem.held (memory s.memory)
     call := performCall s.bucket s.creds }
 
 end Mirror.Serve

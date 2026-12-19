@@ -1,5 +1,6 @@
 import Lanes
 import Lanes.Services.S3.Basic
+import Mirror.Config
 
 /-!
 # The mirror on the web
@@ -10,8 +11,10 @@ served with no call, and a breaker in front of the bucket (`Mem.breaker`), so th
 bucket does not answer a request is refused at once rather than held for the call's deadline.
 
 Both are the instance's own and are lost when it restarts: the cache is a copy the bucket holds
-the truth of, and the breaker only decides when to ask. The application declares them once, as
-its `Mem.Of`, and `App.run`, `Http.Loopback` and `Check.Service.ofApp` each run them from there.
+the truth of, and the breaker only decides when to ask. They are two stores of one memory
+(`memory`): each operation names its store (`MemOp`), and the memory steps that store alone. Its
+config (`MemConfig`) is read at start (`Setup.memory`), and the same memory goes to `App.run`,
+`Http.Loopback` and `Check.Service.ofApp`.
 -/
 
 namespace Mirror.Web
@@ -32,15 +35,8 @@ inductive MirrorReply where
   | refused
   deriving DecidableEq, Hashable
 
-/-- When the breaker in front of the bucket opens: after 3 calls in a row the bucket did not
-answer, until 10 s after the last one's deadline. -/
-def breakerConfig : Mem.Breaker.Config := { failures := 3, open_ms := 10_000 }
-
-/-- The cache: at most 64 files, the newest put, each for at most 30 s after it was read. -/
-def cacheConfig : Mem.Cache.Config := { capacity := 64, ttl_ms := 30_000 }
-
-/-- The largest file the cache keeps: with `cacheConfig.capacity`, the cache holds at most 4 MiB
-of files. -/
+/-- The largest file the cache keeps: with a cache of `capacity` files, it holds at most
+`capacity` × 64 KiB of files. -/
 def cacheable_bytes : Nat := 64 * 1024
 
 /-- How long a call to the bucket may take. -/
@@ -49,17 +45,24 @@ def get_ms : Nat := 5_000
 /-- The largest file the mirror serves: the bucket's answer with a larger object is `refused`. -/
 def file_max_bytes : Nat := 1024 * 1024
 
-/-- What an instance's memory is asked: its breaker (`left`) or its cache (`right`). -/
-abbrev MemOp := Mem.Both Mem.Breaker.Op (Mem.Cache.Op String ByteArray)
+/-- What an instance's memory is asked: its breaker or its cache. -/
+inductive MemOp : Type → Type where
+  | breaker {β : Type} (op : Mem.Breaker.Op β) : MemOp β
+  | cache {β : Type} (op : Mem.Cache.Op String ByteArray β) : MemOp β
 
 /-- What an instance's memory holds: its breaker and its cache. -/
-abbrev MemState := Mem.Breaker.State × List (Mem.Cache.Entry String ByteArray)
+structure MemState where
+  breaker : Mem.Breaker.State
+  cache : List (Mem.Cache.Entry String ByteArray)
+  deriving DecidableEq, Hashable
 
-/-- The memory of each instance: the breaker and the cache side by side. -/
-def memory : Mem MemOp MemState :=
-  Mem.both (Mem.breaker breakerConfig) (Mem.cache String ByteArray cacheConfig)
-
-instance : Mem.Of MemOp MemState := ⟨memory⟩
+/-- The memory of each instance under `cfg`: each operation steps its own store and leaves the
+other as it was. -/
+def memory (cfg : MemConfig) : Mem MemOp MemState where
+  init := { breaker := (Mem.breaker cfg.breaker).init, cache := (Mem.cache String ByteArray cfg.cache).init }
+  step s
+    | .breaker op => let (r, b) := (Mem.breaker cfg.breaker).step s.breaker op; (r, { s with breaker := b })
+    | .cache op => let (r, c) := (Mem.cache String ByteArray cfg.cache).step s.cache op; (r, { s with cache := c })
 
 namespace Routes
 
@@ -93,15 +96,15 @@ deadline, `get_ms` after the request arrived: the breaker stays open `open_ms` a
 def file (name : String) (now_ms : Nat) :
     Http.HandlerM.Of Unit Empty Db.NoCmd MirrorCall MirrorReply MemOp Http.Response := do
   let some key := S3.Key.of? name | return noFile
-  if let some body ← Http.HandlerM.mem (.right (.get now_ms name)) then
+  if let some body ← Http.HandlerM.mem (.cache (.get now_ms name)) then
     return served body "hit"
-  let some ticket ← Http.HandlerM.mem (.left (.allow now_ms)) | return shut
+  let some ticket ← Http.HandlerM.mem (.breaker (.allow now_ms)) | return shut
   let reply ← Http.HandlerM.call (.get key) get_ms
   let outcome : Mem.Breaker.Outcome := match reply with | .answer _ => .answered | .unknown => .unanswered
-  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) outcome))
+  Http.HandlerM.mem (.breaker (.report ticket (now_ms + get_ms) outcome))
   match reply with
   | .answer (.object body) =>
-    if body.size ≤ cacheable_bytes then Http.HandlerM.mem (.right (.put now_ms name body))
+    if body.size ≤ cacheable_bytes then Http.HandlerM.mem (.cache (.put now_ms name body))
     return served body "miss"
   | .answer .missing => return noFile
   | .answer .refused => return refused

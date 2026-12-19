@@ -44,7 +44,9 @@ written with `do`, whose steps the server, `Loopback` and the model check all pe
 - `HandlerM.call`, `HandlerM.randomBytes`, `HandlerM.compute`: a modelled outside call, random
   bytes, and pure work off the core's loop;
 - `HandlerM.mem op`: a step of the process memory of the instance serving the request
-  (`Lanes.Mem`, declared once by the application as a `Mem.Of`), lost when the instance restarts.
+  (`Lanes.Mem`, which the application builds from its config at start and passes to `App.Config`,
+  `Http.Loopback` and `Check.Service.ofApp`), lost when the instance restarts; `RouteM.mapMem`
+  lifts a route written for one memory into an application's larger one.
 
 A store fault ends the handler, and the endpoint answers it (`503` when nothing took effect,
 `504` after a commit or an outside call), so a handler matches only its own outcomes. Instead
@@ -268,6 +270,15 @@ def sliceOrPad (raw : ByteArray) (n : Nat) : { b : ByteArray // b.size = n } :=
   let arr := (Array.range n).map fun i => if h : i < raw.size then raw[i] else 0
   ⟨ByteArray.mk arr, by change arr.size = n; simp [arr]⟩
 
+/-- The operation in an application whose memory's operations are `L'`: a memory operation
+mapped by `g`, every other operation as it was. -/
+def mapMem {L L' : Type → Type} (g : ∀ {β : Type}, L β → L' β) {β : Type} :
+    OffloadOp L β → OffloadOp L' β
+  | .liveToken route version spans => .liveToken route version spans
+  | .randomBytes n => .randomBytes n
+  | .compute f => .compute f
+  | .mem op => .mem (g op)
+
 end OffloadOp
 
 /-- What a route handler with modelled outside calls `(C, A)` does: a `Db.Workflow.Of` over typed
@@ -333,6 +344,14 @@ inductive WsWatchProgram (S : Type) [DbState S] (E : Type) (State : Type) where
   | topic (watch : WsTopicWatch S E State)
   | changes (watch : WsChangesWatch S E)
 
+/-- `p` in an application whose memory's operations are `L'`: each memory operation mapped by `g`,
+every other step as it was. `RouteM.mapMem (fun op => nomatch op)` lifts a program that keeps no
+memory (`Mem.None`) into any application. -/
+def RouteM.mapMem {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L L' : Type → Type}
+    {α : Type w} (g : ∀ {β : Type}, L β → L' β) (p : RouteM.Of S E Cmd C A L α) :
+    RouteM.Of S E Cmd C A L' α :=
+  p.mapOp (OffloadOp.mapMem g)
+
 /-- Type-erased stateless WebSocket session program returned once an upgrade is accepted. -/
 structure WsProgram (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) : Type (max 1 v) where
@@ -396,6 +415,30 @@ def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type} 
 @[simp] theorem mapCall_watch {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C' A' : Type} {L : Type → Type}
     (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) (p : WsProgram S E Cmd C A L) :
     (p.mapCall toCall fromReply).watch = p.watch := rfl
+
+/-- Map every memory operation of `onMessage` through `g`. -/
+def mapMem {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L L' : Type → Type}
+    (g : ∀ {β : Type}, L β → L' β) (p : WsProgram S E Cmd C A L) : WsProgram S E Cmd C A L' where
+  name := p.name
+  State := p.State
+  init := p.init
+  initialSend := p.initialSend
+  protocol := p.protocol
+  config := p.config
+  onMessage s msg := RouteM.mapMem g (p.onMessage s msg)
+  watch := p.watch
+
+section MapMem
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L L' : Type → Type}
+  (g : ∀ {β : Type}, L β → L' β) (p : WsProgram S E Cmd C A L)
+
+@[simp] theorem mapMem_name : (p.mapMem g).name = p.name := rfl
+@[simp] theorem mapMem_State : (p.mapMem g).State = p.State := rfl
+@[simp] theorem mapMem_onMessage (s : p.State) (msg : WebSocket.Message) :
+    (p.mapMem g).onMessage s msg = RouteM.mapMem g (p.onMessage s msg) := rfl
+@[simp] theorem mapMem_watch : (p.mapMem g).watch = p.watch := rfl
+
+end MapMem
 
 end WsProgram
 
@@ -462,6 +505,15 @@ def RouteResult.mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {C A C'
   | .stream s hs cs => .stream s hs cs
   | .streamPull s hs src => .streamPull s hs (src.mapCall toCall fromReply)
   | .ws prog => .ws (prog.mapCall toCall fromReply)
+
+/-- Map every memory operation of a WebSocket program the result upgrades to through `g`; any other
+result as it was. -/
+def RouteResult.mapMem {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L L' : Type → Type}
+    (g : ∀ {β : Type}, L β → L' β) : RouteResult S E Cmd C A L → RouteResult S E Cmd C A L'
+  | .response r => .response r
+  | .stream s hs cs => .stream s hs cs
+  | .streamPull s hs src => .streamPull s hs src
+  | .ws prog => .ws (prog.mapMem g)
 
 namespace StreamSource
 
@@ -622,6 +674,16 @@ def compute {β : Type} (f : Unit → β) : HandlerM.Of S E Cmd C A L β :=
 /-- Take `op` on the process memory of the instance serving the request (`Mem`). -/
 def mem {β : Type} (op : L β) : HandlerM.Of S E Cmd C A L β :=
   mk ((RouteM.mem op).map .ok)
+
+/-- `m` in an application whose memory's operations are `L'`: each memory operation mapped by
+`g`. `HandlerM.mapMem (fun op => nomatch op)` lifts a handler that keeps no memory into any
+application. -/
+def mapMem {L' : Type → Type} {α : Type w} (g : ∀ {β : Type}, L β → L' β)
+    (m : HandlerM.Of S E Cmd C A L α) : HandlerM.Of S E Cmd C A L' α :=
+  RouteM.mapMem g (run m)
+
+@[simp] theorem run_mapMem {L' : Type → Type} {α : Type w} (g : ∀ {β : Type}, L β → L' β)
+    (m : HandlerM.Of S E Cmd C A L α) : run (mapMem g m) = RouteM.mapMem g (run m) := rfl
 
 /-- Make a modelled outside call. -/
 def call (request : C) (deadline_ms : Nat) : HandlerM.Of S E Cmd C A L (Rpc.Reply A) :=

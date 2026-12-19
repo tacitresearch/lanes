@@ -169,19 +169,24 @@ def examples (root : System.FilePath) : IO (List String) := do
       found := s!"examples/{entry.fileName}" :: found
   return Generated.sortStrings found
 
-/-- Whether `Receipt.concludesPreserves` counts, as a statement of what the memory `mine` keeps
-within: its `Mem.Preserves`; the same under a binder; it taken as a hypothesis; its negation; and
-another memory's. -/
-def preservesCases (env : Environment) : IO (List Bool) := do
-  let preserves (mem : Expr) := mkApp4 (mkConst `Lanes.Mem.Preserves) (mkConst `Op) (mkConst `M) mem
+/-- What `Receipt.concludesPreserves` makes of statements about the operations `Op`: whether each
+says what a memory of them keeps within, and if so whether of every memory its binders range over.
+In order: a `Mem.Preserves` of one memory; of the memory a binder names; under a binder its memory
+does not use; one taken as a hypothesis; its negation; and one of other operations. -/
+def preservesCases (env : Environment) : IO (List (Option Bool)) := do
+  let preserves (ops mem : Expr) := mkApp4 (mkConst `Lanes.Mem.Preserves) ops (mkConst `M) mem
     (mkConst `J)
-  let mine := mkConst `mine
+  let ops := mkConst `Op
+  let one := mkConst `one
   let arrow (a b : Expr) := Expr.forallE `h a b .default
-  [ preserves mine,
-    Expr.forallE `n (mkConst ``Nat) (preserves mine) .default,
-    arrow (preserves mine) (mkConst ``True),
-    arrow (preserves mine) (mkConst ``False),
-    preserves (mkConst `other) ].mapM (Receipt.concludesPreservesIn env mine)
+  let overNat (body : Expr) := Expr.forallE `n (mkConst ``Nat) body .default
+  [ preserves ops one,
+    overNat (preserves ops (mkApp (mkConst `ofConfig) (.bvar 0))),
+    overNat (preserves ops one),
+    arrow (preserves ops one) (mkConst ``True),
+    arrow (preserves ops one) (mkConst ``False),
+    preserves (mkConst `Other) one ].mapM fun t =>
+      return (← Receipt.concludesPreservesIn env ops t).map (·.2)
 
 /-- A library: `serve` is its server. -/
 def fixture (root : System.FilePath) : Package :=
@@ -206,6 +211,16 @@ def fixtureSite (root : System.FilePath) : Package :=
     gated := [`page_serve, `add_zero_right, `orphan_eq, `keep_n, `step_zero].map (ns ++ ·)
     scope := { production := fun m => m == ns ++ `App || m == ns ++ `Site
                own := (ns.isPrefixOf ·), judged := (· == ns ++ `Site) } }
+
+/-- An application whose routers keep process memory (`LanesReach/Fixture/Memory.lean`). -/
+def fixtureMemory (root : System.FilePath) : Package :=
+  let ns := `LanesReach.Fixture.Memory
+  { fixture root with
+    name := "memory"
+    imports := [ns]
+    roots := [ns ++ `start]
+    gated := [`counter_preserves, `flag_preserves].map (ns ++ ·)
+    scope := { production := (· == ns), own := (ns.isPrefixOf ·), judged := (· == ns) } }
 
 /-- What the type of a definition says of it. -/
 structure Shape where
@@ -469,6 +484,11 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
     ++ "### Not reached\n`LanesReach/Fixture/Nothing.lean`, 5 lines\n"
   let siteReceipt ← Receipt.render (some trusted) site.name site.gated siteFacts ofSite
   let siteReceiptAgain ← Receipt.render (some trusted) site.name site.gated siteFacts ofSite
+  let memory := fixtureMemory root
+  let memoryFacts ← load memory
+  let memoryReceipt ← Receipt.render none memory.name memory.gated memoryFacts
+    (analyse memoryFacts memory.roots memory.gated)
+  let memoryLines := (memoryReceipt.splitOn "\n").filter (·.startsWith "  - ")
   let writesTy := Expr.forallE `cfg (.const `Nat [])
     (.mdata {} (mkApp3 (.const `Lanes.App.Writes []) (.const `Nat []) (.const `Nat []) (.const `Nat [])))
     .default
@@ -684,10 +704,28 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
                 ("line 2 is not what `shop --env-example` prints\n  - old\n  + new\n  run "
                   ++ "`lake exe shop --env-example > .env.example` in it and commit it")
             && (Receipt.envExampleHint "shop" none "a\n").any (·.startsWith "there is no `.env.example`")),
-        ("receipt: a memory is kept within by a theorem that concludes a `Mem.Preserves` of it, "
-          ++ "under any binders, and not by one that takes it as a hypothesis, denies it, or is of "
-          ++ "another memory",
-          (← preservesCases siteFacts.env) == [true, true, false, false, false]),
+        ("receipt: a memory is kept within by a theorem that concludes a `Mem.Preserves` of its "
+          ++ "operations, under any binders, of every configuration only when its memory depends on "
+          ++ "them, and not by one that takes it as a hypothesis, denies it, or is of other operations",
+          (← preservesCases siteFacts.env) == [some false, some true, some false, none, none, none]),
+        ("receipt: each router's process memory: its operations, stores and state, kept within by a "
+          ++ "theorem of every configuration, by one of one memory only, or by none; none; or not read",
+          let fx := "LanesReach.Fixture.Memory"
+          let kept := ", each instance's own and lost when it restarts; kept within by "
+          memoryLines == [
+            "  - It has no route.",
+            s!"  - Process memory: `{fx}.CountOp`, its stores `incr`, holding `Nat`{kept}"
+              ++ s!"`{fx}.counter_preserves`",
+            "  - It has no route.",
+            s!"  - Process memory: `{fx}.FlagOp`, its stores `set`, `read`, holding `Bool`{kept}"
+              ++ s!"`{fx}.flag_preserves` (**of one memory only**, not of every configuration)",
+            "  - It has no route.",
+            "  - Its process memory was not read: its type did not reduce.",
+            "  - It has no route.",
+            "  - Process memory: none",
+            "  - It has no route.",
+            s!"  - Process memory: `{fx}.TickOp`, its stores `tick`, each instance's own and lost when "
+              ++ "it restarts; **no gated theorem says what it keeps within** (`Mem.Preserves`)"]),
         ("receipt: the same text on each run, with the gated statements and their docstrings, no "
           ++ "timing and no count of lines",
           siteReceipt == siteReceiptAgain
@@ -705,6 +743,7 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
     IO.println s!"{if ok then "ok  " else "FAIL"} lanesReach fixture: {name}"
   unless results.all (·.2) do
     IO.println siteReceipt
+    IO.println memoryReceipt
     IO.println s!"  {repr ofSite.unrun}\n  {siteFacts.uses}\n  {repr listed.proved}\n  {listed.unused}"
   return if results.all (·.2) then 0 else 1
 

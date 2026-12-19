@@ -331,24 +331,24 @@ MUTANTS = [
     # examples/mirror has no store and no command: its route reads a file through the instance's
     # cache and breaker (`Mem`), and the call that reads it from S3.
     ("mirror cache: a file in the cache is not served from it", "examples/mirror/Mirror/Web.lean",
-     "  if let some body ← Http.HandlerM.mem (.right (.get now_ms name)) then",
+     "  if let some body ← Http.HandlerM.mem (.cache (.get now_ms name)) then",
      "  if let some body ← (pure none : Http.HandlerM.Of Unit Empty Db.NoCmd MirrorCall MirrorReply "
      "MemOp (Option ByteArray)) then"),
     ("mirror cache: a file whose time has passed is served", "examples/mirror/Mirror/Web.lean",
-     "  if let some body ← Http.HandlerM.mem (.right (.get now_ms name)) then",
-     "  if let some body ← Http.HandlerM.mem (.right (.get 0 name)) then"),
+     "  if let some body ← Http.HandlerM.mem (.cache (.get now_ms name)) then",
+     "  if let some body ← Http.HandlerM.mem (.cache (.get 0 name)) then"),
     ("mirror cache: a file from the cache is said to come from the bucket",
      "examples/mirror/Mirror/Web.lean",
      "    return served body \"hit\"",
      "    return served body \"miss\""),
     ("mirror cache: a file the bucket answers with is not kept", "examples/mirror/Mirror/Web.lean",
-     "    if body.size ≤ cacheable_bytes then Http.HandlerM.mem (.right (.put now_ms name body))",
+     "    if body.size ≤ cacheable_bytes then Http.HandlerM.mem (.cache (.put now_ms name body))",
      "    if body.size ≤ cacheable_bytes then pure ()"),
     ("mirror cache: a file larger than cacheable_bytes is kept", "examples/mirror/Mirror/Web.lean",
      "    if body.size ≤ cacheable_bytes then Http.HandlerM.mem",
      "    if body.size ≤ cacheable_bytes + 1 then Http.HandlerM.mem"),
     ("mirror breaker: a call goes while the breaker is open", "examples/mirror/Mirror/Web.lean",
-     "  let some ticket ← Http.HandlerM.mem (.left (.allow now_ms)) | return shut",
+     "  let some ticket ← Http.HandlerM.mem (.breaker (.allow now_ms)) | return shut",
      "  let some ticket ← (pure (some ⟨0⟩) : Http.HandlerM.Of Unit Empty Db.NoCmd MirrorCall "
      "MirrorReply MemOp (Option Mem.Breaker.Ticket)) | return shut"),
     ("mirror breaker: a call the bucket does not answer is reported answered",
@@ -356,16 +356,24 @@ MUTANTS = [
      "  let outcome : Mem.Breaker.Outcome := match reply with | .answer _ => .answered | .unknown => .unanswered",
      "  let outcome : Mem.Breaker.Outcome := .answered"),
     ("mirror breaker: no call is reported", "examples/mirror/Mirror/Web.lean",
-     "  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) outcome))",
+     "  Http.HandlerM.mem (.breaker (.report ticket (now_ms + get_ms) outcome))",
      "  pure ()"),
     ("mirror breaker: a call is reported as ended when its request arrived",
      "examples/mirror/Mirror/Web.lean",
-     "  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) outcome))",
-     "  Http.HandlerM.mem (.left (.report ticket now_ms outcome))"),
+     "  Http.HandlerM.mem (.breaker (.report ticket (now_ms + get_ms) outcome))",
+     "  Http.HandlerM.mem (.breaker (.report ticket now_ms outcome))"),
     ("mirror breaker: a call is reported with another round's ticket",
      "examples/mirror/Mirror/Web.lean",
-     "  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) outcome))",
-     "  Http.HandlerM.mem (.left (.report ⟨0⟩ (now_ms + get_ms) outcome))"),
+     "  Http.HandlerM.mem (.breaker (.report ticket (now_ms + get_ms) outcome))",
+     "  Http.HandlerM.mem (.breaker (.report ⟨0⟩ (now_ms + get_ms) outcome))"),
+    ("mirror memory: a step of the cache closes the breaker", "examples/mirror/Mirror/Web.lean",
+     "    | .cache op => let (r, c) := (Mem.cache String ByteArray cfg.cache).step s.cache op; "
+     "(r, { s with cache := c })",
+     "    | .cache op => let (r, c) := (Mem.cache String ByteArray cfg.cache).step s.cache op; "
+     "(r, { breaker := (Mem.breaker cfg.breaker).init, cache := c })"),
+    ("mirror memory: the breaker is stepped under the cache's config", "examples/mirror/Mirror/Config.lean",
+     "        failures := (← get \"MIRROR_BREAKER_FAILURES\" memConfig.breaker.failures",
+     "        failures := (← get \"MIRROR_CACHE_FILES\" memConfig.breaker.failures"),
     ("mirror key: a name that is no key is refused as if the breaker were open",
      "examples/mirror/Mirror/Web.lean",
      "  let some key := S3.Key.of? name | return noFile",
@@ -853,6 +861,10 @@ TESTED = {
     "mirror serve: an object larger than file_max_bytes is served":
         "as the mutant before: `performCall` is the IO adapter, so the served test puts an object "
         "one byte larger than `file_max_bytes` in the fake S3, and asks for `502`",
+    "mirror memory: the breaker is stepped under the cache's config":
+        "which variable a setting is read from is the environment's reader, which no theorem "
+        "states (the theorems hold under every config): the config tests read each variable at "
+        "and one past its bounds",
     "counter increment: the page answered at the limit has no element the form's htmx targets":
         "a view's markup has no theorem: that each `hx-target` id is on the page it is rendered "
         "on is `Page.missingTargets`, which the test asks of the page answered at the limit",
