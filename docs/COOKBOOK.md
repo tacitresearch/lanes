@@ -538,8 +538,9 @@ an application that has one by `SubRouter.mapMem Mem.None.elim` (`Endpoint.mapMe
 
 Start it with `Mem.held (memory cfg)` (`App.Config.memory`): a server starts it at `init`,
 whatever state the value holds. The receipt (`SPEC.md`) reads that call: it names the state `main`
-starts, and marks a `Mem.Preserves` theorem about another memory, or one that holds only of the
-configurations its hypotheses allow.
+starts, and marks a `Mem.Preserves` theorem about another memory, one that takes a hypothesis,
+and one whose memory takes its configuration other than as a binder, as `(memory cfg).Preserves I`
+for every `cfg` does.
 
 `examples/mirror` is this application whole, with its theorems in `Loopback` and its model check.
 

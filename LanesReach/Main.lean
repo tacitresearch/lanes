@@ -184,14 +184,22 @@ def preservesCases (env : Environment) : IO (List (Option Receipt.Kept)) := do
   let isZero := mkApp3 (mkConst ``Eq [Level.one]) (mkConst ``Nat) (.bvar 0) (mkNatLit 0)
   let zeroes := mkApp2 (mkConst ``Subtype [Level.one]) (mkConst ``Nat)
     (.lam `m (mkConst ``Nat) isZero .default)
+  let ofConfig (arg : Expr) := mkApp (mkConst `ofConfig) arg
   [ preserves ops one,
-    overNat (preserves ops (mkApp (mkConst `ofConfig) (.bvar 0))),
-    overNat (arrow isZero (preserves ops (mkApp (mkConst `ofConfig) (.bvar 1)))),
-    Expr.forallE `n zeroes (preserves ops (mkApp (mkConst `ofConfig) (.bvar 0))) .default,
+    overNat (preserves ops (ofConfig (.bvar 0))),
+    overNat (arrow isZero (preserves ops (ofConfig (.bvar 1)))),
+    Expr.forallE `n zeroes (preserves ops (ofConfig (mkApp3 (mkConst ``Subtype.val [Level.one])
+      (mkConst ``Nat) (.lam `m (mkConst ``Nat) isZero .default) (.bvar 0)))) .default,
     overNat (preserves ops one),
     arrow (preserves ops one) (mkConst ``True),
     arrow (preserves ops one) (mkConst ``False),
-    preserves (mkConst `Other) one ].mapM fun t => Receipt.concludesPreservesIn env ops t
+    preserves (mkConst `Other) one,
+    overNat (arrow (mkConst ``False) (preserves ops (ofConfig (.bvar 1)))),
+    arrow (mkConst ``False) (preserves ops one),
+    overNat (preserves ops (ofConfig (.app (.lam `m (mkConst ``Nat) (mkNatLit 0) .default) (.bvar 0)))),
+    overNat (preserves ops (mkApp2 (mkConst `ofConfig) (.bvar 0) (.bvar 0))),
+    overNat (preserves ops (ofConfig (mkApp (mkConst ``Nat.succ) (.bvar 0)))) ].mapM fun t =>
+    Receipt.concludesPreservesIn env ops t
 
 /-- A library: `serve` is its server. -/
 def fixture (root : System.FilePath) : Package :=
@@ -225,6 +233,7 @@ def fixtureMemory (root : System.FilePath) : Package :=
     imports := [ns]
     roots := [ns ++ `start]
     gated := [`counter_preserves, `counter_one_preserves, `counter_alias_preserves,
+      `counter_vacuous_preserves, `counter_dropped_preserves, `counter_through_preserves,
       `doubled_preserves, `flag_preserves, `clock_preserves].map (ns ++ ·)
     scope := { production := (· == ns), own := (ns.isPrefixOf ·), judged := (· == ns) } }
 
@@ -711,26 +720,35 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
                   ++ "`lake exe shop --env-example > .env.example` in it and commit it")
             && (Receipt.envExampleHint "shop" none "a\n").any (·.startsWith "there is no `.env.example`")),
         ("receipt: a memory is kept within by a theorem that concludes a `Mem.Preserves` of its "
-          ++ "operations, under any binders, of every configuration only when its memory depends on "
-          ++ "them and no hypothesis or subtype restricts them, and not by one that takes it as a "
+          ++ "operations, under any binders, of every configuration only when its memory, "
+          ++ "beta-reduced, applies its constant to binders only, each once, with any hypothesis "
+          ++ "(one no configuration meets too) marked, and not by one that takes it as a "
           ++ "hypothesis, denies it, or is of other operations",
-          (← preservesCases siteFacts.env) == [some ⟨some `one, .one⟩, some ⟨some `ofConfig, .every⟩,
-            some ⟨some `ofConfig, .allowed⟩, some ⟨some `ofConfig, .allowed⟩, some ⟨some `one, .one⟩,
-            none, none, none]),
+          (← preservesCases siteFacts.env) == [some ⟨some `one, .one, false⟩,
+            some ⟨some `ofConfig, .every, false⟩, some ⟨some `ofConfig, .every, true⟩,
+            some ⟨some `ofConfig, .part, false⟩, some ⟨some `one, .one, false⟩, none, none, none,
+            some ⟨some `ofConfig, .every, true⟩, some ⟨some `one, .one, true⟩,
+            some ⟨some `ofConfig, .one, false⟩, some ⟨some `ofConfig, .part, false⟩,
+            some ⟨some `ofConfig, .part, false⟩]),
         ("receipt: each router's process memory: its operations, stores, and the state of the memory "
-          ++ "`main` starts, kept within by a theorem of every configuration, of the configurations a "
-          ++ "hypothesis or a subtype's name allows, of a memory `main` does not start, of one memory "
-          ++ "only, of a memory when `main` starts two or which one it starts was not read, or by "
-          ++ "none; none; or not read",
+          ++ "`main` starts, kept within by a theorem of every configuration, only where its "
+          ++ "hypotheses hold (one no configuration meets too), of the configurations a subtype's "
+          ++ "value or a function allows, of a memory `main` does not start, of one memory only (a "
+          ++ "configuration a beta-redex drops too), of a memory when `main` starts two or which one "
+          ++ "it starts was not read, or by none; none; or not read",
           let fx := "LanesReach.Fixture.Memory"
           let kept := ", each instance's own and lost when it restarts; kept within by "
           let one := "**of one memory only**, not of every configuration"
-          let allowed := "**of the configurations its hypotheses allow**, not of every configuration"
+          let assumes := "**only where its hypotheses hold**"
+          let part := "**of the configurations its memory's arguments allow**, not of every \
+            configuration"
           memoryLines == [
             "  - It has no route.",
             s!"  - Process memory: `{fx}.CountOp`, its stores `incr`, holding `Nat`{kept}"
-              ++ s!"`{fx}.counter_preserves`, `{fx}.counter_one_preserves` ({allowed}), "
-              ++ s!"`{fx}.counter_alias_preserves` ({allowed}), `{fx}.doubled_preserves` "
+              ++ s!"`{fx}.counter_preserves`, `{fx}.counter_one_preserves` ({assumes}), "
+              ++ s!"`{fx}.counter_alias_preserves` ({part}), `{fx}.counter_vacuous_preserves` "
+              ++ s!"({assumes}), `{fx}.counter_dropped_preserves` ({one}), "
+              ++ s!"`{fx}.counter_through_preserves` ({part}), `{fx}.doubled_preserves` "
               ++ s!"(**of `{fx}.doubled`, which `main` does not start by that name**; {one})",
             "  - It has no route.",
             s!"  - Process memory: `{fx}.FlagOp`, its stores `set`, `read`, holding `Bool`{kept}"

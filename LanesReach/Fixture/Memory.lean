@@ -2,10 +2,11 @@ import Lanes.Web.Http.Router.Endpoint
 import Lanes.Model.Mem
 
 /-! Routers that keep process memory, for the receipt's memory lines: one kept within by a theorem
-of every configuration, by ones of the configurations a hypothesis or a subtype's name allows, and
-by one of a memory `main` does not start; one by a theorem of one memory only, of two memories
-`main` starts; one by a theorem whose memory `main`
-starts is not read; one by none; one whose type does not reduce; and one that keeps none. -/
+of every configuration, by ones that take a hypothesis (one no configuration meets), by ones whose
+memory takes its configuration through a subtype's value, a function or a beta-redex that drops it,
+and by one of a memory `main` does not start; one by a theorem of one memory only, of two memories
+`main` starts; one by a theorem whose memory `main` starts is not read; one by none; one whose type
+does not reduce; and one that keeps none. -/
 
 namespace LanesReach.Fixture.Memory
 
@@ -32,6 +33,24 @@ abbrev OneStep := {n : Nat // n = 1}
 
 /-- **The count is kept within** when it goes up by one, said by its configuration's type. -/
 theorem counter_alias_preserves (by_ : OneStep) : (counter by_.val).Preserves (fun _ => True) :=
+  ⟨trivial, fun _ _ _ => trivial⟩
+
+/-- **The count is kept within** under a hypothesis no configuration meets: it says nothing. -/
+theorem counter_vacuous_preserves (by_ : Nat) (h : False) :
+    (counter by_).Preserves (fun _ => True) :=
+  h.elim
+
+/-- **The count is kept within**, of a configuration it names and drops. -/
+theorem counter_dropped_preserves (by_ : Nat) :
+    (counter ((fun _ => 1) by_)).Preserves (fun _ => True) :=
+  ⟨trivial, fun _ _ _ => trivial⟩
+
+/-- A step of one, whatever is asked. -/
+def stepOf (_ : Nat) : Nat := 1
+
+/-- **The count is kept within**, of a configuration it passes through a function. -/
+theorem counter_through_preserves (by_ : Nat) :
+    (counter (stepOf by_)).Preserves (fun _ => True) :=
   ⟨trivial, fun _ _ _ => trivial⟩
 
 /-- A count that goes up by two, which `main` names but does not start. -/
