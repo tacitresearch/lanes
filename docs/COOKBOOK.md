@@ -575,7 +575,8 @@ Start it with `Mem.held (memory cfg)` (`App.Config.memory`): a server starts it 
 whatever state the value holds. The receipt (`SPEC.md`) reads that call: it names the state `main`
 starts, and marks a `Mem.Preserves` theorem about another memory, one that takes a hypothesis,
 and one whose memory takes its configuration other than as a binder, as `(memory cfg).Preserves I`
-for every `cfg` does.
+for every `cfg` does. It also marks a router whose memory `main` starts twice, at two
+configurations.
 
 `examples/mirror` is this application whole, with its theorems in `Loopback` and its model check.
 

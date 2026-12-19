@@ -541,8 +541,9 @@ inductive Coverage where
 
 /-- What a gated theorem that concludes `Mem.Preserves` says it of: the constant its memory applies
 (`none` when the memory is a binder or applies none), of which memories, and whether it takes a
-hypothesis (a binder whose type is a proposition), so that it holds only where they do and of
-nothing if none can. -/
+hypothesis, so that it holds only where they do and of nothing if none can: a binder whose type is
+a proposition, or one its memory does not take whose type no `Nonempty` instance shows inhabited
+(such as `Empty`). A binder the memory takes needs none: a memory `main` starts inhabits it. -/
 structure Kept where
   memory : Option Name
   coverage : Coverage
@@ -572,8 +573,20 @@ def concludesPreserves (ops type : Expr) : MetaM (Option Kept) :=
       if !xs.any (mem.containsFVar ·.fvarId!) then .one
       else if args.all xs.contains && args.toList.eraseDups.length == args.size then .every
       else .part
-    let assumes ← xs.anyM fun x => do Meta.isProp (← Meta.inferType x)
+    let assumes ← xs.anyM fun x => do
+      let ty ← Meta.inferType x
+      if ← Meta.isProp ty then return true
+      if mem.containsFVar x.fvarId! then return false
+      return !(← inhabited ty)
     return some { memory := mem.getAppFn.constName?, coverage, assumes }
+where
+  /-- Whether a `Nonempty` instance shows `ty` inhabited; not when none is found or `ty` has no
+  level. -/
+  inhabited (ty : Expr) : MetaM Bool := do
+    try
+      let level ← Meta.getLevel ty
+      return (← Meta.synthInstance? (mkApp (mkConst ``Nonempty [level]) ty)).isSome
+    catch _ => return false
 
 /-- `concludesPreserves`, run in `env`. -/
 def concludesPreservesIn (env : Environment) (ops type : Expr) : IO (Option Kept) :=
@@ -605,11 +618,12 @@ private def memoryOf (c : Name) (gated : List Name) : MetaM (Option (Option MemL
     return some (some { ops, stores, keptBy })
 
 /-- The memories of the operations `ops` that the definitions `defs` start: each `Mem.held` of one
-(or `Mem.Held.mk`), by the constant the memory applies (`none` when it applies none) and the state
-it holds (`none` when that names a variable of the definition). -/
+(or `Mem.Held.mk`), by the constant the memory applies (`none` when it applies none), the state it
+holds (`none` when that names a variable of the definition), and the memory as written, so that two
+of one constant at two configurations are two. -/
 def startedMemories (env : Environment) (defs : Array Name) (ops : Expr) :
-    IO (List (Option Name × Option Expr)) := do
-  let found ← IO.mkRef (#[] : Array (Option Name × Option Expr))
+    IO (List (Option Name × Option Expr × Expr)) := do
+  let found ← IO.mkRef (#[] : Array (Option Name × Option Expr × Expr))
   for d in defs do
     let some (.defnInfo info) := env.find? d | continue
     info.value.forEach fun e => do
@@ -617,7 +631,7 @@ def startedMemories (env : Environment) (defs : Array Name) (ops : Expr) :
       unless e.getArg! 0 == ops do return
       let state := e.getArg! 1
       let entry := ((e.getArg! 2).getAppFn.constName?,
-        if state.hasLooseBVars || state.hasFVar then none else some state)
+        if state.hasLooseBVars || state.hasFVar then none else some state, e.getArg! 2)
       found.modify fun acc => if acc.contains entry then acc else acc.push entry
   return (← found.get).toList
 
@@ -730,13 +744,15 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
         else ", its stores " ++ ", ".intercalate (line.stores.map fun n => s!"`{n}`")
       let started ← startedMemories env reachedOwn line.ops
       let mut states : Array String := #[]
-      for st in started.filterMap (·.2) do
+      for st in started.filterMap (·.2.1) do
         let text := s!"`{← ppType env appModule st}`"
         unless states.contains text do states := states.push text
       let holding := if states.isEmpty then "" else ", holding " ++ ", ".intercalate states.toList
       -- Which memories `main` starts is read only when each it starts applies a constant.
       let read := !started.isEmpty && started.all (·.1.isSome)
-      let several := (started.map (·.1)).eraseDups.length > 1
+      -- Two memories `main` starts are two when they differ as written: two constants, or one at
+      -- two configurations, or at arguments not read (a variable of the definition).
+      let several := (started.map (·.2.2)).eraseDups.length > 1
       let notes := fun (k : Kept) =>
         (match k.memory with
           | some m => if read && !started.any (·.1 == some m) then

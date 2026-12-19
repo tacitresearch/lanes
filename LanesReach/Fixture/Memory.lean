@@ -4,8 +4,9 @@ import Lanes.Model.Mem
 /-! Routers that keep process memory, for the receipt's memory lines: one kept within by a theorem
 of every configuration, by ones that take a hypothesis (one no configuration meets), by ones whose
 memory takes its configuration through a subtype's value, a function or a beta-redex that drops it,
-and by one of a memory `main` does not start; one by a theorem of one memory only, of two memories
-`main` starts; one by a theorem whose memory `main` starts is not read; one by none; one whose type
+by one that takes a value of an empty type, and by one of a memory `main` does not start; one by a
+theorem of one memory only, of two memories `main` starts; one of a memory `main` starts at two
+configurations; one by a theorem whose memory `main` starts is not read; one by none; one whose type
 does not reduce; and one that keeps none. -/
 
 namespace LanesReach.Fixture.Memory
@@ -53,6 +54,11 @@ theorem counter_through_preserves (by_ : Nat) :
     (counter (stepOf by_)).Preserves (fun _ => True) :=
   ⟨trivial, fun _ _ _ => trivial⟩
 
+/-- **The count is kept within** given a value of a type that has none: it says nothing. -/
+theorem counter_empty_preserves (by_ : Nat) (e : Empty) :
+    (counter by_).Preserves (fun _ => True) :=
+  e.elim
+
 /-- A count that goes up by two, which `main` names but does not start. -/
 def doubled : Mem CountOp Nat :=
   { init := 0, step := fun n op => match op with | .incr => (n + 2, n + 2) }
@@ -76,6 +82,18 @@ theorem flag_preserves : flag.Preserves (fun _ => True) := ⟨trivial, fun _ _ _
 def unset : Mem FlagOp Bool :=
   { init := false, step := fun b op => match op with | .set => ((), b) | .read => (b, b) }
 
+/-- The operations of a gauge. -/
+inductive GaugeOp : Type → Type where
+  | read : GaugeOp Nat
+
+/-- A gauge that reads `at_`. -/
+def gauge (at_ : Nat) : Mem GaugeOp Nat :=
+  { init := at_, step := fun n op => match op with | .read => (n, n) }
+
+/-- **The gauge is kept within**, whatever it reads. -/
+theorem gauge_preserves (at_ : Nat) : (gauge at_).Preserves (fun _ => True) :=
+  ⟨trivial, fun _ _ _ => trivial⟩
+
 /-- The operations of a clock no theorem keeps. -/
 inductive TickOp : Type → Type where
   | tick : TickOp Nat
@@ -93,6 +111,9 @@ theorem clock_preserves : clock.Preserves (fun _ => True) := ⟨trivial, fun _ _
 
 /-- A router whose memory a theorem of every configuration keeps. -/
 def counted : Http.Router Unit Empty Db.NoCmd Empty Empty CountOp := Http.Router.of []
+
+/-- A router whose memory `main` starts at two configurations. -/
+def gauged : Http.Router Unit Empty Db.NoCmd Empty Empty GaugeOp := Http.Router.of []
 
 /-- A router whose memory a theorem of one memory only keeps. -/
 def flagged : Http.Router Unit Empty Db.NoCmd Empty Empty FlagOp := Http.Router.of []
@@ -120,6 +141,7 @@ def start : List Unit :=
   [(fun _ => ()) counted, (fun _ => ()) flagged, (fun _ => ()) ticked, (fun _ => ()) plain,
     (fun _ => ()) hidden, (fun _ => ()) timed, (fun _ => ()) (Mem.held (counter 1)),
     (fun _ => ()) (Mem.held flag), (fun _ => ()) (Mem.held unset), (fun _ => ()) doubled,
-    (fun _ => ()) clock]
+    (fun _ => ()) clock, (fun _ => ()) gauged, (fun _ => ()) (Mem.held (gauge 1)),
+    (fun _ => ()) (Mem.held (gauge 100))]
 
 end LanesReach.Fixture.Memory
