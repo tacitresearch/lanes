@@ -478,11 +478,27 @@ theorem pruneBefore_writesOnly {S E : Type} [DbState S] (ref : TableRef S Int64 
   TableRef.writesOnly_deleteWhereCount ref _
 
 /-- **The session prune keeps `Config.absolute_s`**, which no app can shorten: the pruner's cutoff
-is that before now, so each session it takes has ended (`pruneBefore_takes_ended`). -/
+is that before now, so each session it takes has ended (`pruneTask_takes_ended`). -/
 @[simp] theorem pruneTask_retention {S E : Type} [DbState S] (cfg : Config)
     (ref : TableRef S Int64 SessionRow) (name : String) (interval_ms : Nat) (hget hset hvalid) :
     (pruneTask (E := E) cfg ref name interval_ms hget hset hvalid).retention_ms =
       cfg.absolute_s * 1000 := rfl
+
+/-- **The session pruner takes only ended sessions**: at the cutoff its task gives for a clock
+reading `now_ms` (`PruneTask.cutoff?`), each session it deletes lets no one in at any time from
+`now_ms / 1000` on. -/
+theorem pruneTask_takes_ended {S E : Type} [DbState S] (cfg : Config)
+    (ref : TableRef S Int64 SessionRow) (name : String) (interval_ms : Nat) (hget hset hvalid)
+    {now_ms : Nat} {c : Int64}
+    (hc : (pruneTask (E := E) cfg ref name interval_ms hget hset hvalid).cutoff? now_ms = some c)
+    {r : SessionRow} (hr : r.started_s < c / 1000) {now_s : Int64}
+    (hnow : ((now_ms / 1000 : Nat) : Int) ≤ now_s.toInt) : SessionRow.live cfg r now_s = false := by
+  obtain ⟨hpos, heq⟩ := PruneTask.cutoff?_eq_some hc
+  rw [pruneTask_retention] at heq
+  apply pruneBefore_takes_ended cfg (cutoff_s := c / 1000) _ hr
+  have h1000 : (1000 : Int64).toInt = 1000 := by decide
+  rw [Int64.toInt_div_of_ne_right _ _ (by decide), h1000, Int.tdiv_eq_ediv_of_nonneg hpos]
+  omega
 
 end Sessions
 

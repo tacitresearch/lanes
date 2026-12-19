@@ -26,8 +26,8 @@ namespace Pruner
 private def sleepStep_ms : UInt32 := 100
 
 /-- Start a background pruner running `tasks` periodically on `store`.
-Every prune runs as a normal `SERIALIZABLE` transaction with `cutoff_ms = now_ms - retention_ms`
-(clamped at `0`). Crash-only: holds no durable state in memory. Calling `Pruner.stop` stops the
+Every prune runs as a normal `SERIALIZABLE` transaction at `PruneTask.cutoff?`, `retention_ms` before
+the wall clock; while the clock reads less than `retention_ms`, a task does not run. Crash-only: holds no durable state in memory. Calling `Pruner.stop` stops the
 loop promptly and waits for any in-flight prune transaction to finish. -/
 def start {S E : Type} [DbState S] (store : Store S E) (tasks : List (PruneTask S E))
     (runImmediately : Bool := false) : IO Pruner := do
@@ -48,8 +48,9 @@ def start {S E : Type} [DbState S] (store : Store S E) (tasks : List (PruneTask 
         let dueAt := (← due.get).getD idx now
         if dueAt ≤ now then
           let moment ← Moment.read
-          let cutoff_ms := Int64.ofNat (moment.now_ms - task.retention_ms)
-          discard <| (do IO.wait (← (store.txn task.name moment (task.run cutoff_ms)).asTask)).toBaseIO
+          if let some cutoff_ms := task.cutoff? moment.now_ms then
+            discard <|
+              (do IO.wait (← (store.txn task.name moment (task.run cutoff_ms)).asTask)).toBaseIO
           let after ← IO.monoMsNow
           let next := after + max 1 task.interval_ms
           due.modify fun a => a.setIfInBounds idx next

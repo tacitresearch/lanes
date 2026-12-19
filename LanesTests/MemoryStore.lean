@@ -414,7 +414,13 @@ def tests : List (String × Bool) :=
   let env : App.EnvConfig :=
     { host := "127.0.0.1", origin := none, idle_ms := 1, drain_ms := 1, database := none, liveKey := none
       uses := .server }
-  [ ("app args: --worker-only anywhere is a worker-only replica, its port read without the flag",
+  let prune : PruneTask PruneTestDb String := PruneTask.keys pruneTestKeys (retention_ms := 1000)
+  [ ("db pruner: a task's cutoff is its retention before now, and none while the clock reads less than its retention or past what an Int64 holds",
+      prune.cutoff? 0 == none && prune.cutoff? 999 == none && prune.cutoff? 1000 == some 0
+        && prune.cutoff? 1001 == some 1
+        && prune.cutoff? (2 ^ 63 + 999) == some (Int64.ofNat (2 ^ 63 - 1))
+        && prune.cutoff? (2 ^ 63 + 1000) == none),
+    ("app args: --worker-only anywhere is a worker-only replica, its port read without the flag",
       App.Args.parse ["8081", "--worker-only"] == { mode := .workerOnly, rest := ["8081"] }
         && (App.listening App.serverConfig env ["--worker-only", "8081"]).toOption.map (·.port) == some 8081),
     ("app args: cli after any --memory is a command, its arguments what follows",
