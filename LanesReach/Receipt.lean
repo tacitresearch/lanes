@@ -548,6 +548,9 @@ structure Kept where
   memory : Option Name
   coverage : Coverage
   assumes : Bool
+  /-- The state its memory holds, when that names none of its binders: a memory `main` starts that
+  holds another is not one it is of. -/
+  state : Option Expr
   deriving BEq, Repr
 
 /-- What a router keeps in process memory, read from its type and the gated theorems: the
@@ -580,7 +583,9 @@ def concludesPreserves (ops type : Expr) : MetaM (Option Kept) :=
       if ← Meta.isProp ty then return true
       if mem.containsFVar x.fvarId! then return false
       return !(← inhabited ty)
-    return some { memory := mem.getAppFn.constName?, coverage, assumes }
+    let state := concl.getArg! 1
+    return some { memory := mem.getAppFn.constName?, coverage, assumes,
+                  state := if xs.any (state.containsFVar ·.fvarId!) then none else some state }
 where
   /-- Whether a `Nonempty` instance shows `ty` inhabited; not when none is found or `ty` has no
   level. -/
@@ -759,23 +764,32 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
       -- Two memories `main` starts are two when they differ as written (two constants, or one at
       -- two configurations), or name variables of two definitions.
       let several := (started.map (·.2.2)).eraseDups.length > 1
-      let notes := fun (k : Kept) =>
+      let notes := fun (k : Kept) (held : List String) =>
         (match k.memory with
           | some m => if read && !started.any (·.1 == some m) then
               [s!"**of `{m}`, which `main` does not start by that name**"] else []
-          | none => []) ++
+          | none => []) ++ held ++
         (if k.assumes then ["**only where its hypotheses hold**"] else []) ++
         (match k.coverage with
           | .every => []
           | .part => ["**of the configurations its memory's arguments allow**, not of every \
               configuration"]
           | .one => ["**of one memory only**, not of every configuration"])
-      let kept := if line.keptBy.isEmpty then
-          "**no gated theorem says what it keeps within** (`Mem.Preserves`)"
-        else "kept within by " ++ ", ".intercalate (line.keptBy.map fun (t, k) =>
-          match notes k with
+      let mut keptBy : Array String := #[]
+      for (t, k) in line.keptBy do
+        -- A theorem of memories holding a state none that `main` starts holds is of none of them.
+        let held ← match k.state with
+          | some st =>
+            if !started.isEmpty && !started.any (·.2.1 == some st) then
+              pure [s!"**of memories holding `{← ppType env appModule st}`: `main` starts none**"]
+            else pure []
+          | none => pure []
+        keptBy := keptBy.push (match notes k held with
           | [] => s!"`{t}`"
           | ns => s!"`{t}` ({"; ".intercalate ns})")
+      let kept := if line.keptBy.isEmpty then
+          "**no gated theorem says what it keeps within** (`Mem.Preserves`)"
+        else "kept within by " ++ ", ".intercalate keptBy.toList
       let unread := if line.keptBy.isEmpty then ""
         else if !read then "; **which memory `main` starts was not read**"
         else if several then "; **`main` starts more than one memory of these operations: which \

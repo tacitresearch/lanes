@@ -240,7 +240,7 @@ def fixtureMemory (root : System.FilePath) : Package :=
     gated := [`counter_preserves, `counter_one_preserves, `counter_alias_preserves,
       `counter_vacuous_preserves, `counter_dropped_preserves, `counter_through_preserves,
       `counter_empty_preserves, `made_preserves, `doubled_preserves, `flag_preserves,
-      `gauge_preserves, `level_preserves, `clock_preserves].map (ns ++ ·)
+      `unit_preserves, `gauge_preserves, `level_preserves, `clock_preserves].map (ns ++ ·)
     scope := { production := (· == ns), own := (ns.isPrefixOf ·), judged := (· == ns) } }
 
 /-- What the type of a definition says of it. -/
@@ -731,18 +731,21 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
           ++ "(one no configuration meets too, and a value of a type not shown inhabited) marked, "
           ++ "and not by one that takes it as a "
           ++ "hypothesis, denies it, or is of other operations",
-          (← preservesCases siteFacts.env) == [some ⟨some `one, .one, false⟩,
-            some ⟨some `ofConfig, .every, false⟩, some ⟨some `ofConfig, .every, true⟩,
-            some ⟨some `ofConfig, .part, false⟩, some ⟨some `one, .one, false⟩, none, none, none,
-            some ⟨some `ofConfig, .every, true⟩, some ⟨some `one, .one, true⟩,
-            some ⟨some `ofConfig, .one, false⟩, some ⟨some `ofConfig, .part, false⟩,
-            some ⟨some `ofConfig, .part, false⟩, some ⟨some `ofConfig, .every, true⟩,
-            some ⟨some `one, .one, true⟩, some ⟨none, .part, false⟩, some ⟨none, .every, false⟩]),
+          let m := some (mkConst `M)
+          (← preservesCases siteFacts.env) == [some ⟨some `one, .one, false, m⟩,
+            some ⟨some `ofConfig, .every, false, m⟩, some ⟨some `ofConfig, .every, true, m⟩,
+            some ⟨some `ofConfig, .part, false, m⟩, some ⟨some `one, .one, false, m⟩, none, none, none,
+            some ⟨some `ofConfig, .every, true, m⟩, some ⟨some `one, .one, true, m⟩,
+            some ⟨some `ofConfig, .one, false, m⟩, some ⟨some `ofConfig, .part, false, m⟩,
+            some ⟨some `ofConfig, .part, false, m⟩, some ⟨some `ofConfig, .every, true, m⟩,
+            some ⟨some `one, .one, true, m⟩, some ⟨none, .part, false, m⟩,
+            some ⟨none, .every, false, m⟩]),
         ("receipt: each router's process memory: its operations, stores, and the state of the memory "
           ++ "`main` starts, kept within by a theorem of every configuration, only where its "
           ++ "hypotheses hold (one no configuration meets too), of the configurations a subtype's "
           ++ "value or a function allows, of a memory `main` does not start, of one memory only (a "
-          ++ "configuration a beta-redex drops too), of a memory when `main` starts two (of two "
+          ++ "configuration a beta-redex drops too), of memories holding a state `main` starts "
+          ++ "none of, of a memory when `main` starts two (of two "
           ++ "constants, or of one at two configurations) or which one it starts was not read, or by "
           ++ "none; none; or not read",
           let fx := "LanesReach.Fixture.Memory"
@@ -759,7 +762,8 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
               ++ s!"({assumes}), `{fx}.counter_dropped_preserves` ({one}), "
               ++ s!"`{fx}.counter_through_preserves` ({part}), `{fx}.counter_empty_preserves` "
               ++ s!"({assumes}), `{fx}.made_preserves` ({part}), `{fx}.doubled_preserves` "
-              ++ s!"(**of `{fx}.doubled`, which `main` does not start by that name**; {one})",
+              ++ s!"(**of `{fx}.doubled`, which `main` does not start by that name**; {one}), "
+              ++ s!"`{fx}.unit_preserves` (**of memories holding `Unit`: `main` starts none**)",
             "  - It has no route.",
             s!"  - Process memory: `{fx}.FlagOp`, its stores `set`, `read`, holding `Bool`{kept}"
               ++ s!"`{fx}.flag_preserves` ({one}); **`main` starts more than one memory of these "

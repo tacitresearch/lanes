@@ -7,7 +7,7 @@ memory takes its configuration through a subtype's value, a function or a beta-r
 by one that takes a value of an empty type, and by one of a memory `main` does not start; one by a
 theorem of one memory only, of two memories `main` starts; one of a memory `main` starts at two
 configurations, and one two helpers start at a variable each; one kept by a theorem of the
-memories a binder makes; one by a theorem whose memory `main` starts is not read; one by none; one whose type
+memories a binder makes, and by one of memories holding a state `main` starts none of; one by a theorem whose memory `main` starts is not read; one by none; one whose type
 does not reduce; and one that keeps none. -/
 
 namespace LanesReach.Fixture.Memory
@@ -65,6 +65,11 @@ the memories that binder can be, not of every count. -/
 theorem made_preserves (f : Empty → Mem CountOp Nat) (x : Empty) :
     (f x).Preserves (fun _ => True) :=
   x.elim
+
+/-- **Every memory of a count's operations holding nothing is kept within**: of none `main`
+starts, since the count it starts holds a number. -/
+theorem unit_preserves (m : Mem CountOp Unit) : m.Preserves (fun _ => True) :=
+  ⟨trivial, fun _ _ _ => trivial⟩
 
 /-- A count that goes up by two, which `main` names but does not start. -/
 def doubled : Mem CountOp Nat :=
