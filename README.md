@@ -147,10 +147,15 @@ patterns to learn (the outbox, leases).
 
 Every write is one `SERIALIZABLE` transaction (`TxnM`), and every read is `SERIALIZABLE READ ONLY`
 (`QueryM`). Serializable means concurrent transactions have the effect of running one at a time, in
-some order. So you prove a command alone, from any state that satisfies the invariant.
-`App.Writes.invariant_sql` then lifts that proof to every history the SQL can reach: any
-interleaving, retry, late `COMMIT` or database crash. The cost is retries and refusals under
-contention. Two requests that write one row conflict, and one is retried or answered `503`.
+some order. So you prove each transaction alone, from any state that satisfies the invariant, for
+everything the application writes with: its commands, its workers' steps and its pruning
+(`App.Writes.Preserves`). Add that the invariant holds of the database you start from and survives
+a crash emptying `unlogged` tables, and `App.Writes.invariant_sql` gives it of every database the
+SQL store reaches through any sequence of those transactions and crashes. A retried transaction, or
+one whose `COMMIT` lands late, is one more commit in that sequence. The theorem is about the
+database. What happens around it (a crash between a handler's steps, a store call that fails or is
+never answered) is the service model's, below. The cost is retries and refusals under contention.
+Two requests that write one row conflict, and one is retried or answered `503`.
 
 Lanes' model of the store also has each transaction take effect in an order that follows real
 time, which makes it strictly serializable. That PostgreSQL's `SERIALIZABLE` does so is tested, not
