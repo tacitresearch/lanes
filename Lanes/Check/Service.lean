@@ -343,8 +343,8 @@ inductive Label (X A OE : Type) where
   | restart (inst : Nat)
   | dbCrash
   | late (task : Nat) (x : X)
-  /-- `e` reaches instance `inst`, where the tasks it starts run. -/
-  | event (e : OE) (inst : Nat)
+  /-- `e` reaches instance `inst`, where the tasks `starts` it starts run. -/
+  | event (e : OE) (starts : List X) (inst : Nat)
   | tick (now_ms : Nat)
   deriving DecidableEq, Hashable, Repr
 
@@ -589,7 +589,7 @@ def eventSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M
       match app.outside.event s.outside e with
       | some d =>
         app.instanceIds.map fun k =>
-          (.event e k,
+          (.event e xs k,
             { s with outside := d
                      tasks := s.tasks ++ launch s.held s.now_ms k xs })
       | none => []

@@ -240,7 +240,7 @@ theorem zero_mem_instanceIds : 0 ∈ app.instanceIds :=
 theorem mem_eventSteps {s s' : State X S A R D M} {l : Label X A OE} :
     (l, s') ∈ app.eventSteps s ↔ ∃ e xs d k, (e, xs) ∈ app.events s.outside ∧
       s.tasks.length + xs.length ≤ app.tasks_max ∧ app.outside.event s.outside e = some d ∧
-      k ∈ app.instanceIds ∧ l = .event e k ∧
+      k ∈ app.instanceIds ∧ l = .event e xs k ∧
       s' = { s with outside := d
                     tasks := s.tasks ++ launch s.held s.now_ms k xs } := by
   simp only [Setup.eventSteps, List.mem_flatMap]
@@ -973,7 +973,7 @@ instance among others. -/
 theorem eventSteps_fits {s : State X S A R D M} {e : OE} {xs : List X} {d : D}
     (hmem : (e, xs) ∈ app.events s.outside) (hfit : s.tasks.length + xs.length ≤ app.tasks_max)
     (hd : app.outside.event s.outside e = some d) :
-    (Label.event e 0,
+    (Label.event e xs 0,
       { s with outside := d, tasks := s.tasks ++ launch s.held s.now_ms 0 xs })
       ∈ app.eventSteps s := by
   exact (mem_eventSteps app).mpr ⟨e, xs, d, 0, hmem, hfit, hd, zero_mem_instanceIds app, rfl, rfl⟩

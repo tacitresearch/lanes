@@ -146,6 +146,15 @@ def bothMeet : LivenessProp MeetSt where
   p s := s.tasks.any (·.inst == 0) && s.tasks.any (·.inst == 1)
   q s := s.todo.isEmpty && s.tasks.isEmpty
 
+/-- An outside with one event, which it has once, listed twice: starting task `0`, or task `1`. -/
+def eventApp : Service.Setup Nat CounterDb String Unit Unit Nat Bool Unit where
+  task x := .done x
+  db := CounterDb.empty
+  outside :=
+    { init := false, receive := fun d _ => d, answer := fun _ _ _ => none
+      event := fun had _ => if had then none else some true }
+  events _ := [((), [0]), ((), [1])]
+
 def identityTests : List (String × Bool) :=
   let one := check (app 1 2)
     [ .sometimes "the task ran on instance 0" fun s => idle s && (app 1 2).memOf s 0 == 1,
@@ -170,6 +179,12 @@ def identityTests : List (String × Bool) :=
       match replay twice order with
         | [s] => idle s && saw s == [1, 2]
         | _ => false),
+    ("Service.model: one event that starts either of two tasks gives each its own label",
+      let after (l : Service.Label Nat Unit Unit) :=
+        (eventApp.next eventApp.init).filterMap fun (l', s) => if l' == l then some s else none
+      match after (.event () [0] 0), after (.event () [1] 0) with
+        | [s₀], [s₁] => s₀.tasks.map (·.start) == [0] && s₁.tasks.map (·.start) == [1]
+        | _, _ => false),
     ("Service.fairness: two identical requests on two instances are each owed their steps",
       live.failure.isNone && live.complete) ]
 
