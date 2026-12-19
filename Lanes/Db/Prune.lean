@@ -26,7 +26,8 @@ structure PruneTask (S E : Type) [DbState S] where
 
 /-- The cutoff a prune task runs at when the wall clock reads `now_ms`: `retention_ms` before it,
 or `none`, and no run, while the clock reads less than `retention_ms` or more than an `Int64`
-holds past it. So a run never takes a row of the last `retention_ms` (`cutoff?_eq_some`). -/
+holds past it (`cutoff?_eq_some`). What a run deletes at that cutoff is its task's `run`: each task
+proves its own (for sessions, `Auth.Rows.Sessions.pruneTask_takes_ended`). -/
 def PruneTask.cutoff? {S E : Type} [DbState S] (task : PruneTask S E) (now_ms : Nat) :
     Option Int64 :=
   if task.retention_ms ≤ now_ms ∧ now_ms - task.retention_ms < 2 ^ 63 then
