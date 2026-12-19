@@ -42,7 +42,7 @@ memory under the config `s` read (`Web.memory`). Pure, so the tests serve what `
 def app (s : Setup) : App.Config Unit Empty Db.NoCmd MirrorCall MirrorReply MemOp :=
   { name := "mirror", writes := App.Writes.unit, env := some s.env
     router := fun _ => router
-    memory := Mem.held (memory s.memory)
+    memory := kept s.memory
     call := performCall s.bucket s.creds }
 
 end Mirror.Serve

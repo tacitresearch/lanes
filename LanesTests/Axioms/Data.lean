@@ -9,6 +9,9 @@ import Lanes.Proofs
 -- Lanes.Data.Secret
 lanes_gate [Lanes.Secret.toString_eq]
 
+-- Lanes.Data.Mem.Breaker
+lanes_gate [Lanes.Mem.Breaker.preserves_bounded]
+
 -- Lanes.Data.Mem.BreakerSound
 lanes_gate [
   Lanes.Mem.Breaker.allow_shut,
@@ -17,13 +20,14 @@ lanes_gate [
   Lanes.Mem.Breaker.report_opens,
   Lanes.Mem.Breaker.report_counts,
   Lanes.Mem.Breaker.report_answered,
-  Lanes.Mem.Breaker.report_stale,
-  Lanes.Mem.Breaker.preserves_bounded
+  Lanes.Mem.Breaker.report_stale
 ]
+
+-- Lanes.Data.Mem.Cache
+lanes_gate [Lanes.Mem.Cache.preserves_bounded]
 
 -- Lanes.Data.Mem.CacheSound
 lanes_gate [
-  Lanes.Mem.Cache.preserves_bounded,
   Lanes.Mem.Cache.get_fresh,
   Lanes.Mem.Cache.get_put,
   Lanes.Mem.Cache.get_erase

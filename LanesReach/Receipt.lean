@@ -526,61 +526,33 @@ private def subRoutersOf (facts : Facts) (isSub : Name → Bool) (c : Name) : Li
       if (moduleOf facts.env n).any facts.scope.judged then work := n :: work
   return (found.qsort (·.toString < ·.toString)).toList
 
-/-- Of which memories a gated theorem says `Mem.Preserves`. -/
-inductive Coverage where
-  /-- Of every memory its constant makes: its memory, beta-reduced, applies the constant to binders
-  of its statement only, each once (a configuration read at startup), or is a binder. -/
-  | every
-  /-- Of the memories its memory's arguments allow: it names its binders otherwise, such as through
-  a function of them, a field of one (a subtype's value) or one twice, so which configurations it
-  covers was not read. -/
-  | part
-  /-- Of one memory only: its memory, beta-reduced, names none of its binders. -/
-  | one
-  deriving BEq, Repr
-
-/-- What a gated theorem that concludes `Mem.Preserves` says it of: the constant its memory applies
-(`none` when the memory is a binder or applies none), of which memories, and whether it takes a
-hypothesis (a binder whose type is a proposition), so that it holds only where they do and of
-nothing if none can. -/
-structure Kept where
-  memory : Option Name
-  coverage : Coverage
-  assumes : Bool
-  deriving BEq, Repr
-
 /-- What a router keeps in process memory, read from its type and the gated theorems: the
 operations its type names (`L`), the stores they name (the constructors of `L`, when it is an
 inductive type), and the gated theorems that conclude a `Mem.Preserves` of a memory of those
-operations, with what each says it of. -/
+operations. -/
 private structure MemLine where
   ops : Expr
   stores : List Name
-  keptBy : List (Name × Kept)
+  keptBy : List Name
 
 /-- Whether a theorem of type `type` states `Mem.Preserves` of a memory of the operations `ops`:
 its conclusion, under its binders, is that, and not a hypothesis it takes or a proposition that
-names it otherwise (such as its negation). When it does, the constant the memory applies, whether
-the statement holds of every memory the constant makes (a configuration read at startup), of those
-its memory's arguments allow, or of one, and whether it takes a hypothesis. -/
-def concludesPreserves (ops type : Expr) : MetaM (Option Kept) :=
-  Meta.forallTelescope type fun xs concl => do
-    unless concl.isAppOfArity `Lanes.Mem.Preserves 4 && concl.getArg! 0 == ops do return none
-    let mem ← Core.betaReduce (← instantiateMVars (concl.getArg! 2))
-    let args := mem.getAppArgs
-    let coverage :=
-      if !xs.any (mem.containsFVar ·.fvarId!) then .one
-      else if args.all xs.contains && args.toList.eraseDups.length == args.size then .every
-      else .part
-    let assumes ← xs.anyM fun x => do Meta.isProp (← Meta.inferType x)
-    return some { memory := mem.getAppFn.constName?, coverage, assumes }
+names it otherwise (such as its negation). Operations are compared as Lean does, so another name
+for them is them. Which memory it is of is not read: a server takes a memory only with the proof
+of what it keeps within (`Mem.Kept`), so the receipt lists these statements and does not match
+them to the memory `main` starts. -/
+def concludesPreserves (ops type : Expr) : MetaM Bool :=
+  Meta.forallTelescope type fun _ concl => do
+    unless concl.isAppOfArity `Lanes.Mem.Preserves 4 do return false
+    Meta.isDefEq (concl.getArg! 0) ops
 
-/-- `concludesPreserves`, run in `env`. -/
-def concludesPreservesIn (env : Environment) (ops type : Expr) : IO (Option Kept) :=
-  return (← runMeta env (concludesPreserves ops type)).join
+/-- `concludesPreserves`, run in `env`: `false` when it fails. -/
+def concludesPreservesIn (env : Environment) (ops type : Expr) : IO Bool :=
+  return (← runMeta env (concludesPreserves ops type)).getD false
 
 /-- What the router or sub-router `c` keeps in process memory: from the operations its type names
-(`L`, its last argument), none for `Mem.None`, else those operations, their stores, and the
+(`L`, its last argument), none for `Mem.None` (under any name), else those operations, their
+stores (the constructors of the inductive type they reduce to), and the
 theorems of `gated` that conclude a `Mem.Preserves` of a memory of them (`concludesPreserves`).
 `none` when its type was not read. -/
 private def memoryOf (c : Name) (gated : List Name) : MetaM (Option (Option MemLine)) := do
@@ -592,34 +564,16 @@ private def memoryOf (c : Name) (gated : List Name) : MetaM (Option (Option MemL
       let some unfolded ← Meta.unfoldDefinition? ty | return none
       ty := unfolded
     let some ops := ty.getAppArgs.back? | return none
-    if ops.isConstOf `Lanes.Mem.None then return some none
+    -- Operations are read as Lean reads them, so another name for none or for an inductive type is it.
+    if ← Meta.isDefEq ops (mkConst `Lanes.Mem.None) then return some none
     let env ← getEnv
-    let stores := match ops.getAppFn.constName?.bind env.find? with
+    let stores := match (← Meta.whnf ops).getAppFn.constName?.bind env.find? with
       | some (.inductInfo i) => i.ctors.map (·.componentsRev.head!)
       | _ => []
-    let mut keptBy := []
-    for t in gated do
-      let some thm := env.find? t | continue
-      let some kept ← concludesPreserves ops thm.type | continue
-      keptBy := keptBy ++ [(t, kept)]
+    let keptBy ← gated.filterM fun t => do
+      let some thm := env.find? t | return false
+      concludesPreserves ops thm.type
     return some (some { ops, stores, keptBy })
-
-/-- The memories of the operations `ops` that the definitions `defs` start: each `Mem.held` of one
-(or `Mem.Held.mk`), by the constant the memory applies (`none` when it applies none) and the state
-it holds (`none` when that names a variable of the definition). -/
-def startedMemories (env : Environment) (defs : Array Name) (ops : Expr) :
-    IO (List (Option Name × Option Expr)) := do
-  let found ← IO.mkRef (#[] : Array (Option Name × Option Expr))
-  for d in defs do
-    let some (.defnInfo info) := env.find? d | continue
-    info.value.forEach fun e => do
-      unless e.isAppOfArity `Lanes.Mem.held 3 || e.isAppOfArity `Lanes.Mem.Held.mk 4 do return
-      unless e.getArg! 0 == ops do return
-      let state := e.getArg! 1
-      let entry := ((e.getArg! 2).getAppFn.constName?,
-        if state.hasLooseBVars || state.hasFVar then none else some state)
-      found.modify fun acc => if acc.contains entry then acc else acc.push entry
-  return (← found.get).toList
 
 /-- The lines every receipt starts with: what it is, and what it does not show. -/
 def header (appName : String) : List String :=
@@ -662,10 +616,6 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
           && (env.find? c).any (returnsHead env ·.type head) then acc.push c else acc)
       |>.qsort (·.toString < ·.toString)
   let fileOf := fun (c : Name) => ((moduleOf env c).map modulePath).getD "?"
-  -- The application's own definitions that `main` reaches, in the order of their names.
-  let reachedOwn := (analysis.reached.fold (init := #[]) fun acc c _ =>
-      if (moduleOf env c).any facts.scope.judged then acc.push c else acc)
-    |>.qsort (·.toString < ·.toString)
 
   out := out.push "## 1. Writes: `App.Writes` and its commands"
   let writeSets := returning `Lanes.App.Writes
@@ -728,39 +678,13 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
     | some (some line) =>
       let stores := if line.stores.isEmpty then ""
         else ", its stores " ++ ", ".intercalate (line.stores.map fun n => s!"`{n}`")
-      let started ← startedMemories env reachedOwn line.ops
-      let mut states : Array String := #[]
-      for st in started.filterMap (·.2) do
-        let text := s!"`{← ppType env appModule st}`"
-        unless states.contains text do states := states.push text
-      let holding := if states.isEmpty then "" else ", holding " ++ ", ".intercalate states.toList
-      -- Which memories `main` starts is read only when each it starts applies a constant.
-      let read := !started.isEmpty && started.all (·.1.isSome)
-      let several := (started.map (·.1)).eraseDups.length > 1
-      let notes := fun (k : Kept) =>
-        (match k.memory with
-          | some m => if read && !started.any (·.1 == some m) then
-              [s!"**of `{m}`, which `main` does not start by that name**"] else []
-          | none => []) ++
-        (if k.assumes then ["**only where its hypotheses hold**"] else []) ++
-        (match k.coverage with
-          | .every => []
-          | .part => ["**of the configurations its memory's arguments allow**, not of every \
-              configuration"]
-          | .one => ["**of one memory only**, not of every configuration"])
       let kept := if line.keptBy.isEmpty then
-          "**no gated theorem says what it keeps within** (`Mem.Preserves`)"
-        else "kept within by " ++ ", ".intercalate (line.keptBy.map fun (t, k) =>
-          match notes k with
-          | [] => s!"`{t}`"
-          | ns => s!"`{t}` ({"; ".intercalate ns})")
-      let unread := if line.keptBy.isEmpty then ""
-        else if !read then "; **which memory `main` starts was not read**"
-        else if several then "; **`main` starts more than one memory of these operations: which \
-          one this router is served with was not read**"
-        else ""
-      out := out.push s!"  - Process memory: `{← ppType env appModule line.ops}`{stores}{holding}, \
-        each instance's own and lost when it restarts; {kept}{unread}"
+          "**no gated theorem states a `Mem.Preserves` of a memory of these operations**"
+        else "gated theorems that state a `Mem.Preserves` of a memory of these operations: "
+          ++ ", ".intercalate (line.keptBy.map fun t => s!"`{t}`")
+      out := out.push s!"  - Process memory: `{← ppType env appModule line.ops}`{stores}, each \
+        instance's own and lost when it restarts; a server takes it only as a `Mem.Kept`, with the \
+        proof of what its steps keep within; {kept}"
   out := out.push ""
 
   out := out.push "## 4. Gated theorems (statements, without proofs)"

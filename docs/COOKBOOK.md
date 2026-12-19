@@ -513,13 +513,16 @@ def countHit : Http.HandlerM.Of AppDb AppError Cmd Empty Empty HitOp Http.Respon
 ```
 
 The router is a `Router AppDb AppError Cmd Empty Empty HitOp`. The memory is a value, built at
-start and given to each runner, so the server, the tests, and the model run the same `step`:
-`App.Config`'s `memory := Mem.held hits` (or `App.start ... (memory := Mem.held hits)`),
-`Loopback.ofSchema router runCmd db (memory := Mem.held hits)` (`Loopback.restart` starts it
+start and given to each runner, so the server, the tests, and the model run the same `step`. A
+server and `Loopback` take it only with the proof of what its steps keep within: a `Mem.Kept`,
+made by `Mem.keep hits h` from `h : hits.Preserves I` (`Mem.preserves_true hits` when there is
+nothing to keep). The proof lives beside the memory, since a server's module imports no proofs.
+So `App.Config`'s `memory := Mem.keep hits h` (or `App.start ... (memory := Mem.keep hits h)`),
+`Loopback.ofSchema router runCmd db (memory := Mem.keep hits h)` (`Loopback.restart` starts it
 again), and `Check.Service.ofApp writes router db requests observe { instances := 2, faults := { restarts := 1 } } (memory := hits)`
-to model-check it across instances and restarts. An application with no memory passes none. An
-invariant every step keeps (`Mem.Preserves`) holds of every instance's memory in every state
-(`Check.Service.memInvariant`).
+to model-check it across instances and restarts. An application with no memory passes none. The
+invariant holds of every instance's memory in every state (`Check.Service.memInvariant`,
+`Mem.Kept.invariant`).
 
 The library has two memories to start from, each with its bounds proved: `Mem.cache K V cfg`
 (at most `capacity` entries, each for at most `ttl_ms`: `Mem.Cache.preserves_bounded`,
@@ -569,13 +572,15 @@ proved a case per store from the library's (`Mem.Breaker.preserves_bounded`,
 `Mem.Cache.preserves_bounded`). A sub-router or route written with no memory (`Mem.None`) joins
 an application that has one by `SubRouter.mapMem Mem.None.elim` (`Endpoint.mapMem`,
 `RouteM.mapMem` for one route), and runs in `Loopback` as it did before, whatever the memory
-(`Loopback.runProgram_liftMem`).
+(`Loopback.runProgram_liftMem`). One written against one store's operations joins by
+`RouteM.mapMem .cache`, and runs as it runs on the memory seen through `.cache`
+(`Loopback.runProgram_mapMem`, `Mem.Held.comap`).
 
-Start it with `Mem.held (memory cfg)` (`App.Config.memory`): a server starts it at `init`,
-whatever state the value holds. The receipt (`SPEC.md`) reads that call: it names the state `main`
-starts, and marks a `Mem.Preserves` theorem about another memory, one that takes a hypothesis,
-and one whose memory takes its configuration other than as a binder, as `(memory cfg).Preserves I`
-for every `cfg` does.
+Serve it with `Mem.keep (memory cfg) (memory_preserves cfg)` (`App.Config.memory`): a server
+starts it at `init`, and a memory without its proof does not type-check there. The receipt
+(`SPEC.md`) lists the memory's operations and stores and the gated theorems that state a
+`Mem.Preserves` of a memory of them; which of them the served memory's proof is, Lean checked
+where it was given.
 
 `examples/mirror` is this application whole, with its theorems in `Loopback` and its model check.
 

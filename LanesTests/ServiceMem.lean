@@ -231,17 +231,17 @@ def hitsIdle (s : HitsSt) : Bool := s.todo.isEmpty && s.tasks.isEmpty && s.lost.
 next answers two, and after a restart the count starts again. -/
 theorem loopback_steps_memory :
     let lb := Http.Loopback.ofSchema hitsRouter tokenWrites.commands.run CounterDb.empty
-      (memory := Mem.held counter)
+      (memory := Mem.keep counter (Mem.preserves_true counter))
     let lb₁ := (lb.evalOffload (.mem CountOp.incr)).1
     (lb.evalOffload (.mem CountOp.incr)).2 = 1 ∧ (lb₁.evalOffload (.mem CountOp.incr)).2 = 2 ∧
       (lb₁.restart.evalOffload (.mem CountOp.incr)).2 = 1 := by
   simp only [Http.Loopback.evalOffload_mem, Http.Loopback.restart_memory, Http.Loopback.ofSchema_memory,
-    Mem.held, Mem.Held.step, Mem.Held.restart]
+    Mem.Kept.held, Mem.keep, Mem.held, Mem.Held.step, Mem.Held.restart]
   exact ⟨rfl, rfl, rfl⟩
 
 def routeTests : List (String × Bool) :=
   let lb := Http.Loopback.ofSchema hitsRouter tokenWrites.commands.run CounterDb.empty
-    (memory := Mem.held counter)
+    (memory := Mem.keep counter (Mem.preserves_true counter))
   let (lb, first) := lb.send hit
   let (lb, pinged) := lb.send ping
   let (lb, second) := lb.send hit
@@ -266,6 +266,44 @@ def routeTests : List (String × Bool) :=
     ("Service.ofApp: a router's memory steps on one instance", one.ok),
     ("Service.ofApp: each instance of a router keeps its own memory", two.ok),
     ("Service.ofApp: a restart loses a router's memory", restarted.ok) ]
+
+/-! ## A route of one store in a memory of two -/
+
+/-- Two stores, named: the count, and whether the instance has met. -/
+inductive TwoOp : Type → Type where
+  | count {β : Type} (op : CountOp β) : TwoOp β
+  | met {β : Type} (op : ArriveOp β) : TwoOp β
+
+/-- Each operation steps the store it names and leaves the other as it was. -/
+def two : Mem TwoOp (Nat × Bool) where
+  init := (counter.init, arrived.init)
+  step s
+    | .count op => let (b, n) := counter.step s.1 op; (b, (n, s.2))
+    | .met op => let (b, m) := arrived.step s.2 op; (b, (s.1, m))
+
+/-- Counts twice and answers the count: a route written against the count alone. -/
+def countTwice : Http.RouteM.Of CounterDb String TokenCmd Empty Empty CountOp Nat :=
+  .offload (.mem .incr) fun _ => .offload (.mem .incr) .done
+
+/-- The two-store instance, with no routes. -/
+def twoLb : Http.Loopback CounterDb String TokenCmd Empty Empty TwoOp :=
+  Http.Loopback.ofSchema (Http.Router.of []) tokenWrites.commands.run CounterDb.empty
+    (memory := Mem.keep two (Mem.preserves_true two))
+
+/-- **A route of the count alone, mapped into the two stores (`RouteM.mapMem .count`), answers as
+it answers on the memory seen through `.count`** (`Loopback.runProgram_mapMem`). -/
+theorem countTwice_mapMem (r : Http.Router CounterDb String TokenCmd Empty Empty CountOp) :
+    (twoLb.runProgram (Http.RouteM.mapMem TwoOp.count countTwice)).2 =
+      (({ twoLb with router := r, memory := twoLb.memory.comap TwoOp.count } :
+        Http.Loopback CounterDb String TokenCmd Empty Empty CountOp).runProgram countTwice).2 := by
+  rw [Http.Loopback.runProgram_mapMem]
+
+def mapTests : List (String × Bool) :=
+  let (lb, n) := twoLb.runProgram (Http.RouteM.mapMem TwoOp.count countTwice)
+  let first : Http.RouteM.Of CounterDb String TokenCmd Empty Empty TwoOp Bool := .offload (.mem (.met .arrive)) .done
+  [ ("RouteM.mapMem: a route of one store steps that store", n == 2),
+    ("RouteM.mapMem: a route of one store leaves the other as it was",
+      (lb.runProgram first).2 && (twoLb.runProgram first).2) ]
 
 /-- The breaker and the cache at their bounds and one past them. -/
 def libraryTests : List (String × Bool) :=
@@ -305,6 +343,6 @@ def libraryTests : List (String × Bool) :=
     ("Mem.cache: a put replaces the key's value", get (put two 5 "a" 9) 6 "a" == some 9),
     ("Mem.cache: an erase forgets the key", get (c.step two (.erase "b")).2 3 "b" == none) ]
 
-def tests (_ : Unit) : List (String × Bool) := modelTests ++ identityTests ++ routeTests ++ libraryTests
+def tests (_ : Unit) : List (String × Bool) := modelTests ++ identityTests ++ routeTests ++ mapTests ++ libraryTests
 
 end LanesTests.ServiceMem

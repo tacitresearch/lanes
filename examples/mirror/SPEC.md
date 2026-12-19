@@ -23,7 +23,7 @@ Commands (the top-level write transactions):
 - `Mirror.Web.router` (`Mirror/Web.lean`)
   - GET `/f/:any` (`file`): anonymous
   - Auth scheme in `Mirror.Web.subRouter`: none (no request is logged in)
-  - Process memory: `Mirror.Web.MemOp`, its stores `breaker`, `cache`, holding `Mirror.Web.MemState`, each instance's own and lost when it restarts; kept within by `Mirror.memory_preserves`
+  - Process memory: `Mirror.Web.MemOp`, its stores `breaker`, `cache`, each instance's own and lost when it restarts; a server takes it only as a `Mem.Kept`, with the proof of what its steps keep within; gated theorems that state a `Mem.Preserves` of a memory of these operations: `Mirror.memory_preserves`
 
 ## 4. Gated theorems (statements, without proofs)
 - `Mirror.Web.router_routesDisjoint`: **No two routes answer one request or share a name**: what a server checks before it starts, proved, so a route copied under a name already there does not build.

@@ -101,7 +101,7 @@ Commands (the top-level write transactions):
   ∀ (db : Counter.CounterDb) (request : Lanes.Http.Request),
     have lb :=
       Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db
-        (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.none.held;
+        (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.Kept.none;
     ∃ c,
       Lanes.Db.DbM.runQuery Counter.readCount lb.moment db = Except.ok c ∧
         Except.map (fun x ↦ x.body)

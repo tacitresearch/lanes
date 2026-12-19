@@ -66,7 +66,11 @@ lanes_gate [
   Lanes.Db.Workflow.Of.fold_step,
   Lanes.Db.Workflow.Of.fold_bind,
   Lanes.Db.Workflow.Of.bind_done,
-  Lanes.Db.Workflow.Of.bind_assoc
+  Lanes.Db.Workflow.Of.bind_assoc,
+  Lanes.Db.Workflow.Of.mapOp_map,
+  Lanes.Db.Workflow.Of.mapOp_bind,
+  Lanes.Db.Workflow.Of.fold_mapOp,
+  Lanes.Db.Workflow.Of.step_mapOp
 ]
 
 -- Lanes.Db.LiveSound

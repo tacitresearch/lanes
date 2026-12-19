@@ -965,13 +965,13 @@ private def Shell.wsClosed (sh : Shell S E Cmd C A L) (id : ReqId) : BaseIO Unit
 each stream's source stepped on the core, and stateless `Endpoint.ws` WebSocket sessions. Fails
 closed at startup if two sub-routers share a name (`Router.subRoutersDistinct`) or any two mounted
 endpoints do (`Router.duplicateNames`). The process keeps one copy of the application's `memory`
-(none by default), which every core steps. It starts at `Mem.init`, whatever state `memory` holds:
-every boot starts cold. -/
+(`Mem.Kept`: a memory with the proof of what it keeps within; none by default), which every core
+steps. It starts at `Mem.init`: every boot starts cold. -/
 def Site.serveBackend (router : Router S E Cmd C A L)
     (backend : Cores.Backend S E Cmd)
     (opts : RouterOptions C A L := by exact {})
     (runLiveQuery : Option ({β : Type} → QueryM S E β → IO (Outcome E β)) := none)
-    (memory : Mem.Held L := by exact Mem.held Mem.none) : Site where
+    (memory : Mem.Kept L := by exact Mem.Kept.none) : Site where
   start _ wake := do
     unless router.subRoutersDistinct do
       throw (IO.userError
@@ -1101,7 +1101,7 @@ def Site.serve {S E : Type} [Db.DbState S] {Cmd : Type → Type v} [Lanes.CmdKin
     (run : {R : Type} → Cmd R → Db.TxnM S E R)
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
     (opts : RouterOptions C A L := by exact {})
-    (memory : Mem.Held L := by exact Mem.held Mem.none) : Site :=
+    (memory : Mem.Kept L := by exact Mem.Kept.none) : Site :=
   Site.serveBackend router (store.backend.mapCmd fun c => (kind c, run c)) opts
     (runLiveQuery := some fun q => do Lanes.block (store.query "live.auth" (← Moment.read) q))
     (memory := memory)

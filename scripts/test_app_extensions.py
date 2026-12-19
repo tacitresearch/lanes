@@ -13,7 +13,11 @@ class Builds(unittest.TestCase):
     """An extension keeps the proofs only when they build; a broken proof is named."""
 
     def verdict(self, out, code=1):
-        return app_extensions.build_verdict(code, out, lambda path: ["theorem cmd_preserves : True := by"])
+        def read(path):
+            if path.startswith("Proofs/"):
+                return ["theorem cmd_preserves : True := by"]
+            return ["def cmd : Nat := 0", "", "", "", "theorem kept_preserves : True := by"]
+        return app_extensions.build_verdict(code, out, read)
 
     def test_a_build_that_passes_is_kept(self):
         self.assertEqual(self.verdict("Build completed successfully.", 0), ("kept", "every proof builds"))
@@ -21,6 +25,10 @@ class Builds(unittest.TestCase):
     def test_a_proof_that_stops_building_is_broken_and_named(self):
         out = "error: Proofs/Domain.lean:1:2: Alternative `lanesExtension` has not been provided"
         self.assertEqual(self.verdict(out), ("broken", "Proofs/Domain.lean:1, theorem cmd_preserves"))
+
+    def test_a_theorem_beside_its_code_that_stops_building_is_broken(self):
+        self.assertEqual(self.verdict("error: Chat/Web.lean:5:2: unsolved goals"),
+                         ("broken", "Chat/Web.lean:5, theorem kept_preserves"))
 
     def test_code_or_tests_that_do_not_build_are_invalid(self):
         self.assertEqual(self.verdict("error: Chat/Web.lean:3:0: b"),

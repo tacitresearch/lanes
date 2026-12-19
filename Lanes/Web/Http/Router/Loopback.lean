@@ -186,13 +186,13 @@ def send {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type
     | none => lb.execProgram routed.program
 
 /-- Construct a pure `Loopback` directly over a typed `Tables S` schema (`QueryM S E`, `Cmd`), with
-the application's `memory` as the instance starts it (none by default) and `outside` answering its
-calls. -/
+the application's `memory` (`Mem.Kept`: a memory with the proof of what it keeps within) as the
+instance starts it, at `Mem.init` (none by default), and `outside` answering its calls. -/
 def ofSchema {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
     (router : Router S E Cmd C A L)
     (runCmd : ∀ {β : Type}, Cmd β → TxnM S E β) (init : S)
     (outside : Mem.Held (Rpc.Calls C A) := Mem.held Rpc.Fake.unanswered)
-    (memory : Mem.Held L := by exact Mem.held Mem.none) :
+    (memory : Mem.Kept L := by exact Mem.Kept.none) :
     Loopback S E Cmd C A L where
   router := router
   runQuery m db q :=
@@ -206,13 +206,13 @@ def ofSchema {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : 
   cmdWrote m ids db c := (runCmd c).wrote m ids 0 db
   outside := outside
   db := init
-  memory := memory
+  memory := memory.held
 
 /-- Construct a pure `Loopback` for a store-less or read-only `Router Unit E Db.NoCmd C A L`. -/
 def ofUnit {E : Type} {C A : Type} {L : Type → Type}
     (router : Router Unit E Db.NoCmd C A L)
     (outside : Mem.Held (Rpc.Calls C A) := Mem.held Rpc.Fake.unanswered)
-    (memory : Mem.Held L := by exact Mem.held Mem.none) :
+    (memory : Mem.Kept L := by exact Mem.Kept.none) :
     Loopback Unit E Db.NoCmd C A L :=
   ofSchema router (fun c => nomatch c) () outside memory
 
@@ -220,7 +220,7 @@ def ofUnit {E : Type} {C A : Type} {L : Type → Type}
 abbrev stateless {E : Type} {C A : Type} {L : Type → Type}
     (router : Router Unit E Db.NoCmd C A L)
     (outside : Mem.Held (Rpc.Calls C A) := Mem.held Rpc.Fake.unanswered)
-    (memory : Mem.Held L := by exact Mem.held Mem.none) :
+    (memory : Mem.Kept L := by exact Mem.Kept.none) :
     Loopback Unit E Db.NoCmd C A L :=
   ofUnit router outside memory
 
