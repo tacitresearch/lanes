@@ -401,6 +401,82 @@ theorem close_refuses {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S 
     rw [DbM.bind_eq, DbM.run_bind]
     simp [TableRef.get, TableRef.getOp, DbM.pure_eq, DbM.run, TableRef.get_set]
 
+/-- The prune's weakest precondition, by a session's `started_s`: what it deletes is the sessions
+begun before `cutoff_s`. -/
+theorem wpGen_pruneBefore {S E : Type} [DbState S] (fresh : Int64 → S → Prop)
+    (ref : TableRef S Int64 SessionRow) (cutoff_s : Int64)
+    (hget : ∀ s, (ref.codec.toRow s).getD 2 .null = .int s.started_s := by intro s; rfl)
+    (hset : ∀ s v, (ref.codec.toRow s).set 2 (.int v) =
+      ref.codec.toRow { s with started_s := v } := by intro s v; rfl)
+    (hvalid : 2 < ref.table.columns.length := by decide)
+    (postOk : Nat → S → Prop) (postErr : E → Prop) (m : Moment) (db : S) :
+    (pruneBefore (E := E) ref cutoff_s hget hset hvalid).wpGen fresh postOk postErr m db ↔
+      postOk ((ref.getMap db).deleteWhere (fun r => decide (r.started_s < cutoff_s))).1.length
+        (ref.setMap db
+          ((ref.getMap db).deleteWhere (fun r => decide (r.started_s < cutoff_s))).2) :=
+  TableRef.wpGen_deleteWhereCount _ _ _ _ _ _ _
+
+theorem wpTotal_pruneBefore {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow)
+    (cutoff_s : Int64)
+    (hget : ∀ s, (ref.codec.toRow s).getD 2 .null = .int s.started_s := by intro s; rfl)
+    (hset : ∀ s v, (ref.codec.toRow s).set 2 (.int v) =
+      ref.codec.toRow { s with started_s := v } := by intro s v; rfl)
+    (hvalid : 2 < ref.table.columns.length := by decide)
+    (post : Nat → S → Prop) (m : Moment) (db : S) :
+    (pruneBefore (E := E) ref cutoff_s hget hset hvalid).wpTotal post m db ↔
+      post ((ref.getMap db).deleteWhere (fun r => decide (r.started_s < cutoff_s))).1.length
+        (ref.setMap db
+          ((ref.getMap db).deleteWhere (fun r => decide (r.started_s < cutoff_s))).2) :=
+  wpGen_pruneBefore _ ref cutoff_s hget hset hvalid post _ m db
+
+/-- A session begun `cfg.absolute_s` or more before `now_s` lets no one in at `now_s`. -/
+theorem SessionRow.live_eq_false_of_ended (cfg : Config) (r : SessionRow) {now_s : Int64}
+    (h : r.started_s.toInt + cfg.absolute_s ≤ now_s.toInt) : SessionRow.live cfg r now_s = false := by
+  simp only [SessionRow.live, Bool.and_eq_false_iff, decide_eq_false_iff_not]
+  right
+  omega
+
+/-- **The prune takes only sessions that have ended.** With `cutoff_s` at least `cfg.absolute_s`
+before `now_s`, every session begun before `cutoff_s`, which `pruneBefore` deletes, lets no one in
+at `now_s`, nor after it. -/
+theorem pruneBefore_takes_ended (cfg : Config) {cutoff_s now_s : Int64}
+    (hcut : cutoff_s.toInt + cfg.absolute_s ≤ now_s.toInt) {r : SessionRow}
+    (hpruned : r.started_s < cutoff_s) : SessionRow.live cfg r now_s = false := by
+  have h := Int64.lt_iff_toInt_lt.mp hpruned
+  exact SessionRow.live_eq_false_of_ended cfg r (by omega)
+
+/-- **Sessions begun at or after the cutoff survive pruning (`DbM`).** -/
+theorem pruneBefore_preserves_started {S E : Type} [DbState S]
+    (ref : TableRef S Int64 SessionRow) (cutoff_s : Int64)
+    (hget : ∀ s, (ref.codec.toRow s).getD 2 .null = .int s.started_s := by intro s; rfl)
+    (hset : ∀ s v, (ref.codec.toRow s).set 2 (.int v) =
+      ref.codec.toRow { s with started_s := v } := by intro s v; rfl)
+    (hvalid : 2 < ref.table.columns.length := by decide)
+    (m : Moment) (ids : Nat → Int64) (i : Nat) {db db' : S} {n : Nat} {i' : Nat}
+    {id : Int64} {row : SessionRow}
+    (hrow : (ref.getMap db).get id = some row)
+    (hkept : cutoff_s ≤ row.started_s)
+    (hrun : (pruneBefore (E := E) ref cutoff_s hget hset hvalid).run m ids i db =
+      .ok (n, db', i')) :
+    (ref.getMap db').get id = some row := by
+  simp only [pruneBefore, TableRef.deleteWhereCount, TableRef.deleteWhereCountOp,
+    DbM.run, Except.ok.injEq, Prod.mk.injEq] at hrun
+  obtain ⟨-, rfl, -⟩ := hrun
+  rw [TableRef.get_set, TableMap.get_deleteWhere_snd, hrow]
+  have hnotlt : ¬ (row.started_s < cutoff_s) := Int64.not_lt.mpr hkept
+  simp [Column.lt, colStarted, Column.of, hnotlt]
+
+/-- `Sessions.pruneBefore` writes only through `ref`, so it leaves every disjoint table unchanged
+(`DbM.wp_preserves_disjoint_one`). -/
+theorem pruneBefore_writesOnly {S E : Type} [DbState S] (ref : TableRef S Int64 SessionRow)
+    (cutoff_s : Int64)
+    (hget : ∀ s, (ref.codec.toRow s).getD 2 .null = .int s.started_s := by intro s; rfl)
+    (hset : ∀ s v, (ref.codec.toRow s).set 2 (.int v) =
+      ref.codec.toRow { s with started_s := v } := by intro s v; rfl)
+    (hvalid : 2 < ref.table.columns.length := by decide) :
+    (pruneBefore (E := E) ref cutoff_s hget hset hvalid).WritesOnly [⟨ref⟩] :=
+  TableRef.writesOnly_deleteWhereCount ref _
+
 end Sessions
 
 namespace OAuthStates
@@ -466,7 +542,7 @@ attribute [db_wp_simps]
   Failures.wpGen_readRow Failures.wpGen_locked Failures.wpGen_failed Failures.wpGen_succeeded
   Failures.wpGen_unlock
   Sessions.wpGen_create Sessions.wpGen_createFresh Sessions.wpGen_close
-  Sessions.wp_holder Sessions.wp_ofUser
+  Sessions.wp_holder Sessions.wp_ofUser Sessions.wpGen_pruneBefore
   OAuthStates.wpGen_claim OAuthStates.wpGen_pruneBefore
 
 /-- Any `claim` for a `state` already present in `ref.getMap db` returns `false` and leaves `db`

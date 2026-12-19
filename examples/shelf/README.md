@@ -60,7 +60,8 @@ to `.env` and fill it in.
 - `GET /sign-in/<provider>` and `GET /sign-in/<provider>/callback`: the sign-in, which claims its
   one-time state in the database and, for a member, opens a revocable session row in
   `ShelfDb.sessions` (`ShelfCmd.openSession`) and sets the session's cookie sealing the session id
-  and member (`sessionBox`) for a week. Expired session rows are pruned by `pruneSessions`. An
+  and member (`sessionBox`) for a week. Expired session rows are pruned by the library's
+  `Auth.Rows.Sessions.pruneTask`. An
   identity that is not a member is answered `403`, with no session row and no cookie (`signedIn`).
 - `GET /style.css` and `GET /upload.js`.
 
@@ -121,7 +122,7 @@ cookies are `Secure` and `__Host-` when it is `https:`.
 - **Revocable sessions.** Each sign-in stores a row in `sessions` (`Auth.Rows.Sessions`), checked
   on every request (`sessionUserQuery`). `POST /sign-out` deletes that row and clears the cookie,
   so any copy of the cookie is rejected immediately; expired session rows are pruned by
-  `pruneSessions`.
+  `Auth.Rows.Sessions.pruneTask`.
 
 ## What is proved and checked
 

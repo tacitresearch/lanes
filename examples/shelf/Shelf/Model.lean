@@ -92,7 +92,8 @@ def Task.run (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config) :
     Task → Workflow ShelfDb ShelfError StoreCall StoreAnswer Nat
   | .request r => route config s signIn (·.status) r
   | .prune cutoff_ms => .txn (prunePending cutoff_ms) fun o => .done (pruned o)
-  | .pruneSessions cutoff_ms => .txn (Shelf.pruneSessions cutoff_ms) fun o => .done (pruned o)
+  | .pruneSessions cutoff_ms =>
+    .txn (Auth.Rows.Sessions.pruneBefore ShelfDb.sessionsRef (cutoff_ms / 1000)) fun o => .done (pruned o)
   | .signIn who at_s => .txn (openSession who at_s) fun o => .done (match o with | .ok _ => 0 | _ => 503)
   | .upload file bytes => .call (some (.granted (objectKey file) bytes)) 0 fun _ => .done 0
   | .put file bytes => .call (some (.put (objectKey file) bytes)) 0 fun _ => .done 0

@@ -19,7 +19,6 @@ Commands (the top-level write transactions):
 - `Shelf.delete`: commits by `Shelf.delete_refused`
 - `Shelf.openSession`: commits by `Shelf.openSession_stores`
 - `Shelf.prunePending`: commits by `Shelf.prunePending_takes`
-- `Shelf.pruneSessions`: commits by `Shelf.pruneSessions_takes`
 - `Shelf.seen`: commits by `Shelf.seen_lists`, `Shelf.seen_refuses_already_stored`, `Shelf.seen_missing`, `Shelf.seen_unknown`
 
 ## 2. Migrations that change rows (run at start, outside `App.Writes`)
@@ -91,8 +90,10 @@ Commands (the top-level write transactions):
                     Lanes.Db.Workflow.Of.done (f o)) ∨
               (∃ cutoff_ms f,
                   app.task x =
-                    Lanes.Db.Workflow.Of.txn (Shelf.pruneSessions cutoff_ms) fun o ↦
-                      Lanes.Db.Workflow.Of.done (f o)) ∨
+                    Lanes.Db.Workflow.Of.txn
+                      (Lanes.Auth.Rows.Sessions.pruneBefore Shelf.ShelfDb.sessionsRef
+                        (cutoff_ms / 1000) ⋯ ⋯ ⋯)
+                      fun o ↦ Lanes.Db.Workflow.Of.done (f o)) ∨
                 (∃ who at_s f,
                     app.task x =
                       Lanes.Db.Workflow.Of.txn (Shelf.openSession who at_s) fun o ↦
@@ -338,12 +339,15 @@ Commands (the top-level write transactions):
 - `Shelf.pruneSessions_preserves`: **The session prune keeps `ShelfInv`**: it writes only `sessions`.
   ```lean
   ∀ (config : Shelf.Config) (cutoff_ms : Int64),
-    Lanes.Db.DbM.Preserves (Shelf.pruneSessions cutoff_ms) (Shelf.ShelfInv config)
+    Lanes.Db.DbM.Preserves
+      (Lanes.Auth.Rows.Sessions.pruneBefore Shelf.ShelfDb.sessionsRef (cutoff_ms / 1000) ⋯ ⋯ ⋯)
+      (Shelf.ShelfInv config)
   ```
 - `Shelf.pruneSessions_takes`: **The session prune takes off exactly the sessions begun before `cutoff_ms / 1000`**, leaving uploads and sign-in states unchanged.
   ```lean
   ∀ (cutoff_ms : Int64) {m : Lanes.Moment} {db : Shelf.ShelfDb},
-    Lanes.Db.DbM.wpTotal (Shelf.pruneSessions cutoff_ms)
+    Lanes.Db.DbM.wpTotal
+      (Lanes.Auth.Rows.Sessions.pruneBefore Shelf.ShelfDb.sessionsRef (cutoff_ms / 1000) ⋯ ⋯ ⋯)
       (fun x db' ↦
         (∀ (kv : Shelf.ShelfDb.sessionsCodec.KeyType × Shelf.ShelfDb.sessionsCodec.RowType),
             kv ∈ db'.sessions.entries ↔
@@ -351,12 +355,16 @@ Commands (the top-level write transactions):
           db'.uploads = db.uploads ∧ db'.oauthStates = db.oauthStates)
       m db
   ```
-- `Shelf.writes_prunes_sessions`: **Expired sessions are pruned**: `writes` holds `pruneSessions`, kept `config.session_s`, which the pruner runs (`Lanes.Db.IO.Prune`).
+- `Shelf.writes_prunes_sessions`: **Expired sessions are pruned**: `writes` holds the library's prune of the sessions begun before its cutoff (`Auth.Rows.Sessions.pruneTask`), kept `config.session_s`, which the pruner runs (`Lanes.Db.IO.Prune`).
   ```lean
   ∀ (config : Shelf.Config),
     ∃ p,
       p ∈ (Shelf.writes config).prunes ∧
-        p.retention_ms = config.session_s.val * 1000 ∧ p.run = Shelf.pruneSessions
+        p.retention_ms = config.session_s.val * 1000 ∧
+          ∀ (cutoff_ms : Int64),
+            p.run cutoff_ms =
+              Lanes.Auth.Rows.Sessions.pruneBefore Shelf.ShelfDb.sessionsRef (cutoff_ms / 1000) ⋯
+                ⋯ ⋯
   ```
 - `Shelf.Web.router_routesDisjoint`: **No two routes answer one request or share a name, and each sub-router's name is its own** (the sign-in's included): what a server checks before it starts, proved.
   ```lean
@@ -582,8 +590,10 @@ Commands (the top-level write transactions):
                       Lanes.Db.Workflow.Of.done (f o)) ∨
                 (∃ cutoff_ms f,
                     app.task x =
-                      Lanes.Db.Workflow.Of.txn (Shelf.pruneSessions cutoff_ms) fun o ↦
-                        Lanes.Db.Workflow.Of.done (f o)) ∨
+                      Lanes.Db.Workflow.Of.txn
+                        (Lanes.Auth.Rows.Sessions.pruneBefore Shelf.ShelfDb.sessionsRef
+                          (cutoff_ms / 1000) ⋯ ⋯ ⋯)
+                        fun o ↦ Lanes.Db.Workflow.Of.done (f o)) ∨
                   (∃ who at_s f,
                       app.task x =
                         Lanes.Db.Workflow.Of.txn (Shelf.openSession who at_s) fun o ↦

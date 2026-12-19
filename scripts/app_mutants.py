@@ -238,13 +238,13 @@ MUTANTS = [
      "examples/shelf/Shelf/Domain.lean",
      "  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,\n"
      "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending },\n"
-     "    { name := \"prune.sessions\", retention_ms := config.session_s.val * 1000, run := pruneSessions }]",
+     "    Auth.Rows.Sessions.pruneTask config.sessions ShelfDb.sessionsRef]",
      "  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,\n"
-     "    { name := \"prune.sessions\", retention_ms := config.session_s.val * 1000, run := pruneSessions }]"),
+     "    Auth.Rows.Sessions.pruneTask config.sessions ShelfDb.sessionsRef]"),
     ("shelf writes: expired sessions are never pruned",
      "examples/shelf/Shelf/Domain.lean",
      "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending },\n"
-     "    { name := \"prune.sessions\", retention_ms := config.session_s.val * 1000, run := pruneSessions }]",
+     "    Auth.Rows.Sessions.pruneTask config.sessions ShelfDb.sessionsRef]",
      "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending }]"),
     ("shelf writes: a pending upload is pruned as soon as it is begun",
      "examples/shelf/Shelf/Domain.lean",
@@ -561,6 +561,10 @@ MUTANTS = [
     ("rookery prune: windows still running are pruned", "examples/rookery/Rookery/Domain/Txns.lean",
      "  RookeryDb.failuresRef.deleteWhereCount (failures.col.start_s.lt (cutoff_ms / 1000))",
      "  RookeryDb.failuresRef.deleteWhereCount (failures.col.start_s.lt cutoff_ms)"),
+    ("rookery writes: ended sessions are never pruned", "examples/rookery/Rookery/Domain/Commands.lean",
+     "  prunes := [{ name := \"prune.failures\", retention_ms := config.lockout_s * 1000, run := pruneFailures },\n"
+     "    Auth.Rows.Sessions.pruneTask config.sessions RookeryDb.sessionsRef]",
+     "  prunes := [{ name := \"prune.failures\", retention_ms := config.lockout_s * 1000, run := pruneFailures }]"),
     ("rookery visitor: an IPv4-mapped address is another visitor than its IPv4 address",
      "examples/rookery/Rookery/Domain/Types.lean",
      "    if a.val / 2 ^ 32 = 0xffff then", "    if a.val / 2 ^ 32 = 0xffff && false then"),

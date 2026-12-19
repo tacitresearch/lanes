@@ -117,14 +117,38 @@ theorem pruneFailures_takes (cutoff_ms : Int64) {m : Moment} {db : RookeryDb} :
       Option.filter (fun r => !decide (r.start_s < cutoff_ms / 1000)) (some r)
     by_cases h : r.start_s < cutoff_ms / 1000 <;> simp [h, Option.filter]
 
-/-- Everything rookery writes with keeps `Valid`: its commands and its prune. -/
+/-- The prune of ended sessions keeps `Valid`: it only takes rows off. -/
+theorem pruneSessions_preserves (cutoff_s : Int64) :
+    (Auth.Rows.Sessions.pruneBefore (E := RookeryError) RookeryDb.sessionsRef cutoff_s).Preserves
+      (Valid config) := by
+  intro m db hv
+  have h := (valid_iff_get config db).mp hv
+  apply DbM.wpTotal_implies_wp
+  rw [Auth.Rows.Sessions.wpTotal_pruneBefore RookeryDb.sessionsRef cutoff_s]
+  refine (valid_iff_get config _).mpr ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun k s hs => ?_⟩
+  have hs' : ((RookeryDb.sessionsRef.getMap db).deleteWhere
+      fun r => decide (r.started_s < cutoff_s)).2.get k = some s := hs
+  exact h.2.2.2.2 k s (TableMap.get_deleteWhere_mem hs').1
+
+/-- **Ended sessions are pruned**: `writes` holds the library's prune of sessions begun
+`Config.session_s` ago, past which a session lets no one in
+(`Auth.Rows.Sessions.pruneBefore_takes_ended`). -/
+theorem writes_prunes_sessions :
+    ∃ p ∈ (writes config).prunes, p.retention_ms = config.session_s * 1000 ∧
+      ∀ cutoff_ms, p.run cutoff_ms =
+        Auth.Rows.Sessions.pruneBefore RookeryDb.sessionsRef (cutoff_ms / 1000) :=
+  ⟨Auth.Rows.Sessions.pruneTask config.sessions RookeryDb.sessionsRef, by simp [writes], rfl,
+    fun _ => rfl⟩
+
+/-- Everything rookery writes with keeps `Valid`: its commands and its prunes. -/
 theorem writes_preserves : (writes config).Preserves (Valid config) where
   commands := cmd_preserves config
   workers := fun _ h => nomatch h
   prunes := fun p hp => by
     simp only [writes, List.mem_cons, List.not_mem_nil, or_false] at hp
-    subst hp
-    exact fun cutoff => pruneFailures_preserves config cutoff
+    rcases hp with rfl | rfl
+    · exact fun cutoff => pruneFailures_preserves config cutoff
+    · exact fun cutoff => pruneSessions_preserves config (cutoff / 1000)
 
 /-- A sign-up that commits leaves each member row as it was or with the hash it was given. -/
 theorem signUp_hash (n : Name) (hash : PasswordHash) (kind : Kind) (m : Moment) (ids : Nat → Int64)

@@ -133,6 +133,24 @@ Commands (the top-level write transactions):
             db)
       m db
   ```
+- `Rookery.pruneSessions_preserves`: The prune of ended sessions keeps `Valid`: it only takes rows off.
+  ```lean
+  ∀ (config : Rookery.Config) (cutoff_s : Int64),
+    Lanes.Db.DbM.Preserves
+      (Lanes.Auth.Rows.Sessions.pruneBefore Rookery.RookeryDb.sessionsRef cutoff_s ⋯ ⋯ ⋯)
+      (Rookery.Valid config)
+  ```
+- `Rookery.writes_prunes_sessions`: **Ended sessions are pruned**: `writes` holds the library's prune of sessions begun `Config.session_s` ago, past which a session lets no one in (`Auth.Rows.Sessions.pruneBefore_takes_ended`).
+  ```lean
+  ∀ (config : Rookery.Config),
+    ∃ p,
+      p ∈ (Rookery.writes config).prunes ∧
+        p.retention_ms = config.session_s * 1000 ∧
+          ∀ (cutoff_ms : Int64),
+            p.run cutoff_ms =
+              Lanes.Auth.Rows.Sessions.pruneBefore Rookery.RookeryDb.sessionsRef (cutoff_ms / 1000) ⋯
+                ⋯ ⋯
+  ```
 - `Rookery.logInAgainst_current`: **A stale check opens no session.** Whatever the log-in route commits once it has read the stored hash, as the endpoint runs it under any error formatter, it commits on a database where the member's hash is still the one read: the one the password was checked against.
   ```lean
   ∀ {R : Type} (draws : List ByteArray)

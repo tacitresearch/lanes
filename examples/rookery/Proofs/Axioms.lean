@@ -20,6 +20,8 @@ lanes_gate [
   Rookery.logIn_right_keeps_failures,
   Rookery.pruneFailures_preserves,
   Rookery.pruneFailures_takes,
+  Rookery.pruneSessions_preserves,
+  Rookery.writes_prunes_sessions,
   Rookery.logInAgainst_current,
   Rookery.signUp_stores_hash,
   Rookery.check_stored,
