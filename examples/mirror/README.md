@@ -77,12 +77,17 @@ The last four configure each instance's memory (`MemConfig`; `memConfig` when no
 - `Web.file_unanswered_opens`: the call that makes `failures` in a row the bucket did not answer
   opens the breaker until `open_ms` after its deadline, under every config.
 - `memory_bounded`: in every state of the model, on any number of instances, under every config,
-  crashes, restarts and unanswered calls, each instance's breaker counts fewer failures than its threshold
+  crashes, restarts, unanswered calls and times the clock moves to, each instance's breaker counts fewer failures than its threshold
   and its cache holds at most `capacity` files.
 
 The tests run the router in `Loopback` against a fake of the bucket built from its model
 (`Model.Rpc.Server.fake`). They serve it on a port against the test kit's fake S3, whose `503`s
 open the breaker and whose too-large objects do not. They model-check it on one instance with three
-calls unanswered, and on two instances with a restart, the bucket able to refuse any call. The
-model runs every request at one time, so the cache's expiry and the breaker's try are checked in
-`Loopback`, one request at a time.
+calls unanswered, and on two instances with a restart, the bucket able to refuse any call. A third
+check moves the clock past the cache's time and past the breaker's (`Mirror.ticks`), with a call
+unanswered and a restart. In one run a file expires from the cache and, with no restart since, a
+request calls the bucket and is served the file from it, and the cache keeps it again. In another
+the breaker lets a request try the bucket; in every way that run goes on, at most one call goes
+while it tries and at most one request answered meanwhile is answered from the bucket, the rest from
+the cache or refused, and in one of them a request that misses the cache is refused. These are
+counts; that the request let try is the one that calls is what `Mirror.Web.file_calls_when_allowed` states.

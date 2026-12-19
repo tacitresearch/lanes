@@ -178,14 +178,15 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (cfg : Mirror.MemConfig), (Mirror.Web.memory cfg).Preserves (Mirror.Bounded cfg)
   ```
-- `Mirror.memory_bounded`: **Every instance's memory stays within its bounds**: in every state of the model, on any number of instances, under any config, requests and faults (crash, restart, unanswered call), the memory of each instance has its breaker's count below the threshold and at most `capacity` files in its cache.
+- `Mirror.memory_bounded`: **Every instance's memory stays within its bounds**: in every state of the model, on any number of instances, under any config, requests, faults (crash, restart, unanswered call) and times the clock moves to, the memory of each instance has its breaker's count below the threshold and at most `capacity` files in its cache.
   ```lean
   ∀ (files : List (String × ByteArray)) (requests : List Lanes.Http.Request) (instances : Nat)
-    (faults : Lanes.Check.Service.Faults) (cfg : Mirror.MemConfig),
-    (Lanes.Check.Service.model (Mirror.service files requests instances faults cfg)).toSpec.Invariant
+    (faults : Lanes.Check.Service.Faults) (cfg : Mirror.MemConfig) (ticks : List Nat),
+    (Lanes.Check.Service.model
+            (Mirror.service files requests instances faults cfg ticks)).toSpec.Invariant
       fun s ↦
       ∀ (k : Nat),
-        Mirror.Bounded cfg ((Mirror.service files requests instances faults cfg).memOf s k)
+        Mirror.Bounded cfg ((Mirror.service files requests instances faults cfg ticks).memOf s k)
   ```
 
 ## 5. The propositions those statements name

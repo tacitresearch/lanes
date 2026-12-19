@@ -138,13 +138,13 @@ namespace Mirror
 open Lanes Web
 
 /-- **Every instance's memory stays within its bounds**: in every state of the model, on any
-number of instances, under any config, requests and faults (crash, restart, unanswered call), the
-memory of each instance has its breaker's count below the threshold and at most `capacity` files in
-its cache. -/
+number of instances, under any config, requests, faults (crash, restart, unanswered call) and times
+the clock moves to, the memory of each instance has its breaker's count below the threshold and at
+most `capacity` files in its cache. -/
 theorem memory_bounded (files : List (String × ByteArray)) (requests : List Http.Request)
-    (instances : Nat) (faults : Check.Service.Faults) (cfg : MemConfig) :
-    (Check.Service.model (service files requests instances faults cfg)).toSpec.Invariant
-      fun s => ∀ k, Bounded cfg ((service files requests instances faults cfg).memOf s k) :=
+    (instances : Nat) (faults : Check.Service.Faults) (cfg : MemConfig) (ticks : List Nat) :
+    (Check.Service.model (service files requests instances faults cfg ticks)).toSpec.Invariant
+      fun s => ∀ k, Bounded cfg ((service files requests instances faults cfg ticks).memOf s k) :=
   Check.Service.memInvariant _ (memory_preserves cfg)
 
 end Mirror
