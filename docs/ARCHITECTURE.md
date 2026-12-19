@@ -1,8 +1,9 @@
 # Architecture
 
 How a request and its side effects move through Lanes, and how the repository's Lake libraries are
-layered. Verified claims, limits and every unproved runtime or C file live in `TRUST.md`, and engineering
-rules in `AGENTS.md`.
+layered. Why it is built this way, each constraint with what a proof may assume of it and what it
+costs, is in `README.md` ("Why it is built this way"). Verified claims, limits and every unproved
+runtime or C file live in `TRUST.md`, and engineering rules in `AGENTS.md`.
 
 ## Request & execution lifecycle
 
