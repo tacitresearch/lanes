@@ -240,7 +240,8 @@ def fixtureMemory (root : System.FilePath) : Package :=
     gated := [`counter_preserves, `counter_one_preserves, `counter_alias_preserves,
       `counter_vacuous_preserves, `counter_dropped_preserves, `counter_through_preserves,
       `counter_empty_preserves, `made_preserves, `doubled_preserves, `flag_preserves,
-      `unit_preserves, `gauge_preserves, `level_preserves, `clock_preserves].map (ns ++ ·)
+      `unit_preserves, `gauge_preserves, `level_preserves, `shade_unit_preserves,
+      `clock_preserves].map (ns ++ ·)
     scope := { production := (· == ns), own := (ns.isPrefixOf ·), judged := (· == ns) } }
 
 /-- What the type of a definition says of it. -/
@@ -745,7 +746,7 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
           ++ "hypotheses hold (one no configuration meets too), of the configurations a subtype's "
           ++ "value or a function allows, of a memory `main` does not start, of one memory only (a "
           ++ "configuration a beta-redex drops too), of memories holding a state `main` starts "
-          ++ "none of, of a memory when `main` starts two (of two "
+          ++ "none of or whose state was not read, of a memory when `main` starts two (of two "
           ++ "constants, or of one at two configurations) or which one it starts was not read, or by "
           ++ "none; none; or not read",
           let fx := "LanesReach.Fixture.Memory"
@@ -780,6 +781,11 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
               ++ "operations: which one this router is served with was not read**",
             "  - It has no route.",
             "  - Process memory: none",
+            "  - It has no route.",
+            s!"  - Process memory: `{fx}.ShadeOp`, its stores `read`, each instance's own and lost "
+              ++ s!"when it restarts; kept within by `{fx}.shade_unit_preserves` (**of memories "
+              ++ "holding `Unit`: whether `main` starts one was not read**); **which memory `main` "
+              ++ "starts was not read**",
             "  - It has no route.",
             s!"  - Process memory: `{fx}.TickOp`, its stores `tick`, each instance's own and lost when "
               ++ "it restarts; **no gated theorem says what it keeps within** (`Mem.Preserves`)",

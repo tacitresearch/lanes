@@ -7,7 +7,8 @@ memory takes its configuration through a subtype's value, a function or a beta-r
 by one that takes a value of an empty type, and by one of a memory `main` does not start; one by a
 theorem of one memory only, of two memories `main` starts; one of a memory `main` starts at two
 configurations, and one two helpers start at a variable each; one kept by a theorem of the
-memories a binder makes, and by one of memories holding a state `main` starts none of; one by a theorem whose memory `main` starts is not read; one by none; one whose type
+memories a binder makes, and by one of memories holding a state `main` starts none of; one started through a helper of any
+state; one by a theorem whose memory `main` starts is not read; one by none; one whose type
 does not reduce; and one that keeps none. -/
 
 namespace LanesReach.Fixture.Memory
@@ -124,6 +125,21 @@ def startLevel (at_ : Nat) : Mem.Held LevelOp := Mem.held (level at_)
 /-- Another, written as the first is, which `main` gives another configuration. -/
 def startLevelAgain (at_ : Nat) : Mem.Held LevelOp := Mem.held (level at_)
 
+/-- The operations of a shade. -/
+inductive ShadeOp : Type → Type where
+  | read : ShadeOp Nat
+
+/-- A shade. -/
+def shade : Mem ShadeOp Nat :=
+  { init := 0, step := fun n op => match op with | .read => (n, n) }
+
+/-- **Every memory of a shade's operations holding nothing is kept within.** -/
+theorem shade_unit_preserves (m : Mem ShadeOp Unit) : m.Preserves (fun _ => True) :=
+  ⟨trivial, fun _ _ _ => trivial⟩
+
+/-- A helper that starts a memory of a shade's operations holding any state. -/
+def startShade {M : Type} (m : Mem ShadeOp M) : Mem.Held ShadeOp := Mem.held m
+
 /-- The operations of a clock no theorem keeps. -/
 inductive TickOp : Type → Type where
   | tick : TickOp Nat
@@ -147,6 +163,9 @@ def gauged : Http.Router Unit Empty Db.NoCmd Empty Empty GaugeOp := Http.Router.
 
 /-- A router whose memory two helpers start, each at the configuration it is given. -/
 def leveled : Http.Router Unit Empty Db.NoCmd Empty Empty LevelOp := Http.Router.of []
+
+/-- A router whose memory `main` starts through a helper of any state. -/
+def shaded : Http.Router Unit Empty Db.NoCmd Empty Empty ShadeOp := Http.Router.of []
 
 /-- A router whose memory a theorem of one memory only keeps. -/
 def flagged : Http.Router Unit Empty Db.NoCmd Empty Empty FlagOp := Http.Router.of []
@@ -176,6 +195,6 @@ def start : List Unit :=
     (fun _ => ()) (Mem.held flag), (fun _ => ()) (Mem.held unset), (fun _ => ()) doubled,
     (fun _ => ()) clock, (fun _ => ()) gauged, (fun _ => ()) (Mem.held (gauge 1)),
     (fun _ => ()) (Mem.held (gauge 100)), (fun _ => ()) leveled, (fun _ => ()) (startLevel 1),
-    (fun _ => ()) (startLevelAgain 2)]
+    (fun _ => ()) (startLevelAgain 2), (fun _ => ()) shaded, (fun _ => ()) (startShade shade)]
 
 end LanesReach.Fixture.Memory

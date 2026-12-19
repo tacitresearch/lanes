@@ -777,12 +777,16 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
           | .one => ["**of one memory only**, not of every configuration"])
       let mut keptBy : Array String := #[]
       for (t, k) in line.keptBy do
-        -- A theorem of memories holding a state none that `main` starts holds is of none of them.
+        -- A theorem of memories holding a state none that `main` starts holds is of none of them;
+        -- when a state `main` starts was not read, which it holds is not known.
         let held ← match k.state with
           | some st =>
-            if !started.isEmpty && !started.any (·.2.1 == some st) then
+            if started.isEmpty || started.any (·.2.1 == some st) then pure []
+            else if started.all (·.2.1.isSome) then
               pure [s!"**of memories holding `{← ppType env appModule st}`: `main` starts none**"]
-            else pure []
+            else
+              pure [s!"**of memories holding `{← ppType env appModule st}`: whether `main` starts \
+                one was not read**"]
           | none => pure []
         keptBy := keptBy.push (match notes k held with
           | [] => s!"`{t}`"
