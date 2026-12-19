@@ -71,12 +71,12 @@ inductive Visitor where
   | name (n : Name)
   deriving DecidableEq, Repr
 
-/-- The visitor at `addr`: an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) is its IPv4 address. -/
-def Visitor.ofAddr : Ip.Addr → Visitor
+/-- The visitor at `addr`, as `Ip.Addr.clientKey` counts a client: an IPv4-mapped IPv6 address
+(`::ffff:a.b.c.d`) is its IPv4 address, and any other IPv6 address its `/64`. -/
+def Visitor.ofAddr (addr : Ip.Addr) : Visitor :=
+  match addr.clientKey with
   | .v4 a => .v4 a
-  | .v6 a =>
-    if a.val / 2 ^ 32 = 0xffff then .v4 ⟨a.val % 2 ^ 32, Nat.mod_lt _ (by decide)⟩
-    else .v6 ⟨a.val / 2 ^ 64, Nat.div_lt_of_lt_mul (by simp)⟩
+  | .v6 net => .v6 ⟨net.val / 2 ^ 64, Nat.div_lt_of_lt_mul (by simp)⟩
 
 /-- The visitor's row in the failures table: its address (`/64` after a network), or `@` and the
 name, which no address prints as. -/

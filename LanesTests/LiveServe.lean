@@ -543,7 +543,7 @@ def tests : List (String × Bool) :=
       let (u1, st7) := add st6 7 .unknown
       let (u2, st8) := add st7 8 .unknown
       let (u3, _) := add st8 9 .unknown
-      let v6 (t : String) : Live.Client := .peer (Live.peerKey (addr t))
+      let v6 (t : String) : Live.Client := .peer (addr t).clientKey
       let opts : Live.Options := { sessionOf := fun r => r.header? "x-session" }
       let from_ (peer : String) (h : List (String × String)) : Request :=
         { method := .post, path := Live.streamPath, headers := h, peerAddr := Ip.parse peer }
@@ -566,7 +566,7 @@ def tests : List (String × Bool) :=
         && Live.clientOf opts loop (from_ "::ffff:127.0.0.1" xff) == .peer (addr "198.51.100.7")
         && Live.clientOf opts loop (from_ "127.0.0.1" []) == .peer Ip.Addr.localhost
         && Live.clientOf opts loop (from_ "128.0.0.1" xff) == .peer (addr "128.0.0.1")
-        && Live.clientOf opts loop (from_ "::2" xff) == .peer (Live.peerKey (addr "::2"))
+        && Live.clientOf opts loop (from_ "::2" xff) == .peer (addr "::2").clientKey
         -- A client that sends its own X-Forwarded-For through a proxy that appends its address
         -- (`$proxy_add_x_forwarded_for`): the walk from the right stops at the first hop not
         -- listed, the client's real address, never the hops it forged before it.

@@ -224,7 +224,7 @@ address, the peer being the host itself or on a private network: likely a proxy 
 not listed, or one that does not forward `X-Forwarded-For`, so every client behind it shares its
 share. Warned once, at the refusal. -/
 def warnShare (r : Shell) (peer : Option Ip.Addr) (k : Client) (why : Db.Live.Limit) : BaseIO Unit := do
-  let byPeer := peer.any fun a => (a.isLoopback || a.isPrivate) && k == .peer (peerKey a)
+  let byPeer := peer.any fun a => (a.isLoopback || a.isPrivate) && k == .peer a.clientKey
   if why == .conns_per_peer_max && byPeer then
     if !(← r.warnedShare.modifyGet fun w => (w, true)) then
       ({} : Log.Logger).warn ("live: a stream was refused at conns_per_peer_max for a peer on this "

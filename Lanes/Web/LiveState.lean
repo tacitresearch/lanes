@@ -85,15 +85,6 @@ def Options.signing (o : Options) : Option Auth.Keys :=
 
 export Lanes.Db.Live (In Out State IndexedState Client)
 
-/-- The address a client's share of live connections is counted under: an IPv4 address as it is,
-also one a dual-stack listener reads as IPv4-mapped (`::ffff:a.b.c.d`), and any other IPv6 address
-by its `/64`, which one client is commonly given whole. -/
-def peerKey : Ip.Addr → Ip.Addr
-  | .v4 n => .v4 n
-  | .v6 n =>
-    if n.val / 2 ^ 32 = 0xffff then .v4 ⟨n.val % 2 ^ 32, Nat.mod_lt _ (by decide)⟩
-    else .v6 ⟨n.val / 2 ^ 64 * 2 ^ 64, Nat.lt_of_le_of_lt (Nat.div_mul_le_self _ _) n.isLt⟩
-
 /-- Whether the request says it was passed on (`Ops.relayed`: `X-Forwarded-For`, `Forwarded`,
 `X-Real-IP` or `Via`) by a peer `proxy` does not list: a proxy left out of `Router.proxy`, or a
 client that says so of itself. What it says is not believed (`clientOf`); the shell warns once. -/
@@ -101,13 +92,14 @@ def unlistedProxy (proxy : TrustedProxyConfig) (req : Request) : Bool :=
   req.peerAddr.any (!proxy.isTrusted ·) && Ops.relayed req
 
 /-- Whom a request's live connection is counted against (`Db.Live.Client`): its session where
-`sessionOf` finds one, else the address it came from, through `proxy`'s trusted proxies, so a peer
-that is not listed is counted by its own address whatever it says it passed on; a request with no
+`sessionOf` finds one, else the address it came from, through `proxy`'s trusted proxies, as
+`Ip.Addr.clientKey` counts it (an IPv6 address by its `/64`), so a peer that is not listed is
+counted by its own address whatever it says it passed on; a request with no
 address is `unknown`, which only the instance's limits hold. -/
 def clientOf (opts : Options) (proxy : TrustedProxyConfig) (req : Request) : Client :=
   match opts.sessionOf req, (proxy.resolveClient req).clientIp with
   | some session, _ => .session session
-  | none, some ip => .peer (peerKey ip)
+  | none, some ip => .peer ip.clientKey
   | none, none => .unknown
 
 def footprint : Db.Live.Matcher :=

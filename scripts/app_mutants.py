@@ -563,7 +563,7 @@ MUTANTS = [
      "  RookeryDb.failuresRef.deleteWhereCount (failures.col.start_s.lt cutoff_ms)"),
     ("rookery visitor: an IPv4-mapped address is another visitor than its IPv4 address",
      "examples/rookery/Rookery/Domain/Types.lean",
-     "    if a.val / 2 ^ 32 = 0xffff then", "    if a.val / 2 ^ 32 = 0xffff && false then"),
+     "  match addr.clientKey with", "  match addr with"),
     ("rookery visitor: with no address, every visitor is one", "examples/rookery/Rookery/Web/Router.lean",
      "  | none => .name name", "  | none => .name ⟨\"x\", rfl⟩"),
     ("rookery logIn: a wrong password opens a session", "examples/rookery/Rookery/Domain/Txns.lean",
