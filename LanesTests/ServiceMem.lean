@@ -83,6 +83,107 @@ def modelTests : List (String × Bool) :=
     ("Service.model: a restart loses the memory of its instance", restarted.ok),
     ("Service.model: a restart loses the memory of its instance alone", alone.ok) ]
 
+/-! ## Which instance, which task
+
+A label names the instance a task starts on or that restarts, and the task that steps by its
+identity, its start and a number no other task in flight with that start holds, which it keeps
+while others finish: a trace replayed by its labels reaches one state. -/
+
+abbrev MemLabel := Service.Label Nat Unit Empty
+
+/-- The states a run of these labels reaches from the start. -/
+def replay (setup : MemApp) (labels : List MemLabel) : List St :=
+  labels.foldl (init := [setup.init]) fun states l =>
+    states.flatMap fun s => (setup.next s).filterMap fun (l', s') => if l' == l then some s' else none
+
+/-- Whether this instance has met: `arrive` answers whether it is the first time. -/
+inductive ArriveOp : Type → Type where
+  | arrive : ArriveOp Bool
+
+def arrived : Mem ArriveOp Bool where
+  init := false
+  step m op := match op with
+    | .arrive => (!m, true)
+
+def poll : Service.Program CounterDb String Unit Unit Bool ArriveOp :=
+  .query LanesTests.ServiceModel.read fun
+    | .ok v => .done (2 ≤ v)
+    | _ => .done false
+
+/-- A request that counts its instance once, then looks whether both have: until they have, it
+asks again on its instance (`follow`). -/
+def meet : Service.Program CounterDb String Unit Unit Bool ArriveOp :=
+  .offload (.mem .arrive) fun first =>
+    if first then .txn LanesTests.ServiceModel.add fun _ => poll else poll
+
+abbrev MeetApp := Service.Setup Nat CounterDb String Unit Unit Bool Unit Empty ArriveOp Bool
+abbrev MeetSt := Service.State Nat CounterDb Unit Bool Unit Bool
+
+/-- Two identical requests on two instances. -/
+def meetApp : MeetApp where
+  task _ := .done false
+  taskAt := some fun _ _ => meet
+  follow _ met := if met then [] else [0]
+  keep _ := false
+  db := CounterDb.empty
+  todo := [0, 0]
+  mem := arrived
+  instances := 2
+
+/-- With one request on each instance, both finish: one asking again without end while the
+other never steps is not a fair run. -/
+def bothMeet : LivenessProp MeetSt where
+  name := "two requests on two instances both finish"
+  p s := s.tasks.any (·.inst == 0) && s.tasks.any (·.inst == 1)
+  q s := s.todo.isEmpty && s.tasks.isEmpty
+
+/-- An outside with one event, which it has once, listed twice: starting task `0`, or task `1`. -/
+def eventApp : Service.Setup Nat CounterDb String Unit Unit Nat Bool Unit where
+  task x := .done x
+  db := CounterDb.empty
+  outside :=
+    { init := false, receive := fun d _ => d, answer := fun _ _ _ => none
+      event := fun had _ => if had then none else some true }
+  events _ := [((), [0]), ((), [1])]
+
+def identityTests : List (String × Bool) :=
+  let one := check (app 1 2)
+    [ .sometimes "the task ran on instance 0" fun s => idle s && (app 1 2).memOf s 0 == 1,
+      .sometimes "the task ran on instance 1" fun s => idle s && (app 1 2).memOf s 1 == 1 ]
+  let shown (t : Check.Trace St MemLabel) := t.render (fun _ => "") reprStr
+  let traces := one.witnesses.map (·.2)
+  let restarting := app 1 2 { restarts := 1 }
+  let onOne := replay restarting [.start 0 .todo 1]
+  let twice := { app 2 1 with todo := [0, 0] }
+  let order : List MemLabel :=
+    [.start 0 .todo 0, .start 0 .todo 0, .step 0 0 .stepped, .step 0 0 .ran, .step 1 0 .stepped, .step 1 0 .ran]
+  let live := Check.live (Service.model meetApp) (Service.fairness meetApp) [bothMeet]
+  [ ("Service.model: two runs that differ only in their instance print different traces",
+      one.ok && match traces with
+        | [t₀, t₁] => shown t₀ != shown t₁ && t₀.labels.map (·.kind) == t₁.labels.map (·.kind)
+        | _ => false),
+    ("Service.model: a run's labels replay to the one state it reached",
+      traces.all fun t => (replay (app 1 2) t.labels).length == 1),
+    ("Service.model: a restart names its instance",
+      onOne.length == 1 && onOne.all fun s => (restarting.restartSteps s).map (·.1) == [.restart 1]),
+    ("Service.model: of two tasks with one start, the second keeps its number while the first finishes",
+      match replay twice order with
+        | [s] => idle s && saw s == [1, 2]
+        | _ => false),
+    ("Service.model: one event that starts either of two tasks gives each its own label",
+      let after (l : Service.Label Nat Unit Unit) :=
+        (eventApp.next eventApp.init).filterMap fun (l', s) => if l' == l then some s else none
+      match after (.event () [0] 0), after (.event () [1] 0) with
+        | [s₀], [s₁] => s₀.tasks.map (·.start) == [0] && s₁.tasks.map (·.start) == [1]
+        | _, _ => false),
+    ("Service.model: a start pending and offered anew gives each its own label",
+      let both := { app 1 1 with recur := fun _ _ _ => [0] }
+      match replay both [.start 0 .todo 0], replay both [.start 0 .recur 0] with
+        | [s₀], [s₁] => s₀.todo.isEmpty && s₁.todo == [0] && s₀.tasks.length == 1 && s₁.tasks.length == 1
+        | _, _ => false),
+    ("Service.fairness: two identical requests on two instances are each owed their steps",
+      live.failure.isNone && live.complete) ]
+
 /-! ## A handler's memory -/
 
 /-- A sub-router written with no memory (`Mem.None`), as in an application that keeps none. -/
@@ -204,6 +305,6 @@ def libraryTests : List (String × Bool) :=
     ("Mem.cache: a put replaces the key's value", get (put two 5 "a" 9) 6 "a" == some 9),
     ("Mem.cache: an erase forgets the key", get (c.step two (.erase "b")).2 3 "b" == none) ]
 
-def tests (_ : Unit) : List (String × Bool) := modelTests ++ routeTests ++ libraryTests
+def tests (_ : Unit) : List (String × Bool) := modelTests ++ identityTests ++ routeTests ++ libraryTests
 
 end LanesTests.ServiceMem

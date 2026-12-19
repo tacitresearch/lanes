@@ -528,21 +528,25 @@ private def subRoutersOf (facts : Facts) (isSub : Name → Bool) (c : Name) : Li
 
 /-- Of which memories a gated theorem says `Mem.Preserves`. -/
 inductive Coverage where
-  /-- Of every memory its statement ranges over: its memory depends on its binders, and on none a
-  hypothesis or a subtype restricts (a configuration read at startup). -/
+  /-- Of every memory its constant makes: its memory, beta-reduced, applies the constant to binders
+  of its statement only, each once (a configuration read at startup), or is a binder. -/
   | every
-  /-- Of the memories its hypotheses allow: its memory depends on a binder that a hypothesis (such
-  as `cfg = defaultConfig`) or a subtype restricts. -/
-  | allowed
-  /-- Of one memory only: its memory depends on none of its binders. -/
+  /-- Of the memories its memory's arguments allow: it names its binders otherwise, such as through
+  a function of them, a field of one (a subtype's value) or one twice, so which configurations it
+  covers was not read. -/
+  | part
+  /-- Of one memory only: its memory, beta-reduced, names none of its binders. -/
   | one
   deriving BEq, Repr
 
 /-- What a gated theorem that concludes `Mem.Preserves` says it of: the constant its memory applies
-(`none` when the memory is a binder or applies none), and of which memories. -/
+(`none` when the memory is a binder or applies none), of which memories, and whether it takes a
+hypothesis (a binder whose type is a proposition), so that it holds only where they do and of
+nothing if none can. -/
 structure Kept where
   memory : Option Name
   coverage : Coverage
+  assumes : Bool
   deriving BEq, Repr
 
 /-- What a router keeps in process memory, read from its type and the gated theorems: the
@@ -556,24 +560,20 @@ private structure MemLine where
 
 /-- Whether a theorem of type `type` states `Mem.Preserves` of a memory of the operations `ops`:
 its conclusion, under its binders, is that, and not a hypothesis it takes or a proposition that
-names it otherwise (such as its negation). When it does, the constant the memory applies, and
-whether the statement holds of every memory its binders range over (a configuration read at
-startup), of those its hypotheses allow, or of one. -/
+names it otherwise (such as its negation). When it does, the constant the memory applies, whether
+the statement holds of every memory the constant makes (a configuration read at startup), of those
+its memory's arguments allow, or of one, and whether it takes a hypothesis. -/
 def concludesPreserves (ops type : Expr) : MetaM (Option Kept) :=
   Meta.forallTelescope type fun xs concl => do
     unless concl.isAppOfArity `Lanes.Mem.Preserves 4 && concl.getArg! 0 == ops do return none
-    let mem := concl.getArg! 2
-    let used := xs.filter fun x => mem.containsFVar x.fvarId!
-    let mut restricted := false
-    for x in used do
-      if (← Meta.inferType x).isAppOf ``Subtype then restricted := true
-      for y in xs do
-        if y == x then continue
-        let ty ← Meta.inferType y
-        if ty.containsFVar x.fvarId! then
-          if ← Meta.isProp ty then restricted := true
-    let coverage := if used.isEmpty then .one else if restricted then .allowed else .every
-    return some { memory := mem.getAppFn.constName?, coverage }
+    let mem ← Core.betaReduce (← instantiateMVars (concl.getArg! 2))
+    let args := mem.getAppArgs
+    let coverage :=
+      if !xs.any (mem.containsFVar ·.fvarId!) then .one
+      else if args.all xs.contains && args.toList.eraseDups.length == args.size then .every
+      else .part
+    let assumes ← xs.anyM fun x => do Meta.isProp (← Meta.inferType x)
+    return some { memory := mem.getAppFn.constName?, coverage, assumes }
 
 /-- `concludesPreserves`, run in `env`. -/
 def concludesPreservesIn (env : Environment) (ops type : Expr) : IO (Option Kept) :=
@@ -734,16 +734,19 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
         let text := s!"`{← ppType env appModule st}`"
         unless states.contains text do states := states.push text
       let holding := if states.isEmpty then "" else ", holding " ++ ", ".intercalate states.toList
-      -- Which memory `main` starts is read only when each it starts applies a constant.
+      -- Which memories `main` starts is read only when each it starts applies a constant.
       let read := !started.isEmpty && started.all (·.1.isSome)
+      let several := (started.map (·.1)).eraseDups.length > 1
       let notes := fun (k : Kept) =>
         (match k.memory with
           | some m => if read && !started.any (·.1 == some m) then
               [s!"**of `{m}`, which `main` does not start by that name**"] else []
           | none => []) ++
+        (if k.assumes then ["**only where its hypotheses hold**"] else []) ++
         (match k.coverage with
           | .every => []
-          | .allowed => ["**of the configurations its hypotheses allow**, not of every configuration"]
+          | .part => ["**of the configurations its memory's arguments allow**, not of every \
+              configuration"]
           | .one => ["**of one memory only**, not of every configuration"])
       let kept := if line.keptBy.isEmpty then
           "**no gated theorem says what it keeps within** (`Mem.Preserves`)"
@@ -751,8 +754,11 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
           match notes k with
           | [] => s!"`{t}`"
           | ns => s!"`{t}` ({"; ".intercalate ns})")
-      let unread := if line.keptBy.isEmpty || read then ""
-        else "; **which memory `main` starts was not read**"
+      let unread := if line.keptBy.isEmpty then ""
+        else if !read then "; **which memory `main` starts was not read**"
+        else if several then "; **`main` starts more than one memory of these operations: which \
+          one this router is served with was not read**"
+        else ""
       out := out.push s!"  - Process memory: `{← ppType env appModule line.ops}`{stores}{holding}, \
         each instance's own and lost when it restarts; {kept}{unread}"
   out := out.push ""
