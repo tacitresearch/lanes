@@ -245,9 +245,11 @@ def pruneBefore {Db E : Type} [DbState Db] (ref : TableRef Db Int64 SessionRow)
   ref.deleteWhereCount ((colStarted hget hset hvalid).lt cutoff_s)
 
 /-- Background pruner task (`App.Writes.prunes`) deleting the sessions begun more than
-`cfg.absolute_s` ago: those that have ended whatever their use. Its retention is that and no less
+`cfg.absolute_s` ago: those that have ended whatever their use. Its retention is that
 (`pruneTask_retention`), so at the cutoff the pruner runs it at (`PruneTask.cutoff?`) it never takes
-a session that could still let someone in (`pruneTask_takes_ended`).
+a session that could still let someone in under `cfg` (`pruneTask_takes_ended`). Pass the `Config`
+sessions are accepted under, and register the task as built: one rebuilt with a shorter
+`retention_ms` loses this.
 `PruneTask.run` receives `cutoff_ms` in milliseconds, converted to seconds via `cutoff_ms / 1000`. -/
 def pruneTask {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S Int64 SessionRow)
     (name : String := "prune.sessions") (interval_ms : Nat := 60_000)

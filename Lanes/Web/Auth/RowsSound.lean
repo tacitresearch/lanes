@@ -477,8 +477,8 @@ theorem pruneBefore_writesOnly {S E : Type} [DbState S] (ref : TableRef S Int64 
     (pruneBefore (E := E) ref cutoff_s hget hset hvalid).WritesOnly [⟨ref⟩] :=
   TableRef.writesOnly_deleteWhereCount ref _
 
-/-- **The session prune keeps `Config.absolute_s`**, which no app can shorten: the pruner's cutoff
-is that before now, so each session it takes has ended (`pruneTask_takes_ended`). -/
+/-- **The session prune keeps `Config.absolute_s`**, as built: the pruner's cutoff is that before
+now, so each session it takes has ended under that `Config` (`pruneTask_takes_ended`). -/
 @[simp] theorem pruneTask_retention {S E : Type} [DbState S] (cfg : Config)
     (ref : TableRef S Int64 SessionRow) (name : String) (interval_ms : Nat) (hget hset hvalid) :
     (pruneTask (E := E) cfg ref name interval_ms hget hset hvalid).retention_ms =
