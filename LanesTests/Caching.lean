@@ -86,6 +86,10 @@ def checks (label : String) (send : Request → IO Response) : IO (List (String 
   let pageAny ← send (get "page" [("if-none-match", "*")])
   let pageList ← send (get "page" [("if-none-match", "\"other\", " ++ tag)])
   let pageOther ← send (get "page" [("if-none-match", "\"other\"")])
+  let pageQuotedComma ← send (get "page" [("if-none-match", "\"abc,*,def\"")])
+  let pageQuotedTag ← send (get "page" [("if-none-match", "\"a,b\", " ++ tag)])
+  let pageTwoLines ← send (get "page" [("if-none-match", "\"other\""), ("if-none-match", tag)])
+  let pageStarInList ← send (get "page" [("if-none-match", "\"other\", *")])
   let pageHead ← send { get "page" [("if-none-match", tag)] with method := .head }
   let withCookie ← send (get "page" [("cookie", "theme=dark")])
   let withAuth ← send (get "page" [("authorization", "Bearer x")])
@@ -114,6 +118,11 @@ def checks (label : String) (send : Request → IO Response) : IO (List (String 
       pageWeak.status == 304 && pageAny.status == 304 && pageList.status == 304),
     (s!"{label}: another ETag in If-None-Match is answered the full page, with its ETag",
       said pageOther == said page),
+    (s!"{label}: a comma or * inside a quoted entity tag is part of that tag, not a match",
+      said pageQuotedComma == said page && said pageStarInList == said page),
+    (s!"{label}: the ETag after a quoted tag with a comma in it is answered 304",
+      pageQuotedTag.status == 304),
+    (s!"{label}: the ETag on a second If-None-Match line is answered 304", pageTwoLines.status == 304),
     (s!"{label}: a HEAD with the ETag is answered 304",
       pageHead.status == 304 && pageHead.header? "etag" == some tag),
     (s!"{label}: a public answer to a request with a cookie is private, keeping max-age, varying by credential",

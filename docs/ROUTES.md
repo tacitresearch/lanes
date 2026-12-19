@@ -102,7 +102,7 @@ The router writes `Cache-Control` from it (`Freshness.render`, in place of any t
 in pure code that `Http.Loopback` and the server both run, after the sub-router's middleware:
 
 - A `200` that a cache keeps gets the strong ETag of its body, on `GET` and `HEAD`; a request whose
-  `If-None-Match` names it (exactly, as `W/`, in a list, or `*`) is answered `304` with the same
+  `If-None-Match` names it (as `W/` or not, in a list of quoted tags across one or more lines, or the whole value `*`) is answered `304` with the same
   headers and no body. A stream's head, an answer whose handler gave no body, gets `Cache-Control`
   and no ETag, whatever body middleware gives it.
 - A public answer is sent as private (`private, max-age` of the same age) from an endpoint that is

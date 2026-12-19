@@ -89,13 +89,19 @@ def stamp (f : Freshness) (r : Response) : Response :=
   { r with headers := r.headers.filter (!stamped ·) ++ [("cache-control", f.render)] ++
       (if f.stores then [credentialVary] else []) }
 
+/-- The `If-None-Match` of `req`, its lines joined into one list (RFC 9110 §5.3), if it has one. -/
+def ifNoneMatch? (req : Request) : Option String :=
+  match req.headerValues "if-none-match" with
+  | [] => none
+  | values => some (", ".intercalate values)
+
 /-- The answer to `req` of an answer `r` a cache may keep: with the strong ETag of its body
 (`Static.etagOf`), and `304` with no body when `If-None-Match` names it (`Static.matchesEtag`), its
 headers kept, so a cache refreshes what it holds. -/
 def revalidate (req : Request) (r : Response) : Response :=
   let tag := Static.etagOf r.body
   let tagged := r.withHeader "etag" tag
-  match req.header? "if-none-match" with
+  match ifNoneMatch? req with
   | some given => if Static.matchesEtag given tag then { tagged with status := 304, body := .empty } else tagged
   | none => tagged
 
@@ -161,7 +167,7 @@ theorem stamp_vary (f : Freshness) (r : Response) (h : f.stores = true) :
 
 /-- **A matching `If-None-Match` is answered `304`, with the same ETag and no body.** -/
 theorem revalidate_match (req : Request) (r : Response) {given : String}
-    (hinm : req.header? "if-none-match" = some given)
+    (hinm : ifNoneMatch? req = some given)
     (hmatch : Static.matchesEtag given (Static.etagOf r.body) = true) :
     (revalidate req r).status = 304 ∧ (revalidate req r).body = .empty ∧
       (revalidate req r).headers = r.headers ++ [("etag", Static.etagOf r.body)] := by
@@ -170,10 +176,10 @@ theorem revalidate_match (req : Request) (r : Response) {given : String}
 /-- **A request whose `If-None-Match` names another ETag, or that has none, gets the full answer**,
 with its ETag. -/
 theorem revalidate_full (req : Request) (r : Response)
-    (hno : ∀ given, req.header? "if-none-match" = some given →
+    (hno : ∀ given, ifNoneMatch? req = some given →
       Static.matchesEtag given (Static.etagOf r.body) = false) :
     revalidate req r = r.withHeader "etag" (Static.etagOf r.body) := by
-  cases hinm : req.header? "if-none-match" with
+  cases hinm : ifNoneMatch? req with
   | none => simp [revalidate, hinm]
   | some given => simp [revalidate, hinm, hno given hinm]
 

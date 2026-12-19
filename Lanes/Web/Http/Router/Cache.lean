@@ -221,7 +221,7 @@ of a route whose whole answer a cache keeps. -/
 theorem answer_notModified {auth : AuthMode} {declared : Freshness} {req : Request} {r : Response}
     (hkeep : (effective auth declared req r).stores = true)
     (hm : req.method = .get ∨ req.method = .head) {given : String}
-    (hinm : req.header? "if-none-match" = some given)
+    (hinm : ifNoneMatch? req = some given)
     (hmatch : Static.matchesEtag given (Static.etagOf r.body) = true) :
     (answer auth declared req .whole r).status = 304 ∧ (answer auth declared req .whole r).body = .empty ∧
       (answer auth declared req .whole r).header? "etag" = some (Static.etagOf r.body) := by
@@ -246,7 +246,7 @@ the handler's status and body, with the ETag. -/
 theorem answer_full {auth : AuthMode} {declared : Freshness} {req : Request} {r : Response}
     (hkeep : (effective auth declared req r).stores = true)
     (hm : req.method = .get ∨ req.method = .head)
-    (hno : ∀ given, req.header? "if-none-match" = some given →
+    (hno : ∀ given, ifNoneMatch? req = some given →
       Static.matchesEtag given (Static.etagOf r.body) = false) :
     (answer auth declared req .whole r).status = r.status ∧ (answer auth declared req .whole r).body = r.body ∧
       (answer auth declared req .whole r).header? "etag" = some (Static.etagOf r.body) := by
