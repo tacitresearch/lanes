@@ -250,7 +250,7 @@ def fixtureMemory (root : System.FilePath) : Package :=
     roots := [ns ++ `start]
     gated := [`counter_preserves, `counter_one_preserves, `counter_alias_preserves,
       `counter_vacuous_preserves, `counter_dropped_preserves, `counter_through_preserves,
-      `counter_empty_preserves, `made_preserves, `doubled_preserves, `flag_preserves,
+      `counter_empty_preserves, `counter_instance_preserves, `made_preserves, `doubled_preserves, `flag_preserves,
       `unit_preserves, `alias_state_preserves, `fin_preserves, `gauge_preserves, `level_preserves, `shade_unit_preserves, `tally_preserves, `tallyAlias_preserves, `pile_preserves,
       `clock_preserves].map (ns ++ ·)
     scope := { production := (· == ns), own := (ns.isPrefixOf ·), judged := (· == ns) } }
@@ -784,7 +784,8 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
               ++ s!"`{fx}.counter_vacuous_preserves` "
               ++ s!"({assumes}), `{fx}.counter_dropped_preserves` ({one}), "
               ++ s!"`{fx}.counter_through_preserves` ({part}), `{fx}.counter_empty_preserves` "
-              ++ s!"({assumes}), `{fx}.made_preserves` ({assumes}; {part}), `{fx}.doubled_preserves` "
+              ++ s!"({assumes}), `{fx}.counter_instance_preserves` ({assumes}), "
+              ++ s!"`{fx}.made_preserves` ({assumes}; {part}), `{fx}.doubled_preserves` "
               ++ s!"(**of `{fx}.doubled`, which `main` does not start by that name**; {one}), "
               ++ s!"`{fx}.unit_preserves` (**of memories holding `Unit`: `main` starts none**), "
               ++ s!"`{fx}.alias_state_preserves`, `{fx}.fin_preserves` (**of memories holding a "

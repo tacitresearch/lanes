@@ -608,12 +608,14 @@ def concludesPreserves (ops type : Expr) : MetaM (Option Kept) :=
       else pure .picked
     return some { memory := mem.getAppFn.constName?, coverage, assumes, state }
 where
-  /-- Whether a `Nonempty` instance shows `ty` inhabited; not when none is found or `ty` has no
-  level. -/
+  /-- Whether a `Nonempty` instance shows `ty` inhabited, found without the theorem's own instance
+  binders (an `[Inhabited Empty]` it takes is a hypothesis, not evidence); not when none is found
+  or `ty` has no level. -/
   inhabited (ty : Expr) : MetaM Bool := do
     try
       let level ← Meta.getLevel ty
-      return (← Meta.synthInstance? (mkApp (mkConst ``Nonempty [level]) ty)).isSome
+      withReader ({ · with localInstances := #[] }) do
+        return (← Meta.synthInstance? (mkApp (mkConst ``Nonempty [level]) ty)).isSome
     catch _ => return false
 
 /-- `concludesPreserves`, run in `env`. -/

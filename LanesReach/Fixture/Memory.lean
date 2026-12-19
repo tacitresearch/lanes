@@ -64,6 +64,12 @@ theorem counter_empty_preserves (by_ : Nat) (e : Empty) :
     (counter by_).Preserves (fun _ => True) :=
   e.elim
 
+/-- **The count is kept within** given an instance no type has and a value it would make: it
+says nothing. -/
+theorem counter_instance_preserves (by_ : Nat) [Inhabited Empty] (e : Empty) :
+    (counter by_).Preserves (fun _ => True) :=
+  e.elim
+
 /-- **A count a binder makes is kept within**, for a configuration of a type that has none: of
 the memories that binder can be, not of every count. -/
 theorem made_preserves (f : Empty → Mem CountOp Nat) (x : Empty) :
