@@ -245,8 +245,12 @@ def Endpoint.stripPrefix : List String → List String → Option (List String)
 /-- Pure per-router or per-sub-router rate-limit policy wired to `Lanes.RateLimit.Table`. -/
 structure RateLimitPolicy where
   config : RateLimit.Table.Config
-  /-- Key extractor over resolved `ClientInfo` and `Request`. Returning `none` exempts the request. -/
-  keyOf : ClientInfo → Request → Option String := fun client _ => client.clientIp.map Ip.print
+  /-- Key extractor over resolved `ClientInfo` and `Request`. Returning `none` exempts the request.
+  By default the client's address as `Ip.Addr.clientKey` counts it: an IPv4 address, also one
+  IPv4-mapped, as it is, and an IPv6 address by its `/64`, so that one client cannot escape the
+  limit by the addresses of its own network. -/
+  keyOf : ClientInfo → Request → Option String := fun client _ =>
+    client.clientIp.map fun ip => Ip.print ip.clientKey
   /-- Token cost per request. -/
   cost : Nat := 1
   /-- Response when the bucket refuses the request (`429 Too Many Requests`). -/

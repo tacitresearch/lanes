@@ -673,6 +673,53 @@ def Prefix.loopback : List Prefix :=
   [⟨.v4 ⟨127 * 2 ^ 24, by decide⟩, 8, by decide⟩, ⟨.v6 ⟨1, by decide⟩, 128, by decide⟩,
     ⟨.v6 ⟨0xffff7f * 2 ^ 24, by decide⟩, 104, by decide⟩]
 
+/-! ### The address a client is counted under -/
+
+/-- The address a client is counted under, by a rate limit or a share of live connections: an
+IPv4 address as it is, also one a dual-stack listener reads as IPv4-mapped (`::ffff:a.b.c.d`),
+and any other IPv6 address by its `/64` (the network, its last 64 bits zero), which one client is
+commonly given whole, so that it cannot escape a count by the addresses of its own network. -/
+def Addr.clientKey : Addr → Addr
+  | .v4 n => .v4 n
+  | .v6 n =>
+    if n.val / 2 ^ 32 = 0xffff then .v4 ⟨n.val % 2 ^ 32, Nat.mod_lt _ (by decide)⟩
+    else .v6 ⟨n.val / 2 ^ 64 * 2 ^ 64, Nat.lt_of_le_of_lt (Nat.div_mul_le_self _ _) n.isLt⟩
+
+@[simp] theorem clientKey_v4 (n : Fin (2 ^ 32)) : (Addr.v4 n).clientKey = .v4 n := rfl
+
+/-- An IPv4-mapped address (`::ffff:a.b.c.d`) is counted as its IPv4 address. -/
+theorem clientKey_mapped (x : Fin (2 ^ 32)) :
+    (Addr.v6 ⟨0xffff * 2 ^ 32 + x.val, by omega⟩).clientKey = .v4 x := by
+  have h : (0xffff * 2 ^ 32 + x.val) / 2 ^ 32 = 0xffff := by omega
+  simp only [Addr.clientKey, h, ↓reduceIte, Addr.v4.injEq]
+  apply Fin.ext
+  simp only
+  omega
+
+/-- Two IPv6 addresses of one `/64`, neither IPv4-mapped, are counted as one client. -/
+theorem clientKey_same_net {n m : Fin (2 ^ 128)} (hnet : n.val / 2 ^ 64 = m.val / 2 ^ 64)
+    (hn : n.val / 2 ^ 32 ≠ 0xffff) (hm : m.val / 2 ^ 32 ≠ 0xffff) :
+    (Addr.v6 n).clientKey = (Addr.v6 m).clientKey := by
+  simp only [Addr.clientKey, hn, hm, ↓reduceIte, hnet]
+
+/-- Two IPv6 addresses of different `/64`s, neither IPv4-mapped, are counted apart. -/
+theorem clientKey_other_net {n m : Fin (2 ^ 128)} (hnet : n.val / 2 ^ 64 ≠ m.val / 2 ^ 64)
+    (hn : n.val / 2 ^ 32 ≠ 0xffff) (hm : m.val / 2 ^ 32 ≠ 0xffff) :
+    (Addr.v6 n).clientKey ≠ (Addr.v6 m).clientKey := by
+  simp only [Addr.clientKey, hn, hm, ↓reduceIte, ne_eq, Addr.v6.injEq, Fin.mk.injEq]
+  omega
+
+/-- Counting a counted address again changes nothing. -/
+@[simp] theorem clientKey_clientKey (a : Addr) : a.clientKey.clientKey = a.clientKey := by
+  cases a with
+  | v4 n => rfl
+  | v6 n =>
+    by_cases h : n.val / 2 ^ 32 = 0xffff
+    · simp only [Addr.clientKey, h, ↓reduceIte]
+    · have h' : n.val / 2 ^ 64 * 2 ^ 64 / 2 ^ 32 ≠ 0xffff := by omega
+      simp only [Addr.clientKey, h, h', ↓reduceIte, Addr.v6.injEq, Fin.mk.injEq]
+      omega
+
 /-! ### Canonical conversions (`Std.Net.IPAddr` and big-endian `ByteArray`) -/
 
 def Addr.toBytes : Addr → ByteArray

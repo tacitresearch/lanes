@@ -905,6 +905,25 @@ def servingTopRateLimitLiveOk : Bool :=
   (eff1.any fun | .subscribe .. => true | _ => false)
     && is429 eff2 && s2.streams.isEmpty
 
+/-- The default rate-limit key (`Ip.Addr.clientKey`): two addresses of one IPv6 `/64` share one
+bucket and the next `/64` has its own; an IPv4-mapped address shares its IPv4 address's. -/
+def rateLimitDefaultKeyOk : Bool :=
+  let sub : SubRouter Unit String Db.NoCmd Unit Unit := {
+    name := "home"
+    endpoints := [Endpoint.read "home" (.get .root) .anon fun _ => return Response.text "ok"] }
+  let rl : RateLimitPolicy :=
+    { config := { bucket := { count := 1, period_ms := 60000, burst := 1 }, keys_max := 8, sweep_ms := 60000 } }
+  let lb := Loopback.ofUnit (Router.of [sub.mount] (rateLimit := some rl))
+  let from_ (lb : Loopback Unit String Db.NoCmd) (addr : String) :=
+    let (lb, r) := lb.send { method := .get, path := [], arrived_ms := 1000, peerAddr := Ip.parse addr }
+    (lb, r.status)
+  let (lb, a) := from_ lb "2001:db8::1"
+  let (lb, b) := from_ lb "2001:db8::ffff:ffff:ffff:ffff"
+  let (lb, c) := from_ lb "2001:db8:0:1::1"
+  let (lb, d) := from_ lb "203.0.113.1"
+  let (_, e) := from_ lb "::ffff:203.0.113.1"
+  a == 200 && b == 429 && c == 200 && d == 200 && e == 429
+
 def loopbackStreamAndNoopOk : Bool :=
   let src : StreamSource String String := {
     State := Nat
@@ -2016,6 +2035,8 @@ where
         redirectRateLimitOk),
       ("serving: top-level router.rateLimit governs POST and GET /_lanes/live before subscription or stream allocation",
         servingTopRateLimitLiveOk),
+      ("router: the default rate-limit key counts an IPv6 client by its /64 and an IPv4-mapped one as IPv4",
+        rateLimitDefaultKeyOk),
       ("loopback: streamPull calls use post-program nextCall and advance nextCall per stream call, and no-op txns leave commits unchanged",
         loopbackStreamAndNoopOk),
       ("access: default .required fails closed (401), .role enforces 401/403/200, .optional passes none/some, and .anon passes ()",
