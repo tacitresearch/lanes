@@ -438,17 +438,18 @@ def rangeAnswered (range : Option Range) (r : Response) : Bool :=
   | some (some n) => n == r.body.size
   | _ => false
 
-/-- Whether `r`, a `416`, shows that the object holds no bytes, so every range of it is empty: a
-`Content-Range` of `bytes */0` (RFC 9110 §14.4), or S3's `InvalidRange` with an `ActualObjectSize`
-of `0`. -/
+/-- Whether `r`, a `416`, shows that the object holds no bytes, so every range of it is empty: one
+`Content-Range`, of `bytes */0` (RFC 9110 §14.4), and no `ActualObjectSize` in its error but `0`;
+or, with no `Content-Range`, S3's `InvalidRange` with an `ActualObjectSize` of `0`. Two
+`Content-Range`s, or a size other than `0` in either, show nothing. -/
 def emptyShown (r : Response) : Bool :=
+  let error := ((String.fromUTF8? r.body).bind Xml.parse).filter (·.name == "Error")
+  let size := error.bind (·.text? "ActualObjectSize")
   r.status == 416 &&
-    (r.header? "content-range" == some "bytes */0" ||
-      match (String.fromUTF8? r.body).bind Xml.parse with
-      | some root =>
-        root.name == "Error" && root.text? "Code" == some "InvalidRange"
-          && (root.text? "ActualObjectSize").bind decimal? == some 0
-      | none => false)
+    match r.headers.filter (·.1.toLower == "content-range") with
+    | [] => error.any (·.text? "Code" == some "InvalidRange") && size.bind decimal? == some 0
+    | [(_, range)] => range.trimAscii.toString == "bytes */0" && size.all (decimal? · == some 0)
+    | _ => false
 
 -- A `HEAD` answer has no body, so its `404` cannot say that the bucket is gone.
 -- A `206` is an object only when it is the range asked for: else the bytes may be part of one.
