@@ -134,18 +134,74 @@ def api (origin : String) : Http.SubRouter AppDb AppError Cmd Account where
 
 ---
 
-## How it works
+## Why it is built this way
 
-Most web services are hard to verify because effects (shared memory, threads, crashes, remote
-calls) blow up the semantics. Lanes constrains how an app is written so each effect reaches your
-proofs in a simple form:
+Concurrency, crashes and side effects make most web services hard to verify. Lanes meets them the
+same way throughout: it gives up a freedom, such as weaker isolation, IO anywhere, shared mutable
+state, unbounded queues, a call inside a transaction, or a clock read mid-handler. In return,
+every proof is about one pure step on typed data, checked against a model that is honest about
+failure. You pay in performance (a hot row conflicts; an instance's memory is one cell) and in
+patterns to learn (the outbox, leases).
 
-| Effect | What Lanes does instead |
-| :--- | :--- |
-| **Shared, mutable memory** | Handlers, reads, transactions, views, and workers are pure values with no IO |
-| **Concurrent requests** | Every write is one `SERIALIZABLE` transaction, so one proof per transaction covers every interleaving |
-| **Crashes and recovery** | Crash-only processes: durable state lives in the database, and every boot is cold |
-| **Calls to outside services** | Effects commit as outbox rows in the same transaction, sent later by lease-fenced workers against explicit service models |
+### One transaction at a time
+
+Every write is one `SERIALIZABLE` transaction (`TxnM`), and every read is `SERIALIZABLE READ ONLY`
+(`QueryM`). Serializable means concurrent transactions have the effect of running one at a time, in
+some order. So you prove a command alone, from any state that satisfies the invariant.
+`App.Writes.invariant_sql` then lifts that proof to every history the SQL can reach: any
+interleaving, retry, late `COMMIT` or database crash. The cost is retries and refusals under
+contention. Two requests that write one row conflict, and one is retried or answered `503`.
+
+Lanes' model of the store also has each transaction take effect in an order that follows real
+time, which makes it strictly serializable. That PostgreSQL's `SERIALIZABLE` does so is tested, not
+documented (`TRUST.md`).
+
+### What a proof may assume, and what it costs
+
+| Constraint | What a proof may assume | What it costs |
+| :--- | :--- | :--- |
+| **Concurrency** | A transaction runs alone; a step of process memory (`Lanes.Mem`) is one atomic update of one cell. | A hot row is a conflict, and memory is each instance's own, never shared. |
+| **Calls and effects** | A `TxnM` touches one database and makes no outside call, by its type. | A call happens between transactions (`HandlerM.call`), never inside one. An effect that must follow a commit is a job row in the same transaction (the outbox), run later by a worker under a lease. |
+| **Leases** | A worker records a result only under the lease it holds; a stale holder's finish changes nothing (`Lease.finish_uncounted`). | Clock skew between workers is not proved away: the idempotency key (`Jobs.Run.key`) is the backstop. |
+| **WebSockets** | A socket is a pure state machine (`WsProgram`): a state, a step per message, and what it watches. | It has no actors or mailboxes, and its cursor is lost with the connection. |
+| **Purity** | Handlers, reads, transactions, views and workers return effects as data. Functions are total and fail closed. | The time and randomness are inputs: a request carries its arrival time (`Request.arrived_ms`), a transaction reads its `Moment`, and a handler asks for bytes as a step (`HandlerM.randomBytes`). |
+| **Types** | A path is parsed once at the edge; a read route cannot write to the database, since its commands are `Db.NoCmd` (`Http.Endpoint.read`); tables are typed (`lanes_data`). | Requests become types before any logic, and schema changes are migrations. |
+| **Bounds** | Every queue, cache and batch has a limit, and a full one refuses (`Http.Gate.admit_bounded`, `503`). The model is finite: faults are counted (`Check.Service.Faults`) and searches capped (`states_max`). | A spike is shed rather than queued without limit, and a model check covers what its bounds reach. |
+| **Durability** | Processes are crash-only and every boot is cold. What matters past a restart is in the database, or in a sealed client token (`Auth.Box`). | No warm caches survive a deploy, and there are no read replicas: one database is the truth. |
+
+The model is not kinder than reality. `Check.Service.model` keeps every fault on:
+- crashes and restarts of an instance;
+- store calls that fail or may have committed;
+- commits that land late;
+- database crashes;
+- outside calls with no answer.
+
+A property that holds only when nothing fails does not pass.
+
+### Every place state lives has a reset
+
+| Where | What resets it | What an invariant must survive |
+| :--- | :--- | :--- |
+| Logged tables | Nothing. They are the truth. | Every transaction, in any order (`App.Writes.invariant_sql`) |
+| Unlogged tables | A database crash empties them (`DbState.clearUnlogged`). | `invariant_sql` asks that the invariant survive the emptying |
+| Instance memory (`Lanes.Mem`) | A restart of the instance. Each instance keeps its own. | It starts from `init` on every instance (`Mem.Preserves`) |
+| Redis | Eviction, expiry, failover: the model allows all three by default (`Redis.Model.server`). | Read it as a cache that may forget |
+| Outside services | Their own. A call may go unanswered, or be answered late. | A job's call takes at most one effect per run, at a receiver that honours idempotency keys (`Lease.claimedOnly_oncePerRun`) |
+| Client tokens (`Auth.Box`) | The client may lose one, or send back any it was given, until it expires. | Sealed, and bound to its purpose, scope and expiry |
+
+So memory does not break durability. It holds only what may be lost, such as a cache or a
+breaker, and no invariant about the database depends on it.
+
+### The trusted base
+
+The proofs hold of a deployed service only as far as the following assumptions hold. `TRUST.md`
+lists each one, and the unproved lines.
+- **PostgreSQL:** its `SERIALIZABLE` behaves like the store model.
+- **Process memory:** a reference's `modifyGet` is atomic.
+- **The runtime:** it performs what the pure code decides. This is tested against the model, not
+  proved.
+- **Outside services:** each does no more than its model allows. `lake exe lanesServiceOracle`
+  checks the models against the real services.
 
 ## The verification ladder
 
