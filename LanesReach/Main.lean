@@ -245,7 +245,7 @@ def fixtureMemory (root : System.FilePath) : Package :=
     gated := [`counter_preserves, `counter_one_preserves, `counter_alias_preserves,
       `counter_vacuous_preserves, `counter_dropped_preserves, `counter_through_preserves,
       `counter_empty_preserves, `made_preserves, `doubled_preserves, `flag_preserves,
-      `unit_preserves, `alias_state_preserves, `fin_preserves, `gauge_preserves, `level_preserves, `shade_unit_preserves, `tally_preserves, `tallyAlias_preserves,
+      `unit_preserves, `alias_state_preserves, `fin_preserves, `gauge_preserves, `level_preserves, `shade_unit_preserves, `tally_preserves, `tallyAlias_preserves, `pile_preserves,
       `clock_preserves].map (ns ++ ·)
     scope := { production := (· == ns), own := (ns.isPrefixOf ·), judged := (· == ns) } }
 
@@ -740,7 +740,7 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
           let m := Receipt.HeldState.closed (mkConst `M)
           (← preservesCases siteFacts.env) == [some ⟨some `one, .one, false, m⟩,
             some ⟨some `ofConfig, .every, false, m⟩, some ⟨some `ofConfig, .every, true, m⟩,
-            some ⟨some `ofConfig, .part, false, m⟩, some ⟨some `one, .one, false, m⟩, none, none, none,
+            some ⟨some `ofConfig, .part, true, m⟩, some ⟨some `one, .one, false, m⟩, none, none, none,
             some ⟨some `ofConfig, .every, true, m⟩, some ⟨some `one, .one, true, m⟩,
             some ⟨some `ofConfig, .one, false, m⟩, some ⟨some `ofConfig, .part, false, m⟩,
             some ⟨some `ofConfig, .part, false, m⟩, some ⟨some `ofConfig, .every, true, m⟩,
@@ -749,12 +749,14 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
             some ⟨none, .every, false, .any⟩]),
         ("receipt: each router's process memory: its operations, stores, and the state of the memory "
           ++ "`main` starts, kept within by a theorem of every configuration, only where its "
-          ++ "hypotheses hold (one no configuration meets too), of the configurations a subtype's "
+          ++ "hypotheses hold (one no configuration meets too, or a subtype's or an empty type's "
+          ++ "value), of the configurations a subtype's "
           ++ "value or a function allows, of a memory `main` does not start, of one memory only (a "
           ++ "configuration a beta-redex drops too), of memories holding a state `main` starts "
           ++ "none of (compared as Lean does) or whose state was not read or its binders pick, of "
           ++ "a memory when `main` starts two (operations compared as Lean does; of two "
-          ++ "constants, or of one at two configurations) or which one it starts was not read, or by "
+          ++ "constants, or of one at two configurations) or which one it starts was not read (one "
+          ++ "passed to a function too), or by "
           ++ "none; none; or not read",
           let fx := "LanesReach.Fixture.Memory"
           let kept := ", each instance's own and lost when it restarts; kept within by "
@@ -766,10 +768,11 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
             "  - It has no route.",
             s!"  - Process memory: `{fx}.CountOp`, its stores `incr`, holding `Nat`{kept}"
               ++ s!"`{fx}.counter_preserves`, `{fx}.counter_one_preserves` ({assumes}), "
-              ++ s!"`{fx}.counter_alias_preserves` ({part}), `{fx}.counter_vacuous_preserves` "
+              ++ s!"`{fx}.counter_alias_preserves` ({assumes}; {part}), "
+              ++ s!"`{fx}.counter_vacuous_preserves` "
               ++ s!"({assumes}), `{fx}.counter_dropped_preserves` ({one}), "
               ++ s!"`{fx}.counter_through_preserves` ({part}), `{fx}.counter_empty_preserves` "
-              ++ s!"({assumes}), `{fx}.made_preserves` ({part}), `{fx}.doubled_preserves` "
+              ++ s!"({assumes}), `{fx}.made_preserves` ({assumes}; {part}), `{fx}.doubled_preserves` "
               ++ s!"(**of `{fx}.doubled`, which `main` does not start by that name**; {one}), "
               ++ s!"`{fx}.unit_preserves` (**of memories holding `Unit`: `main` starts none**), "
               ++ s!"`{fx}.alias_state_preserves`, `{fx}.fin_preserves` (**of memories holding a "
@@ -788,6 +791,9 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
             s!"  - Process memory: `{fx}.LevelOp`, its stores `read`, holding `Nat`{kept}"
               ++ s!"`{fx}.level_preserves`; **`main` starts more than one memory of these "
               ++ "operations: which one this router is served with was not read**",
+            "  - It has no route.",
+            s!"  - Process memory: `{fx}.PileOp`, its stores `read`, holding `Nat`{kept}"
+              ++ s!"`{fx}.pile_preserves` ({one}); **which memory `main` starts was not read**",
             "  - It has no route.",
             "  - Process memory: none",
             "  - It has no route.",

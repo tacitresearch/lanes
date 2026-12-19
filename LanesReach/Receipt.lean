@@ -552,8 +552,8 @@ inductive HeldState where
 /-- What a gated theorem that concludes `Mem.Preserves` says it of: the constant its memory applies
 (`none` when the memory is a binder or applies none), of which memories, and whether it takes a
 hypothesis, so that it holds only where they do and of nothing if none can: a binder whose type is
-a proposition, or one its memory does not take whose type no `Nonempty` instance shows inhabited
-(such as `Empty`). A binder the memory takes needs none: a memory `main` starts inhabits it. -/
+a proposition, or one whose type no `Nonempty` instance shows inhabited (such as `Empty`), unless
+it is of every memory and its memory takes it: then a memory `main` starts inhabits it. -/
 structure Kept where
   memory : Option Name
   coverage : Coverage
@@ -592,7 +592,9 @@ def concludesPreserves (ops type : Expr) : MetaM (Option Kept) :=
     let assumes ← xs.anyM fun x => do
       let ty ← Meta.inferType x
       if ← Meta.isProp ty then return true
-      if mem.containsFVar x.fvarId! then return false
+      -- The memory `main` starts inhabits the binders of every memory a constant makes; it does
+      -- not inhabit those of a memory some arguments allow (`f x`, with `x : Empty`).
+      if coverage == .every && mem.containsFVar x.fvarId! then return false
       return !(← inhabited ty)
     let st := concl.getArg! 1
     let state ←
@@ -643,11 +645,26 @@ private def memoryOf (c : Name) (gated : List Name) : MetaM (Option (Option MemL
       keptBy := keptBy ++ [(t, kept)]
     return some (some { ops, stores, keptBy })
 
+/-- Each `Mem.held` or `Mem.Held.mk` in `e`, applied in full or, as when passed to a function, to
+fewer arguments; its arguments are read for more, `depth` deep, and past that a start is read as
+one not applied. -/
+private def heldIn (depth : Nat) (e : Expr) (acc : IO.Ref (Array Expr)) : IO Unit :=
+  e.forEach' fun s => do
+    let f := s.getAppFn
+    unless f.isConstOf `Lanes.Mem.held || f.isConstOf `Lanes.Mem.Held.mk do return true
+    match depth with
+    | 0 => acc.modify (·.push f)
+    | n + 1 =>
+      acc.modify (·.push s)
+      for a in s.getAppArgs do heldIn n a acc
+    return false
+
 /-- The memories of the operations `ops` that the definitions `defs` start: each `Mem.held` of one
 (or `Mem.Held.mk`), by the constant the memory applies (`none` when it applies none), the state it
 holds (`none` when that names a variable of the definition), and the memory as written, with the
 definition it is written in when it names a variable of it. Operations are compared as Lean does, and
-a start whose operations name a variable of the definition is one whose memory was not read. So two of one constant at two
+a start whose operations name a variable of the definition, or one not applied in full (passed to a
+function), is one whose memory was not read. So two of one constant at two
 configurations are two, and so are two at a variable in two definitions, whatever their names;
 two written alike in one definition are one, since each subterm is read once. -/
 def startedMemories (env : Environment) (defs : Array Name) (ops : Expr) :
@@ -656,20 +673,22 @@ def startedMemories (env : Environment) (defs : Array Name) (ops : Expr) :
   for d in defs do
     let some (.defnInfo info) := env.find? d | continue
     let starts ← IO.mkRef (#[] : Array Expr)
-    info.value.forEach fun e => do
-      if e.isAppOfArity `Lanes.Mem.held 3 || e.isAppOfArity `Lanes.Mem.Held.mk 4 then
-        starts.modify (·.push e)
+    heldIn 16 info.value starts
     for e in ← starts.get do
-      let of := e.getArg! 0
-      -- Operations that name a variable of the definition may be these: a start not read.
-      let unread := of.hasLooseBVars || of.hasFVar
-      let same ← if unread then pure none else runMeta env (Meta.isDefEq of ops)
-      unless unread || same.getD false do continue
+      -- Operations not given, or that name a variable of the definition, may be these.
+      let opened := e.getAppArgs[0]?.all fun o => o.hasLooseBVars || o.hasFVar
+      let same : Option Bool ←
+        if opened then pure none else runMeta env (Meta.isDefEq (e.getArg! 0) ops)
+      unless opened || same.getD false do continue
+      -- A start not applied in full (passed to a function) starts a memory not read.
+      let full := e.getAppNumArgs == if e.getAppFn.isConstOf `Lanes.Mem.held then 3 else 4
       let state := e.getArg! 1
       let mem := e.getArg! 2
-      let entry := (if unread then none else mem.getAppFn.constName?,
-        if unread || state.hasLooseBVars || state.hasFVar then none else some state, mem,
-        if unread || mem.hasLooseBVars || mem.hasFVar then some d else none)
+      let entry : Option Name × Option Expr × Expr × Option Name :=
+        if !full then (none, none, e, some d)
+        else (if opened then none else mem.getAppFn.constName?,
+          if opened || state.hasLooseBVars || state.hasFVar then none else some state, mem,
+          if opened || mem.hasLooseBVars || mem.hasFVar then some d else none)
       found.modify fun acc => if acc.contains entry then acc else acc.push entry
   return (← found.get).toList
 

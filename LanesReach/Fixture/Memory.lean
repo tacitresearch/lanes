@@ -9,7 +9,8 @@ theorem of one memory only, of two memories `main` starts; one of a memory `main
 configurations, and one two helpers start at a variable each; one kept by a theorem of the
 memories a binder makes, by one of memories holding a state `main` starts none of, one under another name for the state it
 starts, and one of a state its binder picks; one started through a helper of any
-state; one started twice, once under another name for its operations; one by a theorem whose memory `main` starts is not read; one by none; one whose type
+state; one started twice, once under another name for its operations; one started once through a
+function; one by a theorem whose memory `main` starts is not read; one by none; one whose type
 does not reduce; and one that keeps none. -/
 
 namespace LanesReach.Fixture.Memory
@@ -175,6 +176,17 @@ theorem tally_preserves : tally.Preserves (fun _ => True) := ⟨trivial, fun _ _
 /-- **The tally under the other name is kept within.** -/
 theorem tallyAlias_preserves : tallyAlias.Preserves (fun _ => True) := ⟨trivial, fun _ _ _ => trivial⟩
 
+/-- The operations of a pile. -/
+inductive PileOp : Type → Type where
+  | read : PileOp Nat
+
+/-- A pile, which `main` starts once in full and once through a function. -/
+def pile : Mem PileOp Nat :=
+  { init := 0, step := fun n op => match op with | .read => (n, n) }
+
+/-- **The pile is kept within.** -/
+theorem pile_preserves : pile.Preserves (fun _ => True) := ⟨trivial, fun _ _ _ => trivial⟩
+
 /-- The operations of a clock no theorem keeps. -/
 inductive TickOp : Type → Type where
   | tick : TickOp Nat
@@ -205,6 +217,9 @@ def shaded : Http.Router Unit Empty Db.NoCmd Empty Empty ShadeOp := Http.Router.
 /-- A router whose memory `main` starts twice, once under another name for its operations. -/
 def tallied : Http.Router Unit Empty Db.NoCmd Empty Empty TallyOp := Http.Router.of []
 
+/-- A router whose memory `main` starts once through a function. -/
+def piled : Http.Router Unit Empty Db.NoCmd Empty Empty PileOp := Http.Router.of []
+
 /-- A router whose memory a theorem of one memory only keeps. -/
 def flagged : Http.Router Unit Empty Db.NoCmd Empty Empty FlagOp := Http.Router.of []
 
@@ -234,6 +249,7 @@ def start : List Unit :=
     (fun _ => ()) clock, (fun _ => ()) gauged, (fun _ => ()) (Mem.held (gauge 1)),
     (fun _ => ()) (Mem.held (gauge 100)), (fun _ => ()) leveled, (fun _ => ()) (startLevel 1),
     (fun _ => ()) (startLevelAgain 2), (fun _ => ()) shaded, (fun _ => ()) (startShade shade),
-    (fun _ => ()) tallied, (fun _ => ()) (Mem.held tally), (fun _ => ()) (Mem.held tallyAlias)]
+    (fun _ => ()) tallied, (fun _ => ()) (Mem.held tally), (fun _ => ()) (Mem.held tallyAlias),
+    (fun _ => ()) piled, (fun _ => ()) (Mem.held pile), (fun _ => ()) ([pile].map Mem.held)]
 
 end LanesReach.Fixture.Memory
