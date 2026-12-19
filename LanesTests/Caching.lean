@@ -97,12 +97,12 @@ def checks (label : String) (send : Request → IO Response) : IO (List (String 
       said pageOther == said page),
     (s!"{label}: a HEAD with the ETag is answered 304",
       pageHead.status == 304 && pageHead.header? "etag" == some tag),
-    (s!"{label}: a public answer to a request with a cookie is private, keeping max-age, with no Vary",
-      said withCookie == (200, some "private, max-age=60", some tag, none, "a page\n".toUTF8)),
+    (s!"{label}: a public answer to a request with a cookie is private, keeping max-age, varying by credential",
+      said withCookie == (200, some "private, max-age=60", some tag, vary, "a page\n".toUTF8)),
     (s!"{label}: a public answer to a request with authorization is private",
       withAuth.header? "cache-control" == some "private, max-age=60"),
     (s!"{label}: a public answer of an endpoint that is not anonymous is private",
-      mine.header? "cache-control" == some "private, max-age=60" && (mine.header? "vary").isNone),
+      mine.header? "cache-control" == some "private, max-age=60" && mine.header? "vary" == vary),
     (s!"{label}: an answer that sets a cookie is no-store, with no ETag, and its ETag is not answered 304",
       said cookie == (200, some "no-store", none, none, "a cookie\n".toUTF8)
         && cookie.header? "set-cookie" == some "seen=1; Path=/" && said cookieTag == said cookie),
@@ -111,7 +111,7 @@ def checks (label : String) (send : Request → IO Response) : IO (List (String 
     (s!"{label}: a 200 with no body is public, with no ETag",
       empty.status == 200 && empty.header? "cache-control" == publicCC && (empty.header? "etag").isNone),
     (s!"{label}: a private freshness replaces the handler's Cache-Control and ETag",
-      said priv == (200, some "private, max-age=30", some (Static.etagOf "private\n".toUTF8), none,
+      said priv == (200, some "private, max-age=30", some (Static.etagOf "private\n".toUTF8), vary,
         "private\n".toUTF8)
         && headerValues priv.headers "cache-control" == ["private, max-age=30"]
         && headerValues priv.headers "etag" == [Static.etagOf "private\n".toUTF8]

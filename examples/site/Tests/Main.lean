@@ -114,7 +114,7 @@ def loopbackTests : IO (List (String × Bool)) :=
         homeOtherTag.status == 200 && homeOtherTag.body == home.body),
       ("site loopback: GET / with the theme cookie is private to the browser",
         homeDark.header? "cache-control" == some "private, max-age=60"
-          && (homeDark.header? "vary").isNone && (homeDark.header? "etag").isSome),
+          && homeDark.header? "vary" == some "Cookie, Authorization" && (homeDark.header? "etag").isSome),
       ("site loopback: POST /theme, which sets the cookie, is never stored and has no ETag",
         toggled.header? "cache-control" == some "no-store" && (toggled.header? "etag").isNone),
       ("site loopback: GET /posts/<slug> of a slug no post has (404) is never stored",

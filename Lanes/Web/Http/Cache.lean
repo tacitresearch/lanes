@@ -77,16 +77,17 @@ def setsCookie (r : Response) : Bool :=
 def stamped (header : String × String) : Bool :=
   header.1.toLower == "cache-control" || header.1.toLower == "etag"
 
-/-- What a public answer varies by: a shared cache gives it only to a request carrying no cookie
-and no authorization, as the one it answered, so a reader whose cookie changes a page (a theme, a
-language) is never given another's. -/
-def publicVary : String × String := ("vary", "Cookie, Authorization")
+/-- What a kept answer varies by: a cache gives it only to a request carrying the cookie and the
+authorization the one it answered carried, so a reader whose cookie changes a page (a theme, a
+language) is never given another's from a CDN, and a browser does not show the last account's
+private page after a log-out or a switch of account. -/
+def credentialVary : String × String := ("vary", "Cookie, Authorization")
 
 /-- `r` with `Cache-Control` saying `f`, in place of any the handler wrote, and no `ETag` but the one
-`revalidate` gives; a public `f` adds `publicVary`. -/
+`revalidate` gives; an `f` a cache keeps adds `credentialVary`. -/
 def stamp (f : Freshness) (r : Response) : Response :=
   { r with headers := r.headers.filter (!stamped ·) ++ [("cache-control", f.render)] ++
-      (if f.isPublic then [publicVary] else []) }
+      (if f.stores then [credentialVary] else []) }
 
 /-- The answer to `req` of an answer `r` a cache may keep: with the strong ETag of its body
 (`Static.etagOf`), and `304` with no body when `If-None-Match` names it (`Static.matchesEtag`), its
@@ -117,14 +118,14 @@ private theorem headerValues_append (xs ys : List (String × String)) (name : St
 /-- `stamp f` leaves one `Cache-Control`, `f.render`, whatever the handler wrote. -/
 @[simp] theorem stamp_cacheControl (f : Freshness) (r : Response) :
     headerValues (stamp f r).headers "cache-control" = [f.render] := by
-  cases hp : f.isPublic <;>
-    simp +contextual [stamp, hp, publicVary, headerValues, stamped, lower_cc, lower_vary]
+  cases hp : f.stores <;>
+    simp +contextual [stamp, hp, credentialVary, headerValues, stamped, lower_cc, lower_vary]
 
 /-- `stamp f` leaves no `ETag`, whatever the handler wrote. -/
 @[simp] theorem stamp_etag (f : Freshness) (r : Response) :
     headerValues (stamp f r).headers "etag" = [] := by
-  cases hp : f.isPublic <;>
-    simp +contextual [stamp, hp, publicVary, headerValues, stamped, lower_cc, lower_vary,
+  cases hp : f.stores <;>
+    simp +contextual [stamp, hp, credentialVary, headerValues, stamped, lower_cc, lower_vary,
       lower_etag]
 
 private theorem setsCookie_iff (r : Response) :
@@ -148,14 +149,14 @@ private theorem setsCookie_iff (r : Response) :
     · simp [hk, lower_cookie]
   have hc : headerValues [("cache-control", f.render)] "set-cookie" = [] := by
     simp [headerValues, lower_cc, lower_cookie]
-  have hv : headerValues [("cache-control", f.render), publicVary] "set-cookie" = [] := by
-    simp [headerValues, publicVary, lower_cc, lower_vary, lower_cookie]
+  have hv : headerValues [("cache-control", f.render), credentialVary] "set-cookie" = [] := by
+    simp [headerValues, credentialVary, lower_cc, lower_vary, lower_cookie]
   rw [setsCookie_iff, setsCookie_iff]
-  cases hp : f.isPublic <;> simp [stamp, hp, headerValues_append, hkept, hc, hv]
+  cases hp : f.stores <;> simp [stamp, hp, headerValues_append, hkept, hc, hv]
 
-/-- A public `stamp` varies by `Cookie` and `Authorization` (`publicVary`). -/
-theorem stamp_vary (f : Freshness) (r : Response) (h : f.isPublic = true) :
-    publicVary ∈ (stamp f r).headers := by
+/-- A `stamp` a cache keeps varies by `Cookie` and `Authorization` (`credentialVary`). -/
+theorem stamp_vary (f : Freshness) (r : Response) (h : f.stores = true) :
+    credentialVary ∈ (stamp f r).headers := by
   simp [stamp, h]
 
 /-- **A matching `If-None-Match` is answered `304`, with the same ETag and no body.** -/

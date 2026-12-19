@@ -1036,6 +1036,8 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     let hit ← get port "sample"
     let bypass ← Client.fetch port { method := .get, path := ["sample"], headers := [("cache-control", "no-cache")] }
     let cookie ← Client.fetch port { method := .get, path := ["sample"], headers := [("cookie", "x=y")] }
+    let conditional ← Client.fetch port
+      { method := .get, path := ["sample"], headers := [("if-none-match", (initial.header? "etag").getD "")] }
     IO.sleep 650
     let expired ← get port "sample"
     server.stop.block
@@ -1048,6 +1050,9 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
         update.status == 201 && initial.body == "on-loop".toUTF8 && hit.body == initial.body
         && hit.header? "cache-control" == some "no-store" && bypass.body == "new".toUTF8
         && cookie.body == bypass.body && expired.body == bypass.body),
+      ("Site.serve: a conditional request bypasses the public snapshot and is revalidated on its own",
+        conditional.status == 200 && conditional.body == bypass.body
+          && conditional.header? "etag" == some (Static.etagOf bypass.body)),
       ("loop: lanes_loop_close(0) guards stdin from accidental closure", stdinAlive),
       ("cores: Request.peerAddr is populated on real TCP and SubRouter.rateLimit triggers 429 on .pure routes",
         p1.status == 200 && String.fromUTF8? p1.body == some "127.0.0.1"

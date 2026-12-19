@@ -828,7 +828,10 @@ private partial def Shell.ask (sh : Shell S E Cmd C A L) (id : ReqId) (request :
     let key := (kind, request.path)
     let spec? := sh.opts.publicSnapshots.find? fun spec => spec.endpoint == kind && spec.path == request.path
     let some spec := spec?.filter (fun _ => request.method == .get && request.query.isEmpty && request.body.isEmpty &&
-      !request.headers.any (fun (name, _) => ["cookie", "authorization", "cache-control"].contains name) &&
+      -- A conditional request is answered by its own run, which `Cache.answer` revalidates: a
+      -- snapshot would give it a full `200`, and a `304` it led would not be shareable.
+      !request.headers.any (fun (name, _) =>
+        ["cookie", "authorization", "cache-control", "if-none-match"].contains name) &&
       ((sh.cfg.router.route request).endpoint.any fun ep =>
         ep.name == kind && ep.auth == .anon && ep.allowHead && ep.cors.isNone &&
           ep.policy.cache.any (·.isPublic))) | do

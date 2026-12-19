@@ -254,7 +254,7 @@ def router (s : Settings) : Http.Router AppDb AppError Cmd :=
   `Http.Static.Asset.fingerprinted` for content-hashed `immutable` URLs.
 - Behind a CDN, declare what caches may keep in the policy, not in a handler's headers:
   `defaultPolicy := some { cache := some (.publicFor 60 (some 600)) }` sends anonymous pages
-  `public` with an ETag (`304` on `If-None-Match`), sends them `private` to a request with a cookie
+  `public` with an ETag (`304` on `If-None-Match`), sends them `private` (varying by `Cookie` and `Authorization`) to a request with a cookie
   or authorization or from a route that is not `.anon`, and never stores an answer that sets a
   cookie or is not a `200` (`docs/ROUTES.md`, "Caching a response"; `examples/site`).
 - Store faults (`503`/`504`), `405 Method Not Allowed`, CSRF refusals (`403`), and security

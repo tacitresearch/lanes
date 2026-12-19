@@ -103,8 +103,8 @@ in pure code that `Http.Loopback` and the server both run, after the sub-router'
   `If-None-Match` names it (exactly, as `W/`, in a list, or `*`) is answered `304` with the same
   headers and no body. A stream's head gets `Cache-Control` and no ETag.
 - A public answer is sent as private (`private, max-age` of the same age) from an endpoint that is
-  not `.anon`, or to a request with a `Cookie` or `Authorization` header; a public one carries
-  `Vary: Cookie, Authorization`, so a shared cache gives it only to a request with neither.
+  not `.anon`, or to a request with a `Cookie` or `Authorization` header. An answer a cache keeps carries `Vary: Cookie, Authorization`, so a shared cache gives a public
+  one only to a request with neither, and a browser does not reuse a private one after a log-out.
 - An answer that sets a cookie, or is not a `200`, is sent `no-store`.
 
 A route that declares nothing (`cache := none`, the default) keeps the handler's own headers.
@@ -131,8 +131,9 @@ Use only for data that every caller can read. The endpoint declares a public fre
 when its headers are only content-type and those the cache writes (cache-control, etag, vary)
 and explicitly listed lowercase x- metadata headers. Never opt in if a handler, middleware or response
 depends on the caller, headers, origin, tenant, or credentials. Cookies, authorization,
-cache-control requests, bodies and query parameters bypass sharing.
+cache-control and if-none-match requests, bodies and query parameters bypass sharing.
 The server window does not change client caching. The original response retains its
-HTTP directive and all shared responses carry no-store.
+HTTP directive and all shared responses carry no-store: the one exception to the
+`Cache-Control` a route declares, since a shared response is up to a window old.
 The server still runs route and rate checks. The loopback model executes the original
 query each time, so test freshness and coalescing on a live server.
