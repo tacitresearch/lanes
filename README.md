@@ -182,10 +182,10 @@ unless given):
 - database crashes;
 - outside calls with no answer.
 
-A check that gives these a budget, as the examples' model checks do, searches every run in which
-they happen up to it, within its bounds, when its search completes (`Check.Report.complete`). A
-property that holds only when nothing fails is refuted there, once the search reaches a run in
-which it does not hold.
+A check that gives these a budget, as the examples' model checks do, explores every state reachable
+with them happening up to it, within its constraints, when its search completes
+(`Check.Report.complete`). A property of states that holds only when nothing fails is refuted
+there, once the search reaches a state in which it does not hold.
 
 ### Every place state lives has a reset
 
