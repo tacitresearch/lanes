@@ -130,8 +130,24 @@ theorem pruneSessions_preserves (cutoff_s : Int64) :
       fun r => decide (r.started_s < cutoff_s)).2.get k = some s := hs
   exact h.2.2.2.2 k s (TableMap.get_deleteWhere_mem hs').1
 
-/-- **Ended sessions are pruned**: `writes` holds the library's prune of sessions begun
-`Config.session_s` ago, past which a session lets no one in
+/-- **The session prune takes off exactly the sessions begun before `cutoff_s`**, leaving every
+other table as it was. -/
+theorem pruneSessions_takes (cutoff_s : Int64) {m : Moment} {db : RookeryDb} :
+    (Auth.Rows.Sessions.pruneBefore (E := RookeryError) RookeryDb.sessionsRef cutoff_s).wpTotal
+      (fun _ db' =>
+        (∀ k, db'.sessions.get k =
+          (db.sessions.get k).filter fun r => !decide (r.started_s < cutoff_s)) ∧
+        { db' with sessions := db.sessions } = db) m db := by
+  rw [Auth.Rows.Sessions.wpTotal_pruneBefore RookeryDb.sessionsRef cutoff_s]
+  refine ⟨fun k => ?_, rfl⟩
+  show ((db.sessions.deleteWhere fun r => decide (r.started_s < cutoff_s)).2.get k) = _
+  rw [TableMap.get_deleteWhere_snd]
+  cases db.sessions.get k with
+  | none => rfl
+  | some r => by_cases h : r.started_s < cutoff_s <;> simp [h, Option.filter]
+
+/-- **Ended sessions are pruned**: `writes` holds the library's prune of the sessions begun before
+its cutoff, kept `Config.session_s`, past which a session lets no one in
 (`Auth.Rows.Sessions.pruneBefore_takes_ended`). -/
 theorem writes_prunes_sessions :
     ∃ p ∈ (writes config).prunes, p.retention_ms = config.session_s * 1000 ∧

@@ -245,25 +245,25 @@ def pruneBefore {Db E : Type} [DbState Db] (ref : TableRef Db Int64 SessionRow)
   ref.deleteWhereCount ((colStarted hget hset hvalid).lt cutoff_s)
 
 /-- Background pruner task (`App.Writes.prunes`) deleting the sessions begun more than
-`retention_ms` ago, by default `cfg.absolute_s`: those that have ended whatever their use.
+`cfg.absolute_s` ago: those that have ended whatever their use. Its retention is that and no less
+(`pruneTask_retention`), so it never takes a session that could still let someone in.
 `PruneTask.run` receives `cutoff_ms` in milliseconds, converted to seconds via `cutoff_ms / 1000`. -/
 def pruneTask {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S Int64 SessionRow)
     (name : String := "prune.sessions") (interval_ms : Nat := 60_000)
-    (retention_ms : Nat := cfg.absolute_s * 1000)
     (hget : ∀ s, (ref.codec.toRow s).getD 2 .null = .int s.started_s := by intro s; rfl)
     (hset : ∀ s v, (ref.codec.toRow s).set 2 (.int v) =
       ref.codec.toRow { s with started_s := v } := by intro s v; rfl)
     (hvalid : 2 < ref.table.columns.length := by decide) : PruneTask S E where
   name := name
   interval_ms := interval_ms
-  retention_ms := retention_ms
+  retention_ms := cfg.absolute_s * 1000
   run := fun cutoff_ms => pruneBefore ref (cutoff_ms / 1000) hget hset hvalid
 
 /-- The prune runs `pruneBefore` at `cutoff_ms / 1000`. -/
 @[simp] theorem pruneTask_run {S E : Type} [DbState S] (cfg : Config)
-    (ref : TableRef S Int64 SessionRow) (name : String) (interval_ms retention_ms : Nat)
+    (ref : TableRef S Int64 SessionRow) (name : String) (interval_ms : Nat)
     (hget hset hvalid) (cutoff_ms : Int64) :
-    (pruneTask (E := E) cfg ref name interval_ms retention_ms hget hset hvalid).run cutoff_ms =
+    (pruneTask (E := E) cfg ref name interval_ms hget hset hvalid).run cutoff_ms =
       pruneBefore ref (cutoff_ms / 1000) hget hset hvalid := rfl
 
 end Sessions

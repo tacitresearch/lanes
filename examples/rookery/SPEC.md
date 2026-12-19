@@ -140,7 +140,22 @@ Commands (the top-level write transactions):
       (Lanes.Auth.Rows.Sessions.pruneBefore Rookery.RookeryDb.sessionsRef cutoff_s ⋯ ⋯ ⋯)
       (Rookery.Valid config)
   ```
-- `Rookery.writes_prunes_sessions`: **Ended sessions are pruned**: `writes` holds the library's prune of sessions begun `Config.session_s` ago, past which a session lets no one in (`Auth.Rows.Sessions.pruneBefore_takes_ended`).
+- `Rookery.pruneSessions_takes`: **The session prune takes off exactly the sessions begun before `cutoff_s`**, leaving every other table as it was.
+  ```lean
+  ∀ (cutoff_s : Int64) {m : Lanes.Moment} {db : Rookery.RookeryDb},
+    Lanes.Db.DbM.wpTotal
+      (Lanes.Auth.Rows.Sessions.pruneBefore Rookery.RookeryDb.sessionsRef cutoff_s ⋯ ⋯ ⋯)
+      (fun x db' ↦
+        (∀ (k : Rookery.RookeryDb.sessionsCodec.KeyType),
+            db'.sessions.get k =
+              Option.filter (fun r ↦ !decide (r.started_s < cutoff_s)) (db.sessions.get k)) ∧
+          { members := db'.members, posts := db'.posts, follows := db'.follows,
+              windows := db'.windows, apiKeys := db'.apiKeys, failures := db'.failures,
+              sessions := db.sessions } =
+            db)
+      m db
+  ```
+- `Rookery.writes_prunes_sessions`: **Ended sessions are pruned**: `writes` holds the library's prune of the sessions begun before its cutoff, kept `Config.session_s`, past which a session lets no one in (`Auth.Rows.Sessions.pruneBefore_takes_ended`).
   ```lean
   ∀ (config : Rookery.Config),
     ∃ p,
