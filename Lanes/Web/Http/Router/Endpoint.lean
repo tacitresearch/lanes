@@ -684,9 +684,11 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
   let matchSub (req : Request) :=
     (subReq req).bind ep.match?
   let effPolicy : RoutePolicy := (ep.policy.or sub.defaultPolicy).getD {}
-  -- The cache is told last, so no middleware sets a cookie on an answer it was told it may keep.
+  -- The cache is told last, so no middleware sets a cookie on an answer it was told it may keep;
+  -- whether it is a stream's head is read from the handler's answer, before any middleware.
   let post (req : Request) (resp : Response) : Response :=
-    Cache.respond ep.auth effPolicy.cache req (Cors.applyOpt sub.cors req (sub.middleware req resp))
+    Cache.respond ep.auth effPolicy.cache req (.of resp)
+      (Cors.applyOpt sub.cors req (sub.middleware req resp))
   { name := ep.name
     subRouter := sub.name
     method := ep.method

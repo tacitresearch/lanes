@@ -87,7 +87,9 @@ optional `Query` argument for typed query parameters (`Query.optInt64 "after"`, 
 A route says what a cache may keep of its answers with `RoutePolicy.cache`, a `Freshness`:
 `.noStore`, `.privateFor maxAge_s` (the browser's cache only), or `.publicFor maxAge_s shared_s?`
 (any cache, a CDN's too, for `shared_s` when given). Declare it on the endpoint's policy, or on a
-sub-router's `defaultPolicy` for all its routes:
+sub-router's `defaultPolicy` for its routes that give no policy of their own: an endpoint's
+`policy` replaces the default whole, and `Endpoint.static` gives its own, so static assets keep
+their `Cache-Control` and ETag (`Static.Asset`):
 
 ```lean
 def subRouter : Http.SubRouter Unit Empty Db.NoCmd where
@@ -101,7 +103,8 @@ in pure code that `Http.Loopback` and the server both run, after the sub-router'
 
 - A `200` that a cache keeps gets the strong ETag of its body, on `GET` and `HEAD`; a request whose
   `If-None-Match` names it (exactly, as `W/`, in a list, or `*`) is answered `304` with the same
-  headers and no body. A stream's head gets `Cache-Control` and no ETag.
+  headers and no body. A stream's head, an answer whose handler gave no body, gets `Cache-Control`
+  and no ETag, whatever body middleware gives it.
 - A public answer is sent as private (`private, max-age` of the same age) from an endpoint that is
   not `.anon`, or to a request with a `Cookie` or `Authorization` header. An answer a cache keeps carries `Vary: Cookie, Authorization`, so a shared cache gives a public
   one only to a request with neither, and a browser does not reuse a private one after a log-out.

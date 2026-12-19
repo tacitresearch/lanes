@@ -241,8 +241,9 @@ only when the site is built again. A reader whose cookie picks a theme is sent t
 and the answer of `POST /theme`, which sets the cookie, is never stored (`Http.Cache.effective`). -/
 def pageFreshness : Http.Freshness := .publicFor 60 (some 600)
 
-/-- The pages, the theme form's route and the stylesheet, each write checked against `s.origin`,
-each answer cached as `pageFreshness` says. -/
+/-- The pages, the theme form's route and the stylesheet, each write checked against `s.origin`.
+The pages and the theme form are cached as `pageFreshness` says (`defaultPolicy`); the stylesheet,
+whose `Endpoint.static` gives its own policy, keeps `no-cache` and its ETag. -/
 def subRouter (s : Settings) : Http.SubRouter Unit Empty Db.NoCmd where
   name := "site"
   auth := { origin := some s.origin }

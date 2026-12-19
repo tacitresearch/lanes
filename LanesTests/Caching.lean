@@ -51,7 +51,23 @@ def sub : SubRouter Unit Empty Db.NoCmd where
     -- Declared on a write: `Cache-Control` and no ETag.
     .write "post" (.post (.seg "post")) .anon (fun _ => return Response.text "posted\n") (cached publicly) ]
 
-def router : Router Unit Empty Db.NoCmd := Router.of [sub.mount]
+/-- Streams declared public, under middleware that gives every answer a body: a stream's head is
+still not validated, so it has no ETag and is never answered `304`. -/
+def streams : SubRouter Unit Empty Db.NoCmd where
+  name := "streams"
+  prefixSegs := ["s"]
+  middleware := fun _ r => { r with body := "middleware".toUTF8 }
+  endpoints := [
+    .read "chunks" (.get (.seg "chunks")) .anon
+      (fun _ => return (RouteResult.stream 200 [] ["a".toUTF8, "b".toUTF8] :
+        RouteResult Unit Empty Db.NoCmd))
+      (cached publicly),
+    .read "pulled" (.get (.seg "pulled")) .anon
+      (fun _ => return (RouteResult.streamPull 200 [] (.ofList ["c".toUTF8]) :
+        RouteResult Unit Empty Db.NoCmd))
+      (cached publicly) ]
+
+def router : Router Unit Empty Db.NoCmd := Router.of [sub.mount, streams.mount]
 
 def get (path : String) (headers : List (String × String) := []) : Request :=
   { method := .get, path := [path], headers }
@@ -84,6 +100,9 @@ def checks (label : String) (send : Request → IO Response) : IO (List (String 
   let never304 ← send (get "never" [("if-none-match", "*")])
   let plain ← send (get "plain")
   let post ← send { method := .post, path := ["post"], headers := [("if-none-match", "*")] }
+  let middlewareTag := Static.etagOf "middleware".toUTF8
+  let chunks ← send { method := .get, path := ["s", "chunks"], headers := [("if-none-match", middlewareTag)] }
+  let pulled ← send { method := .get, path := ["s", "pulled"], headers := [("if-none-match", middlewareTag)] }
   let publicCC := some "public, max-age=60, s-maxage=600"
   let vary := some "Cookie, Authorization"
   return [
@@ -120,6 +139,12 @@ def checks (label : String) (send : Request → IO Response) : IO (List (String 
       said never == (200, some "no-store", none, none, "never\n".toUTF8) && said never304 == said never),
     (s!"{label}: a route that declares nothing keeps the handler's Cache-Control and gets no ETag",
       said plain == (200, some "public, max-age=5", none, none, "plain\n".toUTF8)),
+    (s!"{label}: a stream's head (.stream) is public, with no ETag and no 304, whatever body middleware gives it",
+      chunks.status == 200 && chunks.header? "cache-control" == publicCC && (chunks.header? "etag").isNone
+        && chunks.body == "ab".toUTF8),
+    (s!"{label}: a pulled stream's head (.streamPull) is public, with no ETag and no 304",
+      pulled.status == 200 && pulled.header? "cache-control" == publicCC && (pulled.header? "etag").isNone
+        && pulled.body == "c".toUTF8),
     (s!"{label}: a POST declared public gets its Cache-Control and no ETag, and no 304",
       post.status == 200 && post.header? "cache-control" == publicCC && (post.header? "etag").isNone) ]
 

@@ -13,9 +13,10 @@ head of the endpoint to `Cache.respond`, after the sub-router's middleware and `
 - `Cache.effective`: the freshness an answer is sent with. Only a `200` that sets no cookie is
   kept; a public one is sent as private from an endpoint that is not anonymous, or to a request with
   a cookie or authorization.
-- `Cache.answer`: `Cache-Control` from it, and for an answer a cache keeps, with a body, on `GET` or
+- `Cache.answer`: `Cache-Control` from it, and for a whole answer a cache keeps, on `GET` or
   `HEAD`, the strong ETag of its body and `304` with no body on a matching `If-None-Match`
-  (`Cache.revalidate`). A stream's head has no body yet, so it gets `Cache-Control` and no ETag.
+  (`Cache.revalidate`). A stream's head (`Cache.Part.head`, told by the handler's answer having
+  no body before middleware) gets `Cache-Control` and no ETag (`Cache.answer_head`).
 
 Theorems: `Cache.effective_isPublic` (what a public answer must be), `Cache.answer_safe` and
 `Cache.mapResponse_safe` (every answer's `Cache-Control` is one freshness, public only from an
@@ -48,35 +49,56 @@ def effective (auth : AuthMode) (declared : Freshness) (req : Request) (r : Resp
       if auth == .anon && !credentialed req then .publicFor maxAge_s shared_s
       else .privateFor maxAge_s
 
-/-- Whether `answer` gives `r` an ETag: a cache keeps it as `f`, `req` reads (`GET` or `HEAD`), and
-`r` has a body, which a stream's head has not. -/
-def validated (f : Freshness) (req : Request) (r : Response) : Bool :=
-  f.stores && (req.method == .get || req.method == .head) && !r.body.isEmpty
+/-- What an answer the cache is told of is: a whole answer, or the head of a stream, whose body is not
+known when it is sent, so it has no ETag. -/
+inductive Part where
+  | whole
+  | head
+  deriving DecidableEq, Repr
 
-/-- The answer to `req` of an endpoint whose callers are `auth`, declaring `declared`, for its
-handler's `r`: `Cache-Control` saying `effective` (`stamp`), and when `validated`, its ETag and
-`304` on a matching `If-None-Match` (`revalidate`). -/
-def answer (auth : AuthMode) (declared : Freshness) (req : Request) (r : Response) : Response :=
+/-- The part the handler's own answer `handled` is, before any middleware: a stream's head reaches
+the cache with no body (`RouteResult.mapResponse`), so an answer with no body is taken for one, and
+a body middleware gives it later is never validated. -/
+def Part.of (handled : Response) : Part :=
+  if handled.body.isEmpty then .head else .whole
+
+/-- Whether `answer` gives an answer an ETag: a cache keeps it as `f`, `req` reads (`GET` or
+`HEAD`), and it is a whole answer. -/
+def validated (f : Freshness) (req : Request) (part : Part) : Bool :=
+  f.stores && (req.method == .get || req.method == .head) && part == .whole
+
+/-- The answer to `req` of an endpoint whose callers are `auth`, declaring `declared`, for `r`, the
+`part` its handler gave after middleware: `Cache-Control` saying `effective` (`stamp`), and when
+`validated`, its ETag and `304` on a matching `If-None-Match` (`revalidate`). -/
+def answer (auth : AuthMode) (declared : Freshness) (req : Request) (part : Part) (r : Response) :
+    Response :=
   let f := effective auth declared req r
-  if validated f req r then revalidate req (stamp f r) else stamp f r
+  if validated f req part then revalidate req (stamp f r) else stamp f r
 
-/-- `answer` for an endpoint that may declare nothing: then the handler's `r` as it is. -/
-def respond (auth : AuthMode) (declared : Option Freshness) (req : Request) (r : Response) : Response :=
+/-- `answer` for an endpoint that may declare nothing: then `r` as it is. -/
+def respond (auth : AuthMode) (declared : Option Freshness) (req : Request) (part : Part)
+    (r : Response) : Response :=
   match declared with
   | none => r
-  | some f => answer auth f req r
+  | some f => answer auth f req part r
 
 /-! ### Simp lemmas -/
 
-@[simp] theorem respond_none (auth : AuthMode) (req : Request) (r : Response) :
-    respond auth none req r = r := rfl
+@[simp] theorem respond_none (auth : AuthMode) (req : Request) (part : Part) (r : Response) :
+    respond auth none req part r = r := rfl
 
-@[simp] theorem respond_some (auth : AuthMode) (f : Freshness) (req : Request) (r : Response) :
-    respond auth (some f) req r = answer auth f req r := rfl
+@[simp] theorem respond_some (auth : AuthMode) (f : Freshness) (req : Request) (part : Part)
+    (r : Response) : respond auth (some f) req part r = answer auth f req part r := rfl
+
+/-- A stream's head is never validated: it has no ETag and is never answered `304`. -/
+@[simp] theorem answer_head (auth : AuthMode) (declared : Freshness) (req : Request) (r : Response) :
+    answer auth declared req .head r = stamp (effective auth declared req r) r := by
+  simp [answer, validated]
 
 /-- `answer` changes the status only to `304`. -/
-theorem answer_status (auth : AuthMode) (declared : Freshness) (req : Request) (r : Response) :
-    (answer auth declared req r).status = r.status ∨ (answer auth declared req r).status = 304 := by
+theorem answer_status (auth : AuthMode) (declared : Freshness) (req : Request) (part : Part)
+    (r : Response) :
+    (answer auth declared req part r).status = r.status ∨ (answer auth declared req part r).status = 304 := by
   unfold answer revalidate
   dsimp only
   split
@@ -86,8 +108,9 @@ theorem answer_status (auth : AuthMode) (declared : Freshness) (req : Request) (
   · simp
 
 /-- `answer` keeps the body, or empties it for a `304`. -/
-theorem answer_body (auth : AuthMode) (declared : Freshness) (req : Request) (r : Response) :
-    (answer auth declared req r).body = r.body ∨ (answer auth declared req r).body = .empty := by
+theorem answer_body (auth : AuthMode) (declared : Freshness) (req : Request) (part : Part)
+    (r : Response) :
+    (answer auth declared req part r).body = r.body ∨ (answer auth declared req part r).body = .empty := by
   unfold answer revalidate
   dsimp only
   split
@@ -160,8 +183,8 @@ private theorem stamp_safe (auth : AuthMode) (declared : Freshness) (req : Reque
 request with a cookie or authorization, or sets a cookie**: whatever the handler wrote, an answer
 of a route declaring a freshness has one `Cache-Control`, rendered from a freshness public only
 then. -/
-theorem answer_safe (auth : AuthMode) (declared : Freshness) (req : Request) (r : Response) :
-    Safe auth req (answer auth declared req r) := by
+theorem answer_safe (auth : AuthMode) (declared : Freshness) (req : Request) (part : Part)
+    (r : Response) : Safe auth req (answer auth declared req part r) := by
   obtain ⟨f, hcc, hpub⟩ := stamp_safe auth declared req r
   unfold answer
   dsimp only
@@ -171,15 +194,17 @@ theorem answer_safe (auth : AuthMode) (declared : Freshness) (req : Request) (r 
   · exact ⟨f, hcc, hpub⟩
 
 /-- **Every result a route declaring a freshness can end with is `Safe`**: whatever the handler and
-its middleware (`g`) answer, an answer or a stream's head, past every answer its steps are given. -/
+its middleware (`g`) answer, an answer or a stream's head, whatever part each is taken for (`part`),
+past every answer its steps are given. -/
 theorem mapResponse_safe (auth : AuthMode) (declared : Freshness) (req : Request)
-    (g : Response → Response) (p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
-    Ends (SafeResult auth req) (p.mapResponse fun r => answer auth declared req (g r)) :=
+    (part : Response → Part) (g : Response → Response)
+    (p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
+    Ends (SafeResult auth req) (p.mapResponse fun r => answer auth declared req (part r) (g r)) :=
   Ends.mapResponse _ (fun res => by
     cases res with
-    | response r => exact answer_safe auth declared req (g r)
-    | stream status headers _ => exact answer_safe auth declared req (g { status, headers })
-    | streamPull status headers _ => exact answer_safe auth declared req (g { status, headers })
+    | response r => exact answer_safe auth declared req _ (g r)
+    | stream status headers _ => exact answer_safe auth declared req _ (g { status, headers })
+    | streamPull status headers _ => exact answer_safe auth declared req _ (g { status, headers })
     | ws _ => trivial) p
 
 /-! ### What each rule does -/
@@ -192,16 +217,16 @@ theorem effective_declared {auth : AuthMode} {declared : Freshness} {req : Reque
   cases declared <;> simp [effective, hs, hc, ha, hcred]
 
 /-- **A matching `If-None-Match` gets `304`, with the same ETag and no body**: on a `GET` or `HEAD`
-of a route whose answer, which has a body, a cache keeps. -/
+of a route whose whole answer a cache keeps. -/
 theorem answer_notModified {auth : AuthMode} {declared : Freshness} {req : Request} {r : Response}
     (hkeep : (effective auth declared req r).stores = true)
-    (hm : req.method = .get ∨ req.method = .head) (hbody : r.body.isEmpty = false) {given : String}
+    (hm : req.method = .get ∨ req.method = .head) {given : String}
     (hinm : req.header? "if-none-match" = some given)
     (hmatch : Static.matchesEtag given (Static.etagOf r.body) = true) :
-    (answer auth declared req r).status = 304 ∧ (answer auth declared req r).body = .empty ∧
-      (answer auth declared req r).header? "etag" = some (Static.etagOf r.body) := by
-  have hgo : validated (effective auth declared req r) req r := by
-    rcases hm with hm | hm <;> simp [validated, hkeep, hm, hbody]
+    (answer auth declared req .whole r).status = 304 ∧ (answer auth declared req .whole r).body = .empty ∧
+      (answer auth declared req .whole r).header? "etag" = some (Static.etagOf r.body) := by
+  have hgo : validated (effective auth declared req r) req .whole := by
+    rcases hm with hm | hm <;> simp [validated, hkeep, hm]
   obtain ⟨hs, hb, hh⟩ := revalidate_match req (stamp (effective auth declared req r) r) hinm
     (by simpa using hmatch)
   refine ⟨by simp [answer, hgo, hs], by simp [answer, hgo, hb], ?_⟩
@@ -220,13 +245,13 @@ theorem answer_notModified {auth : AuthMode} {declared : Freshness} {req : Reque
 the handler's status and body, with the ETag. -/
 theorem answer_full {auth : AuthMode} {declared : Freshness} {req : Request} {r : Response}
     (hkeep : (effective auth declared req r).stores = true)
-    (hm : req.method = .get ∨ req.method = .head) (hbody : r.body.isEmpty = false)
+    (hm : req.method = .get ∨ req.method = .head)
     (hno : ∀ given, req.header? "if-none-match" = some given →
       Static.matchesEtag given (Static.etagOf r.body) = false) :
-    (answer auth declared req r).status = r.status ∧ (answer auth declared req r).body = r.body ∧
-      (answer auth declared req r).header? "etag" = some (Static.etagOf r.body) := by
-  have hgo : validated (effective auth declared req r) req r := by
-    rcases hm with hm | hm <;> simp [validated, hkeep, hm, hbody]
+    (answer auth declared req .whole r).status = r.status ∧ (answer auth declared req .whole r).body = r.body ∧
+      (answer auth declared req .whole r).header? "etag" = some (Static.etagOf r.body) := by
+  have hgo : validated (effective auth declared req r) req .whole := by
+    rcases hm with hm | hm <;> simp [validated, hkeep, hm]
   have hfull := revalidate_full req (stamp (effective auth declared req r) r) (by simpa using hno)
   have hnone : (stamp (effective auth declared req r) r).headers.find?
       (·.1.toLower == "etag".toLower) = none := by
@@ -243,9 +268,9 @@ theorem answer_full {auth : AuthMode} {declared : Freshness} {req : Request} {r 
 /-- **A public freshness is sent as private** to a request with a cookie or authorization, or from
 an endpoint that is not anonymous, keeping its `max-age`. -/
 theorem answer_private {auth : AuthMode} {maxAge_s : Nat} {shared_s : Option Nat} {req : Request}
-    {r : Response} (hs : r.status = 200) (hc : setsCookie r = false)
+    {part : Part} {r : Response} (hs : r.status = 200) (hc : setsCookie r = false)
     (hdown : auth ≠ .anon ∨ credentialed req = true) :
-    headerValues (answer auth (.publicFor maxAge_s shared_s) req r).headers "cache-control" =
+    headerValues (answer auth (.publicFor maxAge_s shared_s) req part r).headers "cache-control" =
       [(Freshness.privateFor maxAge_s).render] := by
   have he : effective auth (.publicFor maxAge_s shared_s) req r = .privateFor maxAge_s := by
     rcases hdown with h | h <;> simp [effective, hs, hc, h]
@@ -255,9 +280,9 @@ theorem answer_private {auth : AuthMode} {maxAge_s : Nat} {shared_s : Option Nat
 
 /-- **An answer that sets a cookie is never stored**: whatever is declared, it is sent `no-store`,
 with no ETag. -/
-theorem answer_noStore {auth : AuthMode} {declared : Freshness} {req : Request} {r : Response}
-    (hc : setsCookie r = true) :
-    answer auth declared req r = stamp .noStore r := by
+theorem answer_noStore {auth : AuthMode} {declared : Freshness} {req : Request} {part : Part}
+    {r : Response} (hc : setsCookie r = true) :
+    answer auth declared req part r = stamp .noStore r := by
   simp [answer, effective_noStore (Or.inr hc), validated]
 
 end Cache

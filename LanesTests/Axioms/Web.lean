@@ -850,7 +850,8 @@ lanes_gate [
   Lanes.Http.Cache.answer_notModified,
   Lanes.Http.Cache.answer_full,
   Lanes.Http.Cache.answer_private,
-  Lanes.Http.Cache.answer_noStore
+  Lanes.Http.Cache.answer_noStore,
+  Lanes.Http.Cache.answer_head
 ]
 
 -- Lanes.Web.Http.Router.LoopbackSound
