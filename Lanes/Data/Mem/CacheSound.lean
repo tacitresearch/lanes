@@ -39,15 +39,6 @@ time has passed. -/
 @[simp] theorem step_erase (s : List (Entry K V)) (key : K) :
     step cfg s (.erase key) = ((), s.filter (!·.key == key)) := rfl
 
-/-- **The cache never holds more than `capacity` entries**, in every state it reaches. -/
-theorem preserves_bounded : (cache K V cfg).Preserves (fun s => s.length ≤ cfg.capacity) where
-  init := Nat.zero_le _
-  step s op hs := by
-    cases op with
-    | get now_ms key => exact Nat.le_trans (List.length_filter_le _ _) hs
-    | put now_ms key value => exact List.length_take_le _ _
-    | erase key => exact Nat.le_trans (List.length_filter_le _ _) hs
-
 /-- **A get answers only a value held under its key whose time has not passed.** -/
 theorem get_fresh [LawfulBEq K] {s : List (Entry K V)} {now_ms : Nat} {key : K} {value : V}
     (h : (step cfg s (.get now_ms key)).1 = some value) :

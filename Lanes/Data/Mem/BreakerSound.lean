@@ -88,36 +88,8 @@ theorem report_trying_fails {s : State} {until_ms : Nat} (hs : s.phase = .trying
     step cfg s (.report s.ticket now_ms .unanswered) = ((), ⟨s.round + 1, .opened (now_ms + cfg.open_ms)⟩) := by
   rcases s with ⟨r, p⟩; subst hs; simp [step]
 
-/-- The count of failures stays below the threshold. -/
-def Bounded (cfg : Config) (s : State) : Prop :=
-  match s.phase with
-  | .closed n => n < cfg.threshold
-  | .opened _ | .trying _ => True
-
-theorem threshold_pos (cfg : Config) : 0 < cfg.threshold :=
-  Nat.lt_of_lt_of_le Nat.one_pos (Nat.le_max_right _ _)
-
 /-- A breaker set to open after at least one failure opens after that many. -/
 theorem threshold_of_pos {cfg : Config} (h : 0 < cfg.failures) : cfg.threshold = cfg.failures :=
   Nat.max_eq_left h
-
-/-- **The breaker's count of failures stays below its threshold**, in every state it reaches. -/
-theorem preserves_bounded : (breaker cfg).Preserves (Bounded cfg) where
-  init := threshold_pos cfg
-  step s op hs := by
-    rcases s with ⟨r, p⟩
-    cases op with
-    | allow now_ms =>
-      cases p with
-      | closed n => exact hs
-      | opened u | trying u => by_cases h : now_ms < u <;> simp [step, h, Bounded]
-    | report t now_ms outcome =>
-      by_cases ht : t = ⟨r⟩
-      · subst ht
-        cases p <;> cases outcome
-        case closed.unanswered n =>
-          by_cases h : n + 1 < cfg.threshold <;> simp [step, State.ticket, h, Bounded]
-        all_goals simp [step, State.ticket, Bounded, threshold_pos]
-      · simpa [step, State.ticket, ht] using hs
 
 end Lanes.Mem.Breaker

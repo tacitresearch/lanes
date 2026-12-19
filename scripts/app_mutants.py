@@ -20,11 +20,13 @@ starts with its application's, a directory of `examples/`. For each, in that dir
 the file changed and written back however the run ends:
 
 1. `lake build +Proofs.Axioms`, the axiom gate and every proof it imports. A Lean error at a
-   line of `Proofs/` is `proved`: the report names the declarations that stopped building. A
-   proof may stop building because its steps no longer fit the code, not because its statement
-   became false: the report says which proof to read, not that the statement is strong. A
-   Lean error elsewhere is `INVALID`: the mutant does not compile as production code, and is to
-   be rewritten.
+   line of `Proofs/`, or in a theorem the application keeps beside its code (the proof a
+   served memory carries, `Mem.keep m h`, is in a module its server imports, which imports no
+   proofs), is `proved`: the report names the declarations that stopped building. A proof may
+   stop building because its steps no longer fit the code, not because its statement became
+   false: the report says which proof to read, not that the statement is strong. A Lean error
+   elsewhere is `INVALID`: the mutant does not compile as production code, and is to be
+   rewritten.
 2. If the proofs still build, `lake test`. A test that fails, or a file of `Tests/` that no
    longer builds, is `tested`; a run in which every test passes is `SURVIVED`.
 
@@ -901,11 +903,11 @@ def declaration(lines, number):
 
 
 def build_verdict(code, out, limit_s, read=lambda path: []):
-    """How a build of a mutant ended: `passed`; `proved` at a Lean error in `Proofs/`, with the
-    first place and each declaration that stopped building (`read` gives a file's lines);
-    `tested` at one in `Tests/`; `invalid` at one in the application's own code; and `error`
-    when the build fails with no Lean error at a line or for a reason of the machine, which is
-    no kill."""
+    """How a build of a mutant ended: `passed`; `proved` at a Lean error in `Proofs/` or in a
+    theorem of the application's own code, with the first place and each declaration that
+    stopped building (`read` gives a file's lines); `tested` at one in `Tests/` only; `invalid`
+    at one in the application's own code outside a theorem; and `error` when the build fails
+    with no Lean error at a line or for a reason of the machine, which is no kill."""
     if code is None:
         return "error", f"the build had not ended after {limit_s} s"
     if code == 0:
@@ -919,14 +921,19 @@ def build_verdict(code, out, limit_s, read=lambda path: []):
         errors = [t.strip() for t in out.splitlines() if "error" in t]
         return "error", ("the build failed with no Lean error at a line"
                          f" ({errors[0] if errors else 'nothing reported'})")
+    def proof(q, k):
+        return q.startswith("Proofs/") or (
+            not q.startswith("Tests/")
+            and declaration(read(q), k).split(" ", 1)[0] in ("theorem", "lemma"))
     for p, n in places:
-        if not p.startswith(("Proofs/", "Tests/")):
+        if not p.startswith("Tests/") and not proof(p, n):
             return "invalid", f"{p}:{n} does not build: it is no mutant"
-    p, n = places[0]
-    if not p.startswith("Proofs/"):
+    proofs = [(q, k) for q, k in places if proof(q, k)]
+    if not proofs:
+        p, n = places[0]
         return "tested", f"{p}:{n} does not build"
-    stopped = list(dict.fromkeys(declaration(read(q), k) for q, k in places
-                                 if q.startswith("Proofs/")))
+    p, n = proofs[0]
+    stopped = list(dict.fromkeys(declaration(read(q), k) for q, k in proofs))
     more = f", and {len(stopped) - 1} more ({', '.join(stopped[1:])})" if stopped[1:] else ""
     return "proved", f"{p}:{n}, {stopped[0]}{more}"
 

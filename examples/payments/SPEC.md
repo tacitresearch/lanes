@@ -457,7 +457,7 @@ Commands (the top-level write transactions):
         Lanes.Http.Router.endpoints (Shop.Web.router config) ∧
       have lb :=
         Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db
-          (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.none.held;
+          (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.Kept.none;
       (lb.runProgram (Lanes.Http.HandlerM.run (Shop.Web.orderStatus order))).snd =
         Except.ok
           (match db.orders.get order with

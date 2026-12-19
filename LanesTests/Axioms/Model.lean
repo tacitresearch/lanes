@@ -23,7 +23,10 @@ lanes_gate [
 -- Lanes.Model.Mem
 lanes_gate [
   Lanes.Mem.Preserves.invariant,
-  Lanes.Mem.preserves_none
+  Lanes.Mem.preserves_none,
+  Lanes.Mem.preserves_true,
+  Lanes.Mem.Preserves.comap,
+  Lanes.Mem.Kept.invariant
 ]
 
 -- Lanes.Model.Rpc

@@ -169,53 +169,21 @@ def examples (root : System.FilePath) : IO (List String) := do
       found := s!"examples/{entry.fileName}" :: found
   return Generated.sortStrings found
 
-/-- Whether the starts read are one `Mem.held` not applied in full, read as a start whose memory was
-not read. -/
-def partlyStarted (r : List (Option Name × Option Expr × Expr × Option Name)) : Bool :=
-  r.length == 1 && r.all fun (n, st, e, d) => n.isNone && st.isNone && d.isSome
-    && e.getAppFn.isConstOf `Lanes.Mem.held && e.getAppNumArgs < 3
-
-/-- What `Receipt.concludesPreserves` makes of statements about the operations `Op`: whether each
-says what a memory of them keeps within, and if so of which memory and of which memories its
-binders range over. In order: a `Mem.Preserves` of one memory; of the memory a binder names; of it
-under a hypothesis on the binder; of it under a subtype; under a binder its memory does not use;
+/-- Whether `Receipt.concludesPreserves` counts, as a statement of what a memory of the operations
+`Op` keeps within: a `Mem.Preserves` of one; the same under a binder; of a memory a binder names;
 one taken as a hypothesis; its negation; and one of other operations. -/
-def preservesCases (env : Environment) : IO (List (Option Receipt.Kept)) := do
+def preservesCases (env : Environment) : IO (List Bool) := do
+  let ops := mkConst `Op
   let preserves (ops mem : Expr) := mkApp4 (mkConst `Lanes.Mem.Preserves) ops (mkConst `M) mem
     (mkConst `J)
-  let ops := mkConst `Op
   let one := mkConst `one
   let arrow (a b : Expr) := Expr.forallE `h a b .default
-  let overNat (body : Expr) := Expr.forallE `n (mkConst ``Nat) body .default
-  let isZero := mkApp3 (mkConst ``Eq [Level.one]) (mkConst ``Nat) (.bvar 0) (mkNatLit 0)
-  let zeroes := mkApp2 (mkConst ``Subtype [Level.one]) (mkConst ``Nat)
-    (.lam `m (mkConst ``Nat) isZero .default)
-  let ofConfig (arg : Expr) := mkApp (mkConst `ofConfig) arg
   [ preserves ops one,
-    overNat (preserves ops (ofConfig (.bvar 0))),
-    overNat (arrow isZero (preserves ops (ofConfig (.bvar 1)))),
-    Expr.forallE `n zeroes (preserves ops (ofConfig (mkApp3 (mkConst ``Subtype.val [Level.one])
-      (mkConst ``Nat) (.lam `m (mkConst ``Nat) isZero .default) (.bvar 0)))) .default,
-    overNat (preserves ops one),
+    Expr.forallE `n (mkConst ``Nat) (preserves ops one) .default,
+    Expr.forallE `m (mkConst ``Nat) (preserves ops (.bvar 0)) .default,
     arrow (preserves ops one) (mkConst ``True),
     arrow (preserves ops one) (mkConst ``False),
-    preserves (mkConst `Other) one,
-    overNat (arrow (mkConst ``False) (preserves ops (ofConfig (.bvar 1)))),
-    arrow (mkConst ``False) (preserves ops one),
-    overNat (preserves ops (ofConfig (.app (.lam `m (mkConst ``Nat) (mkNatLit 0) .default) (.bvar 0)))),
-    overNat (preserves ops (mkApp2 (mkConst `ofConfig) (.bvar 0) (.bvar 0))),
-    overNat (preserves ops (ofConfig (mkApp (mkConst ``Nat.succ) (.bvar 0)))),
-    overNat (arrow (mkConst ``Empty) (preserves ops (ofConfig (.bvar 1)))),
-    arrow (mkConst ``Empty) (preserves ops one),
-    Expr.forallE `f (arrow (mkConst ``Nat) (mkConst ``Nat)) (overNat (preserves ops
-      (.app (.bvar 1) (.bvar 0)))) .default,
-    Expr.forallE `m (mkConst ``Nat) (preserves ops (.bvar 0)) .default,
-    overNat (mkApp4 (mkConst `Lanes.Mem.Preserves) ops (mkApp (mkConst ``Fin) (.bvar 0)) one
-      (mkConst `J)),
-    Expr.forallE `T (.sort (.succ .zero)) (Expr.forallE `m (mkConst ``Nat)
-      (mkApp4 (mkConst `Lanes.Mem.Preserves) ops (.bvar 1) (.bvar 0) (mkConst `J)) .default)
-      .default ].mapM fun t =>
-    Receipt.concludesPreservesIn env ops t
+    preserves (mkConst `Other) one ].mapM (Receipt.concludesPreservesIn env ops)
 
 /-- A library: `serve` is its server. -/
 def fixture (root : System.FilePath) : Package :=
@@ -248,11 +216,7 @@ def fixtureMemory (root : System.FilePath) : Package :=
     name := "memory"
     imports := [ns]
     roots := [ns ++ `start]
-    gated := [`counter_preserves, `counter_one_preserves, `counter_alias_preserves,
-      `counter_vacuous_preserves, `counter_dropped_preserves, `counter_through_preserves,
-      `counter_empty_preserves, `counter_instance_preserves, `made_preserves, `doubled_preserves, `flag_preserves,
-      `unit_preserves, `alias_state_preserves, `fin_preserves, `gauge_preserves, `level_preserves, `shade_unit_preserves, `tally_preserves, `tallyAlias_preserves, `pile_preserves,
-      `clock_preserves].map (ns ++ ·)
+    gated := [`counter_preserves, `count_true_preserves].map (ns ++ ·)
     scope := { production := (· == ns), own := (ns.isPrefixOf ·), judged := (· == ns) } }
 
 /-- What the type of a definition says of it. -/
@@ -522,11 +486,6 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
   let memoryReceipt ← Receipt.render none memory.name memory.gated memoryFacts
     (analyse memoryFacts memory.roots memory.gated)
   let memoryLines := (memoryReceipt.splitOn "\n").filter (·.startsWith "  - ")
-  let pileOp := mkConst `LanesReach.Fixture.Memory.PileOp
-  let partlyStarts ← Receipt.startedMemories memoryFacts.env
-    #[`LanesReach.Fixture.Memory.pileStarts] pileOp
-  let bareStarts ← Receipt.startedMemories memoryFacts.env
-    #[`LanesReach.Fixture.Memory.bareStarts] pileOp
   let writesTy := Expr.forallE `cfg (.const `Nat [])
     (.mdata {} (mkApp3 (.const `Lanes.App.Writes []) (.const `Nat []) (.const `Nat []) (.const `Nat [])))
     .default
@@ -742,105 +701,33 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
                 ("line 2 is not what `shop --env-example` prints\n  - old\n  + new\n  run "
                   ++ "`lake exe shop --env-example > .env.example` in it and commit it")
             && (Receipt.envExampleHint "shop" none "a\n").any (·.startsWith "there is no `.env.example`")),
-        ("receipt: a memory is kept within by a theorem that concludes a `Mem.Preserves` of its "
-          ++ "operations, under any binders, of every configuration only when its memory, "
-          ++ "beta-reduced, applies its constant to binders only, each once, with any hypothesis "
-          ++ "(one no configuration meets too, and a value of a type not shown inhabited) marked, "
-          ++ "and not by one that takes it as a "
+        ("receipt: a theorem says what a memory keeps within when it concludes a `Mem.Preserves` "
+          ++ "of a memory of its operations, under any binders, and not when it takes one as a "
           ++ "hypothesis, denies it, or is of other operations",
-          let m := Receipt.HeldState.closed (mkConst `M)
-          (← preservesCases siteFacts.env) == [some ⟨some `one, .one, false, m⟩,
-            some ⟨some `ofConfig, .every, false, m⟩, some ⟨some `ofConfig, .every, true, m⟩,
-            some ⟨some `ofConfig, .part, true, m⟩, some ⟨some `one, .one, false, m⟩, none, none, none,
-            some ⟨some `ofConfig, .every, true, m⟩, some ⟨some `one, .one, true, m⟩,
-            some ⟨some `ofConfig, .one, false, m⟩, some ⟨some `ofConfig, .part, false, m⟩,
-            some ⟨some `ofConfig, .part, false, m⟩, some ⟨some `ofConfig, .every, true, m⟩,
-            some ⟨some `one, .one, true, m⟩, some ⟨none, .part, false, m⟩,
-            some ⟨none, .every, false, m⟩, some ⟨some `one, .one, false, .picked⟩,
-            some ⟨none, .every, false, .any⟩]),
-        ("receipt: each router's process memory: its operations, stores, and the state of the memory "
-          ++ "`main` starts, kept within by a theorem of every configuration, only where its "
-          ++ "hypotheses hold (one no configuration meets too, or a subtype's or an empty type's "
-          ++ "value), of the configurations a subtype's "
-          ++ "value or a function allows, of a memory `main` does not start, of one memory only (a "
-          ++ "configuration a beta-redex drops too), of memories holding a state `main` starts "
-          ++ "none of (compared as Lean does) or whose state was not read or its binders pick, of "
-          ++ "a memory when `main` starts two (operations compared as Lean does; of two "
-          ++ "constants, or of one at two configurations) or which one it starts was not read (one "
-          ++ "passed to a function too), or by "
-          ++ "none, with which memory `main` starts marked as there too; operations under another "
-          ++ "name read as those (`Mem.None` as none); none; or not read",
+          (← preservesCases siteFacts.env) == [true, true, true, false, false, false]),
+        ("receipt: each router's process memory: its operations and their stores (under another "
+          ++ "name, read as Lean reads them), that a server takes it only with its proof "
+          ++ "(`Mem.Kept`), and the gated theorems that state a `Mem.Preserves` of a memory of "
+          ++ "them, or that none does; `Mem.None` under another name as none; or not read",
           let fx := "LanesReach.Fixture.Memory"
-          let kept := ", each instance's own and lost when it restarts; kept within by "
-          let one := "**of one memory only**, not of every configuration"
-          let assumes := "**only where its hypotheses hold**"
-          let part := "**of the configurations its memory's arguments allow**, not of every \
-            configuration"
+          let served := ", each instance's own and lost when it restarts; a server takes it only as "
+            ++ "a `Mem.Kept`, with the proof of what its steps keep within; "
+          let kept := s!"gated theorems that state a `Mem.Preserves` of a memory of these "
+            ++ s!"operations: `{fx}.counter_preserves`, `{fx}.count_true_preserves`"
           memoryLines == [
             "  - It has no route.",
-            s!"  - Process memory: `{fx}.CountOp`, its stores `incr`, holding `Nat`{kept}"
-              ++ s!"`{fx}.counter_preserves`, `{fx}.counter_one_preserves` ({assumes}), "
-              ++ s!"`{fx}.counter_alias_preserves` ({assumes}; {part}), "
-              ++ s!"`{fx}.counter_vacuous_preserves` "
-              ++ s!"({assumes}), `{fx}.counter_dropped_preserves` ({one}), "
-              ++ s!"`{fx}.counter_through_preserves` ({part}), `{fx}.counter_empty_preserves` "
-              ++ s!"({assumes}), `{fx}.counter_instance_preserves` ({assumes}), "
-              ++ s!"`{fx}.made_preserves` ({assumes}; {part}), `{fx}.doubled_preserves` "
-              ++ s!"(**of `{fx}.doubled`, which `main` does not start by that name**; {one}), "
-              ++ s!"`{fx}.unit_preserves` (**of memories holding `Unit`: `main` starts none**), "
-              ++ s!"`{fx}.alias_state_preserves`, `{fx}.fin_preserves` (**of memories holding a "
-              ++ "state its binders pick: whether `main` starts one was not read**)",
-            "  - It has no route.",
-            s!"  - Process memory: `{fx}.FlagOp`, its stores `set`, `read`, holding `Bool`{kept}"
-              ++ s!"`{fx}.flag_preserves` ({one}); **`main` starts more than one memory of these "
-              ++ "operations: which one this router is served with was not read**",
-            "  - It has no route.",
-            s!"  - Process memory: `{fx}.GaugeOp`, its stores `read`, holding `Nat`{kept}"
-              ++ s!"`{fx}.gauge_preserves`; **`main` starts more than one memory of these "
-              ++ "operations: which one this router is served with was not read**",
+            s!"  - Process memory: `{fx}.CountOp`, its stores `incr`, `get`{served}{kept}",
             "  - It has no route.",
             "  - Its process memory was not read: its type did not reduce.",
             "  - It has no route.",
-            s!"  - Process memory: `{fx}.KnotOp`, its stores `pull`, holding `Nat`, each instance's "
-              ++ "own and lost when it restarts; **no gated theorem says what it keeps within** "
-              ++ "(`Mem.Preserves`); **`main` starts more than one memory of these operations: which "
-              ++ "one this router is served with was not read**",
-            "  - It has no route.",
-            s!"  - Process memory: `{fx}.LevelOp`, its stores `read`, holding `Nat`{kept}"
-              ++ s!"`{fx}.level_preserves`; **`main` starts more than one memory of these "
-              ++ "operations: which one this router is served with was not read**",
-            "  - It has no route.",
-            s!"  - Process memory: `{fx}.PileOp`, its stores `read`, holding `Nat`{kept}"
-              ++ s!"`{fx}.pile_preserves` ({one}); **which memory `main` starts was not read**",
-            "  - It has no route.",
             "  - Process memory: none",
             "  - It has no route.",
             "  - Process memory: none",
             "  - It has no route.",
-            s!"  - Process memory: `{fx}.TallyAlias`, its stores `read`, holding `Nat`{kept}"
-              ++ s!"`{fx}.tally_preserves` ({one}), `{fx}.tallyAlias_preserves` ({one}); **`main` "
-              ++ "starts more than one memory of these operations: which one this router is served "
-              ++ "with was not read**",
+            s!"  - Process memory: `{fx}.Counting`, its stores `incr`, `get`{served}{kept}",
             "  - It has no route.",
-            s!"  - Process memory: `{fx}.ShadeOp`, its stores `read`, each instance's own and lost "
-              ++ s!"when it restarts; kept within by `{fx}.shade_unit_preserves` (**of memories "
-              ++ "holding `Unit`: whether `main` starts one was not read**); **which memory `main` "
-              ++ "starts was not read**",
-            "  - It has no route.",
-            s!"  - Process memory: `{fx}.TallyOp`, its stores `read`, holding `Nat`{kept}"
-              ++ s!"`{fx}.tally_preserves` ({one}), `{fx}.tallyAlias_preserves` ({one}); **`main` "
-              ++ "starts more than one memory of these operations: which one this router is served "
-              ++ "with was not read**",
-            "  - It has no route.",
-            s!"  - Process memory: `{fx}.TickOp`, its stores `tick`, each instance's own and lost when "
-              ++ "it restarts; **no gated theorem says what it keeps within** (`Mem.Preserves`); "
-              ++ "**which memory `main` starts was not read**",
-            "  - It has no route.",
-            s!"  - Process memory: `{fx}.TimeOp`, its stores `now`{kept}`{fx}.clock_preserves` "
-              ++ s!"({one}); **which memory `main` starts was not read**"]),
-        ("receipt: a `Mem.held` not applied in full, to fewer arguments or none (passed to a "
-          ++ "function), is a start whose memory was not read, and reading it does not panic",
-          partlyStarted partlyStarts && partlyStarted bareStarts),
+            s!"  - Process memory: `{fx}.TickOp`, its stores `tick`{served}**no gated theorem "
+              ++ "states a `Mem.Preserves` of a memory of these operations**"]),
         ("receipt: the same text on each run, with the gated statements and their docstrings, no "
           ++ "timing and no count of lines",
           siteReceipt == siteReceiptAgain

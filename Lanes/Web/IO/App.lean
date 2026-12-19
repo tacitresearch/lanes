@@ -254,7 +254,7 @@ def start {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] 
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
     (workers : List (BoundWorker S E) := [])
     (workers_eq : workers.map (·.worker) = writes.workers := by rfl)
-    (memory : Mem.Held L := by exact Mem.held Mem.none) : IO Running := do
+    (memory : Mem.Kept L := by exact Mem.Kept.none) : IO Running := do
   let _ := workers_eq
   let runningWorkers ← workers.mapM fun bw =>
     Lanes.block (Db.Worker.start bw.worker.lease.jobs bw.worker.workflow store bw.call bw.worker.poll_ms
@@ -306,9 +306,10 @@ structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKin
   workers_eq : workers.map (·.worker) = writes.workers := by rfl
   /-- The router for the public origin (defaults to the router of no sub-router, for worker-only binaries). -/
   router : String → Http.Router S E Cmd C A L := fun _ => Http.Router.of []
-  /-- The process memory each instance keeps (`Mem`), made from the configuration the binary reads
-  at its start, as it starts: none (`Mem.none`) by default, for a router that keeps none. -/
-  memory : Mem.Held L := by exact Mem.held Mem.none
+  /-- The process memory each instance keeps, made from the configuration the binary reads at its
+  start, with the proof of what it keeps within (`Mem.keep m h`): none (`Mem.Kept.none`) by
+  default, for a router that keeps none. -/
+  memory : Mem.Kept L := by exact Mem.Kept.none
   /-- Single-attempt adapter for modelled outside `.call request deadline_ms` steps. -/
   call : C → (deadline_ms : Nat) → IO (Lanes.Rpc.Reply A) := by intro c _; exact Empty.elim c
   /-- The databases the binary links; the store in memory is always there. -/

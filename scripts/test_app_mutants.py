@@ -40,7 +40,8 @@ class Declarations(unittest.TestCase):
 
 
 class Builds(unittest.TestCase):
-    """A failed build is a kill by a proof only at a Lean error in `Proofs/`."""
+    """A failed build is a kill by a proof only at a Lean error in `Proofs/` or in a theorem of the
+    application's own code."""
 
     def verdict(self, out, code=1):
         return app_mutants.build_verdict(code, out, 60, lambda path: PROOFS)
@@ -64,6 +65,14 @@ class Builds(unittest.TestCase):
         out = "error: Chat/Domain.lean:80:4: type mismatch\nerror: build failed"
         self.assertEqual(self.verdict(out)[0], "invalid")
         out = "error: Proofs/Domain.lean:6:2: a\nerror: Chat/Web.lean:3:0: b"
+        self.assertEqual(self.verdict(out)[0], "invalid")
+
+    def test_a_theorem_beside_its_code_that_stops_building_is_proved(self):
+        out = "error: Chat/Web.lean:6:2: unsolved goals\nerror: build failed"
+        self.assertEqual(self.verdict(out), ("proved", "Chat/Web.lean:6, theorem say_visible"))
+        out = "error: Chat/Web.lean:6:2: a\nerror: Tests/Main.lean:4:0: b"
+        self.assertEqual(self.verdict(out), ("proved", "Chat/Web.lean:6, theorem say_visible"))
+        out = "error: Chat/Web.lean:6:2: a\nerror: Chat/Web.lean:1:0: b"
         self.assertEqual(self.verdict(out)[0], "invalid")
 
     def test_a_test_that_does_not_build_is_tested(self):

@@ -123,4 +123,38 @@ def breaker (cfg : Breaker.Config) : Mem Breaker.Op Breaker.State where
   init := ⟨0, .closed 0⟩
   step := Breaker.step cfg
 
+namespace Breaker
+
+/-- The count of failures stays below the threshold. -/
+def Bounded (cfg : Config) (s : State) : Prop :=
+  match s.phase with
+  | .closed n => n < cfg.threshold
+  | .opened _ | .trying _ => True
+
+theorem threshold_pos (cfg : Config) : 0 < cfg.threshold :=
+  Nat.lt_of_lt_of_le Nat.one_pos (Nat.le_max_right _ _)
+
+/-- **The breaker's count of failures stays below its threshold**, in every state it reaches: the
+proof `Mem.keep` takes for a breaker, here beside it so an application's executable code can give
+it. -/
+theorem preserves_bounded {cfg : Config} : (breaker cfg).Preserves (Bounded cfg) where
+  init := threshold_pos cfg
+  step s op hs := by
+    rcases s with ⟨r, p⟩
+    cases op with
+    | allow now_ms =>
+      cases p with
+      | closed n => exact hs
+      | opened u | trying u => by_cases h : now_ms < u <;> simp [breaker, step, h, Bounded]
+    | report t now_ms outcome =>
+      by_cases ht : t = ⟨r⟩
+      · subst ht
+        cases p <;> cases outcome
+        case closed.unanswered n =>
+          by_cases h : n + 1 < cfg.threshold <;> simp [breaker, step, State.ticket, h, Bounded]
+        all_goals simp [breaker, step, State.ticket, Bounded, threshold_pos]
+      · simpa [breaker, step, State.ticket, ht] using hs
+
+end Breaker
+
 end Lanes.Mem

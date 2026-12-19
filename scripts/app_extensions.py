@@ -195,10 +195,10 @@ def app_of(path):
 
 def build_verdict(code, out, read=lambda path: []):
     """How the build of an application ended: `kept` when it passed; `broken` at a Lean error in
-    `Proofs/`, with each declaration that stopped building (`read` gives a file's lines);
-    `invalid` at one elsewhere (its code, its tests, its executable): the extension does not
-    compile; and `error` when it failed with no Lean error at a line or for a reason of the
-    machine."""
+    `Proofs/` or in a theorem of its own code, with each declaration that stopped building
+    (`read` gives a file's lines); `invalid` at one elsewhere (its code, its tests, its
+    executable): the extension does not compile; and `error` when it failed with no Lean error at
+    a line or for a reason of the machine."""
     how, word = app_mutants.build_verdict(code, out, LIMIT_S, read)
     if how == "passed":
         return "kept", "every proof builds"

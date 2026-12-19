@@ -123,3 +123,26 @@ def subRouter : Http.SubRouter Unit Empty Db.NoCmd Unit Unit MirrorCall MirrorRe
 def router : Router := Http.Router.of [subRouter.mount]
 
 end Mirror.Web
+
+namespace Mirror
+
+open Lanes Web
+
+/-- What an instance's memory under `cfg` keeps within: the breaker's count of failures below its
+threshold, and the cache at most `capacity` files. -/
+def Bounded (cfg : MemConfig) (m : MemState) : Prop :=
+  Mem.Breaker.Bounded cfg.breaker m.breaker ∧ m.cache.length ≤ cfg.cache.capacity
+
+/-- **Each step of the mirror's memory keeps it within its bounds**, under every config it reads
+at start. -/
+theorem memory_preserves (cfg : MemConfig) : (memory cfg).Preserves (Bounded cfg) where
+  init := ⟨Mem.Breaker.preserves_bounded.init, Mem.Cache.preserves_bounded.init⟩
+  step
+    | _, .breaker op, ⟨b, c⟩ => ⟨Mem.Breaker.preserves_bounded.step _ op b, c⟩
+    | _, .cache op, ⟨b, c⟩ => ⟨b, Mem.Cache.preserves_bounded.step _ op c⟩
+
+/-- The memory an instance keeps under `cfg`, with the proof of what it keeps within: what `main`
+serves and the tests run (`Mem.keep`). -/
+def kept (cfg : MemConfig) : Mem.Kept MemOp := Mem.keep (memory cfg) (memory_preserves cfg)
+
+end Mirror

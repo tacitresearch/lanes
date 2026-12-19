@@ -329,7 +329,7 @@ Commands (the top-level write transactions):
     r.me = some me →
       have lb :=
         Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db
-          (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.none.held;
+          (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.Kept.none;
       ∀ (posts : List Rookery.Post),
         Lanes.Db.DbM.runQuery
               (Rookery.watchTimelineQuery r.env.config r.now_s me.user.name me.user.session r.params)

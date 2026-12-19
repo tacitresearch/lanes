@@ -195,7 +195,7 @@ there, once the search reaches a state in which it does not hold.
 | :--- | :--- | :--- |
 | Logged tables | Nothing. They are the truth. | Every transaction, in any order (`App.Writes.invariant_sql`) |
 | Unlogged tables | A database crash empties them (`DbState.clearUnlogged`). | `invariant_sql` asks that the invariant survive the emptying |
-| Instance memory (`Lanes.Mem`) | A restart of the instance. Each instance keeps its own. | It starts from `init` on every instance (`Mem.Preserves`) |
+| Instance memory (`Lanes.Mem`) | A restart of the instance. Each instance keeps its own. | It starts from `init` on every instance, and a server takes it only with the proof of what it keeps within (`Mem.Kept`, `Mem.Preserves`) |
 | Redis | Eviction, expiry, failover: the model allows all three by default (`Redis.Model.server`). | Read it as a cache that may forget |
 | Outside services | Their own. A call may go unanswered, or be answered late. | A job's call takes at most one effect per run, at a receiver that honours idempotency keys and keeps them for the run (`Lease.claimedOnly_oncePerRun`). One that expires a key sooner may take the effect twice (`Outside.Idempotent.expire_allows_duplicate`) |
 | Client tokens (`Auth.Box`) | The client may lose one, or send back any it was given, until it expires. | Sealed, and bound to its purpose, scope and expiry |

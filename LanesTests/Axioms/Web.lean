@@ -872,7 +872,8 @@ lanes_gate [
   Lanes.Http.Loopback.send_eq_execProgram,
   Lanes.Http.Loopback.send_of_not_subRoutersDistinct,
   Lanes.Http.Loopback.runProgram_liftMem,
-  Lanes.Http.Loopback.runProgram_liftMem_memory
+  Lanes.Http.Loopback.runProgram_liftMem_memory,
+  Lanes.Http.Loopback.runProgram_mapMem
 ]
 
 -- Lanes.Web.Http.LiveWireSound

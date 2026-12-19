@@ -455,7 +455,7 @@ Commands (the top-level write transactions):
     (db : Shelf.ShelfDb) (me : Lanes.Http.AuthenticatedAs Shelf.Web.SessionUser) (at_s : Nat),
     have lb :=
       Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db
-        (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.none.held;
+        (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.Kept.none;
     ∃ files,
       Lanes.Db.DbM.runQuery (Shelf.listed me.user.member) lb.moment db = Except.ok files ∧
         (lb.runProgram

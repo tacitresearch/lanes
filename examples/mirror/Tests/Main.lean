@@ -36,7 +36,7 @@ def answering (down refusing : List Nat) (d : BucketState) (c : Rpc.Call MirrorC
 `down` unanswered and refusing the calls `refusing`. -/
 def mirror (down : List Nat := []) (refusing : List Nat := []) (cfg : MemConfig := memConfig) :
     Loopback Unit Empty Db.NoCmd MirrorCall MirrorReply MemOp :=
-  Loopback.ofUnit router (Mem.held ((bucket files).fake (answering down refusing))) (Mem.held (memory cfg))
+  Loopback.ofUnit router (Mem.held ((bucket files).fake (answering down refusing))) (kept cfg)
 
 /-- A name one byte longer than any key of S3. -/
 def longName : String := String.ofList (List.replicate 1025 'x')
@@ -168,7 +168,7 @@ def live : IO (List (String × Bool)) := do
       let some setup := (Environment.read setup (vars [])).toOption
         | return [("mirror served: the environment is read", false)]
       let server ← App.start App.Writes.unit router store { port := 0 }
-        (opts := { call := Serve.performCall s3.bucket creds }) (memory := Mem.held (memory setup.memory))
+        (opts := { call := Serve.performCall s3.bucket creds }) (memory := kept setup.memory)
       try
         let fetch (name : String) := Client.fetch server.port (get name)
         let first ← fetch "a"
