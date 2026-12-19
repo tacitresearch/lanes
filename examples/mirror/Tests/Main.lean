@@ -253,24 +253,33 @@ def tries : String :=
     request yet to start"
 
 /-- From `expired`, a state where the cache holds `a` past its time: with no restart since, a
-request finds it expired and fetches it from the bucket anew, and the cache keeps it again. -/
+request finds it expired, calls the bucket and is served `a` from it (a `200` the cache did not
+serve), and the cache keeps `a` again, until a later time. -/
 def refetched (expired : State) : List (Check.Property State) :=
   let old := (heldBy expired).cache.filterMap fun e => if e.key == "a" then some e.until_ms else none
+  let fetched (s : State) := ((answeredFor s).filter fun (name, a) =>
+    name == "a" && a.status == 200 && a.cache == some "miss").length
   safety 3 ++
     [ .sometimes "with no restart since, the expired file is fetched from the bucket anew and \
           cached again" fun s =>
         s.faults.restarts == expired.faults.restarts
+          && expired.nextCall < s.nextCall && fetched expired < fetched s
           && (heldBy s).cache.any fun e => e.key == "a" && old.all (· < e.until_ms) ]
 
 /-- From `trying`, a state where the breaker tries the bucket and the trying call has not gone:
-while it tries, in the same round, at most that one call goes, and a request that misses the cache
-then is refused. -/
+while it tries, in the same round, at most that one call goes, and every request answered then
+but the trying one is served from the cache or refused; and a request that misses the cache then
+is refused. -/
 def oneTry (trying : State) : List (Check.Property State) :=
   let same (s : State) := (heldBy s).breaker == (heldBy trying).breaker
   let refusals (s : State) := ((answered s).filter (·.status == 503)).length
+  let fromBucket (s : State) := ((answered s).filter (·.called)).length
   safety 3 ++
     [ .always "while the breaker tries, no call goes but the trying one" fun s =>
         !same s || s.nextCall ≤ trying.nextCall + 1,
+      .always "while the breaker tries, every request answered but the trying one is served from \
+          the cache or refused" fun s =>
+        !same s || fromBucket s ≤ fromBucket trying + 1,
       .sometimes "the trying call goes" fun s => same s && s.nextCall == trying.nextCall + 1,
       .sometimes "a request that misses the cache while the breaker tries is refused" fun s =>
         same s && refusals trying < refusals s ]

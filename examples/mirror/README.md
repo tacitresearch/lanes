@@ -85,6 +85,8 @@ The tests run the router in `Loopback` against a fake of the bucket built from i
 open the breaker and whose too-large objects do not. They model-check it on one instance with three
 calls unanswered, and on two instances with a restart, the bucket able to refuse any call. A third
 check moves the clock past the cache's time and past the breaker's (`Mirror.ticks`), with a call
-unanswered and a restart. In one run a file expires from the cache and, with no restart since, is
-fetched anew. In another the breaker lets a request try the bucket; in every way that run goes on,
-no other call goes while it tries, and a request that misses the cache meanwhile is refused.
+unanswered and a restart. In one run a file expires from the cache and, with no restart since, a
+request calls the bucket and is served the file from it, and the cache keeps it again. In another
+the breaker lets a request try the bucket; in every way that run goes on, no other call goes while
+it tries and every other request answered meanwhile is served from the cache or refused, and in one
+of them a request that misses the cache is refused.
