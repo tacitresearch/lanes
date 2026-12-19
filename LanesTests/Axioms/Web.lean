@@ -830,6 +830,30 @@ lanes_gate [
   Lanes.Http.AuthScheme.authenticate_eq_extract
 ]
 
+-- Lanes.Web.Http.Cache
+lanes_gate [
+  Lanes.Http.Cache.revalidate_match,
+  Lanes.Http.Cache.revalidate_full,
+  Lanes.Http.Cache.stamp_cacheControl,
+  Lanes.Http.Cache.stamp_etag,
+  Lanes.Http.Cache.stamp_setsCookie,
+  Lanes.Http.Cache.stamp_vary
+]
+
+-- Lanes.Web.Http.Router.Cache
+lanes_gate [
+  Lanes.Http.Cache.mapResponse_safe,
+  Lanes.Http.Cache.answer_safe,
+  Lanes.Http.Cache.effective_isPublic,
+  Lanes.Http.Cache.effective_noStore,
+  Lanes.Http.Cache.effective_declared,
+  Lanes.Http.Cache.answer_notModified,
+  Lanes.Http.Cache.answer_full,
+  Lanes.Http.Cache.answer_private,
+  Lanes.Http.Cache.answer_noStore,
+  Lanes.Http.Cache.answer_head
+]
+
 -- Lanes.Web.Http.Router.LoopbackSound
 lanes_gate [
   Lanes.Http.Loopback.runProgram_read_congr,
@@ -918,7 +942,7 @@ lanes_gate [
   Lanes.Http.Response.readHead_empty_body
 ]
 -- Lanes.Web.Http.Router.EndpointSound
-lanes_gate [Lanes.Http.Endpoint.Kind.answersFaults]
+lanes_gate [Lanes.Http.Endpoint.Kind.answersFaults, Lanes.Http.SubRouter.mountEndpoint_cacheSafe]
 
 -- Lanes.Web.Http.Router.WebSocketSound
 lanes_gate [

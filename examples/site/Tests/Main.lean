@@ -75,6 +75,11 @@ def loopbackTests : IO (List (String × Bool)) :=
     let some etag := css200.header? "etag"
       | return [("site loopback: GET /style.css sends an ETag", false)]
     let css304 ← fetch (Web.stylesheet.request [("if-none-match", etag)])
+    -- The pages are cached as `Web.pageFreshness` says: a matching ETag is answered `304`, a
+    -- cookie makes the page private, and the theme's answer, which sets one, is never stored.
+    let homeTag := Http.Static.etagOf home.body
+    let home304 ← fetch (Web.Routes.home.request () () [("if-none-match", homeTag)])
+    let homeOtherTag ← fetch (Web.Routes.home.request () () [("if-none-match", "\"other\"")])
     let crossPost ← fetch (postTheme "https://evil.example")
     let offSite ← peek fun lb => (lb.send (postTheme testOrigin "//evil.example/x")).2
     -- `back` is a link the site printed, which has no trailing `/` and no query.
@@ -97,6 +102,23 @@ def loopbackTests : IO (List (String × Bool)) :=
           page home (·.elements "a" |>.any (·.attr? "href" == some (Web.Routes.post.link p.slug)))),
       ("site loopback: GET / sends the router's security headers",
         home.header? "x-content-type-options" == some "nosniff"),
+      ("site loopback: GET / with no cookie may be kept by any cache, for a minute and a CDN's ten",
+        home.header? "cache-control" == some Web.pageFreshness.render
+          && Web.pageFreshness.render == "public, max-age=60, s-maxage=600"
+          && home.header? "vary" == some "Cookie, Authorization"
+          && home.header? "etag" == some homeTag),
+      ("site loopback: GET / with its ETag in If-None-Match answers 304 with no body and the same ETag",
+        home304.status == 304 && home304.body.isEmpty && home304.header? "etag" == some homeTag
+          && home304.header? "cache-control" == home.header? "cache-control"),
+      ("site loopback: GET / with another ETag in If-None-Match answers the full page",
+        homeOtherTag.status == 200 && homeOtherTag.body == home.body),
+      ("site loopback: GET / with the theme cookie is private to the browser",
+        homeDark.header? "cache-control" == some "private, max-age=60"
+          && homeDark.header? "vary" == some "Cookie, Authorization" && (homeDark.header? "etag").isSome),
+      ("site loopback: POST /theme, which sets the cookie, is never stored and has no ETag",
+        toggled.header? "cache-control" == some "no-store" && (toggled.header? "etag").isNone),
+      ("site loopback: GET /posts/<slug> of a slug no post has (404) is never stored",
+        noPost.header? "cache-control" == some "no-store"),
       ("site loopback: GET /about answers the about page",
         about.status == 200 && page about (·.elements "h1" |>.any (·.text == "About"))),
       ("site loopback: GET /posts/<slug> answers the post's paragraphs",
@@ -150,6 +172,9 @@ def liveTests : IO (List (String × Bool)) := do
               let themed ← Http.Client.fetch srv.port (postTheme testOrigin)
               let home1 ← Http.Client.fetch srv.port (Web.Routes.home.request () () (sendBack themed))
               let css ← Http.Client.fetch srv.port Web.stylesheet.request
+              let tag := (home0.header? "etag").getD ""
+              let home304 ← Http.Client.fetch srv.port
+                (Web.Routes.home.request () () [("if-none-match", tag)])
               let readyz ← Http.Client.fetch srv.port ready
               checks.set [
                 ("site live: GET / is in the light theme", home0.status == 200 && inTheme home0 .light),
@@ -159,6 +184,14 @@ def liveTests : IO (List (String × Bool)) := do
                     some { theme := .dark }),
                 ("site live: GET / with that cookie is in the dark theme",
                   home1.status == 200 && inTheme home1 .dark),
+                ("site live: GET / is public, with the ETag of its body",
+                  home0.header? "cache-control" == some Web.pageFreshness.render
+                    && tag == Http.Static.etagOf home0.body),
+                ("site live: GET / with its ETag answers 304 with no body",
+                  home304.status == 304 && home304.body.isEmpty && home304.header? "etag" == some tag),
+                ("site live: GET / with the theme cookie is private",
+                  home1.header? "cache-control" == some "private, max-age=60"),
+                ("site live: POST /theme is never stored", themed.header? "cache-control" == some "no-store"),
                 ("site live: GET /style.css answers 200", css.status == 200),
                 ("site live: its readiness path answers 200", readyz.status == 200) ]
             finally Lanes.block srv.stop } []

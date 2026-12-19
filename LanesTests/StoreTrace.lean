@@ -68,7 +68,9 @@ def unseen (recorded : Nat → Option (Outcome E A)) (s : St S E Q A) : List (St
   ++ (app.lateSteps s).map (·.2)
 
 def called (c : Call Q) (s : St S E Q A) : List (St S E Q A) :=
-  (app.startSteps s).filterMap fun (l, s') => if l = .start c then some s' else none
+  (app.startSteps s).filterMap fun (l, s') => match l with
+    | .start x .. => if x = c then some s' else none
+    | _ => none
 
 def replied (reply : Reply E A) (s : St S E Q A) : List (St S E Q A) :=
   s.tasks.zipIdx.flatMap fun (r, i) =>

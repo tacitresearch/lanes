@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.Router.RouteM
+public import Lanes.Web.Http.Cache
 
 /-!
 Route policy: authentication capabilities (`AuthenticatedAs`, `Access`), `AnonCsrf`, fail-closed `RoutePolicy`, `RateLimitPolicy`, `Ctx` (carrying no auth field), `AuthScheme`, and `guard` with its theorems.
@@ -213,6 +214,12 @@ structure RoutePolicy where
   securityHeaders : Bool := true
   /-- Clear a consumed flash cookie on rendered 2xx HTML responses when no new flash was set. -/
   flash : Bool := true
+  /-- What a cache may keep of the route's answers (`Cache.answer`): `none` leaves `Cache-Control`
+  and `ETag` to the handler. Declared, a `200` gets `Cache-Control` from it and, when a cache may keep
+  it, a strong ETag and `304` on a matching `If-None-Match`; a public freshness is sent as private
+  from an endpoint that is not anonymous or to a request with a cookie or authorization, and any
+  answer that sets a cookie or is not `200` is sent `no-store` (`Cache.effective`). -/
+  cache : Option Freshness := none
   deriving DecidableEq, Repr
 
 /-- Policy preset for JSON/Bearer APIs and webhooks (no browser CSRF, no HTML framing headers). -/

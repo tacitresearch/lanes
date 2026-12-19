@@ -29,7 +29,7 @@ instance : BEq State := instBEqOfDecidableEq
 
 /-- The model check of `checked` against `properties`. -/
 def modelCheck : IO Testing.Result := do
-  let report := Check.search (Service.model checked) (properties config) { states_max := 250000 }
+  let report := Check.search (Service.model checked) (properties config) { states_max := 500000 }
     Service.Label.kind
   return .check "counter in the service model: no request takes the count past the limit, with a crash \
     and calls to the store failed and not answered" report (report.render (fun _ => "") reprStr)

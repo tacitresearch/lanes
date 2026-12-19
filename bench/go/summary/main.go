@@ -216,7 +216,11 @@ func main() {
 			if r.DB != nil && l.Responses > 0 {
 				statements = append(statements, r.DB.Statements/float64(l.Responses))
 				attempts = append(attempts, r.DB.Begin/float64(l.Responses))
-				conflicts = append(conflicts, (r.DB.Begin-r.DB.Commit)/float64(l.Responses))
+				// A COMMIT of a transaction an error aborted answers ROLLBACK, and is counted as a
+				// COMMIT statement: the attempts that did not commit are counted from the database's
+				// committed transactions, which also count a few of other sessions (these counts',
+				// autovacuum's), so at least none.
+				conflicts = append(conflicts, max(0, r.DB.Begin-r.DB.XactCommit)/float64(l.Responses))
 			}
 			if l.Requests > 0 {
 				failed := float64(l.Non2xx) / float64(l.Requests)
