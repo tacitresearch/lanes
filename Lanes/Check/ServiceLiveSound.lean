@@ -193,7 +193,7 @@ theorem next_stepped {s b : State X S A R D} {l : Label X A OE} (h : (l, b) ∈ 
         rcases List.mem_append.mp h₁ with h₁ | h₁
         · exact .old h₁
         · exact .inl (mem_launch h₁).2.1⟩
-    obtain ⟨x, k, -, -, ⟨-, rfl⟩ | ⟨-, -, rfl⟩⟩ := (mem_startSteps app).mp h <;> exact hstart x k
+    obtain ⟨x, k, -, ⟨-, -, rfl⟩ | ⟨-, -, -, rfl⟩⟩ := (mem_startSteps app).mp h <;> exact hstart x k
   · simp only [Setup.taskSteps, List.mem_flatMap] at h
     obtain ⟨⟨r, i⟩, hmem, h⟩ := h
     exact stepTask_stepped app (List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp hmem)) h

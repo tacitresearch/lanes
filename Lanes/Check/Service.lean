@@ -293,6 +293,13 @@ inductive How (A : Type) where
   | stepped
   deriving DecidableEq, Hashable, Repr
 
+/-- Where a start comes from: one of the tasks to start once (`Setup.todo`), which it takes
+off them, or one the application starts anew (`Setup.recur`). -/
+inductive Origin where
+  | todo
+  | recur
+  deriving DecidableEq, Hashable, Repr
+
 /-- A task's identity: its start and its number. -/
 def Running.key {X S A M : Type} (r : Running X S A M) : X × Nat := (r.start, r.id)
 
@@ -335,8 +342,8 @@ end State
 (`Running.id`); a transaction that may commit late by the identity it is kept under; and an
 instance by its number. -/
 inductive Label (X A OE : Type) where
-  /-- `x` starts on instance `inst`. -/
-  | start (x : X) (inst : Nat)
+  /-- `x` starts, from `origin`, on instance `inst`. -/
+  | start (x : X) (origin : Origin) (inst : Nat)
   /-- The task `x` numbered `task` takes a step. -/
   | step (task : Nat) (x : X) (how : How A)
   | crash (task : Nat) (x : X)
@@ -468,12 +475,12 @@ def startable (s : State X S A R D M) : List X :=
 /-- A task may start on any instance. -/
 def startSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M) :=
   (s.todo.eraseDups.flatMap fun x => app.instanceIds.map fun k =>
-      (.start x k,
+      (.start x .todo k,
         { s with todo := s.todo.erase x
                  tasks := s.tasks ++ launch s.held s.now_ms k [x] }))
     ++ (if s.tasks.length < app.tasks_max then
       (app.recur s.db s.now_ms (s.tasks.map (·.start))).flatMap fun x => app.instanceIds.map fun k =>
-        (.start x k, { s with tasks := s.tasks ++ launch s.held s.now_ms k [x] })
+        (.start x .recur k, { s with tasks := s.tasks ++ launch s.held s.now_ms k [x] })
     else [])
 
 def storeFaults (s : State X S A R D M) (i : Nat) (r : Running X S A M)
@@ -630,7 +637,7 @@ def fairness (app : Setup X S E Q A R D OE L M) : Fairness (State X S A R D M) (
       ++ (s.tasks.zipIdx.filter fun (r, i) => !(app.stepTask s i r).isEmpty).map (fun (r, _) => .run r.start r.id)
       ++ (if (app.tickSteps s).isEmpty then [] else [.tick])
   takes
-    | .start x _, .start y => x == y
+    | .start x .., .start y => x == y
     | .step j x _, .run y k => j == k && x == y
     | .tick _, .tick => true
     | .start .., .run .. | .start .., .tick | .step .., .start _ | .step .., .tick

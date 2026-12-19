@@ -162,10 +162,10 @@ def identityTests : List (String × Bool) :=
   let shown (t : Check.Trace St MemLabel) := t.render (fun _ => "") reprStr
   let traces := one.witnesses.map (·.2)
   let restarting := app 1 2 { restarts := 1 }
-  let onOne := replay restarting [.start 0 1]
+  let onOne := replay restarting [.start 0 .todo 1]
   let twice := { app 2 1 with todo := [0, 0] }
   let order : List MemLabel :=
-    [.start 0 0, .start 0 0, .step 0 0 .stepped, .step 0 0 .ran, .step 1 0 .stepped, .step 1 0 .ran]
+    [.start 0 .todo 0, .start 0 .todo 0, .step 0 0 .stepped, .step 0 0 .ran, .step 1 0 .stepped, .step 1 0 .ran]
   let live := Check.live (Service.model meetApp) (Service.fairness meetApp) [bothMeet]
   [ ("Service.model: two runs that differ only in their instance print different traces",
       one.ok && match traces with
@@ -184,6 +184,11 @@ def identityTests : List (String × Bool) :=
         (eventApp.next eventApp.init).filterMap fun (l', s) => if l' == l then some s else none
       match after (.event () [0] 0), after (.event () [1] 0) with
         | [s₀], [s₁] => s₀.tasks.map (·.start) == [0] && s₁.tasks.map (·.start) == [1]
+        | _, _ => false),
+    ("Service.model: a start pending and offered anew gives each its own label",
+      let both := { app 1 1 with recur := fun _ _ _ => [0] }
+      match replay both [.start 0 .todo 0], replay both [.start 0 .recur 0] with
+        | [s₀], [s₁] => s₀.todo.isEmpty && s₁.todo == [0] && s₀.tasks.length == 1 && s₁.tasks.length == 1
         | _, _ => false),
     ("Service.fairness: two identical requests on two instances are each owed their steps",
       live.failure.isNone && live.complete) ]

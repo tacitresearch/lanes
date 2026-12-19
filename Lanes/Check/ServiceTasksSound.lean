@@ -491,7 +491,7 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
     (hfits : p.fits s'.db = true) : p.Holds s' := by
   simp only [Setup.next, List.mem_append] at hstep
   rcases hstep with ((((((hstep | hstep) | hstep) | hstep) | hstep) | hstep) | hstep) | hstep
-  · obtain ⟨x, k, -, -, ⟨hx, rfl⟩ | ⟨-, hx, rfl⟩⟩ := (mem_startSteps app).mp hstep
+  · obtain ⟨x, k, -, ⟨-, hx, rfl⟩ | ⟨-, -, hx, rfl⟩⟩ := (mem_startSteps app).mp hstep
     · have hx' : x ∈ app.todo := h.todo x (List.mem_eraseDups.mp hx)
       refine h.add p (xs := [x]) rfl launch_fresh (launch_map_start ..) h.world (fun _ hz => hz) (fun y hy => ?_)
         (List.pairwise_singleton ..) rfl (fun _ ht => ht) fun y hy => (List.erase_subset ..) hy

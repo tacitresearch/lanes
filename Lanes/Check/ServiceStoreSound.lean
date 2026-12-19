@@ -150,7 +150,7 @@ theorem next_commits {s s' : State X S A R D M} {l : Label X A OE} (h : (l, s') 
         app.left r = .txn c k ∧ c.run moment (ids firstId) 0 s.db = .ok (a, s'.db, used) := by
   simp only [Setup.next, List.mem_append] at h
   rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
-  · obtain ⟨_, _, -, -, ⟨-, rfl⟩ | ⟨-, -, rfl⟩⟩ := (mem_startSteps app).mp h <;> exact .inl rfl
+  · obtain ⟨_, _, -, ⟨-, -, rfl⟩ | ⟨-, -, -, rfl⟩⟩ := (mem_startSteps app).mp h <;> exact .inl rfl
   · simp only [Setup.taskSteps, List.mem_flatMap] at h
     obtain ⟨⟨r, i⟩, -, h⟩ := h
     rcases stepTask_commits app h with hdb | ⟨β, c, k, a, used, heq, hrun⟩

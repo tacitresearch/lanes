@@ -69,7 +69,7 @@ def unseen (recorded : Nat → Option (Outcome E A)) (s : St S E Q A) : List (St
 
 def called (c : Call Q) (s : St S E Q A) : List (St S E Q A) :=
   (app.startSteps s).filterMap fun (l, s') => match l with
-    | .start x _ => if x = c then some s' else none
+    | .start x .. => if x = c then some s' else none
     | _ => none
 
 def replied (reply : Reply E A) (s : St S E Q A) : List (St S E Q A) :=

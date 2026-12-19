@@ -273,7 +273,7 @@ def observe (s : State X S A R D) (l : Service.Label X A OE) (b : Service.State 
 def baseSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
   (lv.served.next s.base).filterMap fun (l, b) =>
     match l with
-    | .start x _ =>
+    | .start x .. =>
       match lv.sub? x with
       | some c =>
         if (s.clients[c]?).any (fun k => k.due && !k.fetching) then

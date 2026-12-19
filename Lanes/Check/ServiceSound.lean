@@ -291,23 +291,23 @@ theorem mem_restartSteps {s s' : State X S A R D M} {l : Label X A OE} :
 
 /-- A start step: a task to start, or one the application starts anew, starts on one instance. -/
 theorem mem_startSteps {s s' : State X S A R D M} {l : Label X A OE} :
-    (l, s') ∈ app.startSteps s ↔ ∃ x k, k ∈ app.instanceIds ∧ l = .start x k ∧
-      ((x ∈ s.todo.eraseDups ∧
+    (l, s') ∈ app.startSteps s ↔ ∃ x k, k ∈ app.instanceIds ∧
+      ((l = .start x .todo k ∧ x ∈ s.todo.eraseDups ∧
           s' = { s with todo := s.todo.erase x
                         tasks := s.tasks ++ launch s.held s.now_ms k [x] }) ∨
-        (s.tasks.length < app.tasks_max ∧ x ∈ app.recur s.db s.now_ms (s.tasks.map (·.start)) ∧
+        (l = .start x .recur k ∧ s.tasks.length < app.tasks_max ∧ x ∈ app.recur s.db s.now_ms (s.tasks.map (·.start)) ∧
           s' = { s with tasks := s.tasks ++ launch s.held s.now_ms k [x] })) := by
   simp only [Setup.startSteps, List.mem_append, List.mem_flatMap, List.mem_map, Prod.mk.injEq]
   constructor
   · rintro (⟨x, hx, k, hk, rfl, rfl⟩ | h)
-    · exact ⟨x, k, hk, rfl, .inl ⟨hx, rfl⟩⟩
+    · exact ⟨x, k, hk, .inl ⟨rfl, hx, rfl⟩⟩
     · split at h
       · next hlt =>
         simp only [List.mem_flatMap, List.mem_map, Prod.mk.injEq] at h
         obtain ⟨x, hx, k, hk, rfl, rfl⟩ := h
-        exact ⟨x, k, hk, rfl, .inr ⟨hlt, hx, rfl⟩⟩
+        exact ⟨x, k, hk, .inr ⟨rfl, hlt, hx, rfl⟩⟩
       · simp at h
-  · rintro ⟨x, k, hk, rfl, ⟨hx, rfl⟩ | ⟨hlt, hx, rfl⟩⟩
+  · rintro ⟨x, k, hk, ⟨rfl, hx, rfl⟩ | ⟨rfl, hlt, hx, rfl⟩⟩
     · exact .inl ⟨x, hx, k, hk, rfl, rfl⟩
     · refine .inr ?_
       simp only [hlt, ite_true, List.mem_flatMap, List.mem_map, Prod.mk.injEq]
@@ -319,7 +319,7 @@ theorem next_db (hpres : ∀ t x, PreservesProgram I (app.runProgram t x)) {s s'
     (hcrash : ∀ s, I s → I (DbState.clearUnlogged s) := by intro s h; exact h) : I s'.db := by
   simp only [Setup.next, List.mem_append] at h
   rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
-  · obtain ⟨_, _, -, -, ⟨-, rfl⟩ | ⟨-, -, rfl⟩⟩ := (mem_startSteps app).mp h <;> exact hs
+  · obtain ⟨_, _, -, ⟨-, -, rfl⟩ | ⟨-, -, -, rfl⟩⟩ := (mem_startSteps app).mp h <;> exact hs
   · simp only [Setup.taskSteps, List.mem_flatMap] at h
     obtain ⟨_, -, h⟩ := h
     exact stepTask_db app hpres hs h
@@ -440,7 +440,7 @@ theorem next_mems {s s' : State X S A R D M} {l : Label X A OE} (h : (l, s') ∈
         s'.mems = s.mems.set k (some (app.mem.step (app.memOf s k) op).2) := by
   simp only [Setup.next, List.mem_append] at h
   rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
-  · obtain ⟨_, _, -, -, ⟨-, rfl⟩ | ⟨-, -, rfl⟩⟩ := (mem_startSteps app).mp h <;> exact .inl rfl
+  · obtain ⟨_, _, -, ⟨-, -, rfl⟩ | ⟨-, -, -, rfl⟩⟩ := (mem_startSteps app).mp h <;> exact .inl rfl
   · simp only [Setup.taskSteps, List.mem_flatMap] at h
     obtain ⟨⟨r, _⟩, -, h⟩ := h
     rcases stepTask_mems app h with h | ⟨β, op, h⟩
@@ -592,7 +592,7 @@ theorem next_within [LawfulBEq X] (hfollow : ∀ x r, (app.follow x r).length �
   unfold Within at hs ⊢
   simp only [Setup.next, List.mem_append] at h
   rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
-  · obtain ⟨x, _, -, -, ⟨hx, rfl⟩ | ⟨hlt, -, rfl⟩⟩ := (mem_startSteps app).mp h
+  · obtain ⟨x, _, -, ⟨-, hx, rfl⟩ | ⟨-, hlt, -, rfl⟩⟩ := (mem_startSteps app).mp h
     · have hmem : x ∈ s.todo := List.mem_eraseDups.mp hx
       have hpos : 0 < s.todo.length := List.length_pos_of_mem hmem
       simp only [List.length_append, length_launch, List.length_singleton,
@@ -724,7 +724,7 @@ theorem next_owed {s s' : State X S A R D M} {l : Label X A OE} (h : (l, s') ∈
     owed s' ≤ owed s ∧ (l.role = .fault → owed s' < owed s) := by
   simp only [Setup.next, List.mem_append] at h
   rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
-  · obtain ⟨_, _, -, rfl, ⟨-, rfl⟩ | ⟨-, -, rfl⟩⟩ := (mem_startSteps app).mp h <;>
+  · obtain ⟨_, _, -, ⟨rfl, -, rfl⟩ | ⟨rfl, -, -, rfl⟩⟩ := (mem_startSteps app).mp h <;>
       simp [owed, Label.role]
   · simp only [Setup.taskSteps, List.mem_flatMap] at h
     obtain ⟨_, -, h⟩ := h
@@ -904,7 +904,7 @@ theorem next_distinct {s s' : State X S A R D M} {l : Label X A OE} (h : Distinc
     (hstep : (l, s') ∈ app.next s) : Distinct s' := by
   simp only [Setup.next, List.mem_append] at hstep
   rcases hstep with ((((((hstep | hstep) | hstep) | hstep) | hstep) | hstep) | hstep) | hstep
-  · obtain ⟨_, _, -, -, ⟨-, rfl⟩ | ⟨-, -, rfl⟩⟩ := (mem_startSteps app).mp hstep <;>
+  · obtain ⟨_, _, -, ⟨-, -, rfl⟩ | ⟨-, -, -, rfl⟩⟩ := (mem_startSteps app).mp hstep <;>
       exact h.launch rfl rfl
   · simp only [Setup.taskSteps, List.mem_flatMap] at hstep
     obtain ⟨⟨r, i⟩, hmem, hstep⟩ := hstep
@@ -950,18 +950,18 @@ end Identity
 
 /-- What fairness owes a start is what a start step starts, on some instance. -/
 theorem startable_iff {s : State X S A R D M} {x : X} :
-    x ∈ app.startable s ↔ ∃ k s', (Label.start x k, s') ∈ app.startSteps s := by
+    x ∈ app.startable s ↔ ∃ o k s', (Label.start x o k, s') ∈ app.startSteps s := by
   constructor
   · intro h
     simp only [Setup.startable, List.mem_append] at h
     rcases h with h | h
-    · exact ⟨0, _, (mem_startSteps app).mpr ⟨x, 0, zero_mem_instanceIds app, rfl, .inl ⟨h, rfl⟩⟩⟩
+    · exact ⟨.todo, 0, _, (mem_startSteps app).mpr ⟨x, 0, zero_mem_instanceIds app, .inl ⟨rfl, h, rfl⟩⟩⟩
     · split at h
       · next hlt =>
-        exact ⟨0, _, (mem_startSteps app).mpr ⟨x, 0, zero_mem_instanceIds app, rfl, .inr ⟨hlt, h, rfl⟩⟩⟩
+        exact ⟨.recur, 0, _, (mem_startSteps app).mpr ⟨x, 0, zero_mem_instanceIds app, .inr ⟨rfl, hlt, h, rfl⟩⟩⟩
       · simp at h
-  · rintro ⟨_, _, h⟩
-    obtain ⟨y, _, -, hl, ⟨hy, -⟩ | ⟨hlt, hy, -⟩⟩ := (mem_startSteps app).mp h
+  · rintro ⟨_, _, _, h⟩
+    obtain ⟨y, _, -, ⟨hl, hy, -⟩ | ⟨hl, hlt, hy, -⟩⟩ := (mem_startSteps app).mp h
     · injection hl with hl; subst hl
       exact List.mem_append_left _ hy
     · injection hl with hl; subst hl
