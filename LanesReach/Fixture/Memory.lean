@@ -2,8 +2,9 @@ import Lanes.Web.Http.Router.Endpoint
 import Lanes.Model.Mem
 
 /-! Routers that keep process memory, for the receipt's memory lines: one kept within by a theorem
-of every configuration, by one of the configurations its hypothesis allows, and by one of a memory
-`main` does not start; one by a theorem of one memory only; one by a theorem whose memory `main`
+of every configuration, by ones of the configurations a hypothesis or a subtype's name allows, and
+by one of a memory `main` does not start; one by a theorem of one memory only, of two memories
+`main` starts; one by a theorem whose memory `main`
 starts is not read; one by none; one whose type does not reduce; and one that keeps none. -/
 
 namespace LanesReach.Fixture.Memory
@@ -26,6 +27,13 @@ theorem counter_preserves (by_ : Nat) : (counter by_).Preserves (fun _ => True) 
 theorem counter_one_preserves (by_ : Nat) (_h : by_ = 1) : (counter by_).Preserves (fun _ => True) :=
   ⟨trivial, fun _ _ _ => trivial⟩
 
+/-- A count that goes up by one, under a name for the subtype that says so. -/
+abbrev OneStep := {n : Nat // n = 1}
+
+/-- **The count is kept within** when it goes up by one, said by its configuration's type. -/
+theorem counter_alias_preserves (by_ : OneStep) : (counter by_.val).Preserves (fun _ => True) :=
+  ⟨trivial, fun _ _ _ => trivial⟩
+
 /-- A count that goes up by two, which `main` names but does not start. -/
 def doubled : Mem CountOp Nat :=
   { init := 0, step := fun n op => match op with | .incr => (n + 2, n + 2) }
@@ -44,6 +52,10 @@ def flag : Mem FlagOp Bool :=
 
 /-- **The flag is kept within**, of the one flag. -/
 theorem flag_preserves : flag.Preserves (fun _ => True) := ⟨trivial, fun _ _ _ => trivial⟩
+
+/-- A flag that is never set, which `main` starts beside `flag`. -/
+def unset : Mem FlagOp Bool :=
+  { init := false, step := fun b op => match op with | .set => ((), b) | .read => (b, b) }
 
 /-- The operations of a clock no theorem keeps. -/
 inductive TickOp : Type → Type where
@@ -83,11 +95,12 @@ def hidden : Hidden := (Http.Router.of [] : Http.Router Unit Empty Db.NoCmd Empt
 
 attribute [irreducible] Hidden
 
-/-- The application's `main`: it reaches each router, starts the count that goes up by one and the
-flag, and names the doubled count and the clock without starting them. -/
+/-- The application's `main`: it reaches each router, starts the count that goes up by one and
+both flags, and names the doubled count and the clock without starting them. -/
 def start : List Unit :=
   [(fun _ => ()) counted, (fun _ => ()) flagged, (fun _ => ()) ticked, (fun _ => ()) plain,
     (fun _ => ()) hidden, (fun _ => ()) timed, (fun _ => ()) (Mem.held (counter 1)),
-    (fun _ => ()) (Mem.held flag), (fun _ => ()) doubled, (fun _ => ()) clock]
+    (fun _ => ()) (Mem.held flag), (fun _ => ()) (Mem.held unset), (fun _ => ()) doubled,
+    (fun _ => ()) clock]
 
 end LanesReach.Fixture.Memory

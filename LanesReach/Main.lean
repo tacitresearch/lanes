@@ -224,8 +224,8 @@ def fixtureMemory (root : System.FilePath) : Package :=
     name := "memory"
     imports := [ns]
     roots := [ns ++ `start]
-    gated := [`counter_preserves, `counter_one_preserves, `doubled_preserves, `flag_preserves,
-      `clock_preserves].map (ns ++ ·)
+    gated := [`counter_preserves, `counter_one_preserves, `counter_alias_preserves,
+      `doubled_preserves, `flag_preserves, `clock_preserves].map (ns ++ ·)
     scope := { production := (· == ns), own := (ns.isPrefixOf ·), judged := (· == ns) } }
 
 /-- What the type of a definition says of it. -/
@@ -718,21 +718,24 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
             some ⟨some `ofConfig, .allowed⟩, some ⟨some `ofConfig, .allowed⟩, some ⟨some `one, .one⟩,
             none, none, none]),
         ("receipt: each router's process memory: its operations, stores, and the state of the memory "
-          ++ "`main` starts, kept within by a theorem of every configuration, of the configurations its "
-          ++ "hypothesis allows, of a memory `main` does not start, of one memory only, of a memory "
-          ++ "when which one `main` starts was not read, or by none; none; or not read",
+          ++ "`main` starts, kept within by a theorem of every configuration, of the configurations a "
+          ++ "hypothesis or a subtype's name allows, of a memory `main` does not start, of one memory "
+          ++ "only, of a memory when `main` starts two or which one it starts was not read, or by "
+          ++ "none; none; or not read",
           let fx := "LanesReach.Fixture.Memory"
           let kept := ", each instance's own and lost when it restarts; kept within by "
           let one := "**of one memory only**, not of every configuration"
+          let allowed := "**of the configurations its hypotheses allow**, not of every configuration"
           memoryLines == [
             "  - It has no route.",
             s!"  - Process memory: `{fx}.CountOp`, its stores `incr`, holding `Nat`{kept}"
-              ++ s!"`{fx}.counter_preserves`, `{fx}.counter_one_preserves` (**of the configurations "
-              ++ s!"its hypotheses allow**, not of every configuration), `{fx}.doubled_preserves` "
+              ++ s!"`{fx}.counter_preserves`, `{fx}.counter_one_preserves` ({allowed}), "
+              ++ s!"`{fx}.counter_alias_preserves` ({allowed}), `{fx}.doubled_preserves` "
               ++ s!"(**of `{fx}.doubled`, which `main` does not start by that name**; {one})",
             "  - It has no route.",
             s!"  - Process memory: `{fx}.FlagOp`, its stores `set`, `read`, holding `Bool`{kept}"
-              ++ s!"`{fx}.flag_preserves` ({one})",
+              ++ s!"`{fx}.flag_preserves` ({one}); **`main` starts more than one memory of these "
+              ++ "operations: which one this router is served with was not read**",
             "  - It has no route.",
             "  - Its process memory was not read: its type did not reduce.",
             "  - It has no route.",
