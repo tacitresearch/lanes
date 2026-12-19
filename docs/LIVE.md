@@ -175,9 +175,13 @@ The response to a live query carries up to three headers:
 - A span covers a key that it holds or whose cells its conditions admit, and a range whose every
   condition is one of its own. Then every commit that touches what the response read touches
   the watch (`Lanes.Http.Live.covered_touches`). A range whose bounds moved is watched again.
-- `Live.Options.sessionOf` (`Request → Option String`, wired automatically by `Http.Site.serve`
-  from the router's session) returns `none` for public/unauthenticated routes and `some session`
-  for authenticated sessions. When `some session` is present, the caller's session identity is
+- A request's session is what `Live.Options.sessionOf` (`Request → Option String`) finds, else
+  the session cookie one of the router's sub-routers' auth schemes verifies (`Router.sessionOf`,
+  the first that finds one); the server combines the two (`Router.liveOptions`), so an app with a
+  cookie scheme binds its tokens with no wiring. A bearer header or no credential has no session.
+  Where two sub-routers' cookie schemes both find a session in one request, it is the first's,
+  whichever served the page; an app with two such schemes gives `sessionOf` to choose.
+  When there is one, the caller's session identity is
   bound as AEAD associated data so a leaked token cannot be replayed by another session. Open
   streams re-check both the stateless `sessionOf` identity and token expiry on each pull, and when
   `Http.Router.liveCheckSession` is configured, background polling checks DB-backed session
@@ -228,7 +232,7 @@ Server-Sent Events over `GET /_lanes/live?sub=<handle>`:
 - **Each client's share.** One client holds at most a share of the streams and watches on an
   instance (`Db.Live.Config`), so no one client fills `conns_max` or `watches_max` and stops live
   updates for everyone else (`Lanes.Db.Live.opened_of_room`, `Lanes.Db.Live.watch_of_room`). A
-  client is its session, where `Live.Options.sessionOf` finds one, held to
+  client is its session, where the server finds one (`Router.liveOptions`), held to
   `conns_per_session_max` (16) streams and `watches_per_session_max` (256) watches; else the
   address the request came from, read through the router's trusted proxies (`Router.proxy`, none by
   default; an IPv6 address counts by its `/64`, an IPv4-mapped one as IPv4), held to the larger

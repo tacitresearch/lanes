@@ -40,13 +40,13 @@ def settings (s : Setup) (secrets : Secrets) (origin : String) : Web.Settings :=
     password := { cost := s.cost, pepper := secrets.pepper.val }, origin }
 
 /-- The router's options beyond `App.run`'s: live tokens signed with the session key when no
-`LANES_LIVE_KEY` is given, and each live stream bound to the session that opened it. -/
+`LANES_LIVE_KEY` is given. The server binds each to the session its page was fetched under, which
+the router's browser scheme reads (`Http.Router.liveOptions`). -/
 def routerOptions (ws : Web.Settings) (base : Http.RouterOptions := {}) : Http.RouterOptions :=
   { base with
     live :=
       { base.live with
-        keys := if base.live.keys.isEmpty then ws.keys.current :: ws.keys.previous else base.live.keys
-        sessionOf := fun req => ((Web.browserAuth ws).extract req).bind (·.sessionKey?) } }
+        keys := if base.live.keys.isEmpty then ws.keys.current :: ws.keys.previous else base.live.keys } }
 
 /-- Rookery with no router and no database driver: what `secrets` asks which store is chosen. -/
 def base (s : Setup) : App.Config RookeryDb RookeryError Cmd :=

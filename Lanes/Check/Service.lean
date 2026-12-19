@@ -680,7 +680,8 @@ structure Routes (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   wsMessages : List WebSocket.Message := []
 
 /-- The routes as a server with live keys serves `request` at `now_s`: a live query's token is
-the one the server mints (`Live.Shell.mint`). -/
+the one the server mints (`Live.Shell.mint`) under `opts`, which for a router are the options the
+server runs (`Http.Router.liveOptions`), its sessions included. -/
 def Routes.serving {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A : Type} {L : Type → Type}
     (rt : Routes S E Cmd OQ OA C A L) (opts : Live.Options) (keys : Auth.Keys)
     (now_s : Nat) (request : Request) : Routes S E Cmd OQ OA C A L :=
