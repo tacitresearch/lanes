@@ -2,8 +2,9 @@ import Lanes.Web.Http.Router.Endpoint
 import Lanes.Model.Mem
 
 /-! Routers that keep process memory, for the receipt's memory lines: one kept within by a theorem
-of every configuration, one by a theorem of one memory only, one by none, one whose type does not
-reduce, and one that keeps none. -/
+of every configuration, by one of the configurations its hypothesis allows, and by one of a memory
+`main` does not start; one by a theorem of one memory only; one by a theorem whose memory `main`
+starts is not read; one by none; one whose type does not reduce; and one that keeps none. -/
 
 namespace LanesReach.Fixture.Memory
 
@@ -21,6 +22,17 @@ def counter (by_ : Nat) : Mem CountOp Nat :=
 theorem counter_preserves (by_ : Nat) : (counter by_).Preserves (fun _ => True) :=
   ⟨trivial, fun _ _ _ => trivial⟩
 
+/-- **The count is kept within** when it goes up by one. -/
+theorem counter_one_preserves (by_ : Nat) (_h : by_ = 1) : (counter by_).Preserves (fun _ => True) :=
+  ⟨trivial, fun _ _ _ => trivial⟩
+
+/-- A count that goes up by two, which `main` names but does not start. -/
+def doubled : Mem CountOp Nat :=
+  { init := 0, step := fun n op => match op with | .incr => (n + 2, n + 2) }
+
+/-- **The doubled count is kept within.** -/
+theorem doubled_preserves : doubled.Preserves (fun _ => True) := ⟨trivial, fun _ _ _ => trivial⟩
+
 /-- The operations of a flag. -/
 inductive FlagOp : Type → Type where
   | set : FlagOp Unit
@@ -37,11 +49,25 @@ theorem flag_preserves : flag.Preserves (fun _ => True) := ⟨trivial, fun _ _ _
 inductive TickOp : Type → Type where
   | tick : TickOp Nat
 
+/-- The operations of a clock that `main` does not start by `Mem.held`. -/
+inductive TimeOp : Type → Type where
+  | now : TimeOp Nat
+
+/-- A clock. -/
+def clock : Mem TimeOp Nat :=
+  { init := 0, step := fun n op => match op with | .now => (n, n + 1) }
+
+/-- **The clock is kept within.** -/
+theorem clock_preserves : clock.Preserves (fun _ => True) := ⟨trivial, fun _ _ _ => trivial⟩
+
 /-- A router whose memory a theorem of every configuration keeps. -/
 def counted : Http.Router Unit Empty Db.NoCmd Empty Empty CountOp := Http.Router.of []
 
 /-- A router whose memory a theorem of one memory only keeps. -/
 def flagged : Http.Router Unit Empty Db.NoCmd Empty Empty FlagOp := Http.Router.of []
+
+/-- A router whose memory a theorem keeps, of a memory `main` does not start by `Mem.held`. -/
+def timed : Http.Router Unit Empty Db.NoCmd Empty Empty TimeOp := Http.Router.of []
 
 /-- A router whose memory no theorem keeps. -/
 def ticked : Http.Router Unit Empty Db.NoCmd Empty Empty TickOp := Http.Router.of []
@@ -57,9 +83,11 @@ def hidden : Hidden := (Http.Router.of [] : Http.Router Unit Empty Db.NoCmd Empt
 
 attribute [irreducible] Hidden
 
-/-- The application's `main`: it reaches each router. -/
+/-- The application's `main`: it reaches each router, starts the count that goes up by one and the
+flag, and names the doubled count and the clock without starting them. -/
 def start : List Unit :=
   [(fun _ => ()) counted, (fun _ => ()) flagged, (fun _ => ()) ticked, (fun _ => ()) plain,
-    (fun _ => ()) hidden]
+    (fun _ => ()) hidden, (fun _ => ()) timed, (fun _ => ()) (Mem.held (counter 1)),
+    (fun _ => ()) (Mem.held flag), (fun _ => ()) doubled, (fun _ => ()) clock]
 
 end LanesReach.Fixture.Memory

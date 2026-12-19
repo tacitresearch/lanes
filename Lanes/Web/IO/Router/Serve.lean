@@ -959,7 +959,8 @@ private def Shell.wsClosed (sh : Shell S E Cmd C A L) (id : ReqId) : BaseIO Unit
 each stream's source stepped on the core, and stateless `Endpoint.ws` WebSocket sessions. Fails
 closed at startup if two sub-routers share a name (`Router.subRoutersDistinct`) or any two mounted
 endpoints do (`Router.duplicateNames`). The process keeps one copy of the application's `memory`
-(none by default), at its start, which every core steps. -/
+(none by default), which every core steps. It starts at `Mem.init`, whatever state `memory` holds:
+every boot starts cold. -/
 def Site.serveBackend (router : Router S E Cmd C A L)
     (backend : Cores.Backend S E Cmd)
     (opts : RouterOptions C A L := by exact {})
@@ -1021,7 +1022,7 @@ def Site.serveBackend (router : Router S E Cmd C A L)
           wsEpoch.modify (· + 1)
       | none => pure (pure ())
     let samples ← Std.Mutex.new ({} : PublicSnapshot.Cache)
-    let cell := MemCell.ofRef memory (← IO.mkRef memory.now)
+    let cell := MemCell.ofRef memory (← IO.mkRef memory.mem.init)
     return {
       prepare := Router.lowercaseHeaders
       metrics := opts.metrics

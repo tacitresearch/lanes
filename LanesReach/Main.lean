@@ -170,23 +170,28 @@ def examples (root : System.FilePath) : IO (List String) := do
   return Generated.sortStrings found
 
 /-- What `Receipt.concludesPreserves` makes of statements about the operations `Op`: whether each
-says what a memory of them keeps within, and if so whether of every memory its binders range over.
-In order: a `Mem.Preserves` of one memory; of the memory a binder names; under a binder its memory
-does not use; one taken as a hypothesis; its negation; and one of other operations. -/
-def preservesCases (env : Environment) : IO (List (Option Bool)) := do
+says what a memory of them keeps within, and if so of which memory and of which memories its
+binders range over. In order: a `Mem.Preserves` of one memory; of the memory a binder names; of it
+under a hypothesis on the binder; of it under a subtype; under a binder its memory does not use;
+one taken as a hypothesis; its negation; and one of other operations. -/
+def preservesCases (env : Environment) : IO (List (Option Receipt.Kept)) := do
   let preserves (ops mem : Expr) := mkApp4 (mkConst `Lanes.Mem.Preserves) ops (mkConst `M) mem
     (mkConst `J)
   let ops := mkConst `Op
   let one := mkConst `one
   let arrow (a b : Expr) := Expr.forallE `h a b .default
   let overNat (body : Expr) := Expr.forallE `n (mkConst ``Nat) body .default
+  let isZero := mkApp3 (mkConst ``Eq [Level.one]) (mkConst ``Nat) (.bvar 0) (mkNatLit 0)
+  let zeroes := mkApp2 (mkConst ``Subtype [Level.one]) (mkConst ``Nat)
+    (.lam `m (mkConst ``Nat) isZero .default)
   [ preserves ops one,
     overNat (preserves ops (mkApp (mkConst `ofConfig) (.bvar 0))),
+    overNat (arrow isZero (preserves ops (mkApp (mkConst `ofConfig) (.bvar 1)))),
+    Expr.forallE `n zeroes (preserves ops (mkApp (mkConst `ofConfig) (.bvar 0))) .default,
     overNat (preserves ops one),
     arrow (preserves ops one) (mkConst ``True),
     arrow (preserves ops one) (mkConst ``False),
-    preserves (mkConst `Other) one ].mapM fun t =>
-      return (← Receipt.concludesPreservesIn env ops t).map (·.2)
+    preserves (mkConst `Other) one ].mapM fun t => Receipt.concludesPreservesIn env ops t
 
 /-- A library: `serve` is its server. -/
 def fixture (root : System.FilePath) : Package :=
@@ -219,7 +224,8 @@ def fixtureMemory (root : System.FilePath) : Package :=
     name := "memory"
     imports := [ns]
     roots := [ns ++ `start]
-    gated := [`counter_preserves, `flag_preserves].map (ns ++ ·)
+    gated := [`counter_preserves, `counter_one_preserves, `doubled_preserves, `flag_preserves,
+      `clock_preserves].map (ns ++ ·)
     scope := { production := (· == ns), own := (ns.isPrefixOf ·), judged := (· == ns) } }
 
 /-- What the type of a definition says of it. -/
@@ -706,26 +712,37 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
             && (Receipt.envExampleHint "shop" none "a\n").any (·.startsWith "there is no `.env.example`")),
         ("receipt: a memory is kept within by a theorem that concludes a `Mem.Preserves` of its "
           ++ "operations, under any binders, of every configuration only when its memory depends on "
-          ++ "them, and not by one that takes it as a hypothesis, denies it, or is of other operations",
-          (← preservesCases siteFacts.env) == [some false, some true, some false, none, none, none]),
-        ("receipt: each router's process memory: its operations, stores and state, kept within by a "
-          ++ "theorem of every configuration, by one of one memory only, or by none; none; or not read",
+          ++ "them and no hypothesis or subtype restricts them, and not by one that takes it as a "
+          ++ "hypothesis, denies it, or is of other operations",
+          (← preservesCases siteFacts.env) == [some ⟨some `one, .one⟩, some ⟨some `ofConfig, .every⟩,
+            some ⟨some `ofConfig, .allowed⟩, some ⟨some `ofConfig, .allowed⟩, some ⟨some `one, .one⟩,
+            none, none, none]),
+        ("receipt: each router's process memory: its operations, stores, and the state of the memory "
+          ++ "`main` starts, kept within by a theorem of every configuration, of the configurations its "
+          ++ "hypothesis allows, of a memory `main` does not start, of one memory only, of a memory "
+          ++ "when which one `main` starts was not read, or by none; none; or not read",
           let fx := "LanesReach.Fixture.Memory"
           let kept := ", each instance's own and lost when it restarts; kept within by "
+          let one := "**of one memory only**, not of every configuration"
           memoryLines == [
             "  - It has no route.",
             s!"  - Process memory: `{fx}.CountOp`, its stores `incr`, holding `Nat`{kept}"
-              ++ s!"`{fx}.counter_preserves`",
+              ++ s!"`{fx}.counter_preserves`, `{fx}.counter_one_preserves` (**of the configurations "
+              ++ s!"its hypotheses allow**, not of every configuration), `{fx}.doubled_preserves` "
+              ++ s!"(**of `{fx}.doubled`, which `main` does not start by that name**; {one})",
             "  - It has no route.",
             s!"  - Process memory: `{fx}.FlagOp`, its stores `set`, `read`, holding `Bool`{kept}"
-              ++ s!"`{fx}.flag_preserves` (**of one memory only**, not of every configuration)",
+              ++ s!"`{fx}.flag_preserves` ({one})",
             "  - It has no route.",
             "  - Its process memory was not read: its type did not reduce.",
             "  - It has no route.",
             "  - Process memory: none",
             "  - It has no route.",
             s!"  - Process memory: `{fx}.TickOp`, its stores `tick`, each instance's own and lost when "
-              ++ "it restarts; **no gated theorem says what it keeps within** (`Mem.Preserves`)"]),
+              ++ "it restarts; **no gated theorem says what it keeps within** (`Mem.Preserves`)",
+            "  - It has no route.",
+            s!"  - Process memory: `{fx}.TimeOp`, its stores `now`{kept}`{fx}.clock_preserves` "
+              ++ s!"({one}); **which memory `main` starts was not read**"]),
         ("receipt: the same text on each run, with the gated statements and their docstrings, no "
           ++ "timing and no count of lines",
           siteReceipt == siteReceiptAgain
