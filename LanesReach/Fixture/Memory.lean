@@ -6,7 +6,8 @@ of every configuration, by ones that take a hypothesis (one no configuration mee
 memory takes its configuration through a subtype's value, a function or a beta-redex that drops it,
 by one that takes a value of an empty type, and by one of a memory `main` does not start; one by a
 theorem of one memory only, of two memories `main` starts; one of a memory `main` starts at two
-configurations; one by a theorem whose memory `main` starts is not read; one by none; one whose type
+configurations, and one two helpers start at a variable each; one kept by a theorem of the
+memories a binder makes; one by a theorem whose memory `main` starts is not read; one by none; one whose type
 does not reduce; and one that keeps none. -/
 
 namespace LanesReach.Fixture.Memory
@@ -59,6 +60,12 @@ theorem counter_empty_preserves (by_ : Nat) (e : Empty) :
     (counter by_).Preserves (fun _ => True) :=
   e.elim
 
+/-- **A count a binder makes is kept within**, for a configuration of a type that has none: of
+the memories that binder can be, not of every count. -/
+theorem made_preserves (f : Empty → Mem CountOp Nat) (x : Empty) :
+    (f x).Preserves (fun _ => True) :=
+  x.elim
+
 /-- A count that goes up by two, which `main` names but does not start. -/
 def doubled : Mem CountOp Nat :=
   { init := 0, step := fun n op => match op with | .incr => (n + 2, n + 2) }
@@ -94,6 +101,24 @@ def gauge (at_ : Nat) : Mem GaugeOp Nat :=
 theorem gauge_preserves (at_ : Nat) : (gauge at_).Preserves (fun _ => True) :=
   ⟨trivial, fun _ _ _ => trivial⟩
 
+/-- The operations of a level. -/
+inductive LevelOp : Type → Type where
+  | read : LevelOp Nat
+
+/-- A level that reads `at_`. -/
+def level (at_ : Nat) : Mem LevelOp Nat :=
+  { init := at_, step := fun n op => match op with | .read => (n, n) }
+
+/-- **The level is kept within**, whatever it reads. -/
+theorem level_preserves (at_ : Nat) : (level at_).Preserves (fun _ => True) :=
+  ⟨trivial, fun _ _ _ => trivial⟩
+
+/-- One helper that starts a level at the configuration it is given. -/
+def startLevel (at_ : Nat) : Mem.Held LevelOp := Mem.held (level at_)
+
+/-- Another, written as the first is, which `main` gives another configuration. -/
+def startLevelAgain (at_ : Nat) : Mem.Held LevelOp := Mem.held (level at_)
+
 /-- The operations of a clock no theorem keeps. -/
 inductive TickOp : Type → Type where
   | tick : TickOp Nat
@@ -114,6 +139,9 @@ def counted : Http.Router Unit Empty Db.NoCmd Empty Empty CountOp := Http.Router
 
 /-- A router whose memory `main` starts at two configurations. -/
 def gauged : Http.Router Unit Empty Db.NoCmd Empty Empty GaugeOp := Http.Router.of []
+
+/-- A router whose memory two helpers start, each at the configuration it is given. -/
+def leveled : Http.Router Unit Empty Db.NoCmd Empty Empty LevelOp := Http.Router.of []
 
 /-- A router whose memory a theorem of one memory only keeps. -/
 def flagged : Http.Router Unit Empty Db.NoCmd Empty Empty FlagOp := Http.Router.of []
@@ -142,6 +170,7 @@ def start : List Unit :=
     (fun _ => ()) hidden, (fun _ => ()) timed, (fun _ => ()) (Mem.held (counter 1)),
     (fun _ => ()) (Mem.held flag), (fun _ => ()) (Mem.held unset), (fun _ => ()) doubled,
     (fun _ => ()) clock, (fun _ => ()) gauged, (fun _ => ()) (Mem.held (gauge 1)),
-    (fun _ => ()) (Mem.held (gauge 100))]
+    (fun _ => ()) (Mem.held (gauge 100)), (fun _ => ()) leveled, (fun _ => ()) (startLevel 1),
+    (fun _ => ()) (startLevelAgain 2)]
 
 end LanesReach.Fixture.Memory

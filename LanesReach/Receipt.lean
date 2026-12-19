@@ -528,12 +528,12 @@ private def subRoutersOf (facts : Facts) (isSub : Name → Bool) (c : Name) : Li
 
 /-- Of which memories a gated theorem says `Mem.Preserves`. -/
 inductive Coverage where
-  /-- Of every memory its constant makes: its memory, beta-reduced, applies the constant to binders
+  /-- Of every memory its constant makes: its memory, beta-reduced, applies a constant to binders
   of its statement only, each once (a configuration read at startup), or is a binder. -/
   | every
   /-- Of the memories its memory's arguments allow: it names its binders otherwise, such as through
-  a function of them, a field of one (a subtype's value) or one twice, so which configurations it
-  covers was not read. -/
+  a function of them, a field of one (a subtype's value), one twice, or a binder that makes it, so
+  which configurations it covers was not read. -/
   | part
   /-- Of one memory only: its memory, beta-reduced, names none of its binders. -/
   | one
@@ -569,9 +569,11 @@ def concludesPreserves (ops type : Expr) : MetaM (Option Kept) :=
     unless concl.isAppOfArity `Lanes.Mem.Preserves 4 && concl.getArg! 0 == ops do return none
     let mem ← Core.betaReduce (← instantiateMVars (concl.getArg! 2))
     let args := mem.getAppArgs
+    -- A memory a binder makes (`f x`) is of the memories that binder can be: not every one.
+    let made := mem.getAppFn.isConst || (args.isEmpty && xs.contains mem)
     let coverage :=
       if !xs.any (mem.containsFVar ·.fvarId!) then .one
-      else if args.all xs.contains && args.toList.eraseDups.length == args.size then .every
+      else if made && args.all xs.contains && args.toList.eraseDups.length == args.size then .every
       else .part
     let assumes ← xs.anyM fun x => do
       let ty ← Meta.inferType x
@@ -619,19 +621,23 @@ private def memoryOf (c : Name) (gated : List Name) : MetaM (Option (Option MemL
 
 /-- The memories of the operations `ops` that the definitions `defs` start: each `Mem.held` of one
 (or `Mem.Held.mk`), by the constant the memory applies (`none` when it applies none), the state it
-holds (`none` when that names a variable of the definition), and the memory as written, so that two
-of one constant at two configurations are two. -/
+holds (`none` when that names a variable of the definition), and the memory as written, with the
+definition it is written in when it names a variable of it. So two of one constant at two
+configurations are two, and so are two at a variable in two definitions, whatever their names;
+two written alike in one definition are one, since each subterm is read once. -/
 def startedMemories (env : Environment) (defs : Array Name) (ops : Expr) :
-    IO (List (Option Name × Option Expr × Expr)) := do
-  let found ← IO.mkRef (#[] : Array (Option Name × Option Expr × Expr))
+    IO (List (Option Name × Option Expr × Expr × Option Name)) := do
+  let found ← IO.mkRef (#[] : Array (Option Name × Option Expr × Expr × Option Name))
   for d in defs do
     let some (.defnInfo info) := env.find? d | continue
     info.value.forEach fun e => do
       unless e.isAppOfArity `Lanes.Mem.held 3 || e.isAppOfArity `Lanes.Mem.Held.mk 4 do return
       unless e.getArg! 0 == ops do return
       let state := e.getArg! 1
-      let entry := ((e.getArg! 2).getAppFn.constName?,
-        if state.hasLooseBVars || state.hasFVar then none else some state, e.getArg! 2)
+      let mem := e.getArg! 2
+      let entry := (mem.getAppFn.constName?,
+        if state.hasLooseBVars || state.hasFVar then none else some state, mem,
+        if mem.hasLooseBVars || mem.hasFVar then some d else none)
       found.modify fun acc => if acc.contains entry then acc else acc.push entry
   return (← found.get).toList
 
@@ -750,8 +756,8 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
       let holding := if states.isEmpty then "" else ", holding " ++ ", ".intercalate states.toList
       -- Which memories `main` starts is read only when each it starts applies a constant.
       let read := !started.isEmpty && started.all (·.1.isSome)
-      -- Two memories `main` starts are two when they differ as written: two constants, or one at
-      -- two configurations, or at arguments not read (a variable of the definition).
+      -- Two memories `main` starts are two when they differ as written (two constants, or one at
+      -- two configurations), or name variables of two definitions.
       let several := (started.map (·.2.2)).eraseDups.length > 1
       let notes := fun (k : Kept) =>
         (match k.memory with

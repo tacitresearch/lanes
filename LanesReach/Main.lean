@@ -200,7 +200,10 @@ def preservesCases (env : Environment) : IO (List (Option Receipt.Kept)) := do
     overNat (preserves ops (mkApp2 (mkConst `ofConfig) (.bvar 0) (.bvar 0))),
     overNat (preserves ops (ofConfig (mkApp (mkConst ``Nat.succ) (.bvar 0)))),
     overNat (arrow (mkConst ``Empty) (preserves ops (ofConfig (.bvar 1)))),
-    arrow (mkConst ``Empty) (preserves ops one) ].mapM fun t =>
+    arrow (mkConst ``Empty) (preserves ops one),
+    Expr.forallE `f (arrow (mkConst ``Nat) (mkConst ``Nat)) (overNat (preserves ops
+      (.app (.bvar 1) (.bvar 0)))) .default,
+    Expr.forallE `m (mkConst ``Nat) (preserves ops (.bvar 0)) .default ].mapM fun t =>
     Receipt.concludesPreservesIn env ops t
 
 /-- A library: `serve` is its server. -/
@@ -236,8 +239,8 @@ def fixtureMemory (root : System.FilePath) : Package :=
     roots := [ns ++ `start]
     gated := [`counter_preserves, `counter_one_preserves, `counter_alias_preserves,
       `counter_vacuous_preserves, `counter_dropped_preserves, `counter_through_preserves,
-      `counter_empty_preserves, `doubled_preserves, `flag_preserves, `gauge_preserves,
-      `clock_preserves].map (ns ++ ·)
+      `counter_empty_preserves, `made_preserves, `doubled_preserves, `flag_preserves,
+      `gauge_preserves, `level_preserves, `clock_preserves].map (ns ++ ·)
     scope := { production := (· == ns), own := (ns.isPrefixOf ·), judged := (· == ns) } }
 
 /-- What the type of a definition says of it. -/
@@ -734,7 +737,7 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
             some ⟨some `ofConfig, .every, true⟩, some ⟨some `one, .one, true⟩,
             some ⟨some `ofConfig, .one, false⟩, some ⟨some `ofConfig, .part, false⟩,
             some ⟨some `ofConfig, .part, false⟩, some ⟨some `ofConfig, .every, true⟩,
-            some ⟨some `one, .one, true⟩]),
+            some ⟨some `one, .one, true⟩, some ⟨none, .part, false⟩, some ⟨none, .every, false⟩]),
         ("receipt: each router's process memory: its operations, stores, and the state of the memory "
           ++ "`main` starts, kept within by a theorem of every configuration, only where its "
           ++ "hypotheses hold (one no configuration meets too), of the configurations a subtype's "
@@ -755,7 +758,7 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
               ++ s!"`{fx}.counter_alias_preserves` ({part}), `{fx}.counter_vacuous_preserves` "
               ++ s!"({assumes}), `{fx}.counter_dropped_preserves` ({one}), "
               ++ s!"`{fx}.counter_through_preserves` ({part}), `{fx}.counter_empty_preserves` "
-              ++ s!"({assumes}), `{fx}.doubled_preserves` "
+              ++ s!"({assumes}), `{fx}.made_preserves` ({part}), `{fx}.doubled_preserves` "
               ++ s!"(**of `{fx}.doubled`, which `main` does not start by that name**; {one})",
             "  - It has no route.",
             s!"  - Process memory: `{fx}.FlagOp`, its stores `set`, `read`, holding `Bool`{kept}"
@@ -767,6 +770,10 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
               ++ "operations: which one this router is served with was not read**",
             "  - It has no route.",
             "  - Its process memory was not read: its type did not reduce.",
+            "  - It has no route.",
+            s!"  - Process memory: `{fx}.LevelOp`, its stores `read`, holding `Nat`{kept}"
+              ++ s!"`{fx}.level_preserves`; **`main` starts more than one memory of these "
+              ++ "operations: which one this router is served with was not read**",
             "  - It has no route.",
             "  - Process memory: none",
             "  - It has no route.",
