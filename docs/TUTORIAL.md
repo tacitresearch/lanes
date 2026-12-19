@@ -22,7 +22,7 @@ lanes new my-app
 cd my-app
 ```
 
-The standalone `lanes` binary pins `lakefile.toml` to its own release tag (`v0.2.0`) by default so
+The standalone `lanes` binary pins `lakefile.toml` to its own release tag (`v0.3.0`) by default so
 `lake` downloads prebuilt release artifacts automatically (override with `--rev <tag>` or pass
 `--lanes-path <dir>` when developing against a local Lanes checkout).
 
