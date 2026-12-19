@@ -162,21 +162,22 @@ documented (`TRUST.md`).
 | :--- | :--- | :--- |
 | **Concurrency** | A transaction runs alone; a step of process memory (`Lanes.Mem`) is one atomic update of one cell. | A hot row is a conflict, and memory is each instance's own, never shared. |
 | **Calls and effects** | A `TxnM` touches one database and makes no outside call, by its type. | A call happens between transactions (`HandlerM.call`), never inside one. An effect that must follow a commit is a job row in the same transaction (the outbox), run later by a worker under a lease. |
-| **Leases** | A worker records a result only under the lease it holds; a stale holder's finish changes nothing (`Lease.finish_uncounted`). | Clock skew between workers is not proved away: the idempotency key (`Jobs.Run.key`) is the backstop. |
+| **Leases** | A worker records a result only under the lease it holds: a stale holder's finish leaves the database as it was (`Jobs.Queue.finishWith_run`) and runs no `onAnswer` (`Lease.finish_uncounted`). | Clock skew between workers is not proved away: the idempotency key (`Jobs.Run.key`) is the backstop. |
 | **WebSockets** | A socket is a pure state machine (`WsProgram`): a state, a step per message, and what it watches. | It has no actors or mailboxes, and its cursor is lost with the connection. |
 | **Purity** | Handlers, reads, transactions, views and workers return effects as data. Functions are total and fail closed. | The time and randomness are inputs: a request carries its arrival time (`Request.arrived_ms`), a transaction reads its `Moment`, and a handler asks for bytes as a step (`HandlerM.randomBytes`). |
 | **Types** | A path is parsed once at the edge; a read route cannot write to the database, since its commands are `Db.NoCmd` (`Http.Endpoint.read`); tables are typed (`lanes_data`). | Requests become types before any logic, and schema changes are migrations. |
 | **Bounds** | Every queue, cache and batch has a limit, and a full one refuses (`Http.Gate.admit_bounded`, `503`). The model is finite: faults are counted (`Check.Service.Faults`) and searches capped (`states_max`). | A spike is shed rather than queued without limit, and a model check covers what its bounds reach. |
 | **Durability** | Processes are crash-only and every boot is cold. What matters past a restart is in the database, or in a sealed client token (`Auth.Box`). | No warm caches survive a deploy, and there are no read replicas: one database is the truth. |
 
-The model is not kinder than reality. `Check.Service.model` keeps every fault on:
+The model is not kinder than reality. `Check.Service.model` runs each of these faults, as many
+times as a check's budget for it says (`Check.Service.Faults`, none unless given):
 - crashes and restarts of an instance;
-- store calls that fail or may have committed;
-- commits that land late;
+- store calls that fail, or that may have committed and whose commit lands late;
 - database crashes;
 - outside calls with no answer.
 
-A property that holds only when nothing fails does not pass.
+A property that holds only when nothing fails does not pass a check that gives these a budget, as
+the examples' model checks do.
 
 ### Every place state lives has a reset
 
