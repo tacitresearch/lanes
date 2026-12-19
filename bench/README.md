@@ -33,6 +33,10 @@ The database servers answer each request with one transaction on PostgreSQL at `
   `get` of the connection's own row (`LanesDb.lean`).
 - `lanes-db-write`: a `DbM` `TxnM` `get` and `upsert` of the connection's own row.
 - `lanes-db-contend`: `lanes-db-write` with one row for every connection.
+- `lanes-db-contend-append`: one counter for every connection, kept as rows (issue #1334): a
+  request inserts one row of `+1` under a fresh id (`TableRef.insertFresh`) and reads none.
+- `lanes-db-contend-sharded`: one counter for every connection, kept as 16 rows: a request adds
+  one to the row its transaction's `Moment` draws.
 - `lanes-db-read-live`: `lanes-db-read` as a live route (`docs/LIVE.md`): each read also reads
   its snapshot and encrypts a watch token, on the core's loop.
 - `lanes-db-write-live`: `lanes-db-write` on a live table: each write also inserts a row of its
@@ -115,9 +119,10 @@ the rate (lowest, highest, and (highest − lowest) / median):
   (`/proc/<pid>/stat`), its context switches a request, its peak RSS (`VmHWM`) and its threads;
 - the load generator's own CPU time, as cores: near the number of its CPUs, it is the limit;
 - for a database server, the CPU time and the context switches of PostgreSQL's processes over
-  the same window, and what PostgreSQL's `pg_stat_statements` counted over the whole run: the
-  statements, the attempts (`BEGIN`) and the conflicts (attempts that did not commit), each a
-  request;
+  the same window, and what PostgreSQL counted over the whole run: the statements and the
+  attempts (`BEGIN`) of `pg_stat_statements`, and the conflicts, the attempts less the
+  transactions `pg_stat_database` committed (a `COMMIT` of an aborted transaction is a
+  statement that commits nothing), each a request;
 - other CPU: the CPU time spent on the server's and the load generator's CPUs by anything but
   the two and the kernel's threads, and how many other GitHub Actions jobs were on the machine.
   A run with another job, or with more than `IDLE_CORES` (1) cores of other CPU, is marked
@@ -191,6 +196,33 @@ jobs. On `ubuntu-latest` (4 vCPUs) the workflow runs, but its numbers are no res
 
 The warm machine is a c7a.16xlarge (64 vCPUs); unless noted otherwise (as in the 2-vCPU devbox
 runs below), each result is three runs of 10 s after a 1 s warm-up, medians.
+
+### One hot counter: appended rows serve 5.8 times as many as one row
+
+2026-12-19, commit `69a547eb5be1` with the two servers added, on a 4-vCPU KVM container (`Intel(R)
+Xeon(R) Processor @ 2.30GHz`, Linux 6.18.44, PostgreSQL 16.15, Lean `v4.37.0-rc1`), idle.
+`SERVER_CPUS=0`, `LOAD_CPUS=1-2`, `DB_CPUS=3`, `POOL` 64, three runs of 10 s after a 1 s
+warm-up, medians, no run disturbed. One run on one machine: read the ratios. Requests a second at
+1 / 16 / 64 connections; the rest at 64, but for requests answered `503` over the three runs, at
+16 / 64.
+
+| server | req/s (1 / 16 / 64) | p99 ms | attempts/req | conflicts/req | PostgreSQL CPU µs/req | `503`s (16 / 64) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `lanes-db-write` (own rows) | 2,426 / 7,274 / 7,280 | 15.7 | 1.000 | 0.000 | 133.8 | 0 / 0 |
+| `lanes-db-contend` (one row) | 2,509 / 2,227 / 2,010 | 140.6 | 2.255 | 1.428 | 311.0 | 1,897 / 10,592 |
+| `lanes-db-contend-sharded` (16 rows) | 2,775 / 5,578 / 4,596 | 133.8 | 1.693 | 0.712 | 212.8 | 39 / 2,627 |
+| `lanes-db-contend-append` (a row a request) | 3,345 / 12,122 / 11,682 | 24.8 | 1.092 | 0.091 | 79.7 | 1 / 89 |
+
+- Appending serves 5.8 times as many as one row at 64 connections, and more than separate rows
+  do: it sends three statements a request where a get and an upsert send four, and reads no row.
+  Its inserts still conflict at times: an insert reads that its key is free, and the fresh ids
+  of requests at once share pages of the key's index, by which `SERIALIZABLE` tracks reads. 9%
+  of requests ran again, and 89 of 361,258 were answered `503`.
+- 16 rows serve 2.3 times as many as one at 64 connections. Two requests of 64 draw the same
+  row often: 0.7 conflicts a request, and 2,627 `503`s over the three runs against 10,592.
+- What these do not measure: reading the count. A sharded counter reads 16 rows. An appended one
+  sums every row appended to it, so its read grows with its writes until a worker folds them
+  into one.
 
 ### v0.1 on 32 cores, with Go's reads `READ ONLY`
 

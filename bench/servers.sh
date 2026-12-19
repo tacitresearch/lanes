@@ -7,14 +7,16 @@ ALL_SERVERS=(go1 go tcp tcp-park std std-unlimited lanes lanes-handler
 
 # The servers whose routes run one transaction on PostgreSQL each. run.sh runs them when they are
 # named, and starts a PostgreSQL for them. -read is one get, -write a get and an upsert of the
-# connection's own row, and -contend the same on one row for every connection. pgx's default
+# connection's own row, and -contend the same on one row for every connection; -contend-append
+# counts on that one counter by appending a row a request, and -contend-sharded by adding to one
+# of its 16 rows (issue #1334). pgx's default
 # and Lanes' driver prepare a statement once per connection; -exec is Go parsing each statement
 # at each use; -pipe is -exec with BEGIN sent with the first statement and COMMIT with the
 # last; -begin is the default with BEGIN sent with the first statement, which is what Lanes'
 # driver sends. POOL connections to PostgreSQL at most.
 DB_SERVERS=(go-db-read go-db-write go-db-contend go-db-read-exec go-db-write-exec
   go-db-read-pipe go-db-write-pipe go-db-read-begin go-db-write-begin lanes-db-read lanes-db-write lanes-db-contend
-  lanes-db-read-live lanes-db-write-live)
+  lanes-db-contend-append lanes-db-contend-sharded lanes-db-read-live lanes-db-write-live)
 # The hot-row servers (issue #533) are hot-<impl>-<workload>: HOT_IMPLS below, each request adding
 # one to a key's counter at SERIALIZABLE; the workload says which key (server_load_args): one
 # key, eight, Zipf's law of exponent 1.1 over 1,024, or each connection its own.
@@ -50,7 +52,7 @@ server_argv() {
     lanes) SERVER=("$bin/benchLanes" "$port") ;;
     lanes-par) SERVER=("$bin/benchLanes" "$port" "cores=$cores") ;;
     lanes-handler) SERVER=("$bin/benchDb" "$port" "cores=$cores") ;;
-    lanes-db-read|lanes-db-write|lanes-db-contend)
+    lanes-db-read|lanes-db-write|lanes-db-contend|lanes-db-contend-append|lanes-db-contend-sharded)
       SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING" "cores=$cores") ;;
     lanes-db-read-live|lanes-db-write-live)
       SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING" "cores=$cores" live) ;;
@@ -92,6 +94,8 @@ server_path() {
   case ${1%-x[0-9]*} in
     *-db-read*) echo "/read/{conn}" ;;
     *-db-write*) echo "/write/{conn}" ;;
+    *-db-contend-append) echo /append/0 ;;
+    *-db-contend-sharded) echo /shard/0 ;;
     *-db-contend*) echo /write/0 ;;
     hot-*-one) echo /hot/0 ;;
     hot-*-eight|hot-*-zipf) echo "/hot/{key}" ;;
@@ -104,7 +108,9 @@ server_path() {
 # pg_stat_statements, which counts the statements a run sent. The other arguments are the
 # command it runs under: env, or taskset and its CPUs. Sets pgdir, pgport and db_pid,
 # PostgreSQL's first process, and exports LANES_POSTGRES for the servers. stop_postgres stops it.
+# PostgreSQL refuses root: run as root, it runs as the user postgres, as scripts/with-postgres does.
 pgdir=
+pgas=(env)
 start_postgres() {
   local dir
   for dir in /usr/lib/postgresql/*/bin; do
@@ -113,21 +119,26 @@ start_postgres() {
   pgdir=$1
   shift
   mkdir "$pgdir"
+  if [ "$(id -u)" = 0 ]; then
+    chmod o+x "$(dirname "$pgdir")"
+    chown postgres "$pgdir"
+    pgas=(runuser -u postgres -- env)
+  fi
   pgport=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   # Without a locale, PostgreSQL does not start on macOS.
-  LC_ALL=${LC_ALL:-C} "$@" bash ../scripts/postgres-test-server "$pgdir" "$pgport" > /dev/null
+  "$@" "${pgas[@]}" PATH="$PATH" LC_ALL="${LC_ALL:-C}" bash ../scripts/postgres-test-server "$pgdir" "$pgport" > /dev/null
   db_sql "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'"
   if [ "${DIAG:-0}" = 1 ]; then
     db_sql "ALTER SYSTEM SET log_autovacuum_min_duration = 0"
     db_sql "ALTER SYSTEM SET log_lock_waits = on"
   fi
-  LC_ALL=${LC_ALL:-C} "$@" pg_ctl -D "$pgdir/data" -l "$pgdir/log" -w restart > /dev/null
+  "$@" "${pgas[@]}" PATH="$PATH" LC_ALL="${LC_ALL:-C}" pg_ctl -D "$pgdir/data" -l "$pgdir/log" -w restart > /dev/null
   db_sql "CREATE EXTENSION pg_stat_statements"
   db_pid=$(head -1 "$pgdir/data/postmaster.pid")
   export LANES_POSTGRES=127.0.0.1:$pgport
 }
 stop_postgres() {
-  [ -z "$pgdir" ] || pg_ctl -D "$pgdir/data" -m immediate stop > /dev/null 2>&1 || true
+  [ -z "$pgdir" ] || "${pgas[@]}" PATH="$PATH" pg_ctl -D "$pgdir/data" -m immediate stop > /dev/null 2>&1 || true
 }
 db_sql() { psql -h "$pgdir" -p "$pgport" -U postgres -d lanes_test -v ON_ERROR_STOP=1 -qAt -c "$1"; }
 

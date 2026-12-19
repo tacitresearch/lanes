@@ -130,6 +130,36 @@ Common `TableRef` operations (`Lanes.Db.DbM`):
   `WHERE id > cursor` stream cursor; use `Http.WsWatch.changes` + `TableRef.keysFromChanges` for
   concurrent event streams), and `DbM.both` to pipeline two independent queries in one round trip.
 
+### A counter many requests write
+
+Every write runs at `SERIALIZABLE`, so requests that each read and write one row conflict, and a
+request whose five attempts all conflict is answered `503` (`Lanes/Db/Retry.lean`). On one server
+CPU at 64 connections, one such row served 2,010 requests a second, ran each 2.3 times, and
+answered 10,592 with `503` in 30 s (`bench/README.md`, "One hot counter"). The same run measured
+two ways out:
+
+- **Append a row a request:** 11,682 a second, 9% run again, 89 `503`s. Insert `+1` under a fresh
+  id and read no row. The count is the sum of the counter's rows, so its read grows with its
+  writes; the run does not measure that read.
+
+  ```lean
+  lanes_data structure Increment where
+    id : Int64
+    counter : Int64
+    delta : Int64
+    deriving DecidableEq, Repr, Hashable
+    table increments key id
+
+  def add (counter : Int64) : TxnM AppDb AppError (Option Int64) :=
+    AppDb.incrementsRef.insertFresh fun id => { id, counter, delta := 1 }
+
+  def total (counter : Int64) : QueryM AppDb Empty Int64 :=
+    AppDb.incrementsRef.sumWhere (increments.col.counter.eq counter) increments.col.delta
+  ```
+- **Shard it over rows:** 4,596 a second with 16 rows, each request run 1.7 times, 2,627 `503`s.
+  Add one to the row the transaction's `Moment` draws (`(← DbM.getMoment).seed % 16`), and read
+  the 16 rows. Its read stays at 16 rows; two requests of 64 still draw the same row often.
+
 ---
 
 ## 3. Filter, order, and paginate queries
