@@ -245,7 +245,7 @@ def fixtureMemory (root : System.FilePath) : Package :=
     gated := [`counter_preserves, `counter_one_preserves, `counter_alias_preserves,
       `counter_vacuous_preserves, `counter_dropped_preserves, `counter_through_preserves,
       `counter_empty_preserves, `made_preserves, `doubled_preserves, `flag_preserves,
-      `unit_preserves, `alias_state_preserves, `fin_preserves, `gauge_preserves, `level_preserves, `shade_unit_preserves,
+      `unit_preserves, `alias_state_preserves, `fin_preserves, `gauge_preserves, `level_preserves, `shade_unit_preserves, `tally_preserves, `tallyAlias_preserves,
       `clock_preserves].map (ns ++ ·)
     scope := { production := (· == ns), own := (ns.isPrefixOf ·), judged := (· == ns) } }
 
@@ -753,7 +753,7 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
           ++ "value or a function allows, of a memory `main` does not start, of one memory only (a "
           ++ "configuration a beta-redex drops too), of memories holding a state `main` starts "
           ++ "none of (compared as Lean does) or whose state was not read or its binders pick, of "
-          ++ "a memory when `main` starts two (of two "
+          ++ "a memory when `main` starts two (operations compared as Lean does; of two "
           ++ "constants, or of one at two configurations) or which one it starts was not read, or by "
           ++ "none; none; or not read",
           let fx := "LanesReach.Fixture.Memory"
@@ -795,6 +795,11 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
               ++ s!"when it restarts; kept within by `{fx}.shade_unit_preserves` (**of memories "
               ++ "holding `Unit`: whether `main` starts one was not read**); **which memory `main` "
               ++ "starts was not read**",
+            "  - It has no route.",
+            s!"  - Process memory: `{fx}.TallyOp`, its stores `read`, holding `Nat`{kept}"
+              ++ s!"`{fx}.tally_preserves` ({one}), `{fx}.tallyAlias_preserves` ({one}); **`main` "
+              ++ "starts more than one memory of these operations: which one this router is served "
+              ++ "with was not read**",
             "  - It has no route.",
             s!"  - Process memory: `{fx}.TickOp`, its stores `tick`, each instance's own and lost when "
               ++ "it restarts; **no gated theorem says what it keeps within** (`Mem.Preserves`)",

@@ -578,7 +578,9 @@ the statement holds of every memory the constant makes (a configuration read at 
 its memory's arguments allow, or of one, and whether it takes a hypothesis. -/
 def concludesPreserves (ops type : Expr) : MetaM (Option Kept) :=
   Meta.forallTelescope type fun xs concl => do
-    unless concl.isAppOfArity `Lanes.Mem.Preserves 4 && concl.getArg! 0 == ops do return none
+    unless concl.isAppOfArity `Lanes.Mem.Preserves 4 do return none
+    -- Operations are compared as Lean does, so a name for the router's operations is them.
+    unless ← Meta.isDefEq (concl.getArg! 0) ops do return none
     let mem ← Core.betaReduce (← instantiateMVars (concl.getArg! 2))
     let args := mem.getAppArgs
     -- A memory a binder makes (`f x`) is of the memories that binder can be: not every one.
@@ -644,7 +646,8 @@ private def memoryOf (c : Name) (gated : List Name) : MetaM (Option (Option MemL
 /-- The memories of the operations `ops` that the definitions `defs` start: each `Mem.held` of one
 (or `Mem.Held.mk`), by the constant the memory applies (`none` when it applies none), the state it
 holds (`none` when that names a variable of the definition), and the memory as written, with the
-definition it is written in when it names a variable of it. So two of one constant at two
+definition it is written in when it names a variable of it. Operations are compared as Lean does, and
+a start whose operations name a variable of the definition is one whose memory was not read. So two of one constant at two
 configurations are two, and so are two at a variable in two definitions, whatever their names;
 two written alike in one definition are one, since each subterm is read once. -/
 def startedMemories (env : Environment) (defs : Array Name) (ops : Expr) :
@@ -652,14 +655,21 @@ def startedMemories (env : Environment) (defs : Array Name) (ops : Expr) :
   let found ← IO.mkRef (#[] : Array (Option Name × Option Expr × Expr × Option Name))
   for d in defs do
     let some (.defnInfo info) := env.find? d | continue
+    let starts ← IO.mkRef (#[] : Array Expr)
     info.value.forEach fun e => do
-      unless e.isAppOfArity `Lanes.Mem.held 3 || e.isAppOfArity `Lanes.Mem.Held.mk 4 do return
-      unless e.getArg! 0 == ops do return
+      if e.isAppOfArity `Lanes.Mem.held 3 || e.isAppOfArity `Lanes.Mem.Held.mk 4 then
+        starts.modify (·.push e)
+    for e in ← starts.get do
+      let of := e.getArg! 0
+      -- Operations that name a variable of the definition may be these: a start not read.
+      let unread := of.hasLooseBVars || of.hasFVar
+      let same ← if unread then pure none else runMeta env (Meta.isDefEq of ops)
+      unless unread || same.getD false do continue
       let state := e.getArg! 1
       let mem := e.getArg! 2
-      let entry := (mem.getAppFn.constName?,
-        if state.hasLooseBVars || state.hasFVar then none else some state, mem,
-        if mem.hasLooseBVars || mem.hasFVar then some d else none)
+      let entry := (if unread then none else mem.getAppFn.constName?,
+        if unread || state.hasLooseBVars || state.hasFVar then none else some state, mem,
+        if unread || mem.hasLooseBVars || mem.hasFVar then some d else none)
       found.modify fun acc => if acc.contains entry then acc else acc.push entry
   return (← found.get).toList
 

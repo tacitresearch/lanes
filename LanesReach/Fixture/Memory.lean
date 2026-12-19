@@ -9,7 +9,7 @@ theorem of one memory only, of two memories `main` starts; one of a memory `main
 configurations, and one two helpers start at a variable each; one kept by a theorem of the
 memories a binder makes, by one of memories holding a state `main` starts none of, one under another name for the state it
 starts, and one of a state its binder picks; one started through a helper of any
-state; one by a theorem whose memory `main` starts is not read; one by none; one whose type
+state; one started twice, once under another name for its operations; one by a theorem whose memory `main` starts is not read; one by none; one whose type
 does not reduce; and one that keeps none. -/
 
 namespace LanesReach.Fixture.Memory
@@ -154,6 +154,27 @@ theorem shade_unit_preserves (m : Mem ShadeOp Unit) : m.Preserves (fun _ => True
 /-- A helper that starts a memory of a shade's operations holding any state. -/
 def startShade {M : Type} (m : Mem ShadeOp M) : Mem.Held ShadeOp := Mem.held m
 
+/-- The operations of a tally. -/
+inductive TallyOp : Type → Type where
+  | read : TallyOp Nat
+
+/-- Another name for them. -/
+abbrev TallyAlias := TallyOp
+
+/-- A tally. -/
+def tally : Mem TallyOp Nat :=
+  { init := 0, step := fun n op => match op with | .read => (n, n) }
+
+/-- A tally of the operations under their other name, which `main` starts beside `tally`. -/
+def tallyAlias : Mem TallyAlias Nat :=
+  { init := 1, step := fun n op => match op with | .read => (n, n) }
+
+/-- **The tally is kept within.** -/
+theorem tally_preserves : tally.Preserves (fun _ => True) := ⟨trivial, fun _ _ _ => trivial⟩
+
+/-- **The tally under the other name is kept within.** -/
+theorem tallyAlias_preserves : tallyAlias.Preserves (fun _ => True) := ⟨trivial, fun _ _ _ => trivial⟩
+
 /-- The operations of a clock no theorem keeps. -/
 inductive TickOp : Type → Type where
   | tick : TickOp Nat
@@ -180,6 +201,9 @@ def leveled : Http.Router Unit Empty Db.NoCmd Empty Empty LevelOp := Http.Router
 
 /-- A router whose memory `main` starts through a helper of any state. -/
 def shaded : Http.Router Unit Empty Db.NoCmd Empty Empty ShadeOp := Http.Router.of []
+
+/-- A router whose memory `main` starts twice, once under another name for its operations. -/
+def tallied : Http.Router Unit Empty Db.NoCmd Empty Empty TallyOp := Http.Router.of []
 
 /-- A router whose memory a theorem of one memory only keeps. -/
 def flagged : Http.Router Unit Empty Db.NoCmd Empty Empty FlagOp := Http.Router.of []
@@ -209,6 +233,7 @@ def start : List Unit :=
     (fun _ => ()) (Mem.held flag), (fun _ => ()) (Mem.held unset), (fun _ => ()) doubled,
     (fun _ => ()) clock, (fun _ => ()) gauged, (fun _ => ()) (Mem.held (gauge 1)),
     (fun _ => ()) (Mem.held (gauge 100)), (fun _ => ()) leveled, (fun _ => ()) (startLevel 1),
-    (fun _ => ()) (startLevelAgain 2), (fun _ => ()) shaded, (fun _ => ()) (startShade shade)]
+    (fun _ => ()) (startLevelAgain 2), (fun _ => ()) shaded, (fun _ => ()) (startShade shade),
+    (fun _ => ()) tallied, (fun _ => ()) (Mem.held tally), (fun _ => ()) (Mem.held tallyAlias)]
 
 end LanesReach.Fixture.Memory
