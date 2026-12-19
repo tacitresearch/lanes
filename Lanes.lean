@@ -169,7 +169,8 @@ has is proved or tested once; a copy in an application is neither.
   `Lanes.Db.AppWrites` (`App.Writes`, `App.Worker`).
 - Routes and links: `Lanes.Web.Http.Route` (`docs/ROUTES.md`). The router, endpoints, sub-routers
   and their policies: `Lanes.Web.Http.Router`, `Lanes.Web.Http.Router.Endpoint`,
-  `Lanes.Web.Http.Router.Policy`.
+  `Lanes.Web.Http.Router.Policy`. What a cache may keep of a route's answers (`RoutePolicy.cache`,
+  `Freshness`, `Cache-Control`, ETag, `304`): `Lanes.Web.Http.Cache`, `Lanes.Web.Http.Router.Cache`.
 - Handlers and live pages (`HandlerM`, `HandlerM.live`, `<Live>`):
   `Lanes.Web.Http.Router.RouteM` (`docs/LIVE.md`).
 - Views: `Lanes.Web.Html.Syntax`, `Lanes.Web.Html.Basic`; htmx answers (`Response.view`,

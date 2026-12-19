@@ -12,6 +12,8 @@ What every kind of endpoint answers to a fault of the store (`Endpoint.Kind.Answ
 nothing before the fault took effect: after an outside call that was answered, or a commit, the
 same fault is a `504`. The statement matches on the kind, so a new kind of endpoint does not
 build until it is covered.
+
+What a cache is told of a mounted endpoint's answers (`SubRouter.mountEndpoint_cacheSafe`).
 -/
 
 @[expose] public section
@@ -220,5 +222,23 @@ theorem answersFaults : ∀ k : Kind, k.AnswersFaults (S := S) (E := E) (Cmd := 
 end Kind
 
 end Endpoint
+
+/-- **No answer is marked public that comes from an endpoint that is not anonymous, answers a request
+with a cookie or authorization, or sets a cookie**: for a mounted endpoint whose policy declares a
+freshness, every result its program can end with, past every answer the store and the world give
+it, has one `Cache-Control`, rendered from a freshness that is public only then
+(`Cache.SafeResult`). -/
+theorem SubRouter.mountEndpoint_cacheSafe {S E : Type} [DbState S] {Cmd : Type → Type v}
+    {U Env C A Cred : Type} {L : Type → Type}
+    (sub : SubRouter S E Cmd U Env C A Cred L) (ep : Endpoint S E Cmd U Env C A L) {f : Freshness}
+    (hf : ((ep.policy.or sub.defaultPolicy).getD {}).cache = some f)
+    (cfg : TrustedProxyConfig) (req : Request)
+    {p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
+    (hrun : (sub.mountEndpoint ep).run cfg req = some p) :
+    Cache.Ends (Cache.SafeResult ep.auth req) p := by
+  simp only [SubRouter.mountEndpoint, Option.map_eq_some_iff] at hrun
+  obtain ⟨_, _, rfl⟩ := hrun
+  rw [hf]
+  exact Cache.mapResponse_safe ..
 
 end Lanes.Http
