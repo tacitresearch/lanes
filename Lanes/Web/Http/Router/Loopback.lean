@@ -80,7 +80,9 @@ structure Loopback (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   starts it, then as each `OffloadOp.mem` step leaves it. None (`Mem.none`) by default, for a
   router that keeps none. Its state's type is hidden (`Mem.Held`): the memory is a value the
   application builds, so there is no one type to read it as. A proof states the value it holds
-  (`lb.memory = ⟨M, m, s⟩`), and a test steps an operation of the memory that answers it. -/
+  (`lb.memory = ⟨M, m, s⟩`), and a test steps an operation of the memory that answers it. Unlike
+  a server's, it carries no proof: a test may set it to any state, and the constructors start it
+  from a `Mem.Kept`. -/
   memory : Mem.Held L := by exact Mem.held Mem.none
 
 namespace Loopback

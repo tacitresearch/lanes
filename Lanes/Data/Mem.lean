@@ -24,8 +24,9 @@ What it promises, and what it does not:
 An application's memory is a value, made at startup from its configuration, that carries the proof
 of what it keeps within: a `Mem.Kept`, made by `Mem.keep m h` from a memory `m` and a proof `h`
 that its steps keep an invariant (`Mem.Preserves`). A server (`App.Config.memory`, `Site.serve`)
-and `Http.Loopback` take only that, so a memory an application serves has its proof, checked by
-Lean where it is given; `Check.Service.ofApp` takes the same memory, `m`. An application that keeps
+takes only that, and starts it at `init`, so a memory an application serves has its proof,
+checked by Lean where it is given. `Http.Loopback`'s constructors take one too, while its
+`memory` field holds any state a test sets; `Check.Service.ofApp` takes the same memory, `m`. An application that keeps
 none gives nothing: each takes no memory (`Mem.Kept.none`, `Mem.none`) by default.
 
 An application with several stores names them: an inductive of operations with one constructor
