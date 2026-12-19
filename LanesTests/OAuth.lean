@@ -882,7 +882,7 @@ def callbackFaultTests : List (String × Bool) :=
   let id : Identity := { issuer := "i", subject := "s" }
   let lb (router : Http.Router OAuthDummyDb String OAuthCmd OAuth.Call OAuth.CallReply) :=
     Http.Loopback.ofSchema router oauthCmdHandler.run OAuthDummyDb.empty
-      (runCall := fun _ _ _ => .answer (.ok id))
+      (outside := Mem.held (Rpc.Fake.stateless fun _ => .answer (.ok id)))
   let plainLb := lb (oauthRouter cfg)
   let answer (l : Http.Loopback OAuthDummyDb String OAuthCmd OAuth.Call OAuth.CallReply) :=
     (l.send req).2
@@ -896,7 +896,7 @@ def callbackFaultTests : List (String × Bool) :=
   let retried := (({ afterFailed with runCmd := plainLb.runCmd } :
     Http.Loopback OAuthDummyDb String OAuthCmd OAuth.Call OAuth.CallReply).send req).2
   let unknown := answer { plainLb with runCmd := fun _ _ _ _ => .unknown "lost" }
-  let unanswered := answer { plainLb with runCall := fun _ _ _ => .unknown }
+  let unanswered := answer { plainLb with outside := Mem.held Rpc.Fake.unanswered }
   let lateFailed := answer (lb (oauthRouter cfg (onSignedIn := fun _ _ _ => Http.HandlerM.fail .failed)))
   let lateUnknown := answer (lb (oauthRouter cfg (onSignedIn := fun _ _ _ => Http.HandlerM.fail .unknown)))
   let noProvider := (plainLb.send { req with path := ["sign-in", "nope", "callback"] }).2

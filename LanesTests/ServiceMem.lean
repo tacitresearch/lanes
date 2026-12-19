@@ -1,0 +1,201 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+import Lanes
+import Lanes.Check
+import Lanes.Proofs
+import LanesTests.Service
+
+/-! # Tests of process memory (`Mem`)
+
+Each instance keeps its own memory, which starts at `Mem.init`, is changed only by the steps of
+the tasks that run on it, and is lost when that instance restarts: in `Check.Service.model`, in a
+handler's `HandlerM.mem` served by `Loopback`, and in `Check.Service.ofApp` over a router. -/
+
+namespace LanesTests.ServiceMem
+
+open Lanes Lanes.Db Lanes.Check
+open LanesTests.ServiceModel (CounterDb TokenCmd tokenWrites)
+
+/-- A count kept in memory: `incr` adds one and answers the new count. -/
+inductive CountOp : Type → Type where
+  | incr : CountOp Nat
+  | get : CountOp Nat
+
+def counter : Mem CountOp Nat where
+  init := 0
+  step m op := match op with
+    | .incr => (m + 1, m + 1)
+    | .get => (m, m)
+
+/-- The application's memory: what `Http.Loopback`, the server and `Service.ofApp` keep. -/
+instance : Mem.Of CountOp Nat := ⟨counter⟩
+
+/-- Adds one to its instance's count, and finishes with the count it saw. -/
+def incr : Service.Program CounterDb String Unit Unit Nat CountOp :=
+  .offload (.mem .incr) .done
+
+abbrev MemApp := Service.Setup Nat CounterDb String Unit Unit Nat Unit Empty CountOp Nat
+abbrev St := Service.State Nat CounterDb Unit Nat Unit Nat
+
+instance : BEq St := instBEqOfDecidableEq
+
+def app (tasks instances : Nat) (faults : Service.Faults := {}) : MemApp where
+  task _ := .done 0
+  taskAt := some fun _ _ => incr
+  db := CounterDb.empty
+  todo := List.range tasks
+  mem := counter
+  instances
+  faults
+
+def idle (s : St) : Bool := s.todo.isEmpty && s.tasks.isEmpty && s.lost.isEmpty
+
+def saw (s : St) : List Nat := (s.results.map (·.2)).mergeSort
+
+def check (setup : MemApp) (props : List (Check.Property St)) :=
+  Check.search (Service.model setup) props {} Service.Label.kind
+
+def modelTests : List (String × Bool) :=
+  let one := check (app 2 1)
+    [ .always "one instance without restarts: its second task sees the first's step" fun s =>
+        !idle s || saw s == [1, 2],
+      .always "the memory counts the steps taken on it" fun s =>
+        (app 2 1).memOf s 0 == s.results.length + (s.tasks.filter (!·.seen.isEmpty)).length ]
+  let two := check (app 2 2)
+    [ .always "every count is at most the tasks" fun s =>
+        [0, 1].all fun k => (app 2 2).memOf s k ≤ 2,
+      .sometimes "two instances each count one: they do not share memory" fun s =>
+        idle s && saw s == [1, 1],
+      .sometimes "two tasks on one instance count to two" fun s =>
+        idle s && saw s == [1, 2] ]
+  let restarted := check (app 2 1 { restarts := 1 })
+    [ .sometimes "a restart forgets the memory: the next task counts from the start" fun s =>
+        idle s && saw s == [1, 1] && s.faults.restarts == 0,
+      .sometimes "a restart drops the tasks in flight on the instance" fun s =>
+        idle s && s.results.length == 1 && s.faults.restarts == 0 ]
+  let alone := check (app 3 2 { restarts := 1 })
+    [ .sometimes "a restart forgets one instance's memory and keeps the other's" fun s =>
+        idle s && saw s == [1, 1, 2] && s.faults.restarts == 0
+          && (app 3 2).memOf s 0 + (app 3 2).memOf s 1 == 2 ]
+  let both := Mem.both counter counter
+  let (a, m₁) := both.step both.init (.left .incr)
+  let (b, m₂) := both.step m₁ (.right .incr)
+  let (c, m₃) := both.step m₂ (.left .incr)
+  [ ("Service.model: one instance keeps its memory between tasks", one.ok),
+    ("Service.model: each of two instances keeps its own memory", two.ok),
+    ("Service.model: a memory step is taken",
+      (two.coverage.lookup "stepped").any (· > 0)),
+    ("Service.model: a restart loses the memory of its instance", restarted.ok),
+    ("Service.model: a restart loses the memory of its instance alone", alone.ok),
+    ("Mem.both: each side steps its own memory",
+      a == 1 && b == 1 && c == 2 && m₃ == (2, 1)) ]
+
+/-! ## A handler's memory -/
+
+/-- One endpoint that counts its hits in the memory of the instance serving it. -/
+def hitsRouter : Http.Router CounterDb String TokenCmd Empty Empty CountOp :=
+  Http.Router.of [({
+    name := "hits"
+    endpoints := [
+      Http.Endpoint.write "hit" (.post (.seg "hit")) .anon (policy := Http.RoutePolicy.api) fun _ => do
+        let n ← Http.HandlerM.mem CountOp.incr
+        return Http.Response.text s!"{n}" 200
+    ] } : Http.SubRouter CounterDb String TokenCmd Unit Unit Empty Empty Unit CountOp).mount]
+
+def hit : Http.Request := { method := .post, path := ["hit"] }
+
+def body (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
+
+def hitsSetup (requests instances : Nat) (faults : Service.Faults := {}) :=
+  Service.ofApp tokenWrites hitsRouter CounterDb.empty (List.replicate requests hit) body
+    { faults, instances }
+
+abbrev HitsSt := Service.State (Service.AppTask tokenWrites) CounterDb
+  (Service.AppReply tokenWrites Empty) (Service.AppResult tokenWrites String) Unit Nat
+
+local instance : Hashable Empty := ⟨fun e => nomatch e⟩
+local instance : BEq HitsSt := instBEqOfDecidableEq
+
+def hits (s : HitsSt) : List String :=
+  (s.results.filterMap fun | (_, .response b) => some b | _ => none).mergeSort
+
+def hitsIdle (s : HitsSt) : Bool := s.todo.isEmpty && s.tasks.isEmpty && s.lost.isEmpty
+
+/-- `Loopback` steps the application's memory: from a fresh instance an `incr` answers one, the
+next answers two, and after a restart the count starts again. -/
+theorem loopback_steps_memory :
+    let lb := Http.Loopback.ofSchema hitsRouter tokenWrites.commands.run CounterDb.empty
+    let lb₁ := (lb.evalOffload (.mem CountOp.incr)).1
+    (lb.evalOffload (.mem CountOp.incr)).2 = 1 ∧ (lb₁.evalOffload (.mem CountOp.incr)).2 = 2 ∧
+      (lb₁.restart.evalOffload (.mem CountOp.incr)).2 = 1 := by
+  simp only [Http.Loopback.evalOffload_mem, Http.Loopback.restart_memory, Http.Loopback.ofSchema_memory,
+    Mem.start, Mem.held, Mem.Held.step, Mem.Held.restart]
+  exact ⟨rfl, rfl, rfl⟩
+
+def routeTests : List (String × Bool) :=
+  let lb := Http.Loopback.ofSchema hitsRouter tokenWrites.commands.run CounterDb.empty
+  let (lb, first) := lb.send hit
+  let (lb, second) := lb.send hit
+  let (_, fresh) := lb.restart.send hit
+  let one := Check.search (Service.model (hitsSetup 2 1))
+    [ .always "one instance: two hits count to two" fun s => !hitsIdle s || hits s == ["1", "2"] ]
+    {} Service.Label.kind
+  let two := Check.search (Service.model (hitsSetup 2 2))
+    [ .always "no hit counts past the hits sent" fun s => hits s ⊆ ["1", "2"],
+      .sometimes "two instances each count their own hit" fun s => hitsIdle s && hits s == ["1", "1"],
+      .sometimes "one instance serves both hits" fun s => hitsIdle s && hits s == ["1", "2"] ]
+    {} Service.Label.kind
+  let restarted := Check.search (Service.model (hitsSetup 2 1 { restarts := 1 }))
+    [ .sometimes "a restart between two hits forgets the first" fun s =>
+        hitsIdle s && hits s == ["1", "1"] && s.faults.restarts == 0 ]
+    {} Service.Label.kind
+  [ ("Loopback: a handler's memory step is kept for the next request",
+      body first == "1" && body second == "2"),
+    ("Loopback.restart: the memory starts again", body fresh == "1"),
+    ("Service.ofApp: a router's memory steps on one instance", one.ok),
+    ("Service.ofApp: each instance of a router keeps its own memory", two.ok),
+    ("Service.ofApp: a restart loses a router's memory", restarted.ok) ]
+
+/-- The breaker and the cache at their bounds and one past them. -/
+def libraryTests : List (String × Bool) :=
+  let b := Mem.breaker { failures := 2, open_ms := 100 }
+  let report (s : Mem.Breaker.State) (t : Nat) (outcome : Mem.Breaker.Outcome) :=
+    (b.step s (.report s.ticket t outcome)).2
+  let fail (s : Mem.Breaker.State) (t : Nat) := report s t .unanswered
+  let allow (s : Mem.Breaker.State) (t : Nat) := b.step s (.allow t)
+  let once := fail b.init 0
+  let twice := fail once 10
+  let (tooSoon, _) := allow twice 109
+  let (tries, trying) := allow twice 110
+  let (second, _) := allow trying 111
+  let (afterTry, _) := allow (fail trying 120) 219
+  let (closedAgain, _) := allow (report trying 121 .answered) 122
+  let (lateClosed, _) := allow (b.step twice (.report b.init.ticket 50 .answered)).2 51
+  let (_, retrying) := allow trying 210
+  let (lateTry, _) := allow (b.step retrying (.report trying.ticket 211 .answered)).2 212
+  let c := Mem.cache String Nat { capacity := 2, ttl_ms := 50 }
+  let put (s : List (Mem.Cache.Entry String Nat)) (t : Nat) (k : String) (v : Nat) := (c.step s (.put t k v)).2
+  let get (s : List (Mem.Cache.Entry String Nat)) (t : Nat) (k : String) := (c.step s (.get t k)).1
+  let two := put (put c.init 0 "a" 1) 1 "b" 2
+  let three := put two 2 "c" 3
+  [ ("Mem.breaker: one failure below the threshold lets calls go", (allow once 1).1.isSome),
+    ("Mem.breaker: the threshold's failures open it until open_ms has passed", tooSoon.isNone),
+    ("Mem.breaker: when open_ms has passed one call tries the service", tries.isSome),
+    ("Mem.breaker: no second call goes while one tries", second.isNone),
+    ("Mem.breaker: a failed try opens it again", afterTry.isNone),
+    ("Mem.breaker: a try that succeeds closes it", closedAgain.isSome),
+    ("Mem.breaker: a late answer to a call that went before it opened does not close it",
+      lateClosed.isNone),
+    ("Mem.breaker: a late answer to an earlier try does not end the next", lateTry.isNone),
+    ("Mem.cache: at capacity it holds every entry", get two 3 "a" == some 1 && get two 3 "b" == some 2),
+    ("Mem.cache: one past capacity forgets the oldest", get three 3 "a" == none && three.length == 2),
+    ("Mem.cache: a value is answered until its time passes, and not after",
+      get two 49 "a" == some 1 && get two 50 "a" == none),
+    ("Mem.cache: a put replaces the key's value", get (put two 5 "a" 9) 6 "a" == some 9),
+    ("Mem.cache: an erase forgets the key", get (c.step two (.erase "b")).2 3 "b" == none) ]
+
+def tests (_ : Unit) : List (String × Bool) := modelTests ++ routeTests ++ libraryTests
+
+end LanesTests.ServiceMem

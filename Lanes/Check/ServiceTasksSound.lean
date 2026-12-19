@@ -14,10 +14,10 @@ namespace Lanes.Check.Service
 
 open Lanes.Db
 
-variable {X S E Q A R D OE : Type} [DbState S]
+variable {X S E Q A R D OE : Type} [DbState S] {L : Type → Type} {M : Type}
 
 /-- Each entry of what a task saw answers the step its program was at. -/
-def Fed : List (Seen S A) → Workflow S E Q A R → Prop
+def Fed : List (Seen S A M) → Workflow S E Q A R → Prop
   | [], _ => True
   | saw :: seen, t =>
     match t, saw with
@@ -35,9 +35,10 @@ def Fed : List (Seen S A) → Workflow S E Q A R → Prop
     | .done _, _ | .query .., .replied _ | .txn .., .replied _ | .call .., .ran ..
     | .call .., .failed | .call .., .unknown | .query .., .watched .. | .txn .., .watched ..
     | .watch .., .replied _ | .watch .., .ran .. | .call .., .watched ..
-    | .query .., .drew _ | .txn .., .drew _ | .watch .., .drew _ | .call .., .drew _ => False
+    | .query .., .drew _ | .txn .., .drew _ | .watch .., .drew _ | .call .., .drew _
+    | .query .., .stepped _ | .txn .., .stepped _ | .watch .., .stepped _ | .call .., .stepped _ => False
 
-theorem rest_append : ∀ (seen more : List (Seen S A)) {t : Workflow S E Q A R}, Fed seen t →
+theorem rest_append : ∀ (seen more : List (Seen S A M)) {t : Workflow S E Q A R}, Fed seen t →
     rest (seen ++ more) t = rest more (rest seen t)
   | [], _, _, _ => rfl
   | saw :: seen, more, t, h => by
@@ -47,7 +48,7 @@ theorem rest_append : ∀ (seen more : List (Seen S A)) {t : Workflow S E Q A R}
       cases saw <;> simp only [Fed] at h <;>
         simp only [List.cons_append, rest] <;> exact rest_append seen more h
 
-theorem Fed.append : ∀ (seen more : List (Seen S A)) {t : Workflow S E Q A R}, Fed seen t →
+theorem Fed.append : ∀ (seen more : List (Seen S A M)) {t : Workflow S E Q A R}, Fed seen t →
     Fed more (rest seen t) → Fed (seen ++ more) t
   | [], _, _, _, h => h
   | saw :: seen, more, t, h, hmore => by
@@ -65,17 +66,17 @@ structure Seat (X S E Q A R : Type) [DbState S] where
   left : Workflow S E Q A R
 
 /-- Remaining `Workflow` of a task in a `taskAt = none` setup (`app.left r = Program.ofWorkflow (app.leftWorkflow r)`). -/
-def Setup.leftWorkflow (app : Setup X S E Q A R D OE) (r : Running X S A) : Workflow S E Q A R :=
+def Setup.leftWorkflow (app : Setup X S E Q A R D OE L M) (r : Running X S A M) : Workflow S E Q A R :=
   rest r.seen (app.task r.start)
 
-def Setup.seat (app : Setup X S E Q A R D OE) (r : Running X S A) : Seat X S E Q A R :=
+def Setup.seat (app : Setup X S E Q A R D OE L M) (r : Running X S A M) : Seat X S E Q A R :=
   ⟨r.start, r.call, app.leftWorkflow r⟩
 
 /-- A proof by tasks. `World` is of the database, the outside and the next call's number; `Task`
 of a task in flight, given those; `Apart` of each two tasks in flight; `Txn` of a transaction
 that may commit, now or late, given the database and the outside. The fields after them are what
 each step of the model must keep; a step of the outside keeps `Txn` of every transaction. -/
-structure Tasks (app : Setup X S E Q A R D OE) where
+structure Tasks (app : Setup X S E Q A R D OE L M) where
   World : S → D → Nat → Prop
   Task : S → D → Nat → Seat X S E Q A R → Prop
   Apart : Seat X S E Q A R → Seat X S E Q A R → Prop := fun _ _ => True
@@ -136,10 +137,10 @@ structure Tasks (app : Setup X S E Q A R D OE) where
 
 namespace Tasks
 
-variable {app : Setup X S E Q A R D OE} (p : Tasks app)
+variable {app : Setup X S E Q A R D OE L M} (p : Tasks app)
 
 /-- What the proof gives of a state of the model. -/
-structure Holds (s : State X S A R D) : Prop where
+structure Holds (s : State X S A R D M) : Prop where
   world : p.World s.db s.outside s.nextCall
   task : ∀ r ∈ s.tasks, p.Task s.db s.outside s.nextCall (app.seat r)
   apart : s.tasks.Pairwise fun r r' => p.Apart (app.seat r) (app.seat r')
@@ -174,10 +175,10 @@ theorem pairwise_set {α : Type} {rel : α → α → Prop} (hsymm : ∀ {a b}, 
     · exact hsymm (hb j _ (by omega) (List.getElem?_eq_getElem hj))
     · exact h j k hj hk hjk
 
-variable {s s' : State X S A R D}
+variable {s s' : State X S A R D M}
 
 /-- Task `i` goes on as `r'`, and the world as that of `s'`. -/
-theorem Holds.replace (h : p.Holds s) {i : Nat} {r r' : Running X S A} (hi : s.tasks[i]? = some r)
+theorem Holds.replace (h : p.Holds s) {i : Nat} {r r' : Running X S A M} (hi : s.tasks[i]? = some r)
     (htasks : s'.tasks = s.tasks.set i r')
     (hworld : p.World s'.db s'.outside s'.nextCall)
     (hstable : ∀ z, p.Task s.db s.outside s.nextCall z → p.Task s'.db s'.outside s'.nextCall z)
@@ -207,10 +208,10 @@ theorem Holds.replace (h : p.Holds s) {i : Nat} {r r' : Running X S A} (hi : s.t
   lost := hlost
   todo := htodo ▸ h.todo
 
-/-- Task `i` ends, and `xs` start. -/
-theorem Holds.swap (h : p.Holds s) {i : Nat} {r : Running X S A} (hi : s.tasks[i]? = some r)
-    {xs : List X}
-    (htasks : s'.tasks = s.tasks.eraseIdx i ++ xs.map ({ start := ·, started_ms := s.now_ms }))
+/-- Task `i` ends, and `xs` start on instance `k`. -/
+theorem Holds.swap (h : p.Holds s) {i : Nat} {r : Running X S A M} (hi : s.tasks[i]? = some r)
+    {xs : List X} {k : Nat}
+    (htasks : s'.tasks = s.tasks.eraseIdx i ++ xs.map ({ start := ·, started_ms := s.now_ms, inst := k }))
     (hdb : s'.db = s.db) (hout : s'.outside = s.outside) (hcall : s'.nextCall = s.nextCall)
     (hxs : ∀ x ∈ xs, p.Task s.db s.outside s.nextCall ⟨x, none, app.task x⟩ ∧
       ∀ z, p.Task s.db s.outside s.nextCall z → p.Apart (app.seat r) z →
@@ -242,9 +243,9 @@ theorem Holds.swap (h : p.Holds s) {i : Nat} {r : Running X S A} (hi : s.tasks[i
   lost := by rw [hlost, hdb, hout]; exact h.lost
   todo := htodo ▸ h.todo
 
-/-- Tasks `xs` start beside those in flight. -/
-theorem Holds.add (h : p.Holds s) {xs : List X}
-    (htasks : s'.tasks = s.tasks ++ xs.map ({ start := ·, started_ms := s.now_ms }))
+/-- Tasks `xs` start on instance `k` beside those in flight. -/
+theorem Holds.add (h : p.Holds s) {xs : List X} {k : Nat}
+    (htasks : s'.tasks = s.tasks ++ xs.map ({ start := ·, started_ms := s.now_ms, inst := k }))
     (hworld : p.World s'.db s'.outside s'.nextCall)
     (hstable : ∀ z, p.Task s.db s.outside s.nextCall z → p.Task s'.db s'.outside s'.nextCall z)
     (hxs : ∀ x ∈ xs, p.Task s'.db s'.outside s'.nextCall ⟨x, none, app.task x⟩ ∧
@@ -275,12 +276,12 @@ theorem Holds.add (h : p.Holds s) {xs : List X}
   lost r hr _ t k hleft := hlate t (h.lost r (hlost ▸ hr) t k hleft)
   todo x hx := h.todo x (htodo x hx)
 
-theorem left_saw {r : Running X S A} {saw : Seen S A}
+theorem left_saw {r : Running X S A M} {saw : Seen S A M}
     (hfed : Fed r.seen (app.task r.start)) :
     app.leftWorkflow { r with seen := r.seen ++ [saw] } = rest [saw] (app.leftWorkflow r) :=
   rest_append r.seen [saw] hfed
 
-theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label X A OE}
+theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A M} {l : Label X A OE}
     (hi : s.tasks[i]? = some r) (hstep : (l, s') ∈ app.stepTask s i r) (hfits : p.fits s'.db = true) :
     p.Holds s' := by
   have hr : r ∈ s.tasks := List.mem_of_getElem? hi
@@ -304,8 +305,8 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
   | @query β q k =>
     simp only [heq, Program.ofWorkflow] at hstep
     rw [heq] at hT
-    have hsaw : ∀ (saw : Seen S A) (o : Outcome E β), rest [saw] (app.leftWorkflow r) = k o →
-        Fed [saw] (app.leftWorkflow r) → ∀ {s₁ : State X S A R D}, s₁.db = s.db → s₁.outside = s.outside →
+    have hsaw : ∀ (saw : Seen S A M) (o : Outcome E β), rest [saw] (app.leftWorkflow r) = k o →
+        Fed [saw] (app.leftWorkflow r) → ∀ {s₁ : State X S A R D M}, s₁.db = s.db → s₁.outside = s.outside →
         s₁.nextCall = s.nextCall → s₁.tasks = s.tasks.set i { r with seen := r.seen ++ [saw] } →
         s₁.lost = s.lost → s₁.todo = s.todo → p.Holds s₁ := by
       intro saw o hrest hfed' s₁ hdb hout hcall htasks hlost htodo
@@ -330,8 +331,8 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
     simp only [heq, Program.ofWorkflow] at hstep
     rw [heq] at hT
     obtain ⟨htxn, hother, hok⟩ := p.txn h.world hT
-    have hsaw : ∀ (saw : Seen S A) (o : Outcome E β), (∀ a, o ≠ .ok a) →
-        rest [saw] (app.leftWorkflow r) = k o → Fed [saw] (app.leftWorkflow r) → ∀ {s₁ : State X S A R D},
+    have hsaw : ∀ (saw : Seen S A M) (o : Outcome E β), (∀ a, o ≠ .ok a) →
+        rest [saw] (app.leftWorkflow r) = k o → Fed [saw] (app.leftWorkflow r) → ∀ {s₁ : State X S A R D M},
         s₁.db = s.db → s₁.outside = s.outside → s₁.nextCall = s.nextCall →
         s₁.tasks = s.tasks.set i { r with seen := r.seen ++ [saw] } →
         (s₁.lost = s.lost ∨ s₁.lost = s.lost ++ [r]) → s₁.todo = s.todo → p.Holds s₁ := by
@@ -389,9 +390,9 @@ theorem Holds.stepTask (h : p.Holds s) {i : Nat} {r : Running X S A} {l : Label 
   | @watch β q k =>
     simp only [heq, Program.ofWorkflow] at hstep
     rw [heq] at hT
-    have hsaw : ∀ (saw : Seen S A) (o : Outcome E (β × Version × List Span)),
+    have hsaw : ∀ (saw : Seen S A M) (o : Outcome E (β × Version × List Span)),
         rest [saw] (app.leftWorkflow r) = k o →
-        Fed [saw] (app.leftWorkflow r) → ∀ {s₁ : State X S A R D}, s₁.db = s.db → s₁.outside = s.outside →
+        Fed [saw] (app.leftWorkflow r) → ∀ {s₁ : State X S A R D M}, s₁.db = s.db → s₁.outside = s.outside →
         s₁.nextCall = s.nextCall → s₁.tasks = s.tasks.set i { r with seen := r.seen ++ [saw] } →
         s₁.lost = s.lost → s₁.todo = s.todo → p.Holds s₁ := by
       intro saw o hrest hfed' s₁ hdb hout hcall htasks hlost htodo
@@ -457,16 +458,13 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
     (hfits : p.fits s'.db = true) : p.Holds s' := by
   simp only [Setup.next, List.mem_append] at hstep
   rcases hstep with ((((((hstep | hstep) | hstep) | hstep) | hstep) | hstep) | hstep) | hstep
-  · simp only [Setup.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at hstep
-    rcases hstep with ⟨x, hx, -, rfl⟩ | hstep
+  · obtain ⟨x, k, -, -, ⟨hx, rfl⟩ | ⟨-, hx, rfl⟩⟩ := (mem_startSteps app).mp hstep
     · have hx' : x ∈ app.todo := h.todo x (List.mem_eraseDups.mp hx)
-      refine h.add p (xs := [x]) rfl h.world (fun _ hz => hz) (fun y hy => ?_)
+      refine h.add p (xs := [x]) (k := k) rfl h.world (fun _ hz => hz) (fun y hy => ?_)
         (List.pairwise_singleton ..) rfl (fun _ ht => ht) fun y hy => (List.erase_subset ..) hy
       obtain rfl := List.mem_singleton.mp hy
       exact p.begin h.world (.inl hx')
-    · split at hstep <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at hstep
-      obtain ⟨x, hx, -, rfl⟩ := hstep
-      refine h.add p (xs := [x]) rfl h.world (fun _ hz => hz) (fun y hy => ?_)
+    · refine h.add p (xs := [x]) (k := k) rfl h.world (fun _ hz => hz) (fun y hy => ?_)
         (List.pairwise_singleton ..) rfl (fun _ ht => ht) fun _ hy => hy
       obtain rfl := List.mem_singleton.mp hy
       exact p.begin h.world (.inr ⟨_, _, hx⟩)
@@ -476,7 +474,7 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
   · unfold Setup.crashSteps at hstep
     split at hstep <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at hstep
     obtain ⟨⟨r, i⟩, hmem, -, rfl⟩ := hstep
-    exact h.swap p (xs := []) (List.mem_zipIdx_iff_getElem?.mp hmem) (by simp) rfl rfl rfl
+    exact h.swap p (xs := []) (k := 0) (List.mem_zipIdx_iff_getElem?.mp hmem) (by simp) rfl rfl rfl
       (fun _ hx => by cases hx) .nil rfl rfl
   · simp only [Setup.lateSteps, List.mem_map] at hstep
     obtain ⟨⟨r, i⟩, hmem, hstep⟩ := hstep
@@ -514,22 +512,16 @@ theorem Holds.next (h : p.Holds s) {l : Label X A OE} (hstep : (l, s') ∈ app.n
     | done _ | query _ _ | watch _ _ | call _ _ _ =>
       simp only [heq, Program.ofWorkflow] at hstep
       obtain ⟨-, rfl⟩ := Prod.mk.inj hstep; exact hsame
-  · simp only [Setup.eventSteps, List.mem_filterMap] at hstep
-    obtain ⟨⟨e, xs⟩, hmem, hstep⟩ := hstep
-    split at hstep
-    · obtain ⟨d', hevent, hstep⟩ := Option.map_eq_some_iff.mp hstep
-      obtain ⟨-, rfl⟩ := Prod.mk.inj hstep
-      obtain ⟨hworld, hstable, hxs, hpair, hlate⟩ := p.event h.world hmem hevent
-      exact h.add p rfl hworld hstable hxs hpair rfl hlate fun _ hy => hy
-    · simp at hstep
+  · obtain ⟨e, xs, d', k, hmem, -, hevent, -, -, rfl⟩ := (mem_eventSteps app).mp hstep
+    obtain ⟨hworld, hstable, hxs, hpair, hlate⟩ := p.event h.world hmem hevent
+    exact h.add p (k := k) rfl hworld hstable hxs hpair rfl hlate fun _ hy => hy
   · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at hstep
     obtain ⟨_, -, -, rfl⟩ := hstep
     exact { h with }
-  · unfold Setup.restartSteps at hstep
-    split at hstep <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at hstep
-    obtain ⟨-, rfl⟩ := hstep
-    exact { world := h.world, task := (fun _ hr => nomatch hr), apart := .nil,
-            fed := (fun _ hr => nomatch hr), lost := h.lost, todo := h.todo }
+  · obtain ⟨k, -, -, -, -, rfl⟩ := (mem_restartSteps app).mp hstep
+    exact { world := h.world, task := fun r hr => h.task r ((List.mem_filter.mp hr).1)
+            apart := h.apart.sublist List.filter_sublist
+            fed := fun r hr => h.fed r ((List.mem_filter.mp hr).1), lost := h.lost, todo := h.todo }
   · unfold Setup.dbCrashSteps at hstep
     split at hstep <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at hstep
     obtain ⟨-, rfl⟩ := hstep

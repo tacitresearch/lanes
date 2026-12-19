@@ -47,6 +47,7 @@ Commands (the top-level write transactions):
   - GET `/api/u/:any` (`api-profile`): anonymous
   - Auth scheme in `Rookery.Web.apiSubRouter`: `Rookery.Web.apiAuth`
   - Auth scheme in `Rookery.Web.browserSubRouter`: `Rookery.Web.browserAuth`
+  - Process memory: none
 
 ## 4. Gated theorems (statements, without proofs)
 - `Rookery.others_kept`: **A command changes only its account's rows.** A command that commits leaves every other account's rows as they were, in the six tables of accounts, and every failed log-in row but its visitor's when it is a log-in, and every one when it is not.
@@ -215,8 +216,7 @@ Commands (the top-level write transactions):
                     { method := Lanes.Http.Method.get, path := __src.path, query := __src.query,
                       headers := __src.headers, body := __src.body, arrived_ms := __src.arrived_ms,
                       peerAddr := __src.peerAddr, parsedMultipart := __src.parsedMultipart }) →
-              ep.matchesReq Empty Empty r = true →
-                ep.auth Empty Empty = Lanes.Http.AuthMode.required) →
+              ep.matchesReq r = true → ep.auth = Lanes.Http.AuthMode.required) →
       (Rookery.Web.browserAuth s).verify (req.arrived_ms / 1000) req = none →
         (Rookery.Web.apiAuth s).verify (req.arrived_ms / 1000) req = none →
           Lanes.Db.Workflow.Of.isDone (Lanes.Http.Router.decide (Rookery.Web.router s) req) = true
@@ -260,12 +260,13 @@ Commands (the top-level write transactions):
   ∀ (s : Rookery.Web.Settings) (cfg : Lanes.Http.TrustedProxyConfig) (req : Lanes.Http.Request)
     (ep : Lanes.Http.MountedEndpoint Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd),
     ep ∈ Lanes.Http.Router.endpoints (Rookery.Web.router s) →
-      ep.subRouter Empty Empty = (Rookery.Web.apiSubRouter s).name Empty Empty →
+      ep.subRouter = (Rookery.Web.apiSubRouter s).name →
         ∀
           (eff :
             Lanes.Http.RouteM.Of Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd Empty Empty
+              Lanes.Mem.None
               (Lanes.Http.RouteResult Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd)),
-          ep.run Empty Empty cfg req = some eff →
+          ep.run cfg req = some eff →
             Lanes.Http.RouteM.CommandsHold
               (fun {β} c ↦
                 ∃ raw,
@@ -274,7 +275,7 @@ Commands (the top-level write transactions):
                       ∀ (g : Rookery.Generation), c.op.token? = some g → g = raw.user.generation)
               eff
   ```
-- `Rookery.Web.profile_confidential`: **Per-route read confidentiality on `GET /u/<name>` (`Rookery.Web.profile_confidential`).** Across any two `Loopback` states serving `Web.router s` at the same `now_ms`, `rngCounter`, `nextCall`, `runCall`, and `mint`, whose stores may fail or not answer a read by one rule (`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row but whether it is there (its hash, token and API counter included), `failures`, `apiKeys`, `windows`, every other account's posts, every other session, and every follow row but the viewer's of `whom` differ arbitrarily — if `lb₁.db` and `lb₂.db` agree on whether `whom` has an account (`members.contains`, the one thing of its row a profile reads), on `whom`'s posts and, for the member and session the request's cookie names (`AuthScheme.extract`), on that session's row and whether the member follows `whom`, `Loopback.send` produces the exact same `Http.Response`.
+- `Rookery.Web.profile_confidential`: **Per-route read confidentiality on `GET /u/<name>` (`Rookery.Web.profile_confidential`).** Across any two `Loopback` states serving `Web.router s` at the same `now_ms`, `rngCounter`, `nextCall`, `outside`, and `mint`, whose stores may fail or not answer a read by one rule (`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row but whether it is there (its hash, token and API counter included), `failures`, `apiKeys`, `windows`, every other account's posts, every other session, and every follow row but the viewer's of `whom` differ arbitrarily — if `lb₁.db` and `lb₂.db` agree on whether `whom` has an account (`members.contains`, the one thing of its row a profile reads), on `whom`'s posts and, for the member and session the request's cookie names (`AuthScheme.extract`), on that session's row and whether the member follows `whom`, `Loopback.send` produces the exact same `Http.Response`.
   ```lean
   ∀ (s : Rookery.Web.Settings)
     (lb₁ lb₂ : Lanes.Http.Loopback Rookery.RookeryDb Rookery.RookeryError Rookery.Cmd)
@@ -293,18 +294,17 @@ Commands (the top-level write transactions):
                 Rookery.Web.profile_confidential._auto_7 →
               autoParam (Lanes.Http.Loopback.FaultsBy (fun {β} ↦ rule) lb₂)
                   Rookery.Web.profile_confidential._auto_9 →
-                (lb₁.db Empty Empty).members.contains whom =
-                    (lb₂.db Empty Empty).members.contains whom →
-                  (((lb₁.db Empty Empty).posts.filter fun x ↦ x.author == whom) =
-                      (lb₂.db Empty Empty).posts.filter fun x ↦ x.author == whom) →
+                lb₁.db.members.contains whom = lb₂.db.members.contains whom →
+                  ((lb₁.db.posts.filter fun x ↦ x.author == whom) =
+                      lb₂.db.posts.filter fun x ↦ x.author == whom) →
                     (∀ (raw : Lanes.Http.AuthenticatedAs Rookery.Web.SessionCred),
                         (Rookery.Web.browserAuth s).extract
-                              (Lanes.Http.Loopback.arriving (lb₁.now_ms Empty Empty) req) =
+                              (Lanes.Http.Loopback.arriving lb₁.now_ms req) =
                             some raw →
-                          (lb₁.db Empty Empty).sessions.get raw.user.user.session.val =
-                              (lb₂.db Empty Empty).sessions.get raw.user.user.session.val ∧
-                            (lb₁.db Empty Empty).follows.get (raw.user.user.name, whom) =
-                              (lb₂.db Empty Empty).follows.get (raw.user.user.name, whom)) →
+                          lb₁.db.sessions.get raw.user.user.session.val =
+                              lb₂.db.sessions.get raw.user.user.session.val ∧
+                            lb₁.db.follows.get (raw.user.user.name, whom) =
+                              lb₂.db.follows.get (raw.user.user.name, whom)) →
                       (lb₁.send req).snd = (lb₂.send req).snd
   ```
 - `Rookery.Web.router_routesDisjoint`: **No route shadowing in Rookery (`Rookery.Web.router_routesDisjoint`)**: no two endpoints across Rookery's browser and `/api` sub-routers share a name or match the same HTTP method and URL path.
@@ -318,7 +318,7 @@ Commands (the top-level write transactions):
       ¬req.method ∈ Lanes.Http.Router.allowedMethods (Rookery.Web.router s) req.path →
         ∃ resp,
           Lanes.Http.Router.decide (Rookery.Web.router s) req =
-              Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response Empty Empty resp) ∧
+              Lanes.Db.Workflow.Of.done (Lanes.Http.RouteResult.response resp) ∧
             resp.status = 405
   ```
 - `Rookery.Web.home_shows`: **A member's home page shows their timeline, live**: run in `Loopback` on any database, the home page of a request a session let in, when `watchTimelineQuery` answers that session's timeline `posts`, is `HomePage` of exactly those posts, in a region that watches the request's own route, with the link to older posts `olderCursor` makes of them.
@@ -338,10 +338,7 @@ Commands (the top-level write transactions):
             Except.ok
               (Rookery.Web.page
                   (Rookery.Web.HomePage (Rookery.Web.viewer r.csrf me) posts
-                    (some
-                      (lb.mint Empty Empty r.request.target
-                        (Lanes.Db.Version.ofCount (lb.commits Empty Empty)) []))
-                    r.flash
+                    (some (lb.mint r.request.target (Lanes.Db.Version.ofCount lb.commits) [])) r.flash
                     (Option.map (fun x ↦ Rookery.Web.Routes.home.linkWithParams () (some x))
                       (Rookery.Web.olderCursor r.env.config posts)))).body
   ```
@@ -752,7 +749,7 @@ Commands (the top-level write transactions):
           Rookery.Web.home_confidential._auto_3 →
         autoParam (Lanes.Http.Loopback.Alike (Rookery.Web.router s) lb₁ lb₂)
             Rookery.Web.home_confidential._auto_5 →
-          lb₁.commits Empty Empty = lb₂.commits Empty Empty →
+          lb₁.commits = lb₂.commits →
             ∀
               (rule :
                 optParam (Lanes.Http.Loopback.FaultRule Rookery.RookeryDb Rookery.RookeryError)
@@ -763,12 +760,11 @@ Commands (the top-level write transactions):
                     Rookery.Web.home_confidential._auto_9 →
                   (∀ (raw : Lanes.Http.AuthenticatedAs Rookery.Web.SessionCred),
                       (Rookery.Web.browserAuth s).extract
-                            (Lanes.Http.Loopback.arriving (lb₁.now_ms Empty Empty) req) =
+                            (Lanes.Http.Loopback.arriving lb₁.now_ms req) =
                           some raw →
-                        (lb₁.db Empty Empty).sessions.get raw.user.user.session.val =
-                            (lb₂.db Empty Empty).sessions.get raw.user.user.session.val ∧
-                          Rookery.Web.SameTimeline raw.user.user.name (lb₁.db Empty Empty)
-                            (lb₂.db Empty Empty)) →
+                        lb₁.db.sessions.get raw.user.user.session.val =
+                            lb₂.db.sessions.get raw.user.user.session.val ∧
+                          Rookery.Web.SameTimeline raw.user.user.name lb₁.db lb₂.db) →
                     (lb₁.send req).snd = (lb₂.send req).snd
   ```
 - `Rookery.Web.api_timeline_confidential`: **Read confidentiality on `GET /api/timeline` (`Rookery.Web.api_timeline_confidential`).** Across any two `Loopback` states serving `Web.router s` alike (`Loopback.Alike`), whose stores may fail or not answer a read by one rule (`Loopback.FaultsBy`), whatever else differs, `Loopback.send` answers alike if, for the member the request's token names (`AuthScheme.extract`), the databases agree on that member's row, which holds their current token, and on their timeline (`SameTimeline`).
@@ -792,13 +788,10 @@ Commands (the top-level write transactions):
               autoParam (Lanes.Http.Loopback.FaultsBy (fun {β} ↦ rule) lb₂)
                   Rookery.Web.api_timeline_confidential._auto_9 →
                 (∀ (raw : Lanes.Http.AuthenticatedAs Rookery.Web.BotClaim),
-                    (Rookery.Web.apiAuth s).extract
-                          (Lanes.Http.Loopback.arriving (lb₁.now_ms Empty Empty) req) =
+                    (Rookery.Web.apiAuth s).extract (Lanes.Http.Loopback.arriving lb₁.now_ms req) =
                         some raw →
-                      (lb₁.db Empty Empty).members.get raw.user.name =
-                          (lb₂.db Empty Empty).members.get raw.user.name ∧
-                        Rookery.Web.SameTimeline raw.user.name (lb₁.db Empty Empty)
-                          (lb₂.db Empty Empty)) →
+                      lb₁.db.members.get raw.user.name = lb₂.db.members.get raw.user.name ∧
+                        Rookery.Web.SameTimeline raw.user.name lb₁.db lb₂.db) →
                   (lb₁.send req).snd = (lb₂.send req).snd
   ```
 - `Rookery.Web.api_profile_confidential`: **Read confidentiality on `GET /api/u/<name>` (`Rookery.Web.api_profile_confidential`).** As `profile_confidential`, for the JSON API: if the two databases agree on whether `whom` has an account and on `whom`'s posts, `Loopback.send` answers alike, whatever else differs, every `members` row included.
@@ -821,10 +814,9 @@ Commands (the top-level write transactions):
                 Rookery.Web.api_profile_confidential._auto_7 →
               autoParam (Lanes.Http.Loopback.FaultsBy (fun {β} ↦ rule) lb₂)
                   Rookery.Web.api_profile_confidential._auto_9 →
-                (lb₁.db Empty Empty).members.contains whom =
-                    (lb₂.db Empty Empty).members.contains whom →
-                  (((lb₁.db Empty Empty).posts.filter fun x ↦ x.author == whom) =
-                      (lb₂.db Empty Empty).posts.filter fun x ↦ x.author == whom) →
+                lb₁.db.members.contains whom = lb₂.db.members.contains whom →
+                  ((lb₁.db.posts.filter fun x ↦ x.author == whom) =
+                      lb₂.db.posts.filter fun x ↦ x.author == whom) →
                     (lb₁.send req).snd = (lb₂.send req).snd
   ```
 - `Rookery.Web.browser_session_open`: **A session logged out lets no one in (`Rookery.Web.browser_session_open`).** Whoever the browser's scheme lets in on any route, by a store that may fail or not answer a read (`Loopback.FaultsBy`), is the member and the session the request's cookie names, read at the time the request arrived, and that session's row is stored, the member's, and live at that time: a session logged out, closed at the limit, or expired lets no cookie in, on the routes that need a log-in and on those that only show more to one (`GET /u/<name>`, `GET /login`).
@@ -834,15 +826,14 @@ Commands (the top-level write transactions):
     {rule : Lanes.Http.Loopback.FaultRule Rookery.RookeryDb Rookery.RookeryError},
     Lanes.Http.Loopback.FaultsBy (fun {β} ↦ rule) lb →
       ∀ (req : Lanes.Http.Request) {me : Lanes.Http.AuthenticatedAs Rookery.Web.BrowserUser},
-        (Rookery.Web.browserAuth s).admittedBy
-              (fun {β} q ↦ lb.runQuery Empty Empty lb.moment (lb.db Empty Empty) q) req =
+        (Rookery.Web.browserAuth s).admittedBy (fun {β} q ↦ lb.runQuery lb.moment lb.db q) req =
             some me →
           ∃ raw,
             (Rookery.Web.browserAuth s).extract req = some raw ∧
               me.user = raw.user.user ∧
                 raw.user.at_s = Int64.ofNat (req.arrived_ms / 1000) ∧
                   ∃ r,
-                    (lb.db Empty Empty).sessions.get me.user.session.val = some r ∧
+                    lb.db.sessions.get me.user.session.val = some r ∧
                       r.user = me.user.name.val ∧
                         Lanes.Auth.Rows.Sessions.SessionRow.live s.config.sessions r
                             (max raw.user.at_s r.used_s) =
@@ -855,22 +846,19 @@ Commands (the top-level write transactions):
     {rule : Lanes.Http.Loopback.FaultRule Rookery.RookeryDb Rookery.RookeryError},
     Lanes.Http.Loopback.FaultsBy (fun {β} ↦ rule) lb →
       ∀ (req : Lanes.Http.Request) {me : Lanes.Http.AuthenticatedAs Rookery.Web.BotUser},
-        (Rookery.Web.apiAuth s).admittedBy
-              (fun {β} q ↦ lb.runQuery Empty Empty lb.moment (lb.db Empty Empty) q) req =
-            some me →
+        (Rookery.Web.apiAuth s).admittedBy (fun {β} q ↦ lb.runQuery lb.moment lb.db q) req = some me →
           ∃ raw,
             (Rookery.Web.apiAuth s).extract req = some raw ∧
               me.user = { name := raw.user.name, generation := raw.user.generation } ∧
                 ∃ mem,
-                  (lb.db Empty Empty).members.get raw.user.name = some mem ∧
-                    mem.token = some raw.user.generation
+                  lb.db.members.get raw.user.name = some mem ∧ mem.token = some raw.user.generation
   ```
 - `Rookery.Web.browser_commands_as_session_member`: **A browser commands as its cookie's session alone (`Rookery.Web.browser_commands_as_session_member`).** For any request outside `/api`, `/signup`, and `/login` — covering all browser cookie-session form mutations (`POST /post`, `POST /delete`, `POST /follow`, `POST /unfollow`, `POST /logout`, `POST /token`) as well as all read and static routes — every command `(Web.router s).decide req` can reach, past every answer a store may give a read, names the member extracted from the request's session cookie (`browserAuth.extract`, never one named in the form body) and carries that cookie's session id (`Op.session?`).
   ```lean
   ∀ (s : Rookery.Web.Settings) (req : Lanes.Http.Request),
     Lanes.Http.Endpoint.stripPrefix Rookery.Web.Routes.apiPrefix req.path = none →
-      req.path ≠ (Rookery.Web.Routes.signUp.path Unit).print () →
-        req.path ≠ (Rookery.Web.Routes.logIn.path Unit).print () →
+      req.path ≠ Rookery.Web.Routes.signUp.path.print () →
+        req.path ≠ Rookery.Web.Routes.logIn.path.print () →
           Lanes.Http.RouteM.CommandsHold
             (fun {β} c ↦
               ∃ raw,

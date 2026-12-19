@@ -9,6 +9,26 @@ import Lanes.Proofs
 -- Lanes.Data.Secret
 lanes_gate [Lanes.Secret.toString_eq]
 
+-- Lanes.Data.Mem.BreakerSound
+lanes_gate [
+  Lanes.Mem.Breaker.allow_shut,
+  Lanes.Mem.Breaker.allow_open,
+  Lanes.Mem.Breaker.allow_trying,
+  Lanes.Mem.Breaker.report_opens,
+  Lanes.Mem.Breaker.report_counts,
+  Lanes.Mem.Breaker.report_answered,
+  Lanes.Mem.Breaker.report_stale,
+  Lanes.Mem.Breaker.preserves_bounded
+]
+
+-- Lanes.Data.Mem.CacheSound
+lanes_gate [
+  Lanes.Mem.Cache.preserves_bounded,
+  Lanes.Mem.Cache.get_fresh,
+  Lanes.Mem.Cache.get_put,
+  Lanes.Mem.Cache.get_erase
+]
+
 -- Lanes.Data.TimeSound
 lanes_gate [
   Lanes.TimeSound.instant_scalar_roundtrip,

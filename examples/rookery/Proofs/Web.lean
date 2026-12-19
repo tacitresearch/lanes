@@ -514,7 +514,7 @@ private theorem followsQuery_runQuery_congr (viewer : Option Name) (n : Name) (m
 
 /-- **Per-route read confidentiality on `GET /u/<name>` (`Rookery.Web.profile_confidential`).**
 Across any two `Loopback` states serving `Web.router s` at the same `now_ms`, `rngCounter`,
-`nextCall`, `runCall`, and `mint`, whose stores may fail or not answer a read by one rule
+`nextCall`, `outside`, and `mint`, whose stores may fail or not answer a read by one rule
 (`Loopback.FaultsBy`) — even when `commits`, `nextId`, every account's `members` row but whether it is there (its hash,
 token and API counter included), `failures`, `apiKeys`, `windows`, every other account's posts,
 every other session, and every follow row but the viewer's of `whom` differ arbitrarily — if

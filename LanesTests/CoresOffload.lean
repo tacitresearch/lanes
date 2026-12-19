@@ -31,7 +31,7 @@ def arriving : Router Unit String CoreCmd (List String) Arrival :=
           match ← HandlerM.call (r.captures.2.map (·.text)) 5000 with
           | .unknown => return Serving.Lost.failed.response
           | .answer (.answer response) => return response
-          | .answer (.call commit) => monadLift (committed commit : RouteM.Of Unit String CoreCmd (List String) Arrival Response) ] }]
+          | .answer (.call commit) => monadLift (committed commit : RouteM.Of Unit String CoreCmd (List String) Arrival Mem.None Response) ] }]
 
 /-- `slow` waits for `held` and calls as `abort`; `refuse` is answered `403` by its work;
 `throw` throws; `cpus` answers the CPUs the thread its work runs on may use; `wait` waits for `gate`; any other request calls as `commit` or `abort`.

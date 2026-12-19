@@ -544,12 +544,12 @@ theorem finalizeResponse_status_body {S : Type} [DbState S] {U E Cred Env : Type
 /-- Enforce `body_max`, pure `AuthScheme.verify`, CSRF, pure or read-only DB-backed `AuthResolver`
 session verification, and composable AuthZ predicate `authz : U → Bool` before invoking `run`
 (whose response is finalized via `finalizeResponse`). -/
-def guard {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type}
+def guard {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type} {L : Type → Type}
     (scheme : AuthScheme S U E Cred) (authMode : AuthMode) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
     (extracted : Option (AuthenticatedAs Cred))
-    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
-    RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
+    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
+    RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) :=
   match policy.body_max with
   | some limit =>
     if limit < ctx.request.body.size then
@@ -557,11 +557,11 @@ def guard {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Typ
     else checkAuth
   | none => checkAuth
 where
-  finalize (e : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
-      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
+  finalize (e : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
+      RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) :=
     e.mapResponse (finalizeResponse scheme policy ctx)
   afterDbCheck (raw : AuthenticatedAs Cred) : Db.Outcome E (Option U) →
-      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)
+      RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)
     | .ok (some verifiedUser) =>
       if authz verifiedUser then
         finalize (run (some {
@@ -581,7 +581,7 @@ where
       match authMode with
       | .anyRead | .anon => finalize (run none)
       | .any | .required => .done (.response (StoreFault.unknown.response formatErr ctx.request))
-  checkAuth : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
+  checkAuth : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) :=
     if authMode == .required && !scheme.verifyExtracted extracted then
       .done (.response (scheme.onUnauthenticated ctx.request))
     else if policy.csrf && ctx.request.method.isMutating && !scheme.checkCsrf ctx.request extracted then
@@ -605,11 +605,11 @@ where
 
 /-- When `policy.body_max = some limit` is exceeded, `guard` immediately returns `413`
 without invoking DB, crypto, HTTP, or outside calls. -/
-theorem guard_maxBody {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type}
+theorem guard_maxBody {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type} {L : Type → Type}
     (scheme : AuthScheme S U E Cred) (authMode : AuthMode) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
     (extracted : Option (AuthenticatedAs Cred))
-    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
+    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L))
     {limit : Nat} (hlim : policy.body_max = some limit) (hbig : limit < ctx.request.body.size) :
     guard scheme authMode policy authz formatErr ctx extracted run =
       .done (.response (formatErr ctx.request 413 "request body too large")) := by
@@ -618,11 +618,11 @@ theorem guard_maxBody {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred E
 /-- When `authMode = .required` and `scheme.verifyExtracted extracted = false` (within body limit),
 `guard` immediately returns `scheme.onUnauthenticated` without touching DB, crypto, HTTP, or
 outside calls. -/
-theorem guard_auth {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type}
+theorem guard_auth {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type} {L : Type → Type}
     (scheme : AuthScheme S U E Cred) (authMode : AuthMode) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
     (extracted : Option (AuthenticatedAs Cred))
-    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
+    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L))
     (hauth : authMode = .required) (hv : scheme.verifyExtracted extracted = false)
     (hbody : ∀ limit, policy.body_max = some limit → ctx.request.body.size ≤ limit) :
     guard scheme authMode policy authz formatErr ctx extracted run =
@@ -636,11 +636,11 @@ theorem guard_auth {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env 
 
 /-- When `policy.csrf = true` on a mutating request and `checkCsrf` fails (within body limit and
 after auth check), `guard` immediately returns `scheme.onForbidden`. -/
-theorem guard_csrf {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type}
+theorem guard_csrf {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type} {L : Type → Type}
     (scheme : AuthScheme S U E Cred) (authMode : AuthMode) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
     (extracted : Option (AuthenticatedAs Cred))
-    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
+    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L))
     (hcsrf : policy.csrf = true) (hmut : ctx.request.method.isMutating = true)
     (hfail : scheme.checkCsrf ctx.request extracted = false)
     (hbody : ∀ limit, policy.body_max = some limit → ctx.request.body.size ≤ limit)
@@ -664,11 +664,11 @@ theorem guard_csrf {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env 
 
 /-- When `authz` rejects the authenticated user (with pure `scheme.resolve = .pure toUser`, passing
 body and CSRF checks), `guard` immediately returns `scheme.onForbidden` without invoking the handler. -/
-theorem guard_authz {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type}
+theorem guard_authz {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type} {L : Type → Type}
     (scheme : AuthScheme S U E Cred) (authMode : AuthMode) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
     (extracted : Option (AuthenticatedAs Cred))
-    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
+    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L))
     {toUser : Cred → Option U} {a : AuthenticatedAs U}
     (hres : scheme.resolve = .pure toUser)
     (ha : extracted.bind (·.narrow toUser) = some a)
@@ -715,10 +715,10 @@ whenever `q` yields `none` or `.aborted _` under `authMode = .required`, and `50
 `.failed`/`.unknown` but on a route that writes nothing (`authMode = .anyRead`), never invoking
 `run` or any write transaction.
 A route that reads no credential (`authMode = .anon`) asks no query. -/
-theorem guard_authz_checkDb {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type}
+theorem guard_authz_checkDb {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type} {L : Type → Type}
     (scheme : AuthScheme S U E Cred) (authMode : AuthMode) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
-    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
+    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L))
     {q : Cred → Auth.Source → QueryM S E (Option U)} {a : AuthenticatedAs Cred}
     (hdb : scheme.resolve = .db q) (hnotAnon : authMode ≠ .anon)
     (hbody : ∀ limit, policy.body_max = some limit → ctx.request.body.size ≤ limit)
@@ -786,11 +786,11 @@ runs the route as no one, or — on a route that reads a credential (`authMode �
 that carries one, `raw` — asks `q` of it and then, for each answer `o`, answers itself or runs the
 route as `auth`, where `auth`, if it is anyone, is whom `o` admits (`raw.resolved o`): the member
 `AuthScheme.admittedBy` names for that answer (`AuthScheme.admittedBy_db`). -/
-theorem guard_db_admits {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type}
+theorem guard_db_admits {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type} {L : Type → Type}
     (scheme : AuthScheme S U E Cred) (authMode : AuthMode) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
     (extracted : Option (AuthenticatedAs Cred))
-    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
+    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L))
     {q : Cred → Auth.Source → QueryM S E (Option U)} (hdb : scheme.resolve = .db q) :
     (∃ resp, guard scheme authMode policy authz formatErr ctx extracted run = .done (.response resp)) ∨
     guard scheme authMode policy authz formatErr ctx extracted run =
@@ -898,9 +898,9 @@ def WatchAnswers {S E β : Type} [DbState S] (q : QueryM S E β) :
 /-- Every write command `.txn c` reachable in `p` satisfies `Allowed c`: past every answer a store
 may give a read or watch (`Answers`, `WatchAnswers`), and every transaction, outside call and
 offload outcome. -/
-def CommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+def CommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
     (Allowed : ∀ {β : Type}, Cmd β → Prop) {α : Type w} :
-    RouteM.Of S E Cmd C A α → Prop
+    RouteM.Of S E Cmd C A L α → Prop
   | .done _ => True
   | .query q k => ∀ o, Answers q o → CommandsHold Allowed (k o)
   | .watch q k => ∀ o, WatchAnswers q o → CommandsHold Allowed (k o)
@@ -908,9 +908,9 @@ def CommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
   | .call _ _ k => ∀ r, CommandsHold Allowed (k r)
   | .offload _ k => ∀ b, CommandsHold Allowed (k b)
 
-theorem CommandsHold.map.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+theorem CommandsHold.map.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
     {Allowed : ∀ {β : Type}, Cmd β → Prop} {α : Type w} {α' : Type w'} (f : α → α') :
-    ∀ {p : RouteM.Of S E Cmd C A α}, CommandsHold Allowed p → CommandsHold Allowed (p.map f)
+    ∀ {p : RouteM.Of S E Cmd C A L α}, CommandsHold Allowed p → CommandsHold Allowed (p.map f)
   | .done _, _ => trivial
   | .query _ _, h => fun o ho => CommandsHold.map f (h o ho)
   | .watch _ _, h => fun o ho => CommandsHold.map f (h o ho)
@@ -918,26 +918,26 @@ theorem CommandsHold.map.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} {
   | .call _ _ _, h => fun r => CommandsHold.map f (h r)
   | .offload _ _, h => fun b => CommandsHold.map f (h b)
 
-theorem CommandsHold.mapResponse {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+theorem CommandsHold.mapResponse {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
     {Allowed : ∀ {β : Type}, Cmd β → Prop} (f : Response → Response)
-    {p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    {p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (h : CommandsHold Allowed p) : CommandsHold Allowed (p.mapResponse f) :=
   CommandsHold.map (RouteResult.mapResponse f) h
 
 /-- Every write command issued by a terminal `RouteResult` (vacuous for HTTP responses and streams;
 for `.ws prog`, every command in `prog.onMessage s msg` for every cursor `s` and message `msg`)
 satisfies `Allowed`. -/
-def ResultCommandsHold.atResult {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (Allowed : ∀ {β : Type}, Cmd β → Prop) : RouteResult S E Cmd C A → Prop
+def ResultCommandsHold.atResult {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (Allowed : ∀ {β : Type}, Cmd β → Prop) : RouteResult S E Cmd C A L → Prop
   | .response _ | .stream _ _ _ | .streamPull _ _ _ => True
   | .ws prog => ∀ s msg, CommandsHold Allowed (prog.onMessage s msg)
 
 /-- Every write command `.txn c` reachable anywhere in `p` — both during route execution, past every
 answer a store may give a read (`Answers`), and inside any returned `WsProgram.onMessage` —
 satisfies `Allowed c`. -/
-def ResultCommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+def ResultCommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
     (Allowed : ∀ {β : Type}, Cmd β → Prop) :
-    RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) → Prop
+    RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) → Prop
   | .done r => ResultCommandsHold.atResult Allowed r
   | .query q k => ∀ o, Answers q o → ResultCommandsHold Allowed (k o)
   | .watch q k => ∀ o, WatchAnswers q o → ResultCommandsHold Allowed (k o)
@@ -945,9 +945,9 @@ def ResultCommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : T
   | .call _ _ k => ∀ r, ResultCommandsHold Allowed (k r)
   | .offload _ k => ∀ b, ResultCommandsHold Allowed (k b)
 
-theorem ResultCommandsHold.toCommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+theorem ResultCommandsHold.toCommandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
     {Allowed : ∀ {β : Type}, Cmd β → Prop} :
-    ∀ {p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)},
+    ∀ {p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)},
       ResultCommandsHold Allowed p → CommandsHold Allowed p
   | .done _, _ => trivial
   | .query _ _, h => fun o ho => ResultCommandsHold.toCommandsHold (h o ho)
@@ -956,9 +956,9 @@ theorem ResultCommandsHold.toCommandsHold {S E : Type} [DbState S] {Cmd : Type �
   | .call _ _ _, h => fun r => ResultCommandsHold.toCommandsHold (h r)
   | .offload _ _, h => fun b => ResultCommandsHold.toCommandsHold (h b)
 
-theorem ResultCommandsHold.mapResponse {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+theorem ResultCommandsHold.mapResponse {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
     {Allowed : ∀ {β : Type}, Cmd β → Prop} (f : Response → Response) :
-    ∀ {p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)},
+    ∀ {p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)},
       ResultCommandsHold Allowed p → ResultCommandsHold Allowed (p.mapResponse f)
   | .done r, h => by
     cases r with
@@ -970,9 +970,9 @@ theorem ResultCommandsHold.mapResponse {S E : Type} [DbState S] {Cmd : Type → 
   | .call _ _ _, h => fun r => ResultCommandsHold.mapResponse f (h r)
   | .offload _ _, h => fun b => ResultCommandsHold.mapResponse f (h b)
 
-theorem CommandsHold.bind.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+theorem CommandsHold.bind.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
     {Allowed : ∀ {β : Type}, Cmd β → Prop} {α : Type w} {α' : Type w'}
-    {p : RouteM.Of S E Cmd C A α} {k : α → RouteM.Of S E Cmd C A α'}
+    {p : RouteM.Of S E Cmd C A L α} {k : α → RouteM.Of S E Cmd C A L α'}
     (hp : CommandsHold Allowed p) (hk : ∀ a, CommandsHold Allowed (k a)) :
     CommandsHold Allowed (p.bind k) := by
   induction p with
@@ -983,9 +983,9 @@ theorem CommandsHold.bind.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} 
   | call _ _ _ ih => exact fun r => ih r (hp r)
   | offload _ _ ih => exact fun b => ih b (hp b)
 
-theorem CommandsHold.bindFrom.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+theorem CommandsHold.bindFrom.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
     {Allowed : ∀ {β : Type}, Cmd β → Prop} {α : Type w} {α' : Type w'} {e : Effects}
-    {p : RouteM.Of S E Cmd C A α} {k : Effects → α → RouteM.Of S E Cmd C A α'}
+    {p : RouteM.Of S E Cmd C A L α} {k : Effects → α → RouteM.Of S E Cmd C A L α'}
     (hp : CommandsHold Allowed p) (hk : ∀ e a, CommandsHold Allowed (k e a)) :
     CommandsHold Allowed (HandlerM.bindFrom e p k) := by
   induction p generalizing e with
@@ -996,9 +996,9 @@ theorem CommandsHold.bindFrom.{w'} {S E : Type} [DbState S] {Cmd : Type → Type
   | call _ _ _ ih => exact fun r => ih r (hp r)
   | offload _ _ ih => exact fun b => ih b (hp b)
 
-theorem ResultCommandsHold.bind {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+theorem ResultCommandsHold.bind {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
     {Allowed : ∀ {β : Type}, Cmd β → Prop} {α : Type w}
-    {p : RouteM.Of S E Cmd C A α} {k : α → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    {p : RouteM.Of S E Cmd C A L α} {k : α → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hp : CommandsHold Allowed p) (hk : ∀ a, ResultCommandsHold Allowed (k a)) :
     ResultCommandsHold Allowed (p.bind k) := by
   induction p with
@@ -1014,7 +1014,7 @@ theorem ResultCommandsHold.bind {S E : Type} [DbState S] {Cmd : Type → Type v}
 theorem CommandsHold.ofRead {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
     (Allowed : ∀ {β : Type}, Cmd β → Prop) {α : Type w}
     (f : ∀ {β : Type}, Db.NoCmd β → Cmd β := fun c => nomatch c) :
-    ∀ p : ReadRouteM.Of S E C A α, CommandsHold Allowed (p.mapCmd f)
+    ∀ p : ReadRouteM.Of S E C A L α, CommandsHold Allowed (p.mapCmd f)
   | .done _ => trivial
   | .query _ k => fun o _ => CommandsHold.ofRead Allowed f (k o)
   | .watch _ k => fun o _ => CommandsHold.ofRead Allowed f (k o)
@@ -1028,17 +1028,17 @@ end RouteM
 
 namespace HandlerM
 
-variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
   {Allowed : ∀ {β : Type}, Cmd β → Prop}
 
 theorem commandsHold_pure {α : Type w} (a : α) :
-    RouteM.CommandsHold Allowed (run (pure a : HandlerM.Of S E Cmd C A α)) := trivial
+    RouteM.CommandsHold Allowed (run (pure a : HandlerM.Of S E Cmd C A L α)) := trivial
 
 theorem commandsHold_fail {α : Type w} (fault : StoreFault) :
-    RouteM.CommandsHold Allowed (run (fail fault : HandlerM.Of S E Cmd C A α)) := trivial
+    RouteM.CommandsHold Allowed (run (fail fault : HandlerM.Of S E Cmd C A L α)) := trivial
 
-theorem commandsHold_andThen.{w'} {α : Type w} {β : Type w'} {m : HandlerM.Of S E Cmd C A α}
-    {f : α → HandlerM.Of S E Cmd C A β}
+theorem commandsHold_andThen.{w'} {α : Type w} {β : Type w'} {m : HandlerM.Of S E Cmd C A L α}
+    {f : α → HandlerM.Of S E Cmd C A L β}
     (hm : RouteM.CommandsHold Allowed (run m))
     (hf : ∀ a, RouteM.CommandsHold Allowed (run (f a))) :
     RouteM.CommandsHold Allowed (run (andThen m f)) :=
@@ -1046,8 +1046,8 @@ theorem commandsHold_andThen.{w'} {α : Type w} {β : Type w'} {m : HandlerM.Of 
     | .ok a => hf a
     | .error _ => trivial
 
-theorem commandsHold_bind {α β : Type w} {m : HandlerM.Of S E Cmd C A α}
-    {f : α → HandlerM.Of S E Cmd C A β}
+theorem commandsHold_bind {α β : Type w} {m : HandlerM.Of S E Cmd C A L α}
+    {f : α → HandlerM.Of S E Cmd C A L β}
     (hm : RouteM.CommandsHold Allowed (run m))
     (hf : ∀ a, RouteM.CommandsHold Allowed (run (f a))) :
     RouteM.CommandsHold Allowed (run (m >>= f)) :=
@@ -1055,45 +1055,48 @@ theorem commandsHold_bind {α β : Type w} {m : HandlerM.Of S E Cmd C A α}
 
 theorem commandsHold_streamResponse (status : Nat) (headers : List (String × String))
     (chunks : List ByteArray) :
-    RouteM.CommandsHold Allowed (run (streamResponse status headers chunks : HandlerM.Of S E Cmd C A _)) :=
+    RouteM.CommandsHold Allowed (run (streamResponse status headers chunks : HandlerM.Of S E Cmd C A L _)) :=
   trivial
 
 theorem commandsHold_streamPullResponse (status : Nat) (headers : List (String × String))
     (source : StreamSource C A) :
     RouteM.CommandsHold Allowed
-      (run (streamPullResponse status headers source : HandlerM.Of S E Cmd C A _)) :=
+      (run (streamPullResponse status headers source : HandlerM.Of S E Cmd C A L _)) :=
   trivial
 
-theorem commandsHold_monadLift {α : Type w} {p : RouteM.Of S E Cmd C A α}
+theorem commandsHold_monadLift {α : Type w} {p : RouteM.Of S E Cmd C A L α}
     (h : RouteM.CommandsHold Allowed p) :
-    RouteM.CommandsHold Allowed (run (monadLift p : HandlerM.Of S E Cmd C A α)) :=
+    RouteM.CommandsHold Allowed (run (monadLift p : HandlerM.Of S E Cmd C A L α)) :=
   RouteM.CommandsHold.map _ h
 
 theorem commandsHold_query {β : Type} (q : QueryM S E β) :
-    RouteM.CommandsHold Allowed (run (query q : HandlerM.Of S E Cmd C A _)) := fun _ _ => trivial
+    RouteM.CommandsHold Allowed (run (query q : HandlerM.Of S E Cmd C A L _)) := fun _ _ => trivial
 
 theorem commandsHold_total {β : Type} (q : QueryM S Empty β) :
-    RouteM.CommandsHold Allowed (run (total q : HandlerM.Of S E Cmd C A _)) :=
+    RouteM.CommandsHold Allowed (run (total q : HandlerM.Of S E Cmd C A L _)) :=
   fun o _ => by cases o <;> trivial
 
 /-- A handler's command holds when it is allowed: the one place a write enters a handler. -/
 theorem commandsHold_cmd {R : Type} {c : Cmd R} (h : Allowed c) :
-    RouteM.CommandsHold Allowed (run (cmd c : HandlerM.Of S E Cmd C A _)) := ⟨h, fun _ => trivial⟩
+    RouteM.CommandsHold Allowed (run (cmd c : HandlerM.Of S E Cmd C A L _)) := ⟨h, fun _ => trivial⟩
 
 theorem commandsHold_randomBytes (n : Nat) :
-    RouteM.CommandsHold Allowed (run (randomBytes n : HandlerM.Of S E Cmd C A _)) :=
+    RouteM.CommandsHold Allowed (run (randomBytes n : HandlerM.Of S E Cmd C A L _)) :=
   fun _ => trivial
 
 theorem commandsHold_compute {β : Type} (f : Unit → β) :
-    RouteM.CommandsHold Allowed (run (compute f : HandlerM.Of S E Cmd C A β)) := fun _ => trivial
+    RouteM.CommandsHold Allowed (run (compute f : HandlerM.Of S E Cmd C A L β)) := fun _ => trivial
+
+theorem commandsHold_mem {β : Type} (op : L β) :
+    RouteM.CommandsHold Allowed (run (mem op : HandlerM.Of S E Cmd C A L β)) := fun _ => trivial
 
 theorem commandsHold_call (request : C) (deadline_ms : Nat) :
-    RouteM.CommandsHold Allowed (run (call request deadline_ms : HandlerM.Of S E Cmd C A _)) :=
+    RouteM.CommandsHold Allowed (run (call request deadline_ms : HandlerM.Of S E Cmd C A L _)) :=
   fun _ => trivial
 
 theorem commandsHold_live {β : Type} (request : Request) (q : QueryM S E β)
     {Allowed : ∀ {R : Type}, Db.NoCmd R → Prop}
-    {k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A Response}
+    {k : Except E (β × LiveToken) → HandlerM.Of S E Db.NoCmd C A L Response}
     (hk : ∀ r, RouteM.CommandsHold Allowed (run (k r))) :
     RouteM.CommandsHold Allowed (run (live request q k)) := fun o _ => by
   cases o with
@@ -1103,7 +1106,7 @@ theorem commandsHold_live {β : Type} (request : Request) (q : QueryM S E β)
 
 theorem commandsHold_liveTotal {β : Type} (request : Request) (q : QueryM S Empty β)
     {Allowed : ∀ {R : Type}, Db.NoCmd R → Prop}
-    {k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A Response}
+    {k : β → LiveToken → HandlerM.Of S E Db.NoCmd C A L Response}
     (hk : ∀ a tok, RouteM.CommandsHold Allowed (run (k a tok))) :
     RouteM.CommandsHold Allowed (run (liveTotal request q k)) :=
   commandsHold_live request _ fun
@@ -1111,9 +1114,9 @@ theorem commandsHold_liveTotal {β : Type} (request : Request) (q : QueryM S Emp
     | .error _ => trivial
 
 /-- The program an endpoint runs for a handler issues the handler's commands and no other. -/
-theorem commandsHold_answer {R : Type r} [RouteEnd S E Cmd C A R]
+theorem commandsHold_answer {R : Type r} [RouteEnd S E Cmd C A L R]
     (formatError : Request → Nat → String → Response) (request : Request)
-    {m : HandlerM.Of S E Cmd C A R} (h : RouteM.CommandsHold Allowed (run m)) :
+    {m : HandlerM.Of S E Cmd C A L R} (h : RouteM.CommandsHold Allowed (run m)) :
     RouteM.CommandsHold Allowed (answer (Cmd := Cmd) formatError request m) :=
   RouteM.CommandsHold.bindFrom h fun _ _ => trivial
 
@@ -1164,11 +1167,11 @@ called on `scheme.resolvePure extracted` passing `authz` (or `none` when `authMo
 what `q` answers for the extracted credential (`AuthScheme.Resolves`), or on
 `none`. A theorem that commands run as the caller then needs of `q` only that it answers the user
 the credential names. -/
-theorem guard_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type}
+theorem guard_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Type} {L : Type → Type}
     (scheme : AuthScheme S U E Cred) (authMode : AuthMode) (policy : RoutePolicy) (authz : U → Bool)
     (formatErr : Request → Nat → String → Response) (ctx : Ctx Env)
     (extracted : Option (AuthenticatedAs Cred))
-    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
+    (run : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L))
     (Allowed : ∀ {β : Type}, Cmd β → Prop)
     (hrun : ∀ auth',
       (scheme.resolve.isDb = false → auth' = scheme.resolvePure extracted) →

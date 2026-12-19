@@ -147,12 +147,17 @@ private def listXml (objects : Objects) (query : List (String × String)) : Byte
           s!"<NextContinuationToken>{Xml.escape (page.getLast?.getD "")}</NextContinuationToken>"
         else "") ++ "</ListBucketResult>").toUTF8
 
+/-- The bytes `[first, stop)` of an object of `size` bytes that the `Range` header `header` asks
+for, or none when S3 answers it `416` with `InvalidRange` and the object's size: a header it does
+not read, or a range with no byte of the object in it, as every range of an empty object is. -/
 def range? (header : String) (size : Nat) : Option (Nat × Nat) :=
-  match (header.drop 6).toString.splitOn "-", header.startsWith "bytes=" with
-  | ["", n], true => n.toNat?.map fun n => (size - n, size)
-  | [a, ""], true => a.toNat?.map fun a => (a, size)
-  | [a, b], true => do return (← a.toNat?, min size ((← b.toNat?) + 1))
-  | _, _ => none
+  let span? : Option (Nat × Nat) :=
+    match (header.drop 6).toString.splitOn "-", header.startsWith "bytes=" with
+    | ["", n], true => n.toNat?.map fun n => (size - n, size)
+    | [a, ""], true => a.toNat?.map fun a => (a, size)
+    | [a, b], true => do return (← a.toNat?, min size ((← b.toNat?) + 1))
+    | _, _ => none
+  span?.filter fun (first, stop) => first < stop
 
 /-- What the fake answers, and the objects after, for the bucket `bucket` of `region`. -/
 @[no_expose] def serve (creds : SigV4.Credentials) (bucket region : String) (objects : Objects) (verb : String)
@@ -186,7 +191,10 @@ def range? (header : String) (size : Nat) : Option (Nat × Nat) :=
         | some (some (first, stop)) =>
           let contentRange := s!"bytes {first}-{stop - 1}/{body.size}"
           (answer 206 [("Content-Type", type), ("Content-Range", contentRange)] (body.extract first stop), objects)
-        | some none => (failure 416 "InvalidRange", objects)
+        | some none =>
+          (answer 416 [("Content-Type", "application/xml")]
+            (s!"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>InvalidRange</Code>"
+              ++ s!"<ActualObjectSize>{body.size}</ActualObjectSize></Error>").toUTF8, objects)
         | none => (answer 200 [("Content-Type", type), ("ETag", e)] body, objects)
       | "HEAD", some (body, type, e, sum) =>
         let asked := r.headers.lookup "x-amz-checksum-mode" == some "ENABLED"

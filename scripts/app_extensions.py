@@ -97,6 +97,12 @@ EXTENSIONS = [
      "endpoints := pages .files (fun _ _ => {}) ++ [.static \"assets\" [stylesheet],\n      "
      + READ + "] }"),
 
+    # examples/mirror: one sub-router (`mirror`), and no command type of its own.
+    ("mirror sub-router mirror", "examples/mirror/Mirror/Web.lean",
+     '    .read "file" Routes.file .anon fun r => file r.captures.text r.arrived_ms ]',
+     '    .read "file" Routes.file .anon fun r => file r.captures.text r.arrived_ms,\n    ' + READ + ',\n'
+     + WRITE(None) + ' ]'),
+
     # examples/payments: one sub-router (`shop`), a JSON API, and the command type `Cmd`.
     ("payments command", "examples/payments/Shop/Domain.lean",
      "  | webhook (w : Webhook) : Cmd Settled\n",

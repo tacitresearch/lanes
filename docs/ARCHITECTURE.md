@@ -25,7 +25,8 @@ Every service rests on four pure abstractions: (1) bidirectional `Http.Route` va
    `Http.RouteM` (`Db.Workflow.Of`).
 4. **Task folding (`Db.Workflow.Of.step`, `Lanes/Web/IO/Router/Serve.lean`):** The core shell runs
    `QueryM`, live `watch`, and `TxnM` steps on its `Db.Driver` at a captured `Moment`; runs
-   `OffloadOp.liveToken` and `OffloadOp.randomBytes` inline; and dispatches external `.call`s and
+   `OffloadOp.liveToken`, `OffloadOp.randomBytes`, and steps of the process memory
+   (`OffloadOp.mem`, one atomic update of the reference every core shares) inline; and dispatches external `.call`s and
    `OffloadOp.compute` to `Cores.Place.offloadCancellable`. `Http.Loopback`,
    `Check.Service.Routes`, and `Db.Worker` fold the same `Db.Workflow.Of` AST.
 5. **Retry-memoized IDs (`DbM.freshId`, `Lanes/Db/CallFlow.lean`):** Sequence blocks are drawn
@@ -77,7 +78,7 @@ page in the API docs (<https://tacitresearch.github.io/lanes/Lanes.html>):
 
 | Layer / Lake target | Directories & entrypoints | Role |
 | :--- | :--- | :--- |
-| `lib` (`LanesLib`) | `Lanes/Data/`, `Lanes/Lib/`, `native/` | `lanes_data`, codecs, URLs/IPs, rate limits, env, OpenSSL/OS C bindings |
+| `lib` (`LanesLib`) | `Lanes/Data/`, `Lanes/Lib/`, `native/` | `lanes_data`, codecs, URLs/IPs, rate limits, process memories (`Mem`, `Mem.cache`, `Mem.breaker`), outside-call fakes (`Rpc.Fake`), env, OpenSSL/OS C bindings |
 | `runtime` (`LanesRuntime`) | `Lanes/Runtime/`, `native/loop.c` | `Offload` queue/cancellation model and `Runner` epoll/kqueue loop |
 | `db` (`LanesDb`) | `Lanes/Db/` (core) | `TableMap`, `DbM` (`QueryM`/`TxnM`), `Sql.Op`, `Migration`, `Footprint`, `Live`, `Memory` |
 | `web` (`LanesWeb`) | `Lanes/Web/` (core) | `Http` wire/conn/gate/router/loopback, `Html`, `Auth`, `SigV4`, per-core `Cores` |

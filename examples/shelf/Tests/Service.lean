@@ -95,9 +95,10 @@ def seededDb (at_s : Int64 := 0) : ShelfDb :=
 def file1 : FileId := ⟨1⟩
 
 /-- The store's answer to every call: `head`, or none. -/
-def store (head : Option Head) : Nat → ShelfCall → Nat → Rpc.Reply ShelfReply
-  | _, .head _, _ => (head.map (.answer ∘ .head)).getD .unknown
-  | _, .oauth _, _ => .unknown
+def store (head : Option Head) : Mem.Held (Rpc.Calls ShelfCall ShelfReply) :=
+  Mem.held <| Rpc.Fake.stateless fun c => match c.request with
+    | .head _ => (head.map (.answer ∘ .head)).getD .unknown
+    | .oauth _ => .unknown
 
 /-- The shelf in `Loopback`, from `seededDb 1_700_000_000` (matching `Loopback`'s clock, with open
 sessions for `alice` and `bob` and no uploads), the store answering every `HEAD` with `head`. -/

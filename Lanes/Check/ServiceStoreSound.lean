@@ -15,7 +15,7 @@ namespace Lanes.Check.Service
 
 open Lanes.Db Lanes.Db.DbM Lanes.Model
 
-variable {X S E Q A R D OE : Type} [DbState S] {Cmd : Type → Type}
+variable {X S E Q A R D OE : Type} [DbState S] {L : Type → Type} {M : Type} {Cmd : Type → Type}
 
 /-- Every transaction the program can come to is a command of `h`. -/
 def Uses (h : CmdHandler S E Cmd) : Workflow S E Q A R → Prop
@@ -25,7 +25,7 @@ def Uses (h : CmdHandler S E Cmd) : Workflow S E Q A R → Prop
   | .watch _ k => ∀ o, Uses h (k o)
   | .call _ _ k => ∀ reply, Uses h (k reply)
 
-theorem Uses.rest {h : CmdHandler S E Cmd} : ∀ (seen : List (Seen S A)) {t : Workflow S E Q A R},
+theorem Uses.rest {h : CmdHandler S E Cmd} : ∀ (seen : List (Seen S A M)) {t : Workflow S E Q A R},
     Uses h t → Uses h (rest seen t)
   | [], _, hu => hu
   | saw :: seen, t, hu => by
@@ -56,16 +56,17 @@ theorem Uses.preserves {h : CmdHandler S E Cmd} {I : S → Prop} (hpres : CmdPre
   | .call .., hu => fun reply => Uses.preserves hpres (hu reply)
 
 /-- Every transaction the `Program` can come to is a command of `h`. -/
-def UsesProgram (h : CmdHandler S E Cmd) : Program S E Q A R → Prop
+def UsesProgram (h : CmdHandler S E Cmd) : Program S E Q A R L → Prop
   | .done _ => True
   | .query _ k => ∀ o, UsesProgram h (k o)
   | .txn t k => (∃ cmd, t = h.run cmd) ∧ ∀ o, UsesProgram h (k o)
   | .watch _ k => ∀ o, UsesProgram h (k o)
   | .call _ _ k => ∀ reply, UsesProgram h (k reply)
   | .offload (.bytes _) k => ∀ b, UsesProgram h (k b)
+  | .offload (.mem _) k => ∀ b, UsesProgram h (k b)
 
 theorem UsesProgram.ofWorkflow {h : CmdHandler S E Cmd} :
-    ∀ {t : Workflow S E Q A R}, Uses h t → UsesProgram h (Program.ofWorkflow t)
+    ∀ {t : Workflow S E Q A R}, Uses h t → UsesProgram h (Program.ofWorkflow (L := L) t)
   | .done _, _ => trivial
   | .query _ _, hu => fun o => ofWorkflow (hu o)
   | .txn _ _, hu => ⟨hu.1, fun o => ofWorkflow (hu.2 o)⟩
@@ -73,9 +74,9 @@ theorem UsesProgram.ofWorkflow {h : CmdHandler S E Cmd} :
   | .call _ _ _, hu => fun reply => ofWorkflow (hu reply)
   | .offload op _, _ => nomatch op
 
-theorem UsesProgram.restProgram {h : CmdHandler S E Cmd} :
-    ∀ (seen : List (Seen S A)) {t : Program S E Q A R},
-      UsesProgram h t → UsesProgram h (Service.restProgram seen t)
+theorem UsesProgram.restProgram {h : CmdHandler S E Cmd} (mem : Mem L M) :
+    ∀ (seen : List (Seen S A M)) {t : Program S E Q A R L},
+      UsesProgram h t → UsesProgram h (Service.restProgram mem seen t)
   | [], _, hu => hu
   | saw :: seen, t, hu => by
     cases t with
@@ -85,21 +86,26 @@ theorem UsesProgram.restProgram {h : CmdHandler S E Cmd} :
         cases saw <;> simp only [Service.restProgram]
         all_goals first
           | exact hu
-          | exact UsesProgram.restProgram seen (hu _)
+          | exact UsesProgram.restProgram mem seen (hu _)
+      | mem op =>
+        cases saw <;> simp only [Service.restProgram]
+        all_goals first
+          | exact hu
+          | exact UsesProgram.restProgram mem seen (hu _)
     | _ =>
       cases saw <;> simp only [Service.restProgram] <;>
         first
           | exact hu
-          | exact UsesProgram.restProgram seen (hu _)
-          | exact UsesProgram.restProgram seen (hu.2 _)
+          | exact UsesProgram.restProgram mem seen (hu _)
+          | exact UsesProgram.restProgram mem seen (hu.2 _)
 
-variable (app : Setup X S E Q A R D OE)
+variable (app : Setup X S E Q A R D OE L M)
 
 /-- The database a step leaves is the one it found, or the one a transaction of a task in
 flight, or of one not answered, commits from it. -/
-theorem stepTask_commits {s s' : State X S A R D} {i : Nat} {r : Running X S A} {l : Label X A OE}
+theorem stepTask_commits {s s' : State X S A R D M} {i : Nat} {r : Running X S A M} {l : Label X A OE}
     (h : (l, s') ∈ app.stepTask s i r) :
-    s'.db = s.db ∨ ∃ (β : Type) (c : TxnM S E β) (k : Outcome E β → Program S E Q A R) (a : β)
+    s'.db = s.db ∨ ∃ (β : Type) (c : TxnM S E β) (k : Outcome E β → Program S E Q A R L) (a : β)
       (used : Nat), app.left r = .txn c k ∧
         c.run (app.moment s) (ids s.nextId) 0 s.db = .ok (a, s'.db, used) := by
   unfold Setup.stepTask at h
@@ -133,21 +139,19 @@ theorem stepTask_commits {s s' : State X S A R D} {i : Nat} {r : Running X S A} 
         obtain ⟨-, rfl⟩ := h; exact .inl rfl
   · simp only [List.mem_map, Prod.mk.injEq] at h
     obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
+  · simp only [List.mem_singleton, Prod.mk.injEq] at h
+    obtain ⟨-, rfl⟩ := h; exact .inl rfl
 
 variable [BEq X]
 
-theorem next_commits {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') ∈ app.next s) :
+theorem next_commits {s s' : State X S A R D M} {l : Label X A OE} (h : (l, s') ∈ app.next s) :
     s'.db = s.db ∨ s'.db = DbState.clearUnlogged s.db ∨
-      ∃ (r : Running X S A) (β : Type) (c : TxnM S E β)
-        (k : Outcome E β → Program S E Q A R) (a : β) (used : Nat) (moment : Moment) (firstId : Int64),
+      ∃ (r : Running X S A M) (β : Type) (c : TxnM S E β)
+        (k : Outcome E β → Program S E Q A R L) (a : β) (used : Nat) (moment : Moment) (firstId : Int64),
         app.left r = .txn c k ∧ c.run moment (ids firstId) 0 s.db = .ok (a, s'.db, used) := by
   simp only [Setup.next, List.mem_append] at h
   rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
-  · simp only [Setup.startSteps, List.mem_append, List.mem_map, Prod.mk.injEq] at h
-    rcases h with ⟨_, -, -, rfl⟩ | h
-    · exact .inl rfl
-    · split at h <;> simp only [List.mem_map, Prod.mk.injEq, List.not_mem_nil] at h
-      obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
+  · obtain ⟨_, _, -, -, ⟨-, rfl⟩ | ⟨-, -, rfl⟩⟩ := (mem_startSteps app).mp h <;> exact .inl rfl
   · simp only [Setup.taskSteps, List.mem_flatMap] at h
     obtain ⟨⟨r, i⟩, -, h⟩ := h
     rcases stepTask_commits app h with hdb | ⟨β, c, k, a, used, heq, hrun⟩
@@ -172,17 +176,10 @@ theorem next_commits {s s' : State X S A R D} {l : Label X A OE} (h : (l, s') �
         simp only [Setup.commit]
         rw [show app.moment { s with lost := s.lost.eraseIdx i } = app.moment s from rfl, hrun]
     all_goals obtain ⟨-, rfl⟩ := Prod.mk.inj h; exact .inl rfl
-  · simp only [Setup.eventSteps, List.mem_filterMap] at h
-    obtain ⟨_, -, h⟩ := h
-    split at h
-    · obtain ⟨_, -, h⟩ := Option.map_eq_some_iff.mp h
-      obtain ⟨-, rfl⟩ := Prod.mk.inj h; exact .inl rfl
-    · simp at h
+  · obtain ⟨_, _, _, _, -, -, -, -, -, rfl⟩ := (mem_eventSteps app).mp h; exact .inl rfl
   · simp only [Setup.tickSteps, List.mem_map, Prod.mk.injEq] at h
     obtain ⟨_, -, -, rfl⟩ := h; exact .inl rfl
-  · unfold Setup.restartSteps at h
-    split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
-    obtain ⟨-, rfl⟩ := h; exact .inl rfl
+  · obtain ⟨_, -, -, -, -, rfl⟩ := (mem_restartSteps app).mp h; exact .inl rfl
   · unfold Setup.dbCrashSteps at h
     split at h <;> simp only [List.mem_singleton, Prod.mk.injEq, List.not_mem_nil] at h
     obtain ⟨-, rfl⟩ := h; exact .inr (.inl rfl)
@@ -203,7 +200,7 @@ theorem refines_storeProgram (h : CmdHandler S E Cmd)
     · exact ⟨[.crash], { db := DbState.clearUnlogged w.db }, .single .crash, by
         dsimp; rw [hR, hcrash]⟩
     · have hu : UsesProgram h (app.left r) :=
-        UsesProgram.restProgram r.seen (huses r.started_ms r.start)
+        UsesProgram.restProgram app.mem r.seen (huses r.started_ms r.start)
       rw [heq] at hu
       obtain ⟨cmd, rfl⟩ := hu.1
       have hexec : Semantics.leanExec h cmd moment (ids firstId) w.db = some (.ok (a, s'.db)) := by

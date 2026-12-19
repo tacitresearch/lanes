@@ -260,7 +260,7 @@ def wsFaultTests : List (String × Bool) :=
       headers := [("upgrade", "websocket"), ("connection", "Upgrade"),
         ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="), ("sec-websocket-version", "13")] }
   let lb : Http.Loopback Unit String Db.NoCmd String String :=
-    { Http.Loopback.ofUnit wsFaultRouter (fun _ _ _ => .answer "pong") with
+    { Http.Loopback.ofUnit wsFaultRouter (Mem.held (Rpc.Fake.stateless fun _ => .answer "pong")) with
       runQuery := fun _ _ _ => .failed .unavailable }
   let status (path : String) : Option Nat :=
     match (lb.connectWs (wsReq path)).2 with

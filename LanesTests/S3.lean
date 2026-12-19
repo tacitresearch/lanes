@@ -192,8 +192,54 @@ def interpretTests : List (String × Bool) :=
     ("s3 answer: an object, whole or a range",
       interpret (.get k) (r 200 [("content-type", "text/plain")] "hello")
           == .object { size := 5, contentType := some "text/plain" } (bytes "hello")
-        && interpret (.get k (some (.starting 1))) (r 206 [] "ello")
+        && interpret (.get k (some (.starting 1))) (r 206 [("Content-Range", "bytes 1-4/5")] "ello")
           == .object { size := 4 } (bytes "ello")),
+    ("s3 answer: a 206 is an object only when it is the range asked for, whole",
+      interpret (.get k (some (.starting 1))) (r 206 [] "ello") == .unreadable
+        && interpret (.get k (some (.span 0 9 (by decide)))) (r 206 [("content-range", "bytes 0-1/50")] "he")
+          == .unreadable
+        && interpret (.get k (some (.span 0 9 (by decide)))) (r 206 [("content-range", "bytes 0-4/5")] "hel")
+          == .unreadable
+        && interpret (.get k (some (.span 0 9 (by decide)))) (r 206 [("content-range", "bytes 0-4/5")] "hello")
+          == .object { size := 5 } (bytes "hello")
+        && interpret (.get k) (r 206 [("content-range", "bytes 0-4/5")] "hello") == .unreadable),
+    ("s3 answer: a 416 is the empty object only when it says the object holds no bytes, and nothing else",
+      let span := some (Range.span 0 9 (by decide))
+      let invalid (size : String) :=
+        s!"<Error><Code>InvalidRange</Code><ActualObjectSize>{size}</ActualObjectSize></Error>"
+      let sized (sizes : List String) :=
+        "<Error><Code>InvalidRange</Code>"
+          ++ String.join (sizes.map fun n => s!"<ActualObjectSize>{n}</ActualObjectSize>") ++ "</Error>"
+      interpret (.get k span) (r 416 [] (invalid "0")) == .object { size := 0 } .empty
+        && interpret (.get k span) (r 416 [("content-range", "bytes */0")]) == .object { size := 0 } .empty
+        && interpret (.get k span) (r 416 [("Content-Range", "bytes */0")] (invalid "0"))
+          == .object { size := 0 } .empty
+        && interpret (.get k span) (r 416 [] (invalid "5")) == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416 [("content-range", "bytes */5")]) == .refused 416 ""
+        && interpret (.get k span) (r 416 [("content-range", "bytes */42")] (invalid "0"))
+          == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416 [("content-range", "bytes */0")] (invalid "42"))
+          == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416 [("content-range", "bytes */0")] (invalid "many"))
+          == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416 [("content-range", "bytes */0"), ("content-range", "bytes */0")])
+          == .refused 416 ""
+        && interpret (.get k span) (r 416 [("content-range", "bytes */0"), ("content-range", "bytes */9")] (invalid "0"))
+          == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416 [] (sized ["0", "42"])) == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416 [] (sized ["42", "0"])) == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416 [("content-range", "bytes */0")] (sized ["0", "42"]))
+          == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416 [] (sized ["0", "0"])) == .object { size := 0 } .empty
+        && interpret (.get k span)
+            (r 416 [] "<Error><Code>InvalidRange</Code><Code>AccessDenied</Code><ActualObjectSize>0</ActualObjectSize></Error>")
+          == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416 [] "<Error><Code>InvalidRange</Code></Error>")
+          == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416) == .refused 416 ""
+        && interpret (.get k span) (r 416 [] "<Error><Code>AccessDenied</Code><ActualObjectSize>0</ActualObjectSize></Error>")
+          == .refused 416 "AccessDenied"
+        && interpret (.get k) (r 416 [] (invalid "0")) == .refused 416 "InvalidRange"),
     ("s3 answer: a head's size is its Content-Length",
       interpret (.head k) (r 200 [("content-length", "12")]) == .found { size := 12 }
         && interpret (.head k) (r 200) == .unreadable),

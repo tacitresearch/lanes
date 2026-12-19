@@ -76,14 +76,14 @@ def loopback : IO (List (String × Bool)) :=
     let pendingPage ← fetch (Routes.home.request () () (as alice))
     let pendingToBob ← fetch (Routes.home.request () () (as bob))
     let full ← fetch (post Routes.begin () () bob)
-    let unknown ← peek fun lb => ({ lb with runCall := store none }.send (post Routes.uploaded file1 () alice)).2
-    let missing ← peek fun lb => ({ lb with runCall := store (some .missing) }.send (post Routes.uploaded file1 () alice)).2
+    let unknown ← peek fun lb => ({ lb with outside := store none }.send (post Routes.uploaded file1 () alice)).2
+    let missing ← peek fun lb => ({ lb with outside := store (some .missing) }.send (post Routes.uploaded file1 () alice)).2
     -- With no store to answer, an id bob has no upload under is refused before any `HEAD`.
-    let notBegun ← peek fun lb => ({ lb with runCall := store none }.send (post Routes.uploaded file1 () bob)).2
+    let notBegun ← peek fun lb => ({ lb with outside := store none }.send (post Routes.uploaded file1 () bob)).2
     let listed ← fetch (post Routes.uploaded file1 () alice)
     -- Calling `uploaded` again on an already-stored file refuses (409) without calling S3 `HEAD`
     -- and without overwriting the stored size.
-    let listedAgain ← peek fun lb => ({ lb with runCall := store none }.send (post Routes.uploaded file1 () alice)).2
+    let listedAgain ← peek fun lb => ({ lb with outside := store none }.send (post Routes.uploaded file1 () alice)).2
     let storedUpload ← fetch (Routes.upload.request file1 () (as alice))
     let alicePage ← fetch (Routes.home.request () () (as alice))
     let bobPage ← fetch (Routes.home.request () () (as bob))

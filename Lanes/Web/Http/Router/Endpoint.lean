@@ -51,9 +51,9 @@ def Endpoint.Kind.allowsHead : Endpoint.Kind → Bool
   | .read | .static => true
   | .write | .writeGet | .ws => false
 
-/-- One typed route inside a `SubRouter S E Cmd U Env C A Cred`. -/
+/-- One typed route inside a `SubRouter S E Cmd U Env C A Cred L`. -/
 structure Endpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (U : Type := Unit) (Env : Type := Unit) (C : Type := Empty) (A : Type := Empty) :
+    (U : Type := Unit) (Env : Type := Unit) (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) :
     Type (max 1 v) where
   name : String
   method : Method
@@ -68,7 +68,7 @@ structure Endpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   pathPattern : PathPat
   matchPath : List String → Bool
   match? : Request → Option ((Request → Nat → String → Response) → Ctx Env →
-    Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
+    Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L))
   fitsPattern : ∀ req, (match? req).isSome = true →
     req.method = method ∧ pathPattern.accepts req.path = true
   /-- A request it matches has a path `matchPath` accepts, so the methods `Router.allowedMethods`
@@ -83,13 +83,13 @@ impossible by type). `access` comes before the handler (`.required`, `.optional`
 `policy`, when given, after it. A store call's fault ends the handler, and the endpoint answers it
 with the enclosing `SubRouter.formatError` (`503`/`504`, `StoreFault.response`); malformed typed
 query parameters are answered `400` by the same formatter. -/
-def read {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
-    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+def read {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type} {L : Type → Type}
+    {R : Type r} [RouteEnd S E Cmd C A L R] (name : String) (route : Route α β)
     (access : Access U)
-    (handle : In U Env α β access → ReadHandlerM.Of S E C A R)
+    (handle : In U Env α β access → ReadHandlerM.Of S E C A L R)
     (policy : Option RoutePolicy := none)
     (_hmethod : route.method = .get ∨ route.method = .head := by decide) :
-    Endpoint S E Cmd U Env C A where
+    Endpoint S E Cmd U Env C A L where
   name := name
   method := route.method
   kind := .read
@@ -111,13 +111,13 @@ def read {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Typ
 /-- Command-issuing mutating route (`POST`, `PUT`, `PATCH`, `DELETE`; never `GET` or `HEAD`): as
 `Endpoint.read`, with a handler in `HandlerM`, which may issue the application's commands. For a
 state-changing `GET` callback (such as an OAuth redirect callback), use `Endpoint.writeGet`. -/
-def write {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
-    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+def write {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type} {L : Type → Type}
+    {R : Type r} [RouteEnd S E Cmd C A L R] (name : String) (route : Route α β)
     (access : Access U)
-    (handle : In U Env α β access → HandlerM.Of S E Cmd C A R)
+    (handle : In U Env α β access → HandlerM.Of S E Cmd C A L R)
     (policy : Option RoutePolicy := none)
     (_hmethod : route.method ≠ .get ∧ route.method ≠ .head := by decide) :
-    Endpoint S E Cmd U Env C A where
+    Endpoint S E Cmd U Env C A L where
   name := name
   method := route.method
   kind := .write
@@ -139,13 +139,13 @@ def write {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Ty
 signed single-use verification links; never matched by `HEAD` fallback): as `Endpoint.write`, on
 `GET`. Because `Method.get.isMutating = false`, the handler verifies its own anti-CSRF state or
 signed link token. -/
-def writeGet {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
-    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+def writeGet {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type} {L : Type → Type}
+    {R : Type r} [RouteEnd S E Cmd C A L R] (name : String) (route : Route α β)
     (access : Access U)
-    (handle : In U Env α β access → HandlerM.Of S E Cmd C A R)
+    (handle : In U Env α β access → HandlerM.Of S E Cmd C A L R)
     (policy : Option RoutePolicy := none)
     (_hmethod : route.method = .get := by decide) :
-    Endpoint S E Cmd U Env C A where
+    Endpoint S E Cmd U Env C A L where
   name := name
   method := route.method
   kind := .writeGet
@@ -165,8 +165,8 @@ def writeGet {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A :
 
 /-- Static assets route inside `Router` (supporting ETag, `Range`/`206`/`416`,
 `Last-Modified`, `Accept-Encoding`, and `405` on non-`GET`/`HEAD` requests to asset paths). -/
-def static {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
-    (name : String) (assets : List Static.Asset) : Endpoint S E Cmd U Env C A where
+def static {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type} {L : Type → Type}
+    (name : String) (assets : List Static.Asset) : Endpoint S E Cmd U Env C A L where
   name := name
   method := .get
   kind := .static
@@ -209,15 +209,15 @@ of the upgrade request: `onConnect` (`ReadHandlerM`, whose store fault is answer
 `onMessage` handles incoming frames (`RouteM.Of`, issuing writes only through `Cmd` in `App.Writes`;
 there is no HTTP answer to a fault mid-socket, so it sees the store's outcome itself), and an
 optional read-only `watch` query pushes updates. -/
-def ws {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β σ C A : Type}
+def ws {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β σ C A : Type} {L : Type → Type}
     (name : String) (route : Route α β) (access : Access U)
-    (onConnect : In U Env α β access → ReadHandlerM.Of S E C A (WsConnect σ))
-    (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A (WsStep σ))
+    (onConnect : In U Env α β access → ReadHandlerM.Of S E C A L (WsConnect σ))
+    (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A L (WsStep σ))
     (watch : WsWatch S E U Env α β access σ := .none)
     (policy : Option RoutePolicy := none)
     (config : WebSocket.Session.Config := {})
     (_hmethod : route.method = .get := by decide) :
-    Endpoint S E Cmd U Env C A where
+    Endpoint S E Cmd U Env C A L where
   name := name
   method := route.method
   kind := .ws
@@ -272,8 +272,8 @@ def ws {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β σ C A : Ty
 
 /-- Map every command issued by `ep` through `f`. -/
 def mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
-    {U Env C A : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β)
-    (ep : Endpoint S E Cmd U Env C A) : Endpoint S E Cmd' U Env C A :=
+    {U Env C A : Type} {L : Type → Type} (f : ∀ {β : Type}, Cmd β → Cmd' β)
+    (ep : Endpoint S E Cmd U Env C A L) : Endpoint S E Cmd' U Env C A L :=
   { ep with
     match? := fun req => (ep.match? req).map fun fn fmt ctx auth =>
       ((fn fmt ctx auth).mapCmd f).map (·.mapCmd f)
@@ -281,35 +281,35 @@ def mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Typ
     matchPath_of_match := fun req hm => ep.matchPath_of_match req (by simpa using hm) }
 
 /-- Map every outside call and reply in `ep` through `toCall` and `fromReply`. -/
-def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' : Type}
+def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' : Type} {L : Type → Type}
     (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A)
-    (ep : Endpoint S E Cmd U Env C A) : Endpoint S E Cmd U Env C' A' :=
+    (ep : Endpoint S E Cmd U Env C A L) : Endpoint S E Cmd U Env C' A' L :=
   { ep with
     match? := fun req => (ep.match? req).map fun fn fmt ctx auth =>
       ((fn fmt ctx auth).mapCall toCall fromReply).map (·.mapCall toCall fromReply)
     fitsPattern := fun req hm => ep.fitsPattern req (by simpa using hm)
     matchPath_of_match := fun req hm => ep.matchPath_of_match req (by simpa using hm) }
 
-@[simp] theorem mapCall_match? {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' : Type}
+@[simp] theorem mapCall_match? {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' : Type} {L : Type → Type}
     (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A)
-    (ep : Endpoint S E Cmd U Env C A) (req : Request) :
+    (ep : Endpoint S E Cmd U Env C A L) (req : Request) :
     (ep.mapCall toCall fromReply).match? req =
       (ep.match? req).map fun fn fmt ctx auth =>
         ((fn fmt ctx auth).mapCall toCall fromReply).map (·.mapCall toCall fromReply) := rfl
 
 /-- Any property `P` closed under `.done (.response _)` holds of an `Endpoint.read` route when it
 holds of the handler's program. -/
-theorem read_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
-    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+theorem read_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type} {L : Type → Type}
+    {R : Type r} [RouteEnd S E Cmd C A L R] (name : String) (route : Route α β)
     (access : Access U)
-    (handle : In U Env α β access → ReadHandlerM.Of S E C A R)
+    (handle : In U Env α β access → ReadHandlerM.Of S E C A L R)
     (policy : Option RoutePolicy)
     (hmethod : route.method = .get ∨ route.method = .head)
-    (P : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) → Prop)
+    (P : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) → Prop)
     (hd : ∀ resp, P (.done (.response resp)))
     {req : Request}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+      RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hm : (read name route access handle policy hmethod).match? req = some fn)
     (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U))
     (hhandle : ∀ a b cap, access.resolve auth = .ok cap →
@@ -328,17 +328,17 @@ theorem read_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β
 
 /-- Any property `P` closed under `.done (.response _)` holds of an `Endpoint.write` route when it
 holds of the handler's program. -/
-theorem write_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
-    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+theorem write_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type} {L : Type → Type}
+    {R : Type r} [RouteEnd S E Cmd C A L R] (name : String) (route : Route α β)
     (access : Access U)
-    (handle : In U Env α β access → HandlerM.Of S E Cmd C A R)
+    (handle : In U Env α β access → HandlerM.Of S E Cmd C A L R)
     (policy : Option RoutePolicy)
     (hmethod : route.method ≠ .get ∧ route.method ≠ .head)
-    (P : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) → Prop)
+    (P : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) → Prop)
     (hd : ∀ resp, P (.done (.response resp)))
     {req : Request}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+      RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hm : (write name route access handle policy hmethod).match? req = some fn)
     (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U))
     (hhandle : ∀ a b cap, access.resolve auth = .ok cap →
@@ -356,17 +356,17 @@ theorem write_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α �
 
 /-- Any property `P` closed under `.done (.response _)` holds of an `Endpoint.writeGet` route when it
 holds of the handler's program. -/
-theorem writeGet_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
-    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+theorem writeGet_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type} {L : Type → Type}
+    {R : Type r} [RouteEnd S E Cmd C A L R] (name : String) (route : Route α β)
     (access : Access U)
-    (handle : In U Env α β access → HandlerM.Of S E Cmd C A R)
+    (handle : In U Env α β access → HandlerM.Of S E Cmd C A L R)
     (policy : Option RoutePolicy)
     (hmethod : route.method = .get)
-    (P : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) → Prop)
+    (P : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) → Prop)
     (hd : ∀ resp, P (.done (.response resp)))
     {req : Request}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+      RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hm : (writeGet name route access handle policy hmethod).match? req = some fn)
     (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U))
     (hhandle : ∀ a b cap, access.resolve auth = .ok cap →
@@ -383,14 +383,14 @@ theorem writeGet_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env �
     | ok b => exact hhandle a b cap hres
 
 /-- Any property `P` closed under `.done (.response _)` holds of an `Endpoint.static` route. -/
-theorem static_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
+theorem static_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type} {L : Type → Type}
     (name : String) (assets : List Static.Asset)
-    (P : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) → Prop)
+    (P : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) → Prop)
     (hd : ∀ resp, P (.done (.response resp)))
     {req : Request}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
-    (hm : (static (S := S) (E := E) (Cmd := Cmd) (U := U) (Env := Env) (C := C) (A := A)
+      RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
+    (hm : (static (S := S) (E := E) (Cmd := Cmd) (U := U) (Env := Env) (C := C) (A := A) (L := L)
       name assets).match? req = some fn)
     (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) :
     P (fn fmt ctx auth) := by
@@ -400,16 +400,16 @@ theorem static_holds {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A
 
 /-- Every `Endpoint.read` route issues zero write commands, vacuously satisfying
 `RouteM.CommandsHold Allowed` for every predicate `Allowed`. -/
-theorem read_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
-    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+theorem read_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type} {L : Type → Type}
+    {R : Type r} [RouteEnd S E Cmd C A L R] (name : String) (route : Route α β)
     (access : Access U)
-    (handle : In U Env α β access → ReadHandlerM.Of S E C A R)
+    (handle : In U Env α β access → ReadHandlerM.Of S E C A L R)
     (policy : Option RoutePolicy)
     (hmethod : route.method = .get ∨ route.method = .head)
     (Allowed : ∀ {γ : Type}, Cmd γ → Prop)
     {req : Request}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+      RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hm : (read name route access handle policy hmethod).match? req = some fn)
     (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) :
     RouteM.CommandsHold Allowed (fn fmt ctx auth) := by
@@ -427,16 +427,16 @@ theorem read_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U En
 
 /-- An `Endpoint.write` route issues the commands of its handler and no other: when the
 handler's program holds `Allowed` for whoever `access` resolves, so does the route's. -/
-theorem write_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
-    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+theorem write_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type} {L : Type → Type}
+    {R : Type r} [RouteEnd S E Cmd C A L R] (name : String) (route : Route α β)
     (access : Access U)
-    (handle : In U Env α β access → HandlerM.Of S E Cmd C A R)
+    (handle : In U Env α β access → HandlerM.Of S E Cmd C A L R)
     (policy : Option RoutePolicy)
     (hmethod : route.method ≠ .get ∧ route.method ≠ .head)
     (Allowed : ∀ {γ : Type}, Cmd γ → Prop)
     {req : Request}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+      RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hm : (write name route access handle policy hmethod).match? req = some fn)
     (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U))
     (hhandle : ∀ a b cap, access.resolve auth = .ok cap →
@@ -457,16 +457,16 @@ theorem write_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U E
 
 /-- An `Endpoint.writeGet` route issues the commands of its handler and no other: when the
 handler's program holds `Allowed` for whoever `access` resolves, so does the route's. -/
-theorem writeGet_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type}
-    {R : Type r} [RouteEnd S E Cmd C A R] (name : String) (route : Route α β)
+theorem writeGet_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env α β C A : Type} {L : Type → Type}
+    {R : Type r} [RouteEnd S E Cmd C A L R] (name : String) (route : Route α β)
     (access : Access U)
-    (handle : In U Env α β access → HandlerM.Of S E Cmd C A R)
+    (handle : In U Env α β access → HandlerM.Of S E Cmd C A L R)
     (policy : Option RoutePolicy)
     (hmethod : route.method = .get)
     (Allowed : ∀ {γ : Type}, Cmd γ → Prop)
     {req : Request}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+      RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hm : (writeGet name route access handle policy hmethod).match? req = some fn)
     (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U))
     (hhandle : ∀ a b cap, access.resolve auth = .ok cap →
@@ -487,13 +487,13 @@ theorem writeGet_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {
 
 /-- Every `Endpoint.static` route issues zero write commands, vacuously satisfying
 `RouteM.CommandsHold Allowed`. -/
-theorem static_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
+theorem static_commandsHold {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type} {L : Type → Type}
     (name : String) (assets : List Static.Asset)
     (Allowed : ∀ {γ : Type}, Cmd γ → Prop)
     {req : Request}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
-    (hm : (static (S := S) (E := E) (Cmd := Cmd) (U := U) (Env := Env) (C := C) (A := A) name assets).match? req = some fn)
+      RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
+    (hm : (static (S := S) (E := E) (Cmd := Cmd) (U := U) (Env := Env) (C := C) (A := A) (L := L) name assets).match? req = some fn)
     (fmt : Request → Nat → String → Response) (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) :
     RouteM.CommandsHold Allowed (fn fmt ctx auth) := by
   simp only [static, Option.map_eq_some_iff] at hm
@@ -508,8 +508,8 @@ typed user `U`, and optional app-level environment `Env` (defaulting to `Unit`, 
 `ctx.env`). Its `name` is its identity in a router, whatever its prefix and wherever it is listed:
 its rate limit's bucket is kept under it, and `Router.of` takes no two sub-routers of one name. -/
 structure SubRouter (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (U : Type := Unit) (Env : Type := Unit) (C : Type := Empty) (A : Type := Empty)
-    (Cred : Type := U) : Type (max 1 v) where
+    (U : Type := Unit) (Env : Type := Unit) (C : Type := Empty) (A : Type := Empty) (Cred : Type := U)
+    (L : Type → Type := Mem.None) : Type (max 1 v) where
   name : String
   prefixSegs : List String := []
   prefixClean : ∀ s ∈ prefixSegs, Segment.Clean s := by decide
@@ -520,30 +520,30 @@ structure SubRouter (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   middleware : Request → Response → Response := fun _ r => r
   formatError : Request → Nat → String → Response := fun req st msg => Http.formatError req st msg
   env : Env := by exact ()
-  endpoints : List (Endpoint S E Cmd U Env C A)
+  endpoints : List (Endpoint S E Cmd U Env C A L)
 
 namespace SubRouter
 
 /-- Prefix a `Route` under `sub`'s mount path so `Route.link` carries the full prefix. -/
-def under {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred α β : Type}
-    (sub : SubRouter S E Cmd U Env C A Cred) (r : Route α β) : Route α β :=
+def under {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred α β : Type} {L : Type → Type}
+    (sub : SubRouter S E Cmd U Env C A Cred L) (r : Route α β) : Route α β :=
   r.under sub.prefixSegs sub.prefixClean
 
 /-- Lift every command in `sub` into a wider command algebra `Cmd'`. -/
 def mapCmd {S E : Type} [DbState S] {Cmd : Type → Type v} {Cmd' : Type → Type v'}
-    {U Env C A Cred : Type} (f : ∀ {β : Type}, Cmd β → Cmd' β)
-    (sub : SubRouter S E Cmd U Env C A Cred) : SubRouter S E Cmd' U Env C A Cred :=
+    {U Env C A Cred : Type} {L : Type → Type} (f : ∀ {β : Type}, Cmd β → Cmd' β)
+    (sub : SubRouter S E Cmd U Env C A Cred L) : SubRouter S E Cmd' U Env C A Cred L :=
   { sub with endpoints := sub.endpoints.map (·.mapCmd f) }
 
 /-- Lift every outside call and reply in `sub` into `(C', A')`. -/
-def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' Cred : Type}
+def mapCall {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' Cred : Type} {L : Type → Type}
     (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A)
-    (sub : SubRouter S E Cmd U Env C A Cred) : SubRouter S E Cmd U Env C' A' Cred :=
+    (sub : SubRouter S E Cmd U Env C A Cred L) : SubRouter S E Cmd U Env C' A' Cred L :=
   { sub with endpoints := sub.endpoints.map (·.mapCall toCall fromReply) }
 
 section MapCall
-variable {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' Cred : Type}
-  (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) (sub : SubRouter S E Cmd U Env C A Cred)
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A C' A' Cred : Type} {L : Type → Type}
+  (toCall : C → C') (fromReply : Rpc.Reply A' → Rpc.Reply A) (sub : SubRouter S E Cmd U Env C A Cred L)
 
 @[simp] theorem mapCall_name : (sub.mapCall toCall fromReply).name = sub.name := rfl
 @[simp] theorem mapCall_prefixSegs : (sub.mapCall toCall fromReply).prefixSegs = sub.prefixSegs := rfl
@@ -563,7 +563,7 @@ and proved policy theorems (`run_maxBody`, `run_requires_auth`, `run_enforces_cs
 `run_enforces_authz`, `run_enforces_authz_checkDb`), allowing one `Router` to mount sub-routers with
 distinct user and credential types. -/
 structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) : Type (max 1 v) where
   name : String
   /-- The name of the sub-router it is an endpoint of, which its rate limit's bucket is kept under. -/
   subRouter : String
@@ -587,7 +587,7 @@ structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type
   onTooLarge : Request → Response
   onDbFailed : Request → Response
   onDbUnknown : Request → Response
-  run : TrustedProxyConfig → Request → Option (RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
+  run : TrustedProxyConfig → Request → Option (RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L))
   fitsPattern : ∀ req, matchesReq req = true →
     req.method = method ∧ pathPattern.accepts req.path = true
   /-- A request it matches has a path `matchPath` accepts (`Router.findEndpoint_eq_none`). -/
@@ -618,7 +618,7 @@ structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type
       (∀ limit, policy.body_max = some limit → req.body.size ≤ limit) →
       (policy.csrf = true → req.method.isMutating = true → csrfOk req = true) →
       ∃ (β : Type) (q : QueryM S E β)
-        (k : Db.Outcome E β → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)),
+        (k : Db.Outcome E β → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)),
         run cfg req = some (.query q k) ∧
         (∀ db m, checkDbVerdict db m req = .forbidden →
           match q.runQuery m db with
@@ -636,13 +636,13 @@ structure MountedEndpoint (S : Type) [DbState S] (E : Type) (Cmd : Type → Type
 namespace MountedEndpoint
 
 /-- Computable check that two mounted endpoints cannot match the same HTTP method and URL path. -/
-def disjoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (e₁ e₂ : MountedEndpoint S E Cmd C A) : Bool :=
+def disjoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (e₁ e₂ : MountedEndpoint S E Cmd C A L) : Bool :=
   e₁.method != e₂.method || e₁.pathPattern.disjoint e₂.pathPattern
 
 /-- Computable check that every pair of distinct endpoints in `eps` is `disjoint`. -/
-def pairwiseDisjoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} :
-    List (MountedEndpoint S E Cmd C A) → Bool
+def pairwiseDisjoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type} :
+    List (MountedEndpoint S E Cmd C A L) → Bool
   | [] => true
   | e :: rest => rest.all (e.disjoint ·) && pairwiseDisjoint rest
 
@@ -672,10 +672,10 @@ private theorem accepts_prepend_of_stripPrefix (pre segs rest : List String) (pa
 
 /-- Mount a single `Endpoint` under `sub`, erasing `U`, `Cred`, and `Env` and proving body-limit,
 auth, CSRF, AuthZ, and URL pattern invariants once. -/
-@[simp] def SubRouter.mountEndpoint {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type}
-    (sub : SubRouter S E Cmd U Env C A Cred)
-    (ep : Endpoint S E Cmd U Env C A) :
-    MountedEndpoint S E Cmd C A :=
+@[simp] def SubRouter.mountEndpoint {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type} {L : Type → Type}
+    (sub : SubRouter S E Cmd U Env C A Cred L)
+    (ep : Endpoint S E Cmd U Env C A L) :
+    MountedEndpoint S E Cmd C A L :=
   let subReq (req : Request) : Option Request :=
     (Http.Endpoint.stripPrefix sub.prefixSegs req.path).map fun rest => { req with path := rest }
   let matchSub (req : Request) :=
@@ -729,7 +729,7 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
       (matchSub req).map fun fn =>
         let ctx := sub.auth.context cfg req sub.env
         let extracted := sub.auth.extract req
-        let runEp : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
+        let runEp : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) :=
           fun auth =>
             if ep.kind == .ws && !checkWsOrigin sub.auth effPolicy req auth then
               .done (.response (sub.auth.onForbidden req))
@@ -809,7 +809,7 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
           cases hex : sub.auth.extract req with
           | none => simp [AuthScheme.verifyOk, AuthScheme.verifyExtracted, hres, hex] at hv
           | some a =>
-            let runEp : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
+            let runEp : Option (AuthenticatedAs U) → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) :=
               fun auth =>
                 if ep.kind == .ws && !checkWsOrigin sub.auth effPolicy req auth then
                   .done (.response (sub.auth.onForbidden req))
@@ -869,16 +869,16 @@ erased, so one list holds sub-routers of different user types. Each endpoint is 
 which its rate limit's bucket is kept under: a `Mounted` whose endpoints say another cannot be
 built. -/
 structure Mounted (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) : Type (max 1 v) where
   name : String
-  endpoints : List (MountedEndpoint S E Cmd C A)
+  endpoints : List (MountedEndpoint S E Cmd C A L)
   endpoints_under : ∀ ep ∈ endpoints, ep.subRouter = name
 
 /-- Erase `U`, `Cred`, and `Env` from a `SubRouter`, proving body-limit, auth, CSRF, and AuthZ
 enforcement (both pure and DB-backed `AuthResolver`) once for every mounted endpoint: what
 `Router.of` takes a list of. -/
-def SubRouter.mount {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type}
-    (sub : SubRouter S E Cmd U Env C A Cred) : Mounted S E Cmd C A :=
+def SubRouter.mount {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A Cred : Type} {L : Type → Type}
+    (sub : SubRouter S E Cmd U Env C A Cred L) : Mounted S E Cmd C A L :=
   { name := sub.name, endpoints := sub.endpoints.map sub.mountEndpoint
     endpoints_under := fun ep hep => by
       simp only [List.mem_map] at hep
@@ -889,11 +889,11 @@ def SubRouter.mount {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A 
 trailing-slash policy (`strict | strip | redirect`), CORS, rate-limiting, `Accept`-negotiated
 `404`, and automatic `405 Method Not Allowed` (`Allow`). -/
 structure Router (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) : Type (max 1 v) where
   /-- Its sub-routers as `Router.of` was given them, in the order listed. Its endpoints and its
   sub-routers' names are read from these (`endpoints`, `subRouters`), so neither can be given
   apart from the other. -/
-  subs : List (Mounted S E Cmd C A) := []
+  subs : List (Mounted S E Cmd C A L) := []
   proxy : TrustedProxyConfig := {}
   trailingSlash : TrailingSlashPolicy := .strict
   cors : Option Cors.Config := none
@@ -908,13 +908,13 @@ structure Router (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
 namespace Router
 
 /-- The endpoints of its sub-routers, in the order `findEndpoint` tries them. -/
-def endpoints {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) : List (MountedEndpoint S E Cmd C A) :=
+def endpoints {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) : List (MountedEndpoint S E Cmd C A L) :=
   router.subs.flatMap (·.endpoints)
 
 /-- The names of its sub-routers, in the order listed. -/
-def subRouters {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) : List String :=
+def subRouters {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) : List String :=
   router.subs.map (·.name)
 
 /-- Lowercase incoming HTTP header names once at gate admission (before rate-limiting and
@@ -937,13 +937,13 @@ gives one sub-router, and a binary that serves no route gives none. Two sub-rout
 would count their rate limits in one bucket, so a server refuses to start on them
 (`subRoutersDistinct`), `Http.Loopback` answers `500` on them, and `routesDisjoint` is false of
 them. -/
-def of {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (subs : List (Mounted S E Cmd C A))
+def of {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (subs : List (Mounted S E Cmd C A L))
     (proxy : TrustedProxyConfig := {})
     (trailingSlash : TrailingSlashPolicy := .strict)
     (cors : Option Cors.Config := none)
     (rateLimit : Option RateLimitPolicy := none)
-    (liveCheckSession : Option (String → QueryM S E Bool) := none) : Router S E Cmd C A :=
+    (liveCheckSession : Option (String → QueryM S E Bool) := none) : Router S E Cmd C A L :=
   { subs, proxy, trailingSlash, cors, rateLimit, liveCheckSession }
 
 /-- Whether no two of `names` are one. -/
@@ -953,8 +953,8 @@ def distinctNames : List String → Bool
 
 /-- The names more than one sub-router of `router` has, each once: what a server that does not
 start says. -/
-def repeatedSubRouters {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) : List String :=
+def repeatedSubRouters {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) : List String :=
   (router.subRouters.filter fun name => 1 < router.subRouters.count name).eraseDups
 
 /-- Whether each sub-router of `router` has a name of its own. Every endpoint is under the name of
@@ -963,14 +963,14 @@ bucket of its own, whatever the prefixes and the order listed
 (`subRouter_ne_of_subRoutersDistinct`), and a router that fails it has a name that repeats
 (`repeatedSubRouters`). Checked at server startup, which fails closed, and by `Http.Loopback` at
 each request. -/
-def subRoutersDistinct {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) : Bool :=
+def subRoutersDistinct {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) : Bool :=
   distinctNames router.subRouters
 
 /-- Duplicate endpoint names in `router`, if any. Checked at server startup so ambiguous metric
 or route names fail closed. -/
-def duplicateNames {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) : List String :=
+def duplicateNames {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) : List String :=
   let (_, dups) := router.endpoints.foldl (init := (([] : List String), ([] : List String)))
     fun (seen, dups) ep =>
       if seen.contains ep.name then
@@ -982,29 +982,29 @@ def duplicateNames {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
 /-- Computable check that no two sub-routers of `router` share a name, and no two endpoints share
 a `name` or can shadow one another on any HTTP method and URL path. Discharged by `rfl` or
 `decide` on concrete routers. -/
-def routesDisjoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) : Bool :=
+def routesDisjoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) : Bool :=
   router.subRoutersDistinct && router.duplicateNames.isEmpty
     && MountedEndpoint.pairwiseDisjoint router.endpoints
 
 /-- Whether an endpoint of `router` requires a logged-in user (`auth = .required`) exactly when
 `names` lists its name, and each name listed is an endpoint's, so a route renamed or removed
 cannot leave a stale name: the check `Router.auth_required_iff` turns into a theorem. -/
-def requiresExactly {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) (names : List String) : Bool :=
+def requiresExactly {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) (names : List String) : Bool :=
   (router.endpoints.all fun ep => (ep.auth == .required) == names.contains ep.name) &&
     names.all fun n => router.endpoints.any (·.name == n)
 
 /-- Normalize a request's path according to `router.trailingSlash`. -/
-def normalizeReq {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) (req : Request) : Request :=
+def normalizeReq {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) (req : Request) : Request :=
   { req with path := router.trailingSlash.normalize req.path }
 
 /-- First mounted endpoint matching `req` (after trailing-slash normalization, with `HEAD` → `GET`
 fallback only onto `allowHead` read-only endpoints). -/
-def findEndpoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) (req : Request) :
-    Option (MountedEndpoint S E Cmd C A × RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :=
+def findEndpoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) (req : Request) :
+    Option (MountedEndpoint S E Cmd C A L × RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :=
   let normReq := router.normalizeReq req
   match router.endpoints.findSome? fun ep => (ep.run router.proxy normReq).map (ep, ·) with
   | some hit => some hit
@@ -1017,31 +1017,31 @@ def findEndpoint {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
 
 /-- Deduplicated HTTP methods allowed on `segs` across all mounted sub-routers (including `HEAD`
 whenever an `allowHead` `GET` endpoint matches `segs`). -/
-def allowedMethods {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) (segs : List String) : List Method :=
+def allowedMethods {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) (segs : List String) : List Method :=
   let normSegs := router.trailingSlash.normalize segs
   dedupMethods ((router.endpoints.filter (·.matchPath normSegs)).flatMap fun ep =>
     if ep.allowHead && ep.method == .get then [.get, .head] else [ep.method])
 
 /-- Find a sub-router CORS preflight response for a path matching some mounted endpoint. -/
-def subPreflight? {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) (req : Request) : Option Response :=
+def subPreflight? {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) (req : Request) : Option Response :=
   let normSegs := router.trailingSlash.normalize req.path
   router.endpoints.findSome? fun ep =>
     if ep.matchPath normSegs then ep.cors.bind (·.preflight? req) else none
 
 /-- What the router makes of a request: the endpoint that matched it, if one did, and the program. -/
 structure Routed (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (C : Type := Empty) (A : Type := Empty) : Type (max 1 v) where
-  endpoint : Option (MountedEndpoint S E Cmd C A)
-  program : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) : Type (max 1 v) where
+  endpoint : Option (MountedEndpoint S E Cmd C A L)
+  program : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)
 
 /-- Match `req` once and decide its `Handler`: enforces top-level/sub-router CORS preflight and
 trailing-slash redirect (`308`) before running `findEndpoint` (so preflights and redirects leave
 `endpoint = none` without charging sub-router rate limits), then mounted endpoint policies,
 `405 Method Not Allowed` (`Allow`), and `404`. -/
-def route {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) (req : Request) : Routed S E Cmd C A :=
+def route {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) (req : Request) : Routed S E Cmd C A L :=
   match router.cors.bind (·.preflight? req) with
   | some resp => { endpoint := none, program := .done (.response resp) }
   | none =>
@@ -1067,13 +1067,13 @@ def route {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
             | some cfg => prog.mapResponse (cfg.apply req) }
 
 /-- The `Handler` for `req`. -/
-def decide {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (router : Router S E Cmd C A) (req : Request) : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) :=
+def decide {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) (req : Request) : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) :=
   (router.route req).program
 
 /-- Whether the request is governed by a top-level or mounted sub-router `RateLimitPolicy`. -/
-def Routed.rateLimited {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
-    (routed : Routed S E Cmd C A) (router : Router S E Cmd C A) : Bool :=
+def Routed.rateLimited {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (routed : Routed S E Cmd C A L) (router : Router S E Cmd C A L) : Bool :=
   router.rateLimit.isSome || routed.endpoint.any (·.rateLimit.isSome)
 
 end Router

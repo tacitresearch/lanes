@@ -431,13 +431,38 @@ def info (r : Response) (size : Nat) : Info :=
 
 def refusal (r : Response) : Answer := .refused r.status (errorCode r.body)
 
+/-- Whether `r`, a `206`, is the range `range` a get asked for: one `Content-Range` that matches it
+(`validateDownloadHead`), and as many bytes as that covers. -/
+def rangeAnswered (range : Option Range) (r : Response) : Bool :=
+  match validateDownloadHead range r.status (r.headers.map fun (k, v) => (k.toLower, v)) with
+  | some (some n) => n == r.body.size
+  | _ => false
+
+/-- Whether `r`, a `416`, shows that the object holds no bytes, so every range of it is empty: every
+`ActualObjectSize` in its error is `0`, and it has one `Content-Range`, of `bytes */0` (RFC 9110
+§14.4), or none and S3's one code `InvalidRange` with at least one `ActualObjectSize`. Two
+`Content-Range`s, or any size other than `0`, show nothing. -/
+def emptyShown (r : Response) : Bool :=
+  let error := ((String.fromUTF8? r.body).bind Xml.parse).filter (·.name == "Error")
+  let within (name : String) := ((error.map (·.all name)).getD []).map Xml.Node.content
+  let sizes := within "ActualObjectSize"
+  r.status == 416 && sizes.all (decimal? · == some 0) &&
+    match r.headers.filter (·.1.toLower == "content-range") with
+    | [] => within "Code" == ["InvalidRange"] && !sizes.isEmpty
+    | [(_, range)] => range.trimAscii.toString == "bytes */0"
+    | _ => false
+
 -- A `HEAD` answer has no body, so its `404` cannot say that the bucket is gone.
+-- A `206` is an object only when it is the range asked for: else the bytes may be part of one.
+-- A `416` to a range is the empty object only when it shows the object holds no bytes.
 @[no_expose] def interpret (op : Op) (r : Response) : Answer :=
   let ok := r.status == 200
   match op with
   | .put .. | .uploadPart .. => if ok then .stored (r.header? "etag") else refusal r
-  | .get .. =>
-    if ok || r.status == 206 then .object (info r r.body.size) r.body
+  | .get _ range =>
+    if ok || (r.status == 206 && rangeAnswered range r) then .object (info r r.body.size) r.body
+    else if r.status == 206 then .unreadable
+    else if range.isSome && emptyShown r then .object { size := 0 } .empty
     else if r.status == 404 && errorCode r.body ∈ ["NoSuchKey", ""] then .missing
     else refusal r
   | .head .. =>

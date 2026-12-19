@@ -9,6 +9,7 @@ public import Lanes.Check.Lasso
 public import Lanes.Db.AppWrites
 public import Lanes.Db.Memory
 public import Lanes.Db.Workflow
+public import Lanes.Model.Mem
 public import Lanes.Model.Rpc
 public import Lanes.Web.LiveState
 public import Lanes.Web.Http.Router
@@ -21,24 +22,41 @@ namespace Lanes.Check.Service
 
 open Lanes.Db
 
-/-- An offloaded random-byte draw stepped by `Check.Service.model`, either deterministically from
-a configured byte stream or nondeterministically branching over a bounded alphabet. -/
-inductive RandomOp : Type → Type where
-  | bytes (n : Nat) : RandomOp { b : ByteArray // b.size = n }
+/-- What a task's own process answers, stepped by `Check.Service.model`: a draw of random bytes,
+streamed or branched over (`RandomMode`), or an operation of `L` on the memory of the task's
+instance (`Setup.mem`), which answers at once and is never refused or `unknown`. -/
+inductive LocalOp (L : Type → Type) : Type → Type 1 where
+  | bytes (n : Nat) : LocalOp L { b : ByteArray // b.size = n }
+  | mem {β : Type} (op : L β) : LocalOp L β
 
-/-- A `Check.Service` task program that may issue `RandomOp.bytes` draws in addition to queries,
-transactions, watches, and outside calls. Every `Workflow` lifts via `Program.ofWorkflow`. -/
-abbrev Program (S : Type) [DbState S] (E Q A R : Type) : Type 1 :=
-  Workflow.Of (QueryM S E) (TxnM S E) RandomOp E Q A R
+/-- A `Check.Service` task program that may draw random bytes and step its instance's memory
+(`LocalOp`) in addition to queries, transactions, watches, and outside calls. Every `Workflow`
+lifts via `Program.ofWorkflow`. -/
+abbrev Program (S : Type) [DbState S] (E Q A R : Type) (L : Type → Type := Mem.None) :
+    Type 1 :=
+  Workflow.Of (QueryM S E) (TxnM S E) (LocalOp L) E Q A R
 
-def Program.ofWorkflow {S : Type} [DbState S] {E Q A R : Type} :
-    Workflow S E Q A R → Program S E Q A R
+def Program.ofWorkflow {S : Type} [DbState S] {E Q A R : Type} {L : Type → Type} :
+    Workflow S E Q A R → Program S E Q A R L
   | .done r => .done r
   | .query q k => .query q fun o => ofWorkflow (k o)
   | .txn c k => .txn c fun o => ofWorkflow (k o)
   | .watch q k => .watch q fun o => ofWorkflow (k o)
   | .call req dl k => .call req dl fun r => ofWorkflow (k r)
   | .offload op _ => nomatch op
+
+/-- A program run alone on an instance that has just started, from memory `m`, with no random
+draws: each draw answered with zeros, and each memory step on the memory as this program alone
+leaves it. -/
+def Program.alone {S : Type} [DbState S] {E Q A R : Type} {L : Type → Type} {M : Type}
+    (mem : Mem L M) : M → Program S E Q A R L → Workflow S E Q A R
+  | _, .done r => .done r
+  | m, .query q k => .query q fun o => alone mem m (k o)
+  | m, .txn c k => .txn c fun o => alone mem m (k o)
+  | m, .watch q k => .watch q fun o => alone mem m (k o)
+  | m, .call req dl k => .call req dl fun r => alone mem m (k r)
+  | m, .offload (.bytes n) k => alone mem m (k (Http.OffloadOp.zeroBytes n))
+  | m, .offload (.mem op) k => alone mem (mem.step m op).2 (k (mem.step m op).1)
 
 /-- How `Check.Service.model` supplies `randomBytes` draws to tasks:
 - `stream draws`: consume `draws x` in order per task (slicing or zero-padding each draw to `n`,
@@ -51,8 +69,9 @@ inductive RandomMode (X : Type) where
   | branch (alphabet : List ByteArray)
 
 /-- What a task saw at one step: with its start, all of its memory. A query or transaction that
-ran is kept as the database it ran on, and its answer computed again from there. -/
-inductive Seen (S A : Type) where
+ran is kept as the database it ran on, and an operation on its instance's memory as the memory it
+ran on; the answer of either is computed again from there. -/
+inductive Seen (S A : Type) (M : Type := Unit) where
   | ran (db : S) (moment : Moment) (firstId : Int64)
   /-- A live query that ran at `version`; `spans` is none when the raw tables did not answer it. -/
   | watched (db : S) (moment : Moment) (version : Version) (spans : Option (List Span))
@@ -60,6 +79,7 @@ inductive Seen (S A : Type) where
   | unknown
   | replied (reply : Model.Rpc.Reply A)
   | drew (bytes : ByteArray)
+  | stepped (m : M)
   deriving DecidableEq, Hashable
 
 def ids (firstId : Int64) (n : Nat) : Int64 := firstId + Int64.ofNat n
@@ -80,7 +100,7 @@ def watchSaid {S E β : Type} [DbState S] (q : QueryM S E β) (db : S) (moment :
   | .failed why, _ => .failed why
   | .unknown why, _ => .unknown why
 
-def rest {S E Q A R : Type} [DbState S] : List (Seen S A) → Workflow S E Q A R → Workflow S E Q A R
+def rest {S E Q A R M : Type} [DbState S] : List (Seen S A M) → Workflow S E Q A R → Workflow S E Q A R
   | [], t => t
   | saw :: seen, t =>
     match t, saw with
@@ -96,51 +116,66 @@ def rest {S E Q A R : Type} [DbState S] : List (Seen S A) → Workflow S E Q A R
     | .watch _ k, .unknown => rest seen (k (.unknown Outcome.lostCommit))
     | .call _ _ k, .replied reply => rest seen (k reply)
     | .done r, _ => .done r
-    | .query q k, .replied _ | .query q k, .watched .. | .query q k, .drew _ => .query q k
-    | .txn c k, .replied _ | .txn c k, .watched .. | .txn c k, .drew _ => .txn c k
-    | .watch q k, .replied _ | .watch q k, .ran .. | .watch q k, .drew _ => .watch q k
+    | .query q k, .replied _ | .query q k, .watched .. | .query q k, .drew _
+    | .query q k, .stepped _ => .query q k
+    | .txn c k, .replied _ | .txn c k, .watched .. | .txn c k, .drew _
+    | .txn c k, .stepped _ => .txn c k
+    | .watch q k, .replied _ | .watch q k, .ran .. | .watch q k, .drew _
+    | .watch q k, .stepped _ => .watch q k
     | .call request deadline_ms k, .ran .. | .call request deadline_ms k, .failed
     | .call request deadline_ms k, .unknown | .call request deadline_ms k, .watched ..
-    | .call request deadline_ms k, .drew _ =>
+    | .call request deadline_ms k, .drew _ | .call request deadline_ms k, .stepped _ =>
       .call request deadline_ms k
 
-def restProgram {S E Q A R : Type} [DbState S] :
-    List (Seen S A) → Program S E Q A R → Program S E Q A R
+/-- What is left of a program after it saw `seen`; an operation on memory is answered again by
+`mem.step` from the memory it ran on. -/
+def restProgram {S E Q A R M : Type} [DbState S] {L : Type → Type} (mem : Mem L M) :
+    List (Seen S A M) → Program S E Q A R L → Program S E Q A R L
   | [], t => t
   | saw :: seen, t =>
     match t, saw with
-    | .query q k, .ran db moment firstId => restProgram seen (k (said q db moment firstId))
-    | .query _ k, .failed => restProgram seen (k (.failed .conflict))
-    | .query _ k, .unknown => restProgram seen (k (.unknown Outcome.lostCommit))
-    | .txn c k, .ran db moment firstId => restProgram seen (k (said c db moment firstId))
-    | .txn _ k, .failed => restProgram seen (k (.failed .conflict))
-    | .txn _ k, .unknown => restProgram seen (k (.unknown Outcome.lostCommit))
+    | .query q k, .ran db moment firstId => restProgram mem seen (k (said q db moment firstId))
+    | .query _ k, .failed => restProgram mem seen (k (.failed .conflict))
+    | .query _ k, .unknown => restProgram mem seen (k (.unknown Outcome.lostCommit))
+    | .txn c k, .ran db moment firstId => restProgram mem seen (k (said c db moment firstId))
+    | .txn _ k, .failed => restProgram mem seen (k (.failed .conflict))
+    | .txn _ k, .unknown => restProgram mem seen (k (.unknown Outcome.lostCommit))
     | .watch q k, .watched db moment version spans =>
-      restProgram seen (k (watchSaid q db moment version spans))
-    | .watch _ k, .failed => restProgram seen (k (.failed .conflict))
-    | .watch _ k, .unknown => restProgram seen (k (.unknown Outcome.lostCommit))
-    | .call _ _ k, .replied reply => restProgram seen (k reply)
+      restProgram mem seen (k (watchSaid q db moment version spans))
+    | .watch _ k, .failed => restProgram mem seen (k (.failed .conflict))
+    | .watch _ k, .unknown => restProgram mem seen (k (.unknown Outcome.lostCommit))
+    | .call _ _ k, .replied reply => restProgram mem seen (k reply)
     | .offload (.bytes n) k, .drew bytes =>
-      restProgram seen (k (Http.OffloadOp.sliceOrPad bytes n))
+      restProgram mem seen (k (Http.OffloadOp.sliceOrPad bytes n))
+    | .offload (.mem op) k, .stepped m => restProgram mem seen (k (mem.step m op).1)
     | .done r, _ => .done r
-    | .query q k, .replied _ | .query q k, .watched .. | .query q k, .drew _ => .query q k
-    | .txn c k, .replied _ | .txn c k, .watched .. | .txn c k, .drew _ => .txn c k
-    | .watch q k, .replied _ | .watch q k, .ran .. | .watch q k, .drew _ => .watch q k
+    | .query q k, .replied _ | .query q k, .watched .. | .query q k, .drew _
+    | .query q k, .stepped _ => .query q k
+    | .txn c k, .replied _ | .txn c k, .watched .. | .txn c k, .drew _
+    | .txn c k, .stepped _ => .txn c k
+    | .watch q k, .replied _ | .watch q k, .ran .. | .watch q k, .drew _
+    | .watch q k, .stepped _ => .watch q k
     | .call request deadline_ms k, .ran .. | .call request deadline_ms k, .failed
     | .call request deadline_ms k, .unknown | .call request deadline_ms k, .watched ..
-    | .call request deadline_ms k, .drew _ =>
+    | .call request deadline_ms k, .drew _ | .call request deadline_ms k, .stepped _ =>
       .call request deadline_ms k
     | .offload (.bytes n) k, .ran .. | .offload (.bytes n) k, .watched ..
     | .offload (.bytes n) k, .failed | .offload (.bytes n) k, .unknown
-    | .offload (.bytes n) k, .replied _ =>
+    | .offload (.bytes n) k, .replied _ | .offload (.bytes n) k, .stepped _ =>
       .offload (.bytes n) k
+    | .offload (.mem op) k, .ran .. | .offload (.mem op) k, .watched ..
+    | .offload (.mem op) k, .failed | .offload (.mem op) k, .unknown
+    | .offload (.mem op) k, .replied _ | .offload (.mem op) k, .drew _ =>
+      .offload (.mem op) k
 
-structure Running (X S A : Type) where
+structure Running (X S A : Type) (M : Type := Unit) where
   start : X
   started_ms : Nat := 0
-  seen : List (Seen S A) := []
+  seen : List (Seen S A M) := []
   /-- The outside call it waits on. -/
   call : Option Nat := none
+  /-- The instance it runs on, whose memory it steps and whose restart ends it. -/
+  inst : Nat := 0
   deriving DecidableEq, Hashable
 
 /-- The faults still to come: a run has finitely many. -/
@@ -158,15 +193,17 @@ def silent (Q A : Type) : Model.Rpc.Server Unit Q A Empty where
   receive _ _ := ()
   answer _ _ _ := none
 
-/-- An application as the model runs it: the program of each start `X`, its database, and the
-outside it calls: with none named, an outside that answers nothing (`Closed`). -/
-structure Setup (X S : Type) [DbState S] (E Q A R D OE : Type) where
+/-- An application as the model runs it: the program of each start `X`, its database, the
+outside it calls (with none named, an outside that answers nothing: `Closed`), and the memory
+each of its instances keeps (with none named, none). -/
+structure Setup (X S : Type) [DbState S] (E Q A R D OE : Type) (L : Type → Type := Mem.None)
+    (M : Type := Unit) where
   task : X → Workflow S E Q A R
   /-- Optional clock-aware task builder receiving `s.now_ms` when the task starts and returning a
-  `Program` that may issue `RandomOp.bytes` draws stepped according to `random`; defaults to
+  `Program` that may issue `LocalOp.bytes` draws stepped according to `random`; defaults to
   ignoring the start timestamp and running `task`. -/
-  taskAt : Option (Nat → X → Program S E Q A R) := none
-  /-- How `Service.model` answers `RandomOp.bytes` draws: a deterministic per-task stream or
+  taskAt : Option (Nat → X → Program S E Q A R L) := none
+  /-- How `Service.model` answers `LocalOp.bytes` draws: a deterministic per-task stream or
   nondeterministic branching over a bounded alphabet. -/
   random : RandomMode X := .stream (fun _ => [])
   /-- The tasks a finished task starts. -/
@@ -191,13 +228,20 @@ structure Setup (X S : Type) [DbState S] (E Q A R D OE : Type) where
   events : D → List (OE × List X) := fun _ => []
   /-- The times the clock may move to; those not later than now are left out. -/
   clock : S → Nat → List Nat := fun _ _ => []
+  /-- The memory each instance keeps (`Mem`): it starts at `mem.init` with its instance,
+  only the `LocalOp.mem` steps of the instance's tasks change it, and it is lost when the instance
+  restarts. -/
+  mem : Mem L M := by exact Mem.none
+  /-- How many instances serve: each task runs on one, and each instance keeps its own memory
+  and restarts alone. Fewer than one is read as one. -/
+  instances : Nat := 1
   now_ms : Nat := 0
   firstId : Int64 := 1
   seed : UInt64 := 0
   faults : Faults := {}
 
-/-- An application that calls nothing outside: its `outside` may be left out. -/
-abbrev Closed (X S : Type) [DbState S] (E R : Type) := Setup X S E Unit Unit R Unit Empty
+/-- An application that calls nothing outside and keeps no memory: its `outside` may be left out. -/
+abbrev Closed (X S : Type) [DbState S] (E R : Type) := Setup X S E Unit Unit R Unit Empty Mem.None Unit
 
 /-- Each start a task of one transaction whose outcome is its result: a handler under the
 store's faults alone. -/
@@ -208,9 +252,12 @@ def transactions {S E Q A : Type} [DbState S] (exec : Q → TxnM S E A) (db : S)
   todo
   faults
 
-structure State (X S A R D : Type) where
+structure State (X S A R D : Type) (M : Type := Unit) where
   db : S
   outside : D
+  /-- The memory of each instance (`Setup.instanceIds`): `none` while it is as the instance
+  started it (`Setup.mem.init`). -/
+  mems : List (Option M) := []
   now_ms : Nat
   nextId : Int64
   nextCall : Nat := 0
@@ -218,9 +265,9 @@ structure State (X S A R D : Type) where
   their count. -/
   commits : Nat := 0
   todo : List X
-  tasks : List (Running X S A) := []
+  tasks : List (Running X S A M) := []
   /-- Tasks as they were when a transaction of theirs was answered `unknown`: it may commit yet. -/
-  lost : List (Running X S A) := []
+  lost : List (Running X S A M) := []
   results : List (X × R) := []
   faults : Faults
   deriving DecidableEq, Hashable
@@ -232,6 +279,8 @@ inductive How (A : Type) where
   | sent
   | replied (reply : Model.Rpc.Reply A)
   | drew (bytes : ByteArray)
+  /-- An operation on the memory of its instance. -/
+  | stepped
   deriving DecidableEq, Hashable, Repr
 
 inductive Label (X A OE : Type) where
@@ -247,7 +296,8 @@ inductive Label (X A OE : Type) where
 
 def Label.role {X A OE : Type} : Label X A OE → Dst.Role
   | .start _ | .event _ => .input
-  | .step _ _ .ran | .step _ _ .sent | .step _ _ (.replied (.answer _)) | .step _ _ (.drew _) => .progress
+  | .step _ _ .ran | .step _ _ .sent | .step _ _ (.replied (.answer _)) | .step _ _ (.drew _)
+  | .step _ _ .stepped => .progress
   | .step _ _ .failed | .step _ _ .unknown | .step _ _ (.replied .unknown) => .fault
   | .crash .. | .restart | .dbCrash | .late .. => .fault
   | .tick _ => .clock
@@ -261,6 +311,7 @@ def Label.kind {X A OE : Type} : Label X A OE → String
   | .step _ _ (.replied (.answer _)) => "answered"
   | .step _ _ (.replied .unknown) => "unanswered"
   | .step _ _ (.drew _) => "drew"
+  | .step _ _ .stepped => "stepped"
   | .crash .. => "crash"
   | .restart => "restart"
   | .dbCrash => "db_crash"
@@ -276,25 +327,32 @@ abbrev wrote {eff : Effect} {S E α : Type} [DbState S] :
     DbM eff S E α → Moment → (Nat → Int64) → Nat → S → Bool :=
   DbM.wrote
 
-variable {X S E Q A R D OE : Type} [DbState S] [BEq X]
+variable {X S E Q A R D OE : Type} [DbState S] [BEq X] {L : Type → Type} {M : Type}
 
 namespace Setup
 
-variable (app : Setup X S E Q A R D OE)
+variable (app : Setup X S E Q A R D OE L M)
 
-def init : State X S A R D where
+/-- The instances that serve, numbered from `0`: `instances` of them, and at least one. -/
+def instanceIds : List Nat := List.range (max 1 app.instances)
+
+def init : State X S A R D M where
   db := app.db
   outside := app.outside.init
+  mems := app.instanceIds.map fun _ => none
   now_ms := app.now_ms
   nextId := app.firstId
   todo := app.todo
   faults := app.faults
 
-def moment (s : State X S A R D) : Moment := { now_ms := s.now_ms, seed := app.seed }
+/-- The memory of instance `k`. -/
+def memOf (s : State X S A R D M) (k : Nat) : M := (s.mems.getD k none).getD app.mem.init
+
+def moment (s : State X S A R D M) : Moment := { now_ms := s.now_ms, seed := app.seed }
 
 /-- What a commit of `c` on `s` announces: the changes the store's tracked run gives of the raw
 tables, or every live table when they do not answer it. -/
-def changes {β : Type} (c : TxnM S E β) (s : State X S A R D) : List Change :=
+def changes {β : Type} (c : TxnM S E β) (s : State X S A R D M) : List Change :=
   match app.raw with
   | none => []
   | some raw =>
@@ -305,11 +363,11 @@ def changes {β : Type} (c : TxnM S E β) (s : State X S A R D) : List Change :=
 /-- The count after a commit of `c` on `s`: one more, unless its run wrote nothing and it
 announces nothing. Such a commit is none to a live query, and the stores count only the commits
 they announce (`Lanes/Db/IO/Memory.lean`, `runTxn`). -/
-def counted {β : Type} (c : TxnM S E β) (s : State X S A R D) : Nat :=
+def counted {β : Type} (c : TxnM S E β) (s : State X S A R D M) : Nat :=
   if wrote c (app.moment s) (ids s.nextId) 0 s.db || !(app.changes c s).isEmpty then s.commits + 1
   else s.commits
 
-def commit {β : Type} (c : TxnM S E β) (s : State X S A R D) : State X S A R D :=
+def commit {β : Type} (c : TxnM S E β) (s : State X S A R D M) : State X S A R D M :=
   match c.run (app.moment s) (ids s.nextId) 0 s.db with
   | .ok (_, db, used) =>
     { s with db, nextId := s.nextId + Int64.ofNat used, commits := app.counted c s }
@@ -326,41 +384,46 @@ def reads {β : Type} (q : QueryM S E β) (moment : Moment) (db : S) (commits : 
     | .ok (_, _, spans) => some spans
     | .aborted _ | .failed _ | .unknown _ => none
 
-def watched {β : Type} (q : QueryM S E β) (s : State X S A R D) : Seen S A :=
+def watched {β : Type} (q : QueryM S E β) (s : State X S A R D M) : Seen S A M :=
   .watched s.db (app.moment s) (Version.ofCount s.commits) (app.reads q (app.moment s) s.db s.commits)
 
-def runProgram (t : Nat) (x : X) : Program S E Q A R :=
+def runProgram (t : Nat) (x : X) : Program S E Q A R L :=
   match app.taskAt with
   | some f => f t x
   | none => Program.ofWorkflow (app.task x)
 
-def left (r : Running X S A) : Program S E Q A R :=
-  restProgram r.seen (app.runProgram r.started_ms r.start)
+def left (r : Running X S A M) : Program S E Q A R L :=
+  restProgram app.mem r.seen (app.runProgram r.started_ms r.start)
 
-def finish (s : State X S A R D) (i : Nat) (x : X) (result : R) : State X S A R D :=
+/-- Task `i`, `r`, finished with `result`: the tasks it starts run on its instance. -/
+def finish (s : State X S A R D M) (i : Nat) (r : Running X S A M) (result : R) :
+    State X S A R D M :=
   { s with
-    tasks := s.tasks.eraseIdx i ++ (app.follow x result).map ({ start := ·, started_ms := s.now_ms })
-    results := if app.keep x then s.results ++ [(x, result)] else s.results }
+    tasks := s.tasks.eraseIdx i ++
+      (app.follow r.start result).map ({ start := ·, started_ms := s.now_ms, inst := r.inst })
+    results := if app.keep r.start then s.results ++ [(r.start, result)] else s.results }
 
-def put (s : State X S A R D) (i : Nat) (r : Running X S A) : State X S A R D :=
+def put (s : State X S A R D M) (i : Nat) (r : Running X S A M) : State X S A R D M :=
   { s with tasks := s.tasks.set i r }
 
-def startable (s : State X S A R D) : List X :=
+def startable (s : State X S A R D M) : List X :=
   s.todo.eraseDups ++
     (if s.tasks.length < app.tasks_max then app.recur s.db s.now_ms (s.tasks.map (·.start)) else [])
 
-def startSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
-  (s.todo.eraseDups.map fun x =>
+/-- A task may start on any instance. -/
+def startSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M) :=
+  (s.todo.eraseDups.flatMap fun x => app.instanceIds.map fun k =>
       (.start x,
         { s with todo := s.todo.erase x
-                 tasks := s.tasks ++ [{ start := x, started_ms := s.now_ms }] }))
+                 tasks := s.tasks ++ [{ start := x, started_ms := s.now_ms, inst := k }] }))
     ++ (if s.tasks.length < app.tasks_max then
-      (app.recur s.db s.now_ms (s.tasks.map (·.start))).map fun x =>
-        (.start x, { s with tasks := s.tasks ++ [{ start := x, started_ms := s.now_ms }] })
+      (app.recur s.db s.now_ms (s.tasks.map (·.start))).flatMap fun x => app.instanceIds.map fun k =>
+        (.start x,
+          { s with tasks := s.tasks ++ [{ start := x, started_ms := s.now_ms, inst := k }] })
     else [])
 
-def storeFaults (s : State X S A R D) (i : Nat) (r : Running X S A)
-    (lose : State X S A R D → State X S A R D) : List (Label X A OE × State X S A R D) :=
+def storeFaults (s : State X S A R D M) (i : Nat) (r : Running X S A M)
+    (lose : State X S A R D M → State X S A R D M) : List (Label X A OE × State X S A R D M) :=
   (if 0 < s.faults.storeFails then
       [(.step i r.start .failed,
         put { s with faults := { s.faults with storeFails := s.faults.storeFails - 1 } } i
@@ -373,11 +436,11 @@ def storeFaults (s : State X S A R D) (i : Nat) (r : Running X S A)
           { r with seen := r.seen ++ [.unknown] })]
     else [])
 
-def stepTask (s : State X S A R D) (i : Nat) (r : Running X S A) :
-    List (Label X A OE × State X S A R D) :=
-  let ran : Seen S A := .ran s.db (app.moment s) s.nextId
+def stepTask (s : State X S A R D M) (i : Nat) (r : Running X S A M) :
+    List (Label X A OE × State X S A R D M) :=
+  let ran : Seen S A M := .ran s.db (app.moment s) s.nextId
   match app.left r with
-  | .done result => [(.step i r.start .ran, app.finish s i r.start result)]
+  | .done result => [(.step i r.start .ran, app.finish s i r result)]
   | .query _ _ =>
     (.step i r.start .ran, put s i { r with seen := r.seen ++ [ran] })
       :: storeFaults s i r id
@@ -417,11 +480,16 @@ def stepTask (s : State X S A R D) (i : Nat) (r : Running X S A) :
     let draws := (candidates.map fun raw => (Http.OffloadOp.sliceOrPad raw n).val).eraseDups
     draws.map fun b =>
       (.step i r.start (.drew b), put s i { r with seen := r.seen ++ [.drew b] })
+  | .offload (.mem op) _ =>
+    let m := app.memOf s r.inst
+    [(.step i r.start .stepped,
+      put { s with mems := s.mems.set r.inst (some (app.mem.step m op).2) } i
+        { r with seen := r.seen ++ [.stepped m] })]
 
-def taskSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
+def taskSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M) :=
   s.tasks.zipIdx.flatMap fun (r, i) => app.stepTask s i r
 
-def crashSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
+def crashSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M) :=
   if 0 < s.faults.crashes then
     s.tasks.zipIdx.map fun (r, i) =>
       (.crash i r.start,
@@ -429,14 +497,21 @@ def crashSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
                  faults := { s.faults with crashes := s.faults.crashes - 1 } })
   else []
 
-def restartSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
-  if 0 < s.faults.restarts && !s.tasks.isEmpty then
-    [(.restart,
-      { s with tasks := []
-               faults := { s.faults with restarts := s.faults.restarts - 1 } })]
+/-- An instance restarts: its tasks in flight end and its memory starts again from `mem.init`;
+the other instances, and the transactions it sent that may commit late, go on. An instance with
+no task in flight whose memory is as it started is not restarted: nothing would change. -/
+def restartSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M) :=
+  if 0 < s.faults.restarts then
+    app.instanceIds.filterMap fun k =>
+      if s.tasks.any (·.inst == k) || (s.mems.getD k none).isSome then
+        some (.restart,
+          { s with tasks := s.tasks.filter (·.inst != k)
+                   mems := s.mems.set k none
+                   faults := { s.faults with restarts := s.faults.restarts - 1 } })
+      else none
   else []
 
-def dbCrashSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
+def dbCrashSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M) :=
   if 0 < s.faults.dbCrashes then
     [(.dbCrash,
       { s with db := DbState.clearUnlogged s.db
@@ -446,34 +521,38 @@ def dbCrashSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) 
                faults := { s.faults with dbCrashes := s.faults.dbCrashes - 1 } })]
   else []
 
-def lateSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
+def lateSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M) :=
   s.lost.zipIdx.map fun (r, i) =>
     let s' := { s with lost := s.lost.eraseIdx i }
     match app.left r with
     | .txn c _ => (.late i r.start, app.commit c s')
     | .done _ | .query .. | .watch .. | .call .. | .offload .. => (.late i r.start, s')
 
-def eventSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
-  (app.events s.outside).filterMap fun (e, xs) =>
+/-- An outside event reaches one instance, where the tasks it starts run. -/
+def eventSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M) :=
+  (app.events s.outside).flatMap fun (e, xs) =>
     if s.tasks.length + xs.length ≤ app.tasks_max then
-      (app.outside.event s.outside e).map fun d =>
-        (.event e,
-          { s with outside := d
-                   tasks := s.tasks ++ xs.map ({ start := ·, started_ms := s.now_ms }) })
-    else none
+      match app.outside.event s.outside e with
+      | some d =>
+        app.instanceIds.map fun k =>
+          (.event e,
+            { s with outside := d
+                     tasks := s.tasks ++ xs.map ({ start := ·, started_ms := s.now_ms, inst := k }) })
+      | none => []
+    else []
 
-def tickSteps (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
+def tickSteps (s : State X S A R D M) : List (Label X A OE × State X S A R D M) :=
   ((app.clock s.db s.now_ms).filter (s.now_ms < ·)).map fun t => (.tick t, { s with now_ms := t })
 
-def next (s : State X S A R D) : List (Label X A OE × State X S A R D) :=
+def next (s : State X S A R D M) : List (Label X A OE × State X S A R D M) :=
   app.startSteps s ++ app.taskSteps s ++ crashSteps s ++ app.lateSteps s ++ app.eventSteps s
-    ++ app.tickSteps s ++ restartSteps s ++ dbCrashSteps s
+    ++ app.tickSteps s ++ app.restartSteps s ++ dbCrashSteps s
 
 end Setup
 
 /-- The service as the checkers take it (`Check.search`, `Check.live`, `Check.dstWithRole` with
 `Label.role`). -/
-def model (app : Setup X S E Q A R D OE) : Machine (State X S A R D) (Label X A OE) where
+def model (app : Setup X S E Q A R D OE L M) : Machine (State X S A R D M) (Label X A OE) where
   init := [app.init]
   next := app.next
 
@@ -485,9 +564,13 @@ inductive Due (X : Type) where
   | tick
   deriving DecidableEq, Hashable, Repr
 
-/-- Weak fairness of starts, of each task's steps and of the clock. The faults are not owed, and
-are finitely many (`Faults`). -/
-def fairness (app : Setup X S E Q A R D OE) : Fairness (State X S A R D) (Label X A OE) (Due X) where
+/-- Weak fairness of starts, of the steps of the tasks in flight and of the clock. Steps are owed
+to a start value (`Due.run`), not to each task: tasks in flight with one start value, on one
+instance or on two, share one obligation, so a run that keeps stepping one of them while another
+that can step never does counts as fair. A liveness check that passes therefore holds of every run
+fair to each task; one that fails may fail only on such a run. The faults are not owed, and are
+finitely many (`Faults`). -/
+def fairness (app : Setup X S E Q A R D OE L M) : Fairness (State X S A R D M) (Label X A OE) (Due X) where
   due s :=
     (app.startable s).map .start
       ++ (s.tasks.zipIdx.filter fun (r, i) => !(app.stepTask s i r).isEmpty).map (.run ·.1.start)
@@ -519,7 +602,7 @@ def Routes.drawNext (n : Nat) : List ByteArray → { b : ByteArray // b.size = n
 to `TxnM S E`, lifts modelled route calls `(C, A)` into the service's outside `(OQ, OA)`, evaluates
 `compute` purely, mints live tokens, and draws `randomBytes` from `draws`. -/
 structure Routes (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
-    (OQ : Type := Empty) (OA : Type := Empty) (C : Type := Empty) (A : Type := Empty) where
+    (OQ : Type := Empty) (OA : Type := Empty) (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) where
   cmd : ∀ {β : Type}, Cmd β → TxnM S E β
   liftCall : C → OQ := by intro c; exact Empty.elim c
   projectReply : Model.Rpc.Reply OA → Model.Rpc.Reply A := fun _ => .unknown
@@ -536,15 +619,15 @@ structure Routes (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
 
 /-- The routes as a server with live keys serves `request` at `now_s`: a live query's token is
 the one the server mints (`Live.Shell.mint`). -/
-def Routes.serving {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A : Type}
-    (rt : Routes S E Cmd OQ OA C A) (opts : Live.Options) (keys : Auth.Keys)
-    (now_s : Nat) (request : Request) : Routes S E Cmd OQ OA C A :=
+def Routes.serving {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A : Type} {L : Type → Type}
+    (rt : Routes S E Cmd OQ OA C A L) (opts : Live.Options) (keys : Auth.Keys)
+    (now_s : Nat) (request : Request) : Routes S E Cmd OQ OA C A L :=
   { rt with mint := Live.Shell.mint opts keys now_s request }
 
 /-- Override the random-byte draws consumed by `Routes.task` / `Routes.decide` for a request. -/
-def Routes.withDraws {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A : Type}
-    (rt : Routes S E Cmd OQ OA C A) (draws : List ByteArray) :
-    Routes S E Cmd OQ OA C A :=
+def Routes.withDraws {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A : Type} {L : Type → Type}
+    (rt : Routes S E Cmd OQ OA C A L) (draws : List ByteArray) :
+    Routes S E Cmd OQ OA C A L :=
   { rt with draws }
 
 /-- Fold a `Handler` into a `Workflow S E OQ OA R` via `Db.Workflow.Of.fold`, threading
@@ -552,7 +635,7 @@ remaining random `draws`. -/
 def Routes.foldGo {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type}
     {α : Type w} (rt : Routes S E Cmd OQ OA C A)
     (finish : α → List ByteArray → Workflow S E OQ OA R)
-    (p : RouteM.Of S E Cmd C A α) : List ByteArray → Workflow S E OQ OA R :=
+    (p : RouteM.Of S E Cmd C A Mem.None α) : List ByteArray → Workflow S E OQ OA R :=
   p.fold finish fun ask go ds =>
     match ask with
     | .query q => .query q fun o => go o ds
@@ -567,6 +650,7 @@ def Routes.foldGo {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ 
         let (b, ds') := Routes.drawNext n ds
         go b ds'
       | .compute f => go (f ()) ds
+      | .mem op => nomatch op
 
 /-- Step a sequence of client WebSocket frames through `prog.onMessage` inside `Workflow`. -/
 def Routes.runWs {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
@@ -581,7 +665,7 @@ def Routes.runWs {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
       | .close _ _ _ => .done (observe { status := 101 }))
       (prog.onMessage st msg) ds
 
-/-- Finish a terminal `RouteResult S E Cmd C A` inside `Workflow S E OQ OA R` (draining pull
+/-- Finish a terminal `RouteResult S E Cmd C A L` inside `Workflow S E OQ OA R` (draining pull
 streams via `StreamSource.drainRouteM` and stepping `WsProgram.onMessage` across `rt.wsMessages`). -/
 def Routes.finishResult {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
     {OQ OA C A R : Type} (rt : Routes S E Cmd OQ OA C A) (observe : Response → R) :
@@ -598,7 +682,7 @@ def Routes.finishResult {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v
 /-- A route's program as a task of `Service.model`. -/
 def Routes.task {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type}
     (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
-    (p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
+    (p : RouteM.Of S E Cmd C A Mem.None (RouteResult S E Cmd C A)) :
     Workflow S E OQ OA R :=
   rt.foldGo (fun res _ => rt.finishResult observe res) p rt.draws
 
@@ -610,12 +694,13 @@ def Routes.decide {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ 
   let request := Router.prepareRequest baseReq
   rt.task observe (router.decide request)
 
-/-- Fold a `Handler` into a `Program S E OQ OA R`, leaving `OffloadOp.randomBytes n` as a
-`RandomOp.bytes n` step so `Service.model` can stream or nondeterministically branch over draws. -/
-def Routes.foldProgram {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type}
-    {α : Type w} (rt : Routes S E Cmd OQ OA C A)
-    (finish : α → Program S E OQ OA R)
-    (p : RouteM.Of S E Cmd C A α) : Program S E OQ OA R :=
+/-- Fold a `Handler` into a `Program S E OQ OA R L`, leaving `OffloadOp.randomBytes n` as a
+`LocalOp.bytes n` step so `Service.model` can stream or nondeterministically branch over draws,
+and `OffloadOp.mem op` as a `LocalOp.mem op` step on the memory of the task's instance. -/
+def Routes.foldProgram {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type} {L : Type → Type}
+    {α : Type w} (rt : Routes S E Cmd OQ OA C A L)
+    (finish : α → Program S E OQ OA R L)
+    (p : RouteM.Of S E Cmd C A L α) : Program S E OQ OA R L :=
   p.fold finish fun ask go =>
     match ask with
     | .query q => .query q go
@@ -628,12 +713,13 @@ def Routes.foldProgram {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
       | .liveToken route v spans => go (rt.mint route v spans)
       | .randomBytes n => .offload (.bytes n) go
       | .compute f => go (f ())
+      | .mem op => .offload (.mem op) go
 
 /-- Step a sequence of client WebSocket frames through `prog.onMessage` inside `Program`. -/
 def Routes.runWsProgram {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
-    {OQ OA C A R : Type} (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
-    (prog : WsProgram S E Cmd C A) :
-    List WebSocket.Message → prog.State → Program S E OQ OA R
+    {OQ OA C A R : Type} {L : Type → Type} (rt : Routes S E Cmd OQ OA C A L) (observe : Response → R)
+    (prog : WsProgram S E Cmd C A L) :
+    List WebSocket.Message → prog.State → Program S E OQ OA R L
   | [], _ => .done (observe { status := 101 })
   | msg :: rest, st =>
     rt.foldProgram (fun step =>
@@ -642,10 +728,10 @@ def Routes.runWsProgram {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v
       | .close _ _ _ => .done (observe { status := 101 }))
       (prog.onMessage st msg)
 
-/-- Finish a terminal `RouteResult S E Cmd C A` inside `Program S E OQ OA R`. -/
+/-- Finish a terminal `RouteResult S E Cmd C A L` inside `Program S E OQ OA R`. -/
 def Routes.finishResultProgram {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
-    {OQ OA C A R : Type} (rt : Routes S E Cmd OQ OA C A) (observe : Response → R) :
-    RouteResult S E Cmd C A → Program S E OQ OA R
+    {OQ OA C A R : Type} {L : Type → Type} (rt : Routes S E Cmd OQ OA C A L) (observe : Response → R) :
+    RouteResult S E Cmd C A L → Program S E OQ OA R L
   | .response resp => .done (observe resp)
   | .stream status headers chunks =>
     .done (observe { status, headers, body := chunks.foldl (· ++ ·) .empty })
@@ -657,15 +743,15 @@ def Routes.finishResultProgram {S : Type} [DbState S] {E : Type} {Cmd : Type →
 
 /-- A route's program as a `Service.Program` whose `randomBytes` draws are stepped by
 `Service.model` according to `Setup.random`. -/
-def Routes.program {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type}
-    (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
-    (p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
-    Program S E OQ OA R :=
+def Routes.program {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ OA C A R : Type} {L : Type → Type}
+    (rt : Routes S E Cmd OQ OA C A L) (observe : Response → R)
+    (p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
+    Program S E OQ OA R L :=
   rt.foldProgram (rt.finishResultProgram observe) p
 
 def Routes.decideProgram {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v}
-    {OQ OA C A R : Type} (rt : Routes S E Cmd OQ OA C A) (router : Router S E Cmd C A)
-    (observe : Response → R) (request : Request) : Program S E OQ OA R :=
+    {OQ OA C A R : Type} {L : Type → Type} (rt : Routes S E Cmd OQ OA C A L) (router : Router S E Cmd C A L)
+    (observe : Response → R) (request : Request) : Program S E OQ OA R L :=
   let baseReq : Request := { request with
     arrived_ms := if request.arrived_ms == 0 then rt.now_ms else request.arrived_ms }
   let request := Router.prepareRequest baseReq
@@ -811,35 +897,13 @@ structure Scenario (S : Type) where
   workersPerQueue : Nat := 1
   pruneCutoffs : List Int64 := []
   idleRounds : Bool := false
+  /-- How many instances serve the requests, each with its own process memory. -/
+  instances : Nat := 1
 
-def ofAppTaskAt {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type}
-    (writes : App.Writes S E Cmd) (router : Router S E Cmd C A)
-    (observe : Response → R) (draws : Request → List ByteArray) (now_ms : Nat) :
-    AppTask writes → Workflow S E (AppCall writes C) (AppReply writes A) (AppResult writes R)
-  | .request req =>
-    (({ cmd := fun c => writes.commands.run c
-        liftCall := .route
-        projectReply := fun
-          | .answer (.route a) => .answer a
-          | .answer (.worker ..) | .unknown => .unknown
-        draws := draws req
-        now_ms } :
-      Routes S E Cmd (AppCall writes C) (AppReply writes A) C A).decide router observe req).map .response
-  | .worker i _ start =>
-    ((writes.workers[i].workflow start).mapCall (AppCall.worker i)
-      (fun (r : Rpc.Reply (AppReply writes A)) =>
-        match r with
-        | .answer (.worker j ans) => if h : j = i then .answer (h ▸ ans) else .unknown
-        | .answer (.route _) | .unknown => .unknown)).map (.worker i)
-  | .prune i cutoff_ms =>
-    .txn (writes.prunes[i].run cutoff_ms) fun
-      | .ok n => .done (.pruned n)
-      | .aborted _ | .failed _ | .unknown _ => .done (.pruned 0)
-
-def ofAppProgramAt {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type}
-    (writes : App.Writes S E Cmd) (router : Router S E Cmd C A)
+def ofAppProgramAt {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type} {L : Type → Type}
+    (writes : App.Writes S E Cmd) (router : Router S E Cmd C A L)
     (observe : Response → R) (now_ms : Nat) :
-    AppTask writes → Program S E (AppCall writes C) (AppReply writes A) (AppResult writes R)
+    AppTask writes → Program S E (AppCall writes C) (AppReply writes A) (AppResult writes R) L
   | .request req =>
     (({ cmd := fun c => writes.commands.run c
         liftCall := .route
@@ -847,7 +911,7 @@ def ofAppProgramAt {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type}
           | .answer (.route a) => .answer a
           | .answer (.worker ..) | .unknown => .unknown
         now_ms } :
-      Routes S E Cmd (AppCall writes C) (AppReply writes A) C A).decideProgram router observe req).map .response
+      Routes S E Cmd (AppCall writes C) (AppReply writes A) C A L).decideProgram router observe req).map .response
   | .worker i _ start =>
     Program.ofWorkflow <|
       ((writes.workers[i].workflow start).mapCall (AppCall.worker i)
@@ -864,19 +928,23 @@ def ofAppProgramAt {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type}
 runs HTTP `requests` through `router` against `writes.commands`, `scenario.workersPerQueue` lease
 workers per entry in `writes.workers` (claiming due jobs, executing attempts against `outside`, and
 recording verdicts with `onEnd`/`onAnswer`), and one-shot `writes.prunes` passes for
-`scenario.pruneCutoffs`, defaulting `outside` to permissive `Model.Rpc.Server.any`. -/
-def ofApp {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type}
-    (writes : App.Writes S E Cmd) (router : Router S E Cmd C A)
+`scenario.pruneCutoffs`, defaulting `outside` to permissive `Model.Rpc.Server.any`, on
+`scenario.instances` instances, each keeping its own copy of the application's memory (`Mem.Of`). -/
+def ofApp {S E : Type} [DbState S] {Cmd : Type → Type} {C A R : Type} {L : Type → Type} {M : Type}
+    [Mem.Of L M] (writes : App.Writes S E Cmd) (router : Router S E Cmd C A L)
     (initDb : S) (requests : List Request) (observe : Response → R)
     (scenario : Scenario S := {})
     {D : Type} {OE : Type}
     (outside : Model.Rpc.Server D (AppCall writes C) (AppReply writes A) OE :=
       by exact Model.Rpc.Server.any _ _)
     (answers : D → Nat → List (AppReply writes A) := fun _ _ => []) :
-    Setup (AppTask writes) S E (AppCall writes C) (AppReply writes A) (AppResult writes R) D OE where
-  task := ofAppTaskAt writes router observe
-    (match scenario.random with | .stream f => f | .branch _ => fun _ => []) scenario.now_ms
+    Setup (AppTask writes) S E (AppCall writes C) (AppReply writes A) (AppResult writes R) D OE
+      L M where
+  task x := (ofAppProgramAt writes router observe scenario.now_ms x).alone Mem.Of.mem
+    (Mem.Of.mem (L := L)).init
   taskAt := some (ofAppProgramAt writes router observe)
+  mem := Mem.Of.mem
+  instances := scenario.instances
   random := match scenario.random with
     | .stream f => .stream fun | .request req => f req | .worker .. | .prune .. => []
     | .branch alphabet => .branch alphabet

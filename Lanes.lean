@@ -2,6 +2,9 @@ module
 
 public import Lanes.Data.Declare
 public import Lanes.Data.Enum
+public import Lanes.Data.Mem
+public import Lanes.Data.Mem.Breaker
+public import Lanes.Data.Mem.Cache
 public import Lanes.Data.Rpc
 public import Lanes.Data.Sample
 public import Lanes.Data.Secret

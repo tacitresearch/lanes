@@ -211,51 +211,51 @@ universe v
 (`Loopback.fetch`), in `do` notation: a test that adds a request names its answer and renumbers
 nothing. -/
 def _root_.Lanes.Http.Loopback.Session (S : Type) [Db.DbState S] (E : Type) (Cmd : Type → Type v)
-    (C A : Type) (α : Type) : Type (max 1 v) :=
-  Loopback S E Cmd C A → α × Loopback S E Cmd C A
+    (C A : Type) (L : Type → Type) (α : Type) : Type (max 1 v) :=
+  Loopback S E Cmd C A L → α × Loopback S E Cmd C A L
 
-instance {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} :
-    Monad (Loopback.Session S E Cmd C A) where
+instance {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    : Monad (Loopback.Session S E Cmd C A L) where
   pure a := fun lb => (a, lb)
   bind x f := fun lb => let (a, lb) := x lb; f a lb
 
 /-- **One request in a session**: sent on the state the requests before it left, which it leaves
 for the next. -/
 def _root_.Lanes.Http.Loopback.fetch {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
-    (request : Request) : Loopback.Session S E Cmd C A Response :=
+    {L : Type → Type} (request : Request) : Loopback.Session S E Cmd C A L Response :=
   fun lb => (lb.send request).swap
 
 /-- What `f` reads of the `Loopback` as the requests before have left it, which it leaves as it
 was: a request sent on a changed copy (a store that fails), or a branch not taken further. -/
-def _root_.Lanes.Http.Loopback.peek {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
-    {α : Type} (f : Loopback S E Cmd C A → α) : Loopback.Session S E Cmd C A α :=
+def _root_.Lanes.Http.Loopback.peek {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    {α : Type} (f : Loopback S E Cmd C A L → α) : Loopback.Session S E Cmd C A L α :=
   fun lb => (f lb, lb)
 
 /-- **Run a session on `lb`**: what its steps make of their answers. Use it instead of naming each
 state `lb0 … lbN` and passing it to `Loopback.send` by hand. -/
 def _root_.Lanes.Http.Loopback.session {S E : Type} [Db.DbState S] {Cmd : Type → Type v}
-    {C A : Type} {α : Type} (lb : Loopback S E Cmd C A) (steps : Loopback.Session S E Cmd C A α) :
+    {C A : Type} {L : Type → Type} {α : Type} (lb : Loopback S E Cmd C A L) (steps : Loopback.Session S E Cmd C A L α) :
     α :=
   (steps lb).1
 
 section
-variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {α β : Type}
+variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type} {α β : Type}
 
 /-- A session that answers `a` at once answers `a`. -/
-@[simp] theorem _root_.Lanes.Http.Loopback.session_pure (lb : Loopback S E Cmd C A) (a : α) :
-    lb.session (pure a : Loopback.Session S E Cmd C A α) = a := rfl
+@[simp] theorem _root_.Lanes.Http.Loopback.session_pure (lb : Loopback S E Cmd C A L) (a : α) :
+    lb.session (pure a : Loopback.Session S E Cmd C A L α) = a := rfl
 
 /-- **A session's first request is `send`**: its answer is what `send` answers, and the rest of
 the session runs on the state `send` leaves. -/
-@[simp] theorem _root_.Lanes.Http.Loopback.session_fetch_bind (lb : Loopback S E Cmd C A) (request : Request)
-    (rest : Response → Loopback.Session S E Cmd C A α) :
+@[simp] theorem _root_.Lanes.Http.Loopback.session_fetch_bind (lb : Loopback S E Cmd C A L) (request : Request)
+    (rest : Response → Loopback.Session S E Cmd C A L α) :
     lb.session (Loopback.fetch request >>= rest) = (lb.send request).1.session (rest (lb.send request).2) :=
   rfl
 
 /-- What `peek` reads is of the state the requests before left, and the rest of the session runs
 on that state unchanged. -/
-@[simp] theorem _root_.Lanes.Http.Loopback.session_peek_bind (lb : Loopback S E Cmd C A) (f : Loopback S E Cmd C A → β)
-    (rest : β → Loopback.Session S E Cmd C A α) :
+@[simp] theorem _root_.Lanes.Http.Loopback.session_peek_bind (lb : Loopback S E Cmd C A L) (f : Loopback S E Cmd C A L → β)
+    (rest : β → Loopback.Session S E Cmd C A L α) :
     lb.session (Loopback.peek f >>= rest) = lb.session (rest (f lb)) := rfl
 
 end
@@ -267,8 +267,8 @@ response (`Conn.nosniff`), so it is not kept by default. `Loopback` numbers live
 zero: a store in memory compared with it is made with `liveBase := some 0`
 (`Db.Memory.Database.new`), else `lanes-version` and the pages' `data-lanes-version` differ. Use it
 instead of checking the served instance's answers one request at a time. -/
-def parity {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
-    (lb : Loopback S E Cmd C A) (port : UInt16) (requests : List Request)
+def parity {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (lb : Loopback S E Cmd C A L) (port : UInt16) (requests : List Request)
     (kept : List String := ["content-type", "location", "allow", "lanes-version",
       "content-security-policy", "referrer-policy", "set-cookie"]) :
     IO (List (Nat × Response × Response)) := do

@@ -259,11 +259,29 @@ def ownIdent (env : Environment) (n : Lean.Name) : Bool := Id.run do
     cur := cur.getPrefix
   return false
 
+/-- `e` with each implicit argument that equals its parameter's default value wrapped in empty
+metadata. Lean's delaborator shows such an argument unless it is the last one (`f.x 3` for an
+`f : Foo` of `structure Foo (n : Nat := 3)`); wrapped, it no longer equals the default, and is
+hidden as every other implicit argument is. -/
+def hideDefaultImplicits (e : Expr) : MetaM Expr :=
+  Meta.transform e (post := fun e => do
+    let f := e.getAppFn
+    unless f.isConst do return .continue
+    let mut type ← Meta.inferType f
+    let mut args := #[]
+    for a in e.getAppArgs do
+      unless type.isForall do type ← Meta.whnf type
+      let .forallE _ t b bi := type | return .continue
+      let hide := !bi.isExplicit && t.getOptParamDefault?.any (· == a)
+      args := args.push (if hide then mkMData {} a else a)
+      type := b.instantiate1 a
+    return .done (mkAppN f args))
+
 /-- A kernel term as text, laid out by `prettyNamed name`. -/
 private def ppType (env : Environment) (name : String) (e : Expr) : IO String := do
   let act : MetaM String :=
     withOptions (fun o => (o.setBool `pp.explicit false).setBool `pp.unicode.fun true) do
-      return prettyNamed name (ownIdent env) (← Meta.ppExpr e)
+      return prettyNamed name (ownIdent env) (← Meta.ppExpr (← hideDefaultImplicits e))
   return (← runMeta env act).getD (toString e)
 
 /-- The keys a delaborator of a subterm of `e` may have: its kind as Lean's delaborator names it
@@ -508,6 +526,48 @@ private def subRoutersOf (facts : Facts) (isSub : Name → Bool) (c : Name) : Li
       if (moduleOf facts.env n).any facts.scope.judged then work := n :: work
   return (found.qsort (·.toString < ·.toString)).toList
 
+/-- What a router keeps in process memory: the memory its `Mem.Of` instance gives, the state it
+holds, and the gated theorems that say what it keeps within (`Mem.Preserves` of it). -/
+private structure MemLine where
+  mem : Expr
+  state : Expr
+  boundedBy : List Name
+
+/-- Whether a theorem of type `type` states `Mem.Preserves` of `mem`: its conclusion, under its
+binders, is that, and not a hypothesis it takes or a proposition that names it otherwise (such as
+its negation). -/
+def concludesPreserves (mem type : Expr) : MetaM Bool :=
+  Meta.forallTelescope type fun _ concl =>
+    pure (concl.isAppOfArity `Lanes.Mem.Preserves 4 && concl.getArg! 2 == mem)
+
+/-- `concludesPreserves`, run in `env`. -/
+def concludesPreservesIn (env : Environment) (mem type : Expr) : IO Bool :=
+  return (← runMeta env (concludesPreserves mem type)).getD false
+
+/-- What the router or sub-router `c` keeps in process memory: from the operations its type names
+(`L`, its last argument), none for `Mem.None`, else the memory its `Mem.Of` instance gives and the
+theorems of `gated` that conclude a `Mem.Preserves` of it (`concludesPreserves`). `none` when its
+type or its instance was not read. -/
+private def memoryOf (c : Name) (gated : List Name) : MetaM (Option (Option MemLine)) := do
+  let info ← getConstInfo c
+  Meta.forallTelescope info.type fun _ ty => do
+    let mut ty := ty
+    for _ in [0:16] do
+      if ty.isAppOf `Lanes.Http.Router || ty.isAppOf `Lanes.Http.SubRouter then break
+      let some unfolded ← Meta.unfoldDefinition? ty | return none
+      ty := unfolded
+    let some ops := ty.getAppArgs.back? | return none
+    if ops.isConstOf `Lanes.Mem.None then return some none
+    let state ← Meta.mkFreshTypeMVar
+    let some inst ← Meta.synthInstance? (mkApp2 (mkConst `Lanes.Mem.Of) ops state) | return none
+    let state ← instantiateMVars state
+    let mem ← Meta.withTransparency .instances <| Meta.whnf (mkApp3 (mkConst `Lanes.Mem.Of.mem) ops state inst)
+    let env ← getEnv
+    let boundedBy ← gated.filterM fun t => match env.find? t with
+      | some thm => concludesPreserves mem thm.type
+      | none => pure false
+    return some (some { mem, state, boundedBy })
+
 /-- The lines every receipt starts with: what it is, and what it does not show. -/
 def header (appName : String) : List String :=
   [s!"# What is proved of `{appName}`",
@@ -605,6 +665,15 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
       let some (.defnInfo def_) := env.find? d | continue
       for scheme in ← authSchemes env def_.value do
         out := out.push s!"  - Auth scheme in `{d}`: {scheme}"
+    match (← runMeta env (memoryOf c gated)).join with
+    | none => out := out.push "  - Its process memory was not read: its type, or its `Mem.Of` instance, did not reduce."
+    | some none => out := out.push "  - Process memory: none"
+    | some (some line) =>
+      let kept := if line.boundedBy.isEmpty then
+          "**no gated theorem says what it keeps within** (`Mem.Preserves`)"
+        else "kept within by " ++ ", ".intercalate (line.boundedBy.map fun t => s!"`{t}`")
+      out := out.push s!"  - Process memory: `{← ppType env appModule line.mem}`, holding \
+        `{← ppType env appModule line.state}`, each instance's own and lost when it restarts; {kept}"
   out := out.push ""
 
   out := out.push "## 4. Gated theorems (statements, without proofs)"

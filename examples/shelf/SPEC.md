@@ -38,6 +38,7 @@ Commands (the top-level write transactions):
   - GET `/sign-in/:any/callback`: anonymous
   - Auth scheme in `Lanes.OAuth.subRouter`: none (no request is logged in)
   - Auth scheme in `Shelf.Web.shelfSub`: `Shelf.Web.shelfAuth`
+  - Process memory: none
 
 ## 4. Gated theorems (statements, without proofs)
 - `Shelf.commands_isolated`: **A command changes only its own member's uploads.** Any `DbM` transaction of a command leaves every upload of a member it is not made as (`ShelfCmd.MadeAs`) as it was; the sign-in's, made as no one, leaves every upload as it was.

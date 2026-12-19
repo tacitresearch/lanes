@@ -195,7 +195,7 @@ private theorem StoredHeld.mono {R : Type} {held held' : List S3.Key}
   | .offload op _, _ => nomatch op
 
 private abbrev ShelfRouteM :=
-  RouteM.Of ShelfDb ShelfError ShelfCmd Web.ShelfCall Web.ShelfReply
+  RouteM.Of ShelfDb ShelfError ShelfCmd Web.ShelfCall Web.ShelfReply Mem.None
     (RouteResult ShelfDb ShelfError ShelfCmd Web.ShelfCall Web.ShelfReply)
 
 /-- Route-level counterpart of `StoredHeld`: every `ShelfCmd.seen _ file (.stored _)` is preceded
@@ -240,6 +240,7 @@ private theorem RouteStoredHeld.mapResponse {held : List S3.Key} (f : Response �
     | liveToken _ _ _ => exact fun tok => ih tok (h tok)
     | randomBytes _ => exact fun b => ih b (h b)
     | compute _ => exact ih _ h
+    | mem op => exact nomatch op
 
 private theorem RouteStoredHeld.toWorkflow {R : Type} (config : Config) (observe : Response → R) :
     ∀ {held : List S3.Key} (p : ShelfRouteM) (ds : List ByteArray),
@@ -294,12 +295,13 @@ private theorem RouteStoredHeld.toWorkflow {R : Type} (config : Config) (observe
 
 private theorem RouteStoredHeld.of_read {held : List S3.Key}
     (fmt : Request → Nat → String → Response) (req : Request)
-    (m : ReadHandlerM.Of ShelfDb ShelfError Web.ShelfCall Web.ShelfReply Response) :
+    (m : ReadHandlerM.Of ShelfDb ShelfError Web.ShelfCall Web.ShelfReply Mem.None Response) :
     RouteStoredHeld held
       ((HandlerM.answer (Cmd := ShelfCmd) fmt req m).mapCmd (fun c => nomatch c)) := by
   rw [HandlerM.answer_eq]
   suffices ∀ (e : Effects) (held : List S3.Key)
-      (p : RouteM.Of ShelfDb ShelfError NoCmd Web.ShelfCall Web.ShelfReply (Except StoreFault Response)),
+      (p : RouteM.Of ShelfDb ShelfError NoCmd Web.ShelfCall Web.ShelfReply Mem.None
+        (Except StoreFault Response)),
       RouteStoredHeld held
         ((HandlerM.bindFrom e p fun e' r => .done (HandlerM.answered fmt req e' r)).mapCmd
           (fun c => nomatch c)) from
@@ -323,6 +325,7 @@ private theorem RouteStoredHeld.of_read {held : List S3.Key}
     | liveToken _ _ _ => exact fun tok => ih tok e held
     | randomBytes _ => exact fun b => ih b e held
     | compute _ => exact ih _ e held
+    | mem op => exact nomatch op
 
 /-- Every endpoint of `shelfSub` satisfies `RouteStoredHeld []`. -/
 private theorem shelfSub_storedHeld (config : Config) (s : Web.Settings) :
@@ -432,7 +435,8 @@ private theorem signInSub_storedHeld (config : Config) (s : Web.Settings)
       cases op with
       | liveToken _ _ _ => exact fun tok => hk tok
       | randomBytes _ => exact fun b => hk b
-      | compute _ => exact hk _)
+      | compute _ => exact hk _
+      | mem op => exact nomatch op)
     e₀ he₀ r fn₀ ctx auth hm₀
   · trivial
   · unfold Web.signedIn

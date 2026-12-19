@@ -215,7 +215,8 @@ def committed (s : Service.State X S A R D) : Service.Label X A OE → List Chan
       | .done _ | .query .. | .watch .. | .call .. | .offload .. => []
     | none => []
   | .start _ | .step _ _ .failed | .step _ _ .unknown | .step _ _ .sent | .step _ _ (.replied _)
-  | .step _ _ (.drew _) | .crash .. | .restart | .dbCrash | .event _ | .tick _ => []
+  | .step _ _ (.drew _) | .step _ _ .stepped | .crash .. | .restart | .dbCrash | .event _
+  | .tick _ => []
 
 /-- The response a step ends a subscriber's fetch with. -/
 def fetched (s : Service.State X S A R D) : Service.Label X A OE → Option (Nat × Option R)
@@ -227,7 +228,8 @@ def fetched (s : Service.State X S A R D) : Service.Label X A OE → Option (Nat
         | .query .. | .txn .. | .watch .. | .call .. | .offload .. => none
   | .crash _ x => (lv.sub? x).map (·, none)
   | .start _ | .step _ _ .failed | .step _ _ .unknown | .step _ _ .sent | .step _ _ (.replied _)
-  | .step _ _ (.drew _) | .restart | .dbCrash | .late .. | .event _ | .tick _ => none
+  | .step _ _ (.drew _) | .step _ _ .stepped | .restart | .dbCrash | .late .. | .event _
+  | .tick _ => none
 
 def _root_.Lanes.Check.Service.Live.State.setClient (s : State X S A R D) (c : Nat) (f : Client R → Client R) : State X S A R D :=
   { s with clients := s.clients.modify c f }

@@ -34,7 +34,7 @@ def answering : Router Unit String CoreCmd :=
       Endpoint.writeGet "called" (.get (.seg "called")) .anon (policy := some { csrf := false, securityHeaders := false })
         -- A `do` block keeps one universe, and a `RouteResult` is of the next: `andThen` crosses.
         (fun _ => HandlerM.andThen
-          (monadLift (committed true : RouteM.Of Unit String CoreCmd Empty Empty Response))
+          (monadLift (committed true : RouteM.Of Unit String CoreCmd Empty Empty Mem.None Response))
           fun answer => HandlerM.streamResponse 200 [] [answer.body]) ] },
     SubRouter.mount (U := Unit) {
     name := "sink"
@@ -109,7 +109,7 @@ def queried : Router Unit String CoreCmd Unit Unit :=
     endpoints := [
       Endpoint.writeGet "queried" (.get (.seg "queried")) .anon (policy := some { csrf := false, securityHeaders := false })
         fun _ => HandlerM.andThen
-          (monadLift (committed true : RouteM.Of Unit String CoreCmd Unit Unit Response))
+          (monadLift (committed true : RouteM.Of Unit String CoreCmd Unit Unit Mem.None Response))
           fun answer => HandlerM.streamPullResponse 200 [] {
             State := Nat, init := 0
             step := fun

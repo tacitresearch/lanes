@@ -25,12 +25,12 @@ namespace Lanes.Http
 
 universe v r_u
 
-variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type}
+variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
 
 namespace RouteM
 
 theorem mapResponse_isDone (f : Response → Response)
-    (e : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :
+    (e : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
     (e.mapResponse f).isDone = e.isDone := by
   cases e <;> rfl
 
@@ -121,32 +121,32 @@ prepared as the request it came from. -/
   rw [lowercaseHeaders_lowercaseHeaders]
 
 /-- Under the strict trailing-slash policy, the default, a request is matched as it came. -/
-theorem normalizeReq_strict (router : Router S E Cmd C A) (req : Request)
+theorem normalizeReq_strict (router : Router S E Cmd C A L) (req : Request)
     (hstrict : router.trailingSlash = .strict := by rfl) : router.normalizeReq req = req := by
   simp [normalizeReq, hstrict, TrailingSlashPolicy.normalize]
 
 /-- The endpoints of a mounted sub-router are its own, each erased by `SubRouter.mountEndpoint`. -/
 theorem _root_.Lanes.Http.SubRouter.mem_mount {U Env Cred : Type}
-    (sub : SubRouter S E Cmd U Env C A Cred) (ep : MountedEndpoint S E Cmd C A) :
+    (sub : SubRouter S E Cmd U Env C A Cred L) (ep : MountedEndpoint S E Cmd C A L) :
     ep ∈ sub.mount.endpoints ↔ ∃ e ∈ sub.endpoints, sub.mountEndpoint e = ep :=
   List.mem_map
 
 /-- **The endpoints of `Router.of subs`** are those of the sub-routers listed. For a fact about
 every endpoint, `forall_mem_of` takes it of each sub-router's. -/
-@[simp] theorem mem_of (subs : List (Mounted S E Cmd C A)) (proxy : TrustedProxyConfig)
+@[simp] theorem mem_of (subs : List (Mounted S E Cmd C A L)) (proxy : TrustedProxyConfig)
     (trailingSlash : TrailingSlashPolicy) (cors : Option Cors.Config)
     (rateLimit : Option RateLimitPolicy) (liveCheckSession : Option (String → Db.QueryM S E Bool))
-    (ep : MountedEndpoint S E Cmd C A) :
+    (ep : MountedEndpoint S E Cmd C A L) :
     ep ∈ (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).endpoints ↔
       ∃ sub ∈ subs, ep ∈ sub.endpoints :=
   List.mem_flatMap
 
 /-- **A fact of every endpoint of `Router.of subs`**, from each sub-router's endpoints: no
 unfolding of `Router.of`, and no position in the list. -/
-theorem forall_mem_of {subs : List (Mounted S E Cmd C A)} {proxy : TrustedProxyConfig}
+theorem forall_mem_of {subs : List (Mounted S E Cmd C A L)} {proxy : TrustedProxyConfig}
     {trailingSlash : TrailingSlashPolicy} {cors : Option Cors.Config}
     {rateLimit : Option RateLimitPolicy} {liveCheckSession : Option (String → Db.QueryM S E Bool)}
-    {P : MountedEndpoint S E Cmd C A → Prop}
+    {P : MountedEndpoint S E Cmd C A L → Prop}
     (hsubs : ∀ sub ∈ subs, ∀ ep ∈ sub.endpoints, P ep) :
     ∀ ep ∈ (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).endpoints, P ep := by
   intro ep hmem
@@ -155,8 +155,8 @@ theorem forall_mem_of {subs : List (Mounted S E Cmd C A)} {proxy : TrustedProxyC
 
 /-- When no CORS preflight or trailing-slash redirect applies and `router.findEndpoint req` matches
 `(ep, prog)`, `router.decide req` runs `prog` wrapped in `router.cors` (if any). -/
-theorem decide_of_findEndpoint (router : Router S E Cmd C A) (req : Request)
-    {ep : MountedEndpoint S E Cmd C A} {prog : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+theorem decide_of_findEndpoint (router : Router S E Cmd C A L) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A L} {prog : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hf : router.findEndpoint req = some (ep, prog))
     (hnotPre : router.cors.bind (·.preflight? req) = none := by rfl)
     (hnotRedir : router.trailingSlash.redirectTarget? req = none := by rfl)
@@ -170,8 +170,8 @@ theorem decide_of_findEndpoint (router : Router S E Cmd C A) (req : Request)
 
 /-- Every endpoint returned by `Router.findEndpoint` belongs to `router.endpoints` and
 matched either `router.normalizeReq req` or its `HEAD → GET` fallback on an `allowHead` endpoint. -/
-theorem findEndpoint_mem (router : Router S E Cmd C A) (req : Request)
-    {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+theorem findEndpoint_mem (router : Router S E Cmd C A L) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A L} {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (h : router.findEndpoint req = some (ep, eff)) :
     ep ∈ router.endpoints ∧
       (ep.run router.proxy (router.normalizeReq req) = some eff ∨
@@ -205,8 +205,8 @@ theorem findEndpoint_mem (router : Router S E Cmd C A) (req : Request)
 
 /-- `HEAD → GET` fallback in `Router.findEndpoint` never runs an endpoint with `allowHead = false`
 (such as `Endpoint.writeGet`). -/
-theorem findEndpoint_head_allowHead (router : Router S E Cmd C A) (req : Request)
-    {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+theorem findEndpoint_head_allowHead (router : Router S E Cmd C A L) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A L} {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (h : router.findEndpoint req = some (ep, eff))
     (hnotDirect : ep.run router.proxy (router.normalizeReq req) = none) :
     req.method = .head ∧ ep.allowHead = true := by
@@ -240,8 +240,8 @@ theorem findEndpoint_head_allowHead (router : Router S E Cmd C A) (req : Request
 /-- **Universal route-property combinator (`Router.forall_routes`)**: if `P` holds on every
 immediate `.done (.response resp)`, is preserved by `RouteM.mapResponse`, and holds on every
 matched endpoint's effect across all mounted sub-routers, then `P (router.decide req)` holds. -/
-theorem forall_routes (router : Router S E Cmd C A) (req : Request)
-    (P : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) → Prop)
+theorem forall_routes (router : Router S E Cmd C A L) (req : Request)
+    (P : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) → Prop)
     (hpure : ∀ resp, P (.done (.response resp)))
     (hmap : ∀ f e, P e → P (e.mapResponse f))
     (hroutes : ∀ ep ∈ router.endpoints, ∀ eff,
@@ -286,8 +286,8 @@ theorem forall_routes (router : Router S E Cmd C A) (req : Request)
 request directly matches a mounted endpoint with `auth = .required` and `verifyOk = false`
 (within `body_max`), `router.decide req` returns `.done (.response ...)` without touching DB,
 crypto, HTTP, or outside calls. -/
-theorem decide_requires_auth (router : Router S E Cmd C A) (req : Request)
-    {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+theorem decide_requires_auth (router : Router S E Cmd C A L) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A L} {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hauth : ep.auth = .required)
@@ -309,8 +309,8 @@ theorem decide_requires_auth (router : Router S E Cmd C A) (req : Request)
 
 /-- **CSRF enforcement across all mounted sub-routers**: a mutating request failing CSRF on a
 matched mounted endpoint immediately returns `.done (.response (onForbidden))`. -/
-theorem decide_enforces_csrf (router : Router S E Cmd C A) (req : Request)
-    {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+theorem decide_enforces_csrf (router : Router S E Cmd C A L) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A L} {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hcsrf : ep.policy.csrf = true)
@@ -335,8 +335,8 @@ theorem decide_enforces_csrf (router : Router S E Cmd C A) (req : Request)
 
 /-- **Body-limit enforcement across all mounted sub-routers**: an oversized request on a matched
 mounted endpoint immediately returns `.done (.response (onTooLarge))` (`413`). -/
-theorem decide_enforces_maxBody (router : Router S E Cmd C A) (req : Request)
-    {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)} {limit : Nat}
+theorem decide_enforces_maxBody (router : Router S E Cmd C A L) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A L} {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)} {limit : Nat}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hlim : ep.policy.body_max = some limit)
@@ -358,8 +358,8 @@ theorem decide_enforces_maxBody (router : Router S E Cmd C A) (req : Request)
 /-- **AuthZ enforcement across all mounted sub-routers**: when a verified user lacks the required
 role (`authzOk = false` with pure `hasCheckDb = false`), `router.decide req` immediately returns
 `.done (.response (onForbidden))`. -/
-theorem decide_enforces_authz (router : Router S E Cmd C A) (req : Request)
-    {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+theorem decide_enforces_authz (router : Router S E Cmd C A L) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A L} {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hdb : ep.hasCheckDb = false)
@@ -391,8 +391,8 @@ and its continuation immediately returns `onForbidden` (`403`) whenever `checkDb
 and `503`/`504` on store `.failed`/`.unknown` but on a route that writes nothing
 (`auth = .anyRead`), never running the handler or any write command. On such a route a store that
 fails runs the handler as no one. -/
-theorem decide_enforces_authz_checkDb (router : Router S E Cmd C A) (req : Request)
-    {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+theorem decide_enforces_authz_checkDb (router : Router S E Cmd C A L) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A L} {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hf : router.findEndpoint req = some (ep, eff))
     (hdirect : ep.run router.proxy (router.normalizeReq req) = some eff)
     (hdb : ep.hasCheckDb = true)
@@ -404,7 +404,7 @@ theorem decide_enforces_authz_checkDb (router : Router S E Cmd C A) (req : Reque
     (hnotRedir : router.trailingSlash.redirectTarget? req = none := by rfl)
     (hnotSubPre : router.subPreflight? req = none := by rfl) :
     ∃ (β : Type) (q : Db.QueryM S E β)
-      (k : Db.Outcome E β → RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)),
+      (k : Db.Outcome E β → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)),
       router.decide req = .query q k ∧
       (∀ db m, ep.checkDbVerdict db m (router.normalizeReq req) = .forbidden →
         match q.runQuery m db with
@@ -456,7 +456,7 @@ theorem decide_enforces_authz_checkDb (router : Router S E Cmd C A) (req : Reque
 If every mounted endpoint in `router` produces an effect satisfying `RouteM.CommandsHold Allowed`
 (which holds vacuously for every `Endpoint.read` and `Endpoint.static` route), then every write
 command `.txn c` reachable in `router.decide req` satisfies `Allowed c`. -/
-theorem commands_allowed (router : Router S E Cmd C A) (req : Request)
+theorem commands_allowed (router : Router S E Cmd C A L) (req : Request)
     (Allowed : ∀ {β : Type}, Cmd β → Prop)
     (hroutes : ∀ ep ∈ router.endpoints, ∀ eff,
       (ep.run router.proxy (router.normalizeReq req) = some eff ∨
@@ -469,7 +469,7 @@ theorem commands_allowed (router : Router S E Cmd C A) (req : Request)
 
 /-- **Principal → command write authorization across both HTTP routes and `Endpoint.ws`
 `onMessage` handlers (`Router.commands_allowed_all`).** -/
-theorem commands_allowed_all (router : Router S E Cmd C A) (req : Request)
+theorem commands_allowed_all (router : Router S E Cmd C A L) (req : Request)
     (Allowed : ∀ {β : Type}, Cmd β → Prop)
     (hroutes : ∀ ep ∈ router.endpoints, ∀ eff,
       (ep.run router.proxy (router.normalizeReq req) = some eff ∨
@@ -504,8 +504,8 @@ theorem commands_allowed_all (router : Router S E Cmd C A) (req : Request)
 
 /-- An endpoint of `router` whose path matches `segs` (after the trailing-slash policy) puts its
 method among those `router.allowedMethods segs` lists. -/
-theorem method_mem_allowedMethods (router : Router S E Cmd C A) {segs : List String}
-    {ep : MountedEndpoint S E Cmd C A} (hep : ep ∈ router.endpoints)
+theorem method_mem_allowedMethods (router : Router S E Cmd C A L) {segs : List String}
+    {ep : MountedEndpoint S E Cmd C A L} (hep : ep ∈ router.endpoints)
     (hpath : ep.matchPath (router.trailingSlash.normalize segs) = true) :
     ep.method ∈ router.allowedMethods segs := by
   simp only [Router.allowedMethods, mem_dedupMethods, List.mem_flatMap, List.mem_filter]
@@ -518,8 +518,8 @@ theorem method_mem_allowedMethods (router : Router S E Cmd C A) {segs : List Str
 
 /-- An `allowHead` `GET` endpoint of `router` whose path matches `segs` puts `HEAD` among the
 methods `router.allowedMethods segs` lists. -/
-theorem head_mem_allowedMethods (router : Router S E Cmd C A) {segs : List String}
-    {ep : MountedEndpoint S E Cmd C A} (hep : ep ∈ router.endpoints)
+theorem head_mem_allowedMethods (router : Router S E Cmd C A L) {segs : List String}
+    {ep : MountedEndpoint S E Cmd C A L} (hep : ep ∈ router.endpoints)
     (hpath : ep.matchPath (router.trailingSlash.normalize segs) = true)
     (hhead : ep.allowHead = true) (hget : ep.method = .get) :
     Method.head ∈ router.allowedMethods segs := by
@@ -529,7 +529,7 @@ theorem head_mem_allowedMethods (router : Router S E Cmd C A) {segs : List Strin
 /-- **No endpoint answers a method its path does not allow (`Router.findEndpoint_eq_none`).** A
 request whose method `router.allowedMethods` does not list for its path is matched by no
 endpoint, directly or by the `HEAD → GET` fallback. -/
-theorem findEndpoint_eq_none (router : Router S E Cmd C A) (req : Request)
+theorem findEndpoint_eq_none (router : Router S E Cmd C A L) (req : Request)
     (hnot : req.method ∉ router.allowedMethods req.path) :
     router.findEndpoint req = none := by
   cases hf : router.findEndpoint req with
@@ -560,7 +560,7 @@ theorem findEndpoint_eq_none (router : Router S E Cmd C A) (req : Request)
 trailing-slash redirect applies, `router.decide req` answers `onMethodNotAllowed` with `Allow`
 at once: no query, no transaction. Both premises are computed from the router for a concrete
 path (`by decide` or `rfl`), so a proof of one application's 405 names none of its endpoints. -/
-theorem methodNotAllowed_405 (router : Router S E Cmd C A) (req : Request)
+theorem methodNotAllowed_405 (router : Router S E Cmd C A L) (req : Request)
     (hnot : req.method ∉ router.allowedMethods req.path)
     (hallowed : (router.allowedMethods req.path).isEmpty = false)
     (hnotPre : router.cors.bind (·.preflight? req) = none := by rfl)
@@ -581,7 +581,7 @@ theorem methodNotAllowed_405 (router : Router S E Cmd C A) (req : Request)
 
 /-- **Trailing-slash redirect theorem**: under `trailingSlash = .redirect`, any non-preflight
 request whose path has a trailing slash immediately receives `308` to the canonical target. -/
-theorem trailingSlash_redirect_308 (router : Router S E Cmd C A) (req : Request)
+theorem trailingSlash_redirect_308 (router : Router S E Cmd C A L) (req : Request)
     {target : String} (hredir : router.trailingSlash.redirectTarget? req = some target)
     (hnotPre : router.cors.bind (·.preflight? req) = none := by rfl) :
     router.decide req = .done (.response (Cors.applyOpt router.cors req (Response.redirect target 308))) := by
@@ -591,7 +591,7 @@ theorem trailingSlash_redirect_308 (router : Router S E Cmd C A) (req : Request)
 capable of matching `req` (directly or via `HEAD → GET`) requires auth, rejects `req`'s
 credentials, and accepts `req`'s body size, then `(router.decide req).isDone = true` (zero
 DB/crypto/HTTP/streaming/outside-call effects). -/
-theorem forall_routes_auth_pure (router : Router S E Cmd C A) (req : Request)
+theorem forall_routes_auth_pure (router : Router S E Cmd C A L) (req : Request)
     (hroutes : ∀ ep ∈ router.endpoints, ∀ r,
       (r = router.normalizeReq req ∨ (req.method = .head ∧ r = { router.normalizeReq req with method := .get })) →
       ep.matchesReq r = true →
@@ -623,7 +623,7 @@ theorem forall_routes_auth_pure (router : Router S E Cmd C A) (req : Request)
 `req` (directly or via `HEAD → GET`) requires auth and rejects `req`'s credentials, then
 `(router.decide req).isDone = true` (zero DB/crypto/HTTP/outside-call effects), regardless of
 request body size (oversized bodies are already rejected with `413` before auth). -/
-theorem forall_protected_routes (router : Router S E Cmd C A) (req : Request)
+theorem forall_protected_routes (router : Router S E Cmd C A L) (req : Request)
     (hroutes : ∀ ep ∈ router.endpoints, ∀ r,
       (r = router.normalizeReq req ∨ (req.method = .head ∧ r = { router.normalizeReq req with method := .get })) →
       ep.matchesReq r = true →
@@ -659,7 +659,7 @@ request (`req.method.isMutating = true`), if every endpoint matching `router.nor
 either requires auth and rejects `req`'s credentials, or enforces CSRF (`policy.csrf = true`)
 and fails `csrfOk`, then `(router.decide req).isDone = true` (zero DB/crypto/HTTP/outside-call
 effects), regardless of body size or auth status. -/
-theorem forall_mutating_routes (router : Router S E Cmd C A) (req : Request)
+theorem forall_mutating_routes (router : Router S E Cmd C A L) (req : Request)
     (hmut : req.method.isMutating = true)
     (hroutes : ∀ ep ∈ router.endpoints,
       ep.matchesReq (router.normalizeReq req) = true →
@@ -710,7 +710,7 @@ if every endpoint of every sub-router in `subs` that matches `req` enforces CSRF
 `SubRouter.not_matchesReq_of_hasNoMutating` for read-only/static sub-routers), then
 `(router.decide req).isDone = true` with zero database, crypto, or outside effects. -/
 theorem enforces_csrf_of_subrouters
-    {subs : List (Mounted S E Cmd C A)} {proxy : TrustedProxyConfig}
+    {subs : List (Mounted S E Cmd C A L)} {proxy : TrustedProxyConfig}
     {trailingSlash : TrailingSlashPolicy} {cors : Option Cors.Config}
     {rateLimit : Option RateLimitPolicy} {liveCheckSession : Option (String → Db.QueryM S E Bool)}
     (req : Request) (hmut : req.method.isMutating = true)
@@ -981,7 +981,7 @@ end SharedPolicy
 namespace MountedEndpoint
 
 /-- Two `disjoint` mounted endpoints never match the same HTTP request. -/
-theorem disjoint_sound {e₁ e₂ : MountedEndpoint S E Cmd C A}
+theorem disjoint_sound {e₁ e₂ : MountedEndpoint S E Cmd C A L}
     (hd : e₁.disjoint e₂ = true) (req : Request) :
     e₁.matchesReq req = false ∨ e₂.matchesReq req = false := by
   cases hm₁ : e₁.matchesReq req with
@@ -1004,9 +1004,9 @@ end MountedEndpoint
 namespace Router
 
 private theorem findSome?_of_pairwiseDisjoint (cfg : TrustedProxyConfig) (req : Request) :
-    ∀ (eps : List (MountedEndpoint S E Cmd C A)),
+    ∀ (eps : List (MountedEndpoint S E Cmd C A L)),
       MountedEndpoint.pairwiseDisjoint eps = true →
-      ∀ {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)},
+      ∀ {ep : MountedEndpoint S E Cmd C A L} {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)},
         ep ∈ eps → ep.run cfg req = some eff →
         (eps.findSome? fun e => (e.run cfg req).map (e, ·)) = some (ep, eff)
   | [], _, _, _, hmem, _ => nomatch hmem
@@ -1033,9 +1033,9 @@ private theorem findSome?_of_pairwiseDisjoint (cfg : TrustedProxyConfig) (req : 
 /-- **No-shadowing endpoint lookup (`Router.findEndpoint_of_mem`)**: in any router satisfying
 `router.routesDisjoint = true`, a matching mounted endpoint `ep ∈ router.endpoints` is always
 selected by `router.findEndpoint`, regardless of how many endpoints precede it. -/
-theorem findEndpoint_of_mem (router : Router S E Cmd C A) (req : Request)
+theorem findEndpoint_of_mem (router : Router S E Cmd C A L) (req : Request)
     (hdisj : router.routesDisjoint = true)
-    {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    {ep : MountedEndpoint S E Cmd C A L} {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hmem : ep ∈ router.endpoints)
     (hrun : ep.run router.proxy (router.normalizeReq req) = some eff) :
     router.findEndpoint req = some (ep, eff) := by
@@ -1054,7 +1054,7 @@ private theorem preflight?_none_of_ne_options (cfg : Option Cors.Config) (req : 
     simp [Cors.Config.preflight?, Cors.isPreflight, hbeq]
 
 /-- No sub-router answers a CORS preflight to a request that is not `OPTIONS`. -/
-theorem subPreflight?_none_of_ne_options (router : Router S E Cmd C A) (req : Request)
+theorem subPreflight?_none_of_ne_options (router : Router S E Cmd C A L) (req : Request)
     (hne : req.method ≠ .options) :
     router.subPreflight? req = none := by
   unfold Router.subPreflight?
@@ -1066,7 +1066,7 @@ theorem subPreflight?_none_of_ne_options (router : Router S E Cmd C A) (req : Re
 
 /-- No sub-router answers a CORS preflight in a router none of whose endpoints configures CORS: a
 fact of the router's data, computed (`rfl`), for any request. -/
-theorem subPreflight?_eq_none (router : Router S E Cmd C A) (req : Request)
+theorem subPreflight?_eq_none (router : Router S E Cmd C A L) (req : Request)
     (hcors : router.endpoints.all (·.cors.isNone) = true) :
     router.subPreflight? req = none := by
   unfold Router.subPreflight?
@@ -1078,8 +1078,8 @@ theorem subPreflight?_eq_none (router : Router S E Cmd C A) (req : Request)
   | some _ => simp [hc] at hnone
 
 private theorem findSome?_of_unique (cfg : TrustedProxyConfig) (req : Request) :
-    ∀ (eps : List (MountedEndpoint S E Cmd C A))
-      {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)},
+    ∀ (eps : List (MountedEndpoint S E Cmd C A L))
+      {ep : MountedEndpoint S E Cmd C A L} {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)},
       ep ∈ eps → ep.run cfg req = some eff →
       (∀ e ∈ eps, e.matchesReq req = true → e = ep) →
       (eps.findSome? fun e => (e.run cfg req).map (e, ·)) = some (ep, eff)
@@ -1105,8 +1105,8 @@ private theorem findSome?_of_unique (cfg : TrustedProxyConfig) (req : Request) :
 runs on `router.normalizeReq req` and every endpoint in `router.endpoints` matching
 `router.normalizeReq req` equals `ep` (no sibling matches), `router.findEndpoint req` selects
 `(ep, eff)` directly, without requiring a global `routesDisjoint` check or a `Route` witness. -/
-theorem findEndpoint_of_unique (router : Router S E Cmd C A) (req : Request)
-    {ep : MountedEndpoint S E Cmd C A} {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+theorem findEndpoint_of_unique (router : Router S E Cmd C A L) (req : Request)
+    {ep : MountedEndpoint S E Cmd C A L} {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hmem : ep ∈ router.endpoints)
     (hrun : ep.run router.proxy (router.normalizeReq req) = some eff)
     (huniq : ∀ e ∈ router.endpoints, e.matchesReq (router.normalizeReq req) = true → e = ep) :
@@ -1118,10 +1118,10 @@ theorem findEndpoint_of_unique (router : Router S E Cmd C A) (req : Request)
 /-- Unfolding `(sub.mountEndpoint e).run cfg req` to `guard` on `e` when `req` strips `sub`'s
 prefix and matches non-WebSocket endpoint `e`. -/
 theorem _root_.Lanes.Http.SubRouter.mountEndpoint_run_eq {U Env Cred : Type}
-    (sub : SubRouter S E Cmd U Env C A Cred) (e : Endpoint S E Cmd U Env C A)
+    (sub : SubRouter S E Cmd U Env C A Cred L) (e : Endpoint S E Cmd U Env C A L)
     (cfg : TrustedProxyConfig) (req : Request) {rest : List String}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+      RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hstrip : Endpoint.stripPrefix sub.prefixSegs req.path = some rest)
     (hmatch : e.match? { req with path := rest } = some fn)
     (hnotWs : (e.kind == .ws) = false := by rfl) :
@@ -1138,12 +1138,12 @@ non-redirect request matches a unique mounted endpoint `sub.mountEndpoint e ∈ 
 `router.decide req` reduces directly to `guard` on `e`, wrapped in `sub`'s middleware/CORS and
 `router.cors` (if any). -/
 theorem decide_eq_of_unique {U Env Cred : Type}
-    (router : Router S E Cmd C A)
-    (sub : SubRouter S E Cmd U Env C A Cred)
-    (e : Endpoint S E Cmd U Env C A) (req : Request)
+    (router : Router S E Cmd C A L)
+    (sub : SubRouter S E Cmd U Env C A Cred L)
+    (e : Endpoint S E Cmd U Env C A L) (req : Request)
     {rest : List String}
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+      RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hmem : sub.mountEndpoint e ∈ router.endpoints)
     (hstrip : Endpoint.stripPrefix sub.prefixSegs (router.normalizeReq req).path = some rest)
     (hmatch : e.match? { router.normalizeReq req with path := rest } = some fn)
@@ -1173,16 +1173,16 @@ any request targeting a mounted route `(sub.under route).link a` (with `route.me
 under *any* `TrailingSlashPolicy` and *any* CORS configuration) bypasses shadowing and dispatches
 directly to `ep`'s guarded handler. -/
 theorem decide_link {U Env Cred α β : Type}
-    (router : Router S E Cmd C A)
-    (sub : SubRouter S E Cmd U Env C A Cred)
-    (ep : Endpoint S E Cmd U Env C A) (route : Route α β) (a : α) (req : Request)
+    (router : Router S E Cmd C A L)
+    (sub : SubRouter S E Cmd U Env C A Cred L)
+    (ep : Endpoint S E Cmd U Env C A L) (route : Route α β) (a : α) (req : Request)
     (hdisj : router.routesDisjoint = true)
     (hmem : sub.mountEndpoint ep ∈ router.endpoints)
     (hmethod : req.method = route.method)
     (hpath : req.path = (sub.under route).path.print a)
     (hnotOpt : route.method ≠ .options := by decide)
     {fn : (Request → Nat → String → Response) → Ctx Env → Option (AuthenticatedAs U) →
-      RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+      RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hmatch : ep.match? { req with path := route.path.print a } = some fn)
     (hnotWs : (ep.kind == .ws) = false := by rfl) :
     router.decide req =
@@ -1225,11 +1225,11 @@ theorem decide_link {U Env Cred α β : Type}
 
 /-- `Router.decide_link` for `Endpoint.read`: a request for the route's link decides to the
 guard around the handler's own program, with a `StoreFault` answered by `sub.formatError`. -/
-theorem decide_read_link {U Env Cred α β : Type} {R : Type r_u} [RouteEnd S E Cmd C A R]
-    (router : Router S E Cmd C A)
-    (sub : SubRouter S E Cmd U Env C A Cred)
+theorem decide_read_link {U Env Cred α β : Type} {R : Type r_u} [RouteEnd S E Cmd C A L R]
+    (router : Router S E Cmd C A L)
+    (sub : SubRouter S E Cmd U Env C A Cred L)
     (name : String) (route : Route α β) (access : Access U)
-    (handle : In U Env α β access → ReadHandlerM.Of S E C A R)
+    (handle : In U Env α β access → ReadHandlerM.Of S E C A L R)
     (policy : Option RoutePolicy)
     (hmethodOk : route.method = .get ∨ route.method = .head)
     (a : α) (req : Request)
@@ -1280,7 +1280,7 @@ theorem decide_read_link {U Env Cred α β : Type} {R : Type r_u} [RouteEnd S E 
 
 section Of
 
-variable (subs : List (Mounted S E Cmd C A)) (proxy : TrustedProxyConfig)
+variable (subs : List (Mounted S E Cmd C A L)) (proxy : TrustedProxyConfig)
   (trailingSlash : TrailingSlashPolicy) (cors : Option Cors.Config)
   (rateLimit : Option RateLimitPolicy) (liveCheckSession : Option (String → Db.QueryM S E Bool))
 
@@ -1312,14 +1312,14 @@ variable (subs : List (Mounted S E Cmd C A)) (proxy : TrustedProxyConfig)
       = liveCheckSession := rfl
 
 /-- The endpoints of a router of no sub-router: none. -/
-theorem mem_of_nil (ep : MountedEndpoint S E Cmd C A) :
+theorem mem_of_nil (ep : MountedEndpoint S E Cmd C A L) :
     ep ∈ (Router.of [] proxy trailingSlash cors rateLimit liveCheckSession).endpoints ↔ False := by
   simp
 
 /-- The endpoints of `Router.of (sub :: subs)`: the first sub-router's, then the rest's. With
 `mem_of_nil` and `SubRouter.mem_mount`, `simp` turns membership in a router's endpoints into one
 case for each sub-router, without unfolding `Router.of`. -/
-theorem mem_of_cons (sub : Mounted S E Cmd C A) (ep : MountedEndpoint S E Cmd C A) :
+theorem mem_of_cons (sub : Mounted S E Cmd C A L) (ep : MountedEndpoint S E Cmd C A L) :
     ep ∈ (Router.of (sub :: subs) proxy trailingSlash cors rateLimit liveCheckSession).endpoints ↔
       ep ∈ sub.endpoints ∨
         ep ∈ (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).endpoints := by
@@ -1337,7 +1337,7 @@ end Of
 
 /-- What a server checks of a router before it starts, and `routesDisjoint` holds of: any two
 sub-routers listed have different names, whatever their prefixes and their order. -/
-theorem pairwise_of_subRoutersDistinct {router : Router S E Cmd C A}
+theorem pairwise_of_subRoutersDistinct {router : Router S E Cmd C A L}
     (h : router.subRoutersDistinct = true) : router.subRouters.Pairwise (· ≠ ·) := by
   simp only [subRoutersDistinct] at h
   generalize router.subRouters = names at h
@@ -1350,7 +1350,7 @@ theorem pairwise_of_subRoutersDistinct {router : Router S E Cmd C A}
 /-- **Each sub-router has a bucket of its own**: in a router that passes the check a server makes
 before it starts, no endpoint of one sub-router has the bucket key of an endpoint of another. The
 check reads the sub-routers the router holds, so this is of every router that passes it. -/
-theorem subRouter_ne_of_subRoutersDistinct {router : Router S E Cmd C A}
+theorem subRouter_ne_of_subRoutersDistinct {router : Router S E Cmd C A L}
     (h : router.subRoutersDistinct = true) :
     router.subs.Pairwise fun a b =>
       ∀ ea ∈ a.endpoints, ∀ eb ∈ b.endpoints, ea.subRouter ≠ eb.subRouter := by
@@ -1380,7 +1380,7 @@ private theorem exists_repeat_of_distinctNames_false :
 
 /-- **A router a server does not start on names a sub-router that repeats**: the refusal of
 `Http.Site.serveBackend` and `Http.Loopback.send` lists at least one name. -/
-theorem repeatedSubRouters_ne_nil {router : Router S E Cmd C A}
+theorem repeatedSubRouters_ne_nil {router : Router S E Cmd C A L}
     (h : router.subRoutersDistinct = false) : router.repeatedSubRouters ≠ [] := by
   obtain ⟨n, hn, hc⟩ := exists_repeat_of_distinctNames_false h
   have hf : n ∈ router.subRouters.filter fun name => 1 < router.subRouters.count name := by
@@ -1391,7 +1391,7 @@ theorem repeatedSubRouters_ne_nil {router : Router S E Cmd C A}
   rw [hnil] at this
   simp at this
 
-theorem subRoutersDistinct_of_routesDisjoint {router : Router S E Cmd C A}
+theorem subRoutersDistinct_of_routesDisjoint {router : Router S E Cmd C A L}
     (h : router.routesDisjoint = true) : router.subRoutersDistinct = true := by
   simp only [routesDisjoint, Bool.and_eq_true] at h
   exact h.1.1
@@ -1400,7 +1400,7 @@ end Router
 
 /-- Every endpoint of a sub-router mounted is under its name, whatever its prefix: its rate
 limit's bucket is the sub-router's. -/
-theorem SubRouter.mount_subRouter {U Env Cred : Type} (sub : SubRouter S E Cmd U Env C A Cred) :
+theorem SubRouter.mount_subRouter {U Env Cred : Type} (sub : SubRouter S E Cmd U Env C A Cred L) :
     sub.mount.name = sub.name ∧ ∀ ep ∈ sub.mount.endpoints, ep.subRouter = sub.name :=
   ⟨rfl, sub.mount.endpoints_under⟩
 
@@ -1451,14 +1451,14 @@ theorem PathPat.accepts_prefixWild {pre path : List String}
 namespace MountedEndpoint
 
 /-- An endpoint matches only requests of its own method. -/
-theorem method_of_matchesReq {ep : MountedEndpoint S E Cmd C A} {req : Request}
+theorem method_of_matchesReq {ep : MountedEndpoint S E Cmd C A L} {req : Request}
     (h : ep.matchesReq req = true) : req.method = ep.method :=
   (ep.fitsPattern req h).1
 
 /-- An endpoint whose path pattern is `PathPat.disjoint` from `pat` matches no request whose path
 `pat` accepts: with `pat := .prefixWild (pre.map .lit)` (`PathPat.accepts_prefixWild`), no request
 under the prefix `pre`. -/
-theorem matchesReq_eq_false_of_disjoint {ep : MountedEndpoint S E Cmd C A} {pat : PathPat}
+theorem matchesReq_eq_false_of_disjoint {ep : MountedEndpoint S E Cmd C A L} {pat : PathPat}
     (hd : ep.pathPattern.disjoint pat = true) {req : Request} (hacc : pat.accepts req.path = true) :
     ep.matchesReq req = false := by
   cases hm : ep.matchesReq req with
@@ -1472,19 +1472,19 @@ end MountedEndpoint
 
 namespace SubRouter
 
-variable {U Env Cred : Type} (sub : SubRouter S E Cmd U Env C A Cred)
+variable {U Env Cred : Type} (sub : SubRouter S E Cmd U Env C A Cred L)
 
 /-- An endpoint of a sub-router mounted in `Router.of subs` is one of the router's endpoints. -/
-theorem mountEndpoint_mem_of {subs : List (Mounted S E Cmd C A)} {proxy : TrustedProxyConfig}
+theorem mountEndpoint_mem_of {subs : List (Mounted S E Cmd C A L)} {proxy : TrustedProxyConfig}
     {trailingSlash : TrailingSlashPolicy} {cors : Option Cors.Config}
     {rateLimit : Option RateLimitPolicy} {liveCheckSession : Option (String → Db.QueryM S E Bool)}
-    {e : Endpoint S E Cmd U Env C A} (hsub : sub.mount ∈ subs) (he : e ∈ sub.endpoints) :
+    {e : Endpoint S E Cmd U Env C A L} (hsub : sub.mount ∈ subs) (he : e ∈ sub.endpoints) :
     sub.mountEndpoint e ∈
       (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).endpoints :=
   (Router.mem_of ..).mpr ⟨_, hsub, (SubRouter.mem_mount ..).mpr ⟨e, he, rfl⟩⟩
 
 /-- A mounted endpoint of `sub` matches only requests under `sub`'s prefix. -/
-theorem stripPrefix_of_matchesReq {e : Endpoint S E Cmd U Env C A} {req : Request}
+theorem stripPrefix_of_matchesReq {e : Endpoint S E Cmd U Env C A L} {req : Request}
     (h : (sub.mountEndpoint e).matchesReq req = true) :
     (Endpoint.stripPrefix sub.prefixSegs req.path).isSome = true := by
   cases hs : Endpoint.stripPrefix sub.prefixSegs req.path with
@@ -1498,9 +1498,9 @@ time it arrived), as whoever the scheme authenticates the request as (for a sche
 query, a user that query answers for the request's credential, `AuthScheme.Resolves`), so does
 what the mounted endpoint runs. For a guard the handler checks on the request itself, as a
 signature. -/
-theorem mountEndpoint_commandsHold_ctx (e : Endpoint S E Cmd U Env C A)
+theorem mountEndpoint_commandsHold_ctx (e : Endpoint S E Cmd U Env C A L)
     (Allowed : ∀ {β : Type}, Cmd β → Prop) {cfg : TrustedProxyConfig} {r : Request}
-    {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hrun : (sub.mountEndpoint e).run cfg r = some eff)
     (hfn : ∀ rest fn auth',
       Endpoint.stripPrefix sub.prefixSegs r.path = some rest →
@@ -1524,9 +1524,9 @@ program holds `Allowed` as run under `sub`'s prefix as whoever `sub`'s scheme au
 request as (for a scheme resolved by a query, a user that query answers for the request's
 credential, `AuthScheme.Resolves`), on any context, so does what the mounted endpoint runs
 (`mountEndpoint_commandsHold_ctx`, which gives the handler the request's own context). -/
-theorem mountEndpoint_commandsHold (e : Endpoint S E Cmd U Env C A)
+theorem mountEndpoint_commandsHold (e : Endpoint S E Cmd U Env C A L)
     (Allowed : ∀ {β : Type}, Cmd β → Prop) {cfg : TrustedProxyConfig} {r : Request}
-    {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hrun : (sub.mountEndpoint e).run cfg r = some eff)
     (hfn : ∀ rest fn ctx auth',
       Endpoint.stripPrefix sub.prefixSegs r.path = some rest →
@@ -1540,13 +1540,13 @@ theorem mountEndpoint_commandsHold (e : Endpoint S E Cmd U Env C A)
 
 /-- Any property `P` closed under `.done (.response _)`, `mapResponse`, and `.query` holds of a
 mounted endpoint's program whenever it holds of the underlying endpoint's matched handler. -/
-theorem mountEndpoint_holds (e : Endpoint S E Cmd U Env C A)
-    (P : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A) → Prop)
+theorem mountEndpoint_holds (e : Endpoint S E Cmd U Env C A L)
+    (P : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) → Prop)
     (hd : ∀ resp, P (.done (.response resp)))
     (hmap : ∀ f p, P p → P (p.mapResponse f))
     (hquery : ∀ {β} (q : Db.QueryM S E β) k, (∀ o, P (k o)) → P (.query q k))
     {cfg : TrustedProxyConfig} {r : Request}
-    {eff : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)}
+    {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (hrun : (sub.mountEndpoint e).run cfg r = some eff)
     (hfn : ∀ rest fn ctx auth',
       e.match? { r with path := rest } = some fn → P (fn sub.formatError ctx auth')) :
@@ -1618,7 +1618,7 @@ theorem mountEndpoint_holds (e : Endpoint S E Cmd U Env C A)
   · exact hcheck
 
 /-- A mounted endpoint of `sub` verifies a request's credentials with `sub`'s scheme. -/
-@[simp] theorem verifyOk_mountEndpoint (e : Endpoint S E Cmd U Env C A) :
+@[simp] theorem verifyOk_mountEndpoint (e : Endpoint S E Cmd U Env C A L) :
     (sub.mountEndpoint e).verifyOk = sub.auth.verifyOk := rfl
 
 /-- What the endpoints of `sub` reached by a mutating method check: each such endpoint's policy,
@@ -1632,7 +1632,7 @@ def mutatingChecksCsrf : Bool :=
 of them matches and that `sub`'s scheme refuses (`AuthScheme.checkCsrf`) fails that endpoint's
 check: the second case `Router.forall_mutating_routes` asks of each endpoint. -/
 theorem csrf_of_mem_mount (hcsrf : sub.mutatingChecksCsrf = true)
-    {ep : MountedEndpoint S E Cmd C A} (hep : ep ∈ sub.mount.endpoints) {req : Request}
+    {ep : MountedEndpoint S E Cmd C A L} (hep : ep ∈ sub.mount.endpoints) {req : Request}
     (hmut : req.method.isMutating = true) (hm : ep.matchesReq req = true)
     (hfail : sub.auth.checkCsrf req (sub.auth.extract req) = false) :
     ep.policy.csrf = true ∧ ep.csrfOk req = false := by
@@ -1649,7 +1649,7 @@ def hasNoMutating : Bool :=
 
 /-- A mutating request never matches any endpoint of a sub-router with `hasNoMutating = true`. -/
 theorem not_matchesReq_of_hasNoMutating (hno : sub.hasNoMutating = true)
-    {ep : MountedEndpoint S E Cmd C A} (hep : ep ∈ sub.mount.endpoints) {req : Request}
+    {ep : MountedEndpoint S E Cmd C A L} (hep : ep ∈ sub.mount.endpoints) {req : Request}
     (hmut : req.method.isMutating = true) (hm : ep.matchesReq req = true) : False := by
   obtain ⟨e, he, rfl⟩ := (mem_mount sub ep).mp hep
   have hmeth : req.method = e.method := MountedEndpoint.method_of_matchesReq hm
@@ -1712,7 +1712,7 @@ namespace Router
 `router.requiresExactly names` computes `true`, an endpoint requires a logged-in user exactly when
 `names` lists its name. The check is computed from the router (`by decide` or `rfl`): adding or
 reordering a route changes no proof, and a new protected route changes `names` alone. -/
-theorem auth_required_iff (router : Router S E Cmd C A) (names : List String)
+theorem auth_required_iff (router : Router S E Cmd C A L) (names : List String)
     (h : router.requiresExactly names = true) :
     ∀ ep ∈ router.endpoints, ep.auth = .required ↔ ep.name ∈ names := by
   intro ep hep

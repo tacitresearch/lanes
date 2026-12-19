@@ -247,9 +247,9 @@ structure BoundWorker (S E : Type) [Db.DbState S] where
 
 /-- Start `writes`'s workers and pruner on `store`, and serve `router`, whose commands `writes.commands`
 runs. Stopping the server stops them. -/
-def start {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
-    (writes : Writes S E Cmd) (router : Http.Router S E Cmd C A)
-    (store : Db.Store S E) (server : ServerConfig) (opts : RouterOptions C A := by exact {})
+def start {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type} {L : Type → Type}
+    {M : Type} [Mem.Of L M] (writes : Writes S E Cmd) (router : Http.Router S E Cmd C A L)
+    (store : Db.Store S E) (server : ServerConfig) (opts : RouterOptions C A L := by exact {})
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
     (workers : List (BoundWorker S E) := [])
     (workers_eq : workers.map (·.worker) = writes.workers := by rfl) : IO Running := do
@@ -294,7 +294,7 @@ structure StoreHandle (S E : Type) [Db.DbState S] (Cmd : Type → Type) where
 
 /-- Everything `App.run` and `App.withStore` configure a binary with. -/
 structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKind Cmd]
-    (C : Type := Empty) (A : Type := Empty) where
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) where
   name : String
   schema : Db.Sql.Schema := Db.DbState.schema S
   migrations : List Db.Migration := []
@@ -303,7 +303,7 @@ structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKin
   workers : List (BoundWorker S E) := []
   workers_eq : workers.map (·.worker) = writes.workers := by rfl
   /-- The router for the public origin (defaults to the router of no sub-router, for worker-only binaries). -/
-  router : String → Http.Router S E Cmd C A := fun _ => Http.Router.of []
+  router : String → Http.Router S E Cmd C A L := fun _ => Http.Router.of []
   /-- Single-attempt adapter for modelled outside `.call request deadline_ms` steps. -/
   call : C → (deadline_ms : Nat) → IO (Lanes.Rpc.Reply A) := by intro c _; exact Empty.elim c
   /-- The databases the binary links; the store in memory is always there. -/
@@ -315,7 +315,7 @@ structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKin
   server : ServerConfig := serverConfig
   /-- Applied to the options `App.run` makes (`call`, live keys, origin, `cookieSecure`, announcements,
   metrics), on a worker-only replica too: there with no origin, and its live settings dropped. -/
-  options : OptionsContext → RouterOptions C A → RouterOptions C A := fun _ => id
+  options : OptionsContext → RouterOptions C A L → RouterOptions C A L := fun _ => id
   /-- The environment settings, when not read from the environment. -/
   env : Option EnvConfig := none
   kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind
@@ -329,20 +329,20 @@ structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKin
 /-- The store `App.run cfg args` serves under `env`, or why it does not start, before anything is
 opened: for a `main` whose settings depend on whether the store keeps what it holds. -/
 def Config.choice {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
-    (cfg : Config S E Cmd C A) (env : EnvConfig) (args : List String) : IO (Except String Db.Choice) :=
+    {L : Type → Type} (cfg : Config S E Cmd C A L) (env : EnvConfig) (args : List String) : IO (Except String Db.Choice) :=
   return (← choose cfg.schema cfg.migrations (Args.parse args).rest
     ((env.database.map (·.reveal)).getD "") cfg.stores).map (·.1)
 
 /-- What `cfg` reads of the environment: no store when it opens none (`storeless`, as `App.run`
 decides `Db.Choice.none`), and the live key when it watches tables. -/
 def Config.uses {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
-    (cfg : Config S E Cmd C A) : Uses :=
+    {L : Type → Type} (cfg : Config S E Cmd C A L) : Uses :=
   .of (storeless cfg.schema cfg.migrations cfg.stores) cfg.liveTables
 
 /-- Why `env` is not what `cfg` runs on: it was read for other `Uses` than `cfg`'s, so a variable
 `cfg` needs was not read, or one it ignores was. -/
 def Config.checkEnv {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
-    (cfg : Config S E Cmd C A) (env : EnvConfig) : Except String Unit :=
+    {L : Type → Type} (cfg : Config S E Cmd C A L) (env : EnvConfig) : Except String Unit :=
   if env.uses = cfg.uses then .ok ()
   else .error s!"not started: the environment was read with App.envReader {repr env.uses}, which \
     reads {env.uses.reads}, but this app is App.envReader {repr cfg.uses}, which reads {cfg.uses.reads}"
@@ -350,7 +350,7 @@ def Config.checkEnv {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.Cmd
 /-- The environment `cfg` runs on: `cfg.env`, checked against `cfg` (`Config.checkEnv`), or read
 with `envReader cfg.uses`. -/
 def Config.loadEnv {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
-    (cfg : Config S E Cmd C A) (args : List String) : IO (Except String EnvConfig) :=
+    {L : Type → Type} (cfg : Config S E Cmd C A L) (args : List String) : IO (Except String EnvConfig) :=
   match cfg.env with
   | some e => return (cfg.checkEnv e).map fun () => e
   | none => return .ok (← Environment.load (envReader cfg.uses) cfg.name args)
@@ -359,7 +359,7 @@ def Config.loadEnv {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdK
 `cfg.migrations`, verify `cfg.schema`, and execute `body` with a sealed `App.StoreHandle S E Cmd`,
 always closing the store on exit. -/
 def withStore {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
-    (cfg : Config S E Cmd C A) (args : List String)
+    {L : Type → Type} (cfg : Config S E Cmd C A L) (args : List String)
     (body : StoreHandle S E Cmd → IO UInt32) : IO UInt32 := do
   let env ← match ← cfg.loadEnv args with
     | .ok env => pure env
@@ -386,7 +386,8 @@ no route and no live updates, so neither an origin nor a live key. Either serves
 `/readyz`/`/healthz`/`/metrics` and announces where it listens. The arguments are read before the
 store is opened (`listening`: a port that is none ends with `2` and nothing opened). -/
 def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C A : Type}
-    (cfg : Config S E Cmd C A) (args : List String) : IO UInt32 := do
+    {L : Type → Type} {M : Type} [Mem.Of L M] (cfg : Config S E Cmd C A L) (args : List String) :
+    IO UInt32 := do
   let parsed := Args.parse args
   if let .cli command := parsed.mode then
     match cfg.cli with
@@ -407,7 +408,7 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
     | .serve | .cli _ => match publicOrigin cfg.server env args with
       | .ok o => pure (some o)
       | .error why => IO.eprintln s!"{cfg.name}: {why}"; return 1
-  let serve (router : Http.Router S E Cmd C A) (opts : RouterOptions C A) (store : Db.Store S E) :
+  let serve (router : Http.Router S E Cmd C A L) (opts : RouterOptions C A L) (store : Db.Store S E) :
       IO UInt32 := do
     let running ← start cfg.writes router store server opts cfg.kind cfg.workers cfg.workers_eq
     IO.println s!"{cfg.name} listening on http://{hostText env.host}:{running.port}"
@@ -425,7 +426,7 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
       serve (Http.Router.of []) { opts with live := {}, announcements := none } store
     | some origin =>
       let given : List Auth.Signer := (env.liveKey.map fun key => ⟨0, key⟩).toList
-      let base : RouterOptions C A := cfg.options { choice, origin := some origin }
+      let base : RouterOptions C A L := cfg.options { choice, origin := some origin }
         { call := cfg.call
           live := { keys := given, origin := some origin, cookieSecure := Origin.isSecure origin }
           announcements := some ann

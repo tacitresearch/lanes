@@ -16,11 +16,11 @@ namespace Lanes.Http.Serving
 open Lanes.Db
 open Lanes.Runtime (ReqId)
 
-variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
 
 /-- A pull changes nothing the core holds, and is answered once: by a reply, by the live machine,
 or by stepping its stream, whose step is answered by a reply (`step_stepped_one`). -/
-theorem step_pull_one (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (head : Request)
+theorem step_pull_one (cfg : Config S E Cmd C A L) (s : State) (id : ReqId) (head : Request)
     (index : Nat) (after : Option String) :
     ∃ e, step cfg s (.pull id head index after) = (s, [e]) ∧
       ((∃ r, e = .reply r) ∨ e = .livePull id head index after ∨ e = .step id) := by
@@ -32,7 +32,7 @@ theorem step_pull_one (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (head 
   · exact ⟨_, rfl, .inl ⟨_, rfl⟩⟩
 
 /-- Stepping a stream gives exactly one reply, after letting the stream go if it ended. -/
-theorem step_stepped_one (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (got : Stepped) :
+theorem step_stepped_one (cfg : Config S E Cmd C A L) (s : State) (id : ReqId) (got : Stepped) :
     ∃ r, (step cfg s (.stepped id got)).2 = [.reply r] ∨
       (step cfg s (.stepped id got)).2 = [.release id, .reply r] := by
   cases got with
@@ -44,64 +44,64 @@ theorem step_stepped_one (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (go
     split <;> exact ⟨_, .inl rfl⟩
 
 /-- A stream that ended is held no more. -/
-theorem step_ended_drops (cfg : Config S E Cmd C A) (s : State) (id : ReqId) :
+theorem step_ended_drops (cfg : Config S E Cmd C A L) (s : State) (id : ReqId) :
     (step cfg s (.stepped id .ended)).1.streams.contains id = false := by
   simp [step]
 
 /-- A stream that ended is let go and finished. -/
-theorem step_ended (cfg : Config S E Cmd C A) (s : State) (id : ReqId) :
+theorem step_ended (cfg : Config S E Cmd C A L) (s : State) (id : ReqId) :
     step cfg s (.stepped id .ended)
       = ({ s with streams := s.streams.erase id }, [.release id, .reply .finish]) := rfl
 
 /-- A stream whose work off the core gave no part is let go and cut short. -/
-theorem step_lost (cfg : Config S E Cmd C A) (s : State) (id : ReqId) :
+theorem step_lost (cfg : Config S E Cmd C A L) (s : State) (id : ReqId) :
     step cfg s (.stepped id .lost)
       = ({ s with streams := s.streams.erase id }, [.release id, .reply .cut]) := rfl
 
 /-- Work off the core returning for a pulled stream waiting on it marks the stream ready and wakes
 its connection. -/
-theorem step_worked (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
+theorem step_worked (cfg : Config S E Cmd C A L) (s : State) (id : ReqId)
     (waiting : s.streams[id]? = some (.pulled true)) :
     step cfg s (.worked id) =
       ({ s with streams := s.streams.insert id (.pulled false) }, [.wake id]) := by
   simp [step, waiting]
 
 /-- A stream no connection writes is held no more, and what runs for it is let go. -/
-theorem step_closed_drops (cfg : Config S E Cmd C A) (s : State) (id : ReqId) :
+theorem step_closed_drops (cfg : Config S E Cmd C A L) (s : State) (id : ReqId) :
     (step cfg s (.closed id)).1.streams.contains id = false := by
   simp only [step]
   split <;> simp_all
 
-theorem step_closed_releases (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
+theorem step_closed_releases (cfg : Config S E Cmd C A L) (s : State) (id : ReqId)
     (held : s.streams.contains id = true) :
     step cfg s (.closed id) = ({ s with streams := s.streams.erase id }, [.release id]) := by
   simp [step, held]
 
 /-- A request the gate cancelled runs no more, and what runs for it is let go. -/
-theorem step_cancel_drops (cfg : Config S E Cmd C A) (s : State) (id : ReqId) :
+theorem step_cancel_drops (cfg : Config S E Cmd C A L) (s : State) (id : ReqId) :
     (step cfg s (.cancel id)).1.running.contains id = false := by
   simp only [step]
   split <;> simp_all
 
-theorem step_cancel_releases (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
+theorem step_cancel_releases (cfg : Config S E Cmd C A L) (s : State) (id : ReqId)
     (runs : s.running.contains id = true) :
     step cfg s (.cancel id) =
       ({ s with limiting := s.limiting.erase id, running := s.running.erase id }, [.release id]) := by
   simp [step, runs]
 
 /-- An answer for a request that runs no more (cancelled, lost, or stopped) changes nothing. -/
-theorem step_resumed_late (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
-    (next : Serving.RouteM S E Cmd C A) (gone : s.running.contains id = false) :
+theorem step_resumed_late (cfg : Config S E Cmd C A L) (s : State) (id : ReqId)
+    (next : Serving.RouteM S E Cmd C A L) (gone : s.running.contains id = false) :
     step cfg s (.resumed id next) = (s, []) := by
   simp [step, gone]
 
-theorem step_lost_late (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (why : Lost)
+theorem step_lost_late (cfg : Config S E Cmd C A L) (s : State) (id : ReqId) (why : Lost)
     (gone : s.running.contains id = false) :
     step cfg s (.lost id why) = (s, []) := by
   simp [step, gone]
 
 /-- Work in IO that gave no answer is answered by why, once. -/
-theorem step_lost_answers (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (why : Lost)
+theorem step_lost_answers (cfg : Config S E Cmd C A L) (s : State) (id : ReqId) (why : Lost)
     (runs : s.running.contains id = true) :
     step cfg s (.lost id why) =
       ({ s with running := s.running.erase id }, [.answer id why.response]) := by
@@ -109,7 +109,7 @@ theorem step_lost_answers (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (w
 
 /-- A live subscription answer for a request still running answers it once with the router's CORS
 headers and drops it from `running`. -/
-theorem step_subscribed (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
+theorem step_subscribed (cfg : Config S E Cmd C A L) (s : State) (id : ReqId)
     (response : Response) {request : Request} {kind : String}
     (runs : s.running[id]? = some (request, kind)) :
     step cfg s (.subscribed id response) =
@@ -121,7 +121,7 @@ theorem step_subscribed (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
 dispatch alike: `enter` emits `.checkLimit id .top (RateLimit.shardConfig policy.config) ...`
 leaving `running` and `streams` untouched, and refusal (`Input.limitChecked id false`) answers with
 `policy.onLimited` (plus top-level CORS headers) with `running` and `streams` untouched. -/
-theorem enter_topRateLimit_refuses (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
+theorem enter_topRateLimit_refuses (cfg : Config S E Cmd C A L) (s : State) (id : ReqId)
     (request : Request) {policy : RateLimitPolicy} {key : String}
     (hrl : cfg.router.rateLimit = some policy)
     (hkey : policy.keyOf (request.resolveClient cfg.router.proxy) request = some key) :
@@ -138,8 +138,8 @@ theorem enter_topRateLimit_refuses (cfg : Config S E Cmd C A) (s : State) (id : 
 (RateLimit.shardConfig policy.config) ...` on the prepared request, and refusal
 (`Input.limitChecked id false`) applies both the sub-router's CORS headers and the top-level
 router's CORS headers. -/
-theorem enter_subRateLimit_cors (cfg : Config S E Cmd C A) (s : State) (id : ReqId)
-    (request : Request) {ep : MountedEndpoint S E Cmd C A} {policy : RateLimitPolicy}
+theorem enter_subRateLimit_cors (cfg : Config S E Cmd C A L) (s : State) (id : ReqId)
+    (request : Request) {ep : MountedEndpoint S E Cmd C A L} {policy : RateLimitPolicy}
     {key : String}
     (hnotSub : (cfg.live && Live.isSubRequest request) = false)
     (hnotStream : (cfg.live && request.method == .get && request.path == Live.streamPath) = false)
@@ -163,7 +163,7 @@ theorem enter_subRateLimit_cors (cfg : Config S E Cmd C A) (s : State) (id : Req
   simp [step, hep, hrl, hkey]
 
 /-- Stopping holds nothing, and lets go of every request that runs and every stream. -/
-theorem step_stop (cfg : Config S E Cmd C A) (s : State) :
+theorem step_stop (cfg : Config S E Cmd C A L) (s : State) :
     (step cfg s .stop).1.limiting.isEmpty ∧ (step cfg s .stop).1.running.isEmpty ∧
       (step cfg s .stop).1.streams.isEmpty ∧
       (step cfg s .stop).2 = (s.running.keys ++ s.streams.keys).map .release := by
@@ -171,25 +171,25 @@ theorem step_stop (cfg : Config S E Cmd C A) (s : State) :
 
 /-- A program that answers whole leaves its request no more running, and answers it once. -/
 theorem finish_response (s : State) (id : ReqId) (response : Response) :
-    finish (S := S) (E := E) (Cmd := Cmd) (C := C) (A := A) s id (.response response) =
+    finish (S := S) (E := E) (Cmd := Cmd) (C := C) (A := A) (L := L) s id (.response response) =
       ({ s with running := s.running.erase id }, [.answer id response]) := rfl
 
 /-- A program whose answer streams holds the stream before its head is answered, so the first
 pull finds it. -/
 theorem finish_streamPull (s : State) (id : ReqId) (status : Nat) (headers : List (String × String))
     (src : StreamSource C A) :
-    finish (S := S) (E := E) (Cmd := Cmd) s id (.streamPull status headers src) =
+    finish (S := S) (E := E) (Cmd := Cmd) (L := L) s id (.streamPull status headers src) =
       ({ s with running := s.running.erase id, streams := s.streams.insert id (.pulled false) },
         [.hold id src, .answer id (Response.stream status headers)]) := rfl
 
 /-- Ending a request's program emits no rate-limit check. -/
-theorem finish_no_checkLimit (s : State) (id : ReqId) (result : RouteResult S E Cmd C A)
+theorem finish_no_checkLimit (s : State) (id : ReqId) (result : RouteResult S E Cmd C A L)
     {id' : ReqId} {target : LimitTarget} {c : RateLimit.Table.Config} {k : String} {t n : Nat} :
     Effect.checkLimit id' target c k t n ∉ (finish s id result).2 := by
   cases result <;> simp [finish]
 
 /-- Stepping a request's program emits no rate-limit check. -/
-theorem run_no_checkLimit (watches : Bool) (s : State) (id : ReqId) (p : Serving.RouteM S E Cmd C A)
+theorem run_no_checkLimit (watches : Bool) (s : State) (id : ReqId) (p : Serving.RouteM S E Cmd C A L)
     {id' : ReqId} {target : LimitTarget} {c : RateLimit.Table.Config} {k : String} {t n : Nat} :
     Effect.checkLimit id' target c k t n ∉ (run watches s id p).2 := by
   fun_induction run watches s id p
@@ -200,7 +200,7 @@ theorem run_no_checkLimit (watches : Bool) (s : State) (id : ReqId) (p : Serving
 
 /-- Any mounted sub-router rate-limit check emitted by `afterTop` targets the `subRouter` of the
 endpoint the prepared request is routed to. -/
-theorem afterTop_mounts (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request)
+theorem afterTop_mounts (cfg : Config S E Cmd C A L) (s : State) (id : ReqId) (request : Request)
     {id' : ReqId} {name : String} {c : RateLimit.Table.Config} {k : String} {t n : Nat}
     (hmem : Effect.checkLimit id' (.mount name) c k t n ∈ (afterTop cfg s id request).2) :
     ∃ ep, (cfg.router.route (Router.prepareRequest request)).endpoint = some ep ∧
@@ -238,7 +238,7 @@ theorem afterTop_mounts (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (req
 
 /-- A request entering `enter` checks at most one mounted sub-router rate-limit bucket: that under
 the name of the sub-router whose endpoint it is routed to. -/
-theorem enter_mounts (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request)
+theorem enter_mounts (cfg : Config S E Cmd C A L) (s : State) (id : ReqId) (request : Request)
     {id' : ReqId} {name : String} {c : RateLimit.Table.Config} {k : String} {t n : Nat}
     (hmem : Effect.checkLimit id' (.mount name) c k t n ∈ (enter cfg s id request).2) :
     ∃ ep, (cfg.router.route (Router.prepareRequest request)).endpoint = some ep ∧
@@ -261,7 +261,7 @@ theorem enter_mounts (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (reques
 /-- **Each sub-router's rate limit has its own bucket**: a request never checks the shared rate-limit
 table of `name` unless it is routed to an endpoint of the sub-router of that name. So no request to
 one sub-router is counted against another's limit, whatever their prefixes. -/
-theorem enter_mounts_of_ne (cfg : Config S E Cmd C A) (s : State) (id : ReqId) (request : Request)
+theorem enter_mounts_of_ne (cfg : Config S E Cmd C A L) (s : State) (id : ReqId) (request : Request)
     (name : String)
     (hne : ∀ ep, (cfg.router.route (Router.prepareRequest request)).endpoint = some ep →
       ep.subRouter ≠ name)

@@ -55,8 +55,9 @@ scripts/lean-goals --daemon FILE LINE[:COL] # millisecond LSP diagnostics & proo
   decide no policy in IO.
 - **Essential state durable, losable state in memory, crash-only recovery:** Specs and tables hold
   only what the problem requires. Process memory holds only state you can lose (caches, pools,
-  watches, rate limits, socket state); anything durable, shared across replicas, or mentioned by an
-  invariant lives in the database (one atomic `SERIALIZABLE` transaction, with external side
+  watches, rate limits, socket state), and what a handler reads back from it is a `Lanes.Mem`,
+  whose one pure `step` the model, `Loopback` and the server all run; anything durable, shared
+  across replicas, or needed by an invariant past a restart lives in the database (one atomic `SERIALIZABLE` transaction, with external side
   effects written to an outbox row in the same transaction) or authenticated client tokens. Every
   boot starts cold.
 - **Tiger Style — illegal states unrepresentable & everything bounded:** Use sum types carrying

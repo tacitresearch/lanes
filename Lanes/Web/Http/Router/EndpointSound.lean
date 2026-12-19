@@ -24,20 +24,20 @@ universe v
 
 namespace Endpoint
 
-variable {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type}
+variable {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A : Type} {L : Type → Type}
 
 /-- What `ep` runs for a request `req` that its route matched, given the sub-router's error
 formatter, the request's context and its credential. -/
-def program (ep : Endpoint S E Cmd U Env C A) (req : Request)
+def program (ep : Endpoint S E Cmd U Env C A L) (req : Request)
     (formatError : Request → Nat → String → Response) (ctx : Ctx Env)
-    (auth : Option (AuthenticatedAs U)) : Option (RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)) :=
+    (auth : Option (AuthenticatedAs U)) : Option (RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :=
   (ep.match? req).map fun fn => fn formatError ctx auth
 
 namespace Kind
 
 /-- The program `p?` first makes the outside call `c` and, whatever the reply, then runs the query
 `q`; when that query fails, it answers `fault` as `formatError` writes it for `request`. -/
-def CallThenFails (p? : Option (RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))) (c : C)
+def CallThenFails (p? : Option (RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L))) (c : C)
     (deadline_ms : Nat) {β : Type} (q : QueryM S E β)
     (formatError : Request → Nat → String → Response) (request : Request) (fault : StoreFault) :
     Prop :=
@@ -46,7 +46,7 @@ def CallThenFails (p? : Option (RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))
 
 /-- The program `p?` first runs the command `c` and, once it committed, the query `q`; when that
 query fails, it answers `fault` as `formatError` writes it for `request`. -/
-def CommitThenFails (p? : Option (RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))) {γ : Type}
+def CommitThenFails (p? : Option (RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L))) {γ : Type}
     (c : Cmd γ) {β : Type} (q : QueryM S E β) (formatError : Request → Nat → String → Response)
     (request : Request) (fault : StoreFault) : Prop :=
   ∃ k, p? = some (.txn c k) ∧ ∀ a, ∃ k', k (.ok a) = .query q k' ∧
@@ -54,7 +54,7 @@ def CommitThenFails (p? : Option (RouteM.Of S E Cmd C A (RouteResult S E Cmd C A
 
 /-- The program `p?` first runs the query `q`; when that query fails, it answers `fault` as
 `formatError` writes it for `request`. -/
-def FailsFirst (p? : Option (RouteM.Of S E Cmd C A (RouteResult S E Cmd C A))) {β : Type}
+def FailsFirst (p? : Option (RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L))) {β : Type}
     (q : QueryM S E β) (formatError : Request → Nat → String → Response) (request : Request)
     (fault : StoreFault) : Prop :=
   ∃ k, p? = some (.query q k) ∧
@@ -75,12 +75,12 @@ def AnswersFaults : Kind → Prop
       (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) (cap : access.Cap)
       (_ : route.match? req = some (a, .ok b)) (_ : access.resolve auth = .ok cap)
       (c : C) (deadline_ms : Nat) (q : QueryM S E γ),
-    (∀ k : In U Env α β access → Rpc.Reply A → Except E γ → ReadHandlerM.Of S E C A Response,
+    (∀ k : In U Env α β access → Rpc.Reply A → Except E γ → ReadHandlerM.Of S E C A L Response,
       CallThenFails ((Endpoint.read (Cmd := Cmd) name route access (fun r =>
           HandlerM.andThen (HandlerM.call c deadline_ms) fun reply =>
             HandlerM.andThen (HandlerM.query q) (k r reply)) policy hm).program
           req formatError ctx auth) c deadline_ms q formatError ctx.request .unknown) ∧
-    (∀ k : In U Env α β access → Except E γ → ReadHandlerM.Of S E C A Response,
+    (∀ k : In U Env α β access → Except E γ → ReadHandlerM.Of S E C A L Response,
       FailsFirst ((Endpoint.read (Cmd := Cmd) name route access (fun r =>
           HandlerM.andThen (HandlerM.query q) (k r)) policy hm).program
           req formatError ctx auth) q formatError ctx.request .failed)
@@ -91,17 +91,17 @@ def AnswersFaults : Kind → Prop
       (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) (cap : access.Cap)
       (_ : route.match? req = some (a, .ok b)) (_ : access.resolve auth = .ok cap)
       (c : C) (deadline_ms : Nat) (cmd : Cmd δ) (q : QueryM S E γ),
-    (∀ k : In U Env α β access → Rpc.Reply A → Except E γ → HandlerM.Of S E Cmd C A Response,
+    (∀ k : In U Env α β access → Rpc.Reply A → Except E γ → HandlerM.Of S E Cmd C A L Response,
       CallThenFails ((Endpoint.write name route access (fun r =>
           HandlerM.andThen (HandlerM.call c deadline_ms) fun reply =>
             HandlerM.andThen (HandlerM.query q) (k r reply)) policy hm).program
           req formatError ctx auth) c deadline_ms q formatError ctx.request .unknown) ∧
-    (∀ k : In U Env α β access → Except E δ → Except E γ → HandlerM.Of S E Cmd C A Response,
+    (∀ k : In U Env α β access → Except E δ → Except E γ → HandlerM.Of S E Cmd C A L Response,
       CommitThenFails ((Endpoint.write name route access (fun r =>
           HandlerM.andThen (HandlerM.cmd cmd) fun x =>
             HandlerM.andThen (HandlerM.query q) (k r x)) policy hm).program
           req formatError ctx auth) cmd q formatError ctx.request .unknown) ∧
-    (∀ k : In U Env α β access → Except E γ → HandlerM.Of S E Cmd C A Response,
+    (∀ k : In U Env α β access → Except E γ → HandlerM.Of S E Cmd C A L Response,
       FailsFirst ((Endpoint.write name route access (fun r =>
           HandlerM.andThen (HandlerM.query q) (k r)) policy hm).program
           req formatError ctx auth) q formatError ctx.request .failed)
@@ -112,29 +112,29 @@ def AnswersFaults : Kind → Prop
       (ctx : Ctx Env) (auth : Option (AuthenticatedAs U)) (cap : access.Cap)
       (_ : route.match? req = some (a, .ok b)) (_ : access.resolve auth = .ok cap)
       (c : C) (deadline_ms : Nat) (cmd : Cmd δ) (q : QueryM S E γ),
-    (∀ k : In U Env α β access → Rpc.Reply A → Except E γ → HandlerM.Of S E Cmd C A Response,
+    (∀ k : In U Env α β access → Rpc.Reply A → Except E γ → HandlerM.Of S E Cmd C A L Response,
       CallThenFails ((Endpoint.writeGet name route access (fun r =>
           HandlerM.andThen (HandlerM.call c deadline_ms) fun reply =>
             HandlerM.andThen (HandlerM.query q) (k r reply)) policy hm).program
           req formatError ctx auth) c deadline_ms q formatError ctx.request .unknown) ∧
-    (∀ k : In U Env α β access → Except E δ → Except E γ → HandlerM.Of S E Cmd C A Response,
+    (∀ k : In U Env α β access → Except E δ → Except E γ → HandlerM.Of S E Cmd C A L Response,
       CommitThenFails ((Endpoint.writeGet name route access (fun r =>
           HandlerM.andThen (HandlerM.cmd cmd) fun x =>
             HandlerM.andThen (HandlerM.query q) (k r x)) policy hm).program
           req formatError ctx auth) cmd q formatError ctx.request .unknown) ∧
-    (∀ k : In U Env α β access → Except E γ → HandlerM.Of S E Cmd C A Response,
+    (∀ k : In U Env α β access → Except E γ → HandlerM.Of S E Cmd C A L Response,
       FailsFirst ((Endpoint.writeGet name route access (fun r =>
           HandlerM.andThen (HandlerM.query q) (k r)) policy hm).program
           req formatError ctx auth) q formatError ctx.request .failed)
   | .static =>
     ∀ (name : String) (assets : List Static.Asset) (req : Request)
       (formatError : Request → Nat → String → Response) (ctx : Ctx Env)
-      (auth : Option (AuthenticatedAs U)) (p : RouteM.Of S E Cmd C A (RouteResult S E Cmd C A)),
+      (auth : Option (AuthenticatedAs U)) (p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)),
     (Endpoint.static (Cmd := Cmd) (U := U) (Env := Env) name assets).program req formatError ctx auth
       = some p → ∃ response, p = .done (.response response)
   | .ws =>
     ∀ {α β γ σ : Type} (name : String) (route : Route α β) (access : Access U)
-      (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A (WsStep σ))
+      (onMessage : In U Env α β access → σ → WebSocket.Message → RouteM.Of S E Cmd C A L (WsStep σ))
       (watch : WsWatch S E U Env α β access σ)
       (policy : Option RoutePolicy) (config : WebSocket.Session.Config) (hm : route.method = .get)
       (req : Request) (a : α) (b : β) (formatError : Request → Nat → String → Response)
@@ -142,12 +142,12 @@ def AnswersFaults : Kind → Prop
       (_ : route.match? req = some (a, .ok b)) (_ : access.resolve auth = .ok cap)
       (_ : WebSocket.check ctx.request = .ok key)
       (c : C) (deadline_ms : Nat) (q : QueryM S E γ),
-    (∀ k : In U Env α β access → Rpc.Reply A → Except E γ → ReadHandlerM.Of S E C A (WsConnect σ),
+    (∀ k : In U Env α β access → Rpc.Reply A → Except E γ → ReadHandlerM.Of S E C A L (WsConnect σ),
       CallThenFails ((Endpoint.ws name route access (fun r =>
           HandlerM.andThen (HandlerM.call c deadline_ms) fun reply =>
             HandlerM.andThen (HandlerM.query q) (k r reply)) onMessage watch policy config hm).program
           req formatError ctx auth) c deadline_ms q formatError ctx.request .unknown) ∧
-    (∀ k : In U Env α β access → Except E γ → ReadHandlerM.Of S E C A (WsConnect σ),
+    (∀ k : In U Env α β access → Except E γ → ReadHandlerM.Of S E C A L (WsConnect σ),
       FailsFirst ((Endpoint.ws name route access (fun r =>
           HandlerM.andThen (HandlerM.query q) (k r)) onMessage watch policy config hm).program
           req formatError ctx auth) q formatError ctx.request .failed)
@@ -156,7 +156,7 @@ def AnswersFaults : Kind → Prop
 answers a failed query after an answered outside call or a commit `504`, and `503` only when the
 query that failed was the first step. A new kind of endpoint is a new case here. -/
 theorem answersFaults : ∀ k : Kind, k.AnswersFaults (S := S) (E := E) (Cmd := Cmd) (U := U)
-    (Env := Env) (C := C) (A := A)
+    (Env := Env) (C := C) (A := A) (L := L)
   | .read => by
     intro name route access policy hm req a b formatError ctx auth cap hroute hcap c d q
     refine ⟨fun k => ?_, fun k => ?_⟩

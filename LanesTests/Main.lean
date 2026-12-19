@@ -91,6 +91,9 @@ import LanesTests.Oidc.GitHub
 import LanesTests.TypedDb
 import LanesTests.DbCheck
 import LanesTests.Service
+import LanesTests.ServiceMem
+import LanesTests.RpcFake
+import LanesTests.MemLive
 import LanesTests.Lease
 import LanesTests.Lasso
 import LanesTests.Dst
@@ -166,7 +169,7 @@ def live (json : Bool) : IO (List (String × Bool)) := do
     ++ (← safely "sqlite oracle" LanesTests.Oracle.Service.SqliteStore.live)
     ++ (← safely "cores" LanesTests.CoresLive.live) ++ (← safely "cores stream" LanesTests.CoresStream.live) ++ (← safely "cores tls" LanesTests.CoresTls.live)
     ++ (← safely "websocket" LanesTests.WebSocket.live)
-    ++ (← safely "cores offload" LanesTests.CoresOffload.live) ++ (← safely "runner" LanesTests.Runner.live)
+    ++ (← safely "cores offload" LanesTests.CoresOffload.live) ++ (← safely "memory" LanesTests.MemLive.live) ++ (← safely "runner" LanesTests.Runner.live)
     ++ (← safely "postgres on a loop" LanesTests.PostgresCores.live)
     ++ (← safely "postgres pool on a server" LanesTests.PostgresCores.pooled)
     ++ (← safely "postgres over tls on a loop" LanesTests.PostgresCores.overTls)
@@ -187,7 +190,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     [ LanesTests.HttpClient.tests, LanesTests.DbCheck.tests, LanesTests.Accept.tests, LanesTests.Offload.tests,
       LanesTests.Channel.tests, LanesTests.Crypto.tests, LanesTests.Outside.tests,
       LanesTests.WallClock.tests, LanesTests.Lasso.systemTests,
-      LanesTests.Dst.tests, LanesTests.ServiceModel.tests, LanesTests.LeaseModel.tests,
+      LanesTests.Dst.tests, LanesTests.ServiceModel.tests, LanesTests.ServiceMem.tests, LanesTests.RpcFake.tests, LanesTests.LeaseModel.tests,
       LanesTests.LiveClients.tests, LanesTests.LiveRestart.tests ]
     ++ LanesTests.Worker.pureTasks
     ++ Checks.Refresh.pureTasks
