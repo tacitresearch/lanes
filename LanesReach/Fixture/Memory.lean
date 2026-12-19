@@ -7,7 +7,8 @@ memory takes its configuration through a subtype's value, a function or a beta-r
 by one that takes a value of an empty type, and by one of a memory `main` does not start; one by a
 theorem of one memory only, of two memories `main` starts; one of a memory `main` starts at two
 configurations, and one two helpers start at a variable each; one kept by a theorem of the
-memories a binder makes, and by one of memories holding a state `main` starts none of; one started through a helper of any
+memories a binder makes, by one of memories holding a state `main` starts none of, one under another name for the state it
+starts, and one of a state its binder picks; one started through a helper of any
 state; one by a theorem whose memory `main` starts is not read; one by none; one whose type
 does not reduce; and one that keeps none. -/
 
@@ -70,6 +71,19 @@ theorem made_preserves (f : Empty → Mem CountOp Nat) (x : Empty) :
 /-- **Every memory of a count's operations holding nothing is kept within**: of none `main`
 starts, since the count it starts holds a number. -/
 theorem unit_preserves (m : Mem CountOp Unit) : m.Preserves (fun _ => True) :=
+  ⟨trivial, fun _ _ _ => trivial⟩
+
+/-- A name for the number a count holds. -/
+abbrev Count := Nat
+
+/-- **Every memory of a count's operations holding a `Count` is kept within**: `main` starts one,
+since a `Count` is a number. -/
+theorem alias_state_preserves (m : Mem CountOp Count) : m.Preserves (fun _ => True) :=
+  ⟨trivial, fun _ _ _ => trivial⟩
+
+/-- **Every memory of a count's operations holding a number below `n` is kept within**: of a state
+its binder picks. -/
+theorem fin_preserves (n : Nat) (m : Mem CountOp (Fin n)) : m.Preserves (fun _ => True) :=
   ⟨trivial, fun _ _ _ => trivial⟩
 
 /-- A count that goes up by two, which `main` names but does not start. -/

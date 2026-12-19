@@ -539,6 +539,16 @@ inductive Coverage where
   | one
   deriving BEq, Repr
 
+/-- The state the memories a gated theorem is of hold. -/
+inductive HeldState where
+  /-- Any: a binder of the theorem that no binder but those its memory takes names. -/
+  | any
+  /-- This one, which names none of its binders. -/
+  | closed (state : Expr)
+  /-- One its binders pick, such as `Fin n`, or a binder another restricts: which, was not read. -/
+  | picked
+  deriving BEq, Repr
+
 /-- What a gated theorem that concludes `Mem.Preserves` says it of: the constant its memory applies
 (`none` when the memory is a binder or applies none), of which memories, and whether it takes a
 hypothesis, so that it holds only where they do and of nothing if none can: a binder whose type is
@@ -548,9 +558,8 @@ structure Kept where
   memory : Option Name
   coverage : Coverage
   assumes : Bool
-  /-- The state its memory holds, when that names none of its binders: a memory `main` starts that
-  holds another is not one it is of. -/
-  state : Option Expr
+  /-- The state its memory holds: a memory `main` starts that holds another is not one it is of. -/
+  state : HeldState
   deriving BEq, Repr
 
 /-- What a router keeps in process memory, read from its type and the gated theorems: the
@@ -583,9 +592,17 @@ def concludesPreserves (ops type : Expr) : MetaM (Option Kept) :=
       if ← Meta.isProp ty then return true
       if mem.containsFVar x.fvarId! then return false
       return !(← inhabited ty)
-    let state := concl.getArg! 1
-    return some { memory := mem.getAppFn.constName?, coverage, assumes,
-                  state := if xs.any (state.containsFVar ·.fvarId!) then none else some state }
+    let st := concl.getArg! 1
+    let state ←
+      if !xs.any (st.containsFVar ·.fvarId!) then pure (.closed st)
+      else if st.isFVar && xs.contains st then do
+        -- A bare binder is any state unless a binder its memory does not take names it.
+        let named ← xs.anyM fun x => do
+          if x == st || mem.containsFVar x.fvarId! then return false
+          return (← Meta.inferType x).containsFVar st.fvarId!
+        pure (if named then .picked else .any)
+      else pure .picked
+    return some { memory := mem.getAppFn.constName?, coverage, assumes, state }
 where
   /-- Whether a `Nonempty` instance shows `ty` inhabited; not when none is found or `ty` has no
   level. -/
@@ -780,14 +797,21 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
         -- A theorem of memories holding a state none that `main` starts holds is of none of them;
         -- when a state `main` starts was not read, which it holds is not known.
         let held ← match k.state with
-          | some st =>
-            if started.isEmpty || started.any (·.2.1 == some st) then pure []
+          | .any => pure []
+          | .picked =>
+            pure (if started.isEmpty then [] else ["**of memories holding a state its binders \
+              pick: whether `main` starts one was not read**"])
+          | .closed st => do
+            -- States are compared as Lean does, so a name for a type is that type.
+            let same ← started.anyM fun s => match s.2.1 with
+              | some t => return (← runMeta env (Meta.isDefEq st t)).getD false
+              | none => return false
+            if started.isEmpty || same then pure []
             else if started.all (·.2.1.isSome) then
               pure [s!"**of memories holding `{← ppType env appModule st}`: `main` starts none**"]
             else
               pure [s!"**of memories holding `{← ppType env appModule st}`: whether `main` starts \
                 one was not read**"]
-          | none => pure []
         keptBy := keptBy.push (match notes k held with
           | [] => s!"`{t}`"
           | ns => s!"`{t}` ({"; ".intercalate ns})")
