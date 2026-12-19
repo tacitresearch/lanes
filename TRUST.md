@@ -1064,9 +1064,8 @@ against their RFCs' vectors and libpq's answers, not proved.
     tested against S3.
   - The wall-clock model of `LanesTests/WallClock.lean` assumes properties of the host's clock
     and is not tested against a real system.
-  - The Redis, cache and pub/sub models are checked against one `redis-server`, and one Valkey,
-    on one machine. A failover between replicas is not run: a restart from a snapshot stands in
-    for one. The cache model's leases are memcached's and are not checked against memcached.
+  - The Redis and pub/sub models are checked against one `redis-server`, and one Valkey, on one
+    machine. A failover between replicas is not run: a restart from a snapshot stands in for one.
 
 ## What the tests rest on, and applications do not
 
