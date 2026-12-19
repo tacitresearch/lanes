@@ -207,6 +207,9 @@ def interpretTests : List (String × Bool) :=
       let span := some (Range.span 0 9 (by decide))
       let invalid (size : String) :=
         s!"<Error><Code>InvalidRange</Code><ActualObjectSize>{size}</ActualObjectSize></Error>"
+      let sized (sizes : List String) :=
+        "<Error><Code>InvalidRange</Code>"
+          ++ String.join (sizes.map fun n => s!"<ActualObjectSize>{n}</ActualObjectSize>") ++ "</Error>"
       interpret (.get k span) (r 416 [] (invalid "0")) == .object { size := 0 } .empty
         && interpret (.get k span) (r 416 [("content-range", "bytes */0")]) == .object { size := 0 } .empty
         && interpret (.get k span) (r 416 [("Content-Range", "bytes */0")] (invalid "0"))
@@ -222,6 +225,14 @@ def interpretTests : List (String × Bool) :=
         && interpret (.get k span) (r 416 [("content-range", "bytes */0"), ("content-range", "bytes */0")])
           == .refused 416 ""
         && interpret (.get k span) (r 416 [("content-range", "bytes */0"), ("content-range", "bytes */9")] (invalid "0"))
+          == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416 [] (sized ["0", "42"])) == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416 [] (sized ["42", "0"])) == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416 [("content-range", "bytes */0")] (sized ["0", "42"]))
+          == .refused 416 "InvalidRange"
+        && interpret (.get k span) (r 416 [] (sized ["0", "0"])) == .object { size := 0 } .empty
+        && interpret (.get k span)
+            (r 416 [] "<Error><Code>InvalidRange</Code><Code>AccessDenied</Code><ActualObjectSize>0</ActualObjectSize></Error>")
           == .refused 416 "InvalidRange"
         && interpret (.get k span) (r 416 [] "<Error><Code>InvalidRange</Code></Error>")
           == .refused 416 "InvalidRange"
