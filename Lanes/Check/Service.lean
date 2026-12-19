@@ -564,8 +564,12 @@ inductive Due (X : Type) where
   | tick
   deriving DecidableEq, Hashable, Repr
 
-/-- Weak fairness of starts, of each task's steps and of the clock. The faults are not owed, and
-are finitely many (`Faults`). -/
+/-- Weak fairness of starts, of the steps of the tasks in flight and of the clock. Steps are owed
+to a start value (`Due.run`), not to each task: tasks in flight with one start value, on one
+instance or on two, share one obligation, so a run that keeps stepping one of them while another
+that can step never does counts as fair. A liveness check that passes therefore holds of every run
+fair to each task; one that fails may fail only on such a run. The faults are not owed, and are
+finitely many (`Faults`). -/
 def fairness (app : Setup X S E Q A R D OE L M) : Fairness (State X S A R D M) (Label X A OE) (Due X) where
   due s :=
     (app.startable s).map .start
