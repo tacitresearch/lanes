@@ -514,9 +514,9 @@ def countHit : Http.HandlerM.Of AppDb AppError Cmd Empty Empty HitOp Http.Respon
 
 The router is a `Router AppDb AppError Cmd Empty Empty HitOp`. The memory is a value, built at
 start and given to each runner, so the server, the tests, and the model run the same `step`. A
-server and `Loopback` take it only with the proof of what its steps keep within: a `Mem.Kept`,
-made by `Mem.keep hits h` from `h : hits.Preserves I` (`Mem.preserves_true hits` when there is
-nothing to keep). The proof lives beside the memory, since a server's module imports no proofs.
+server takes it only with the proof of what its steps keep within, as `Loopback`'s constructors
+do: a `Mem.Kept`, made by `Mem.keep hits h` from `h : hits.Preserves I` (`Mem.preserves_true
+hits` when there is nothing to keep). The proof lives beside the memory, since a server's module imports no proofs.
 So `App.Config`'s `memory := Mem.keep hits h` (or `App.start ... (memory := Mem.keep hits h)`),
 `Loopback.ofSchema router runCmd db (memory := Mem.keep hits h)` (`Loopback.restart` starts it
 again), and `Check.Service.ofApp writes router db requests observe { instances := 2, faults := { restarts := 1 } } (memory := hits)`
