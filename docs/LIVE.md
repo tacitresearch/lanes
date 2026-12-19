@@ -179,6 +179,8 @@ The response to a live query carries up to three headers:
   the session cookie one of the router's sub-routers' auth schemes verifies (`Router.sessionOf`,
   the first that finds one); the server combines the two (`Router.liveOptions`), so an app with a
   cookie scheme binds its tokens with no wiring. A bearer header or no credential has no session.
+  Where two sub-routers' cookie schemes both find a session in one request, it is the first's,
+  whichever served the page; an app with two such schemes gives `sessionOf` to choose.
   When there is one, the caller's session identity is
   bound as AEAD associated data so a leaked token cannot be replayed by another session. Open
   streams re-check both the stateless `sessionOf` identity and token expiry on each pull, and when

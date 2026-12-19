@@ -640,7 +640,9 @@ open Lanes.Db
 
 /-- `opts` as the server runs `/_lanes/live` under `router` (`Live.Shell.start`): a request's
 session is what `opts.sessionOf` finds, else what `router.sessionOf` finds, so a watch token minted
-for a signed-in page is bound to its session with no wiring by the app. -/
+under a session cookie the router's auth schemes read is bound to that session with no wiring by the
+app. Where two sub-routers' cookie schemes both find a session in one request, it is the first's,
+whichever served the page; an app that must bind to another gives `opts.sessionOf`. -/
 def liveOptions {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
     (router : Router S E Cmd C A L) (opts : Live.Options) : Live.Options :=
   { opts with sessionOf := fun req => (opts.sessionOf req).or (router.sessionOf req) }

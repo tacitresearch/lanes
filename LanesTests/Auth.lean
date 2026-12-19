@@ -607,9 +607,19 @@ def schemeTests : List (String × Bool) :=
       SubRouter AuthTestDb String (Db.TxnM AuthTestDb String) String Unit Empty Empty String)
   let both : Router AuthTestDb String (Db.TxnM AuthTestDb String) :=
     Router.of [mountOf "api" bScheme, mountOf "web" cScheme]
+  let admin : SealedCookie String :=
+    { box := ⟨{ name := "tests-admin" }⟩, name := "admin", secure := true, lifetime := .maxAge 60 }
+  let aScheme : AuthScheme AuthTestDb String String :=
+    Auth.cookieScheme admin keys "https://example.test" id (fun _ u => u) (.pure some)
+  let twoReq : Request :=
+    { cReq with headers := [("cookie", cookieHeader
+        (((made.toList ++ (admin.make keys 100 60 "root").toList).map fun c => (c.name, c.value))))] }
   [ ("scheme: a router reads a request's session from the first sub-router whose scheme verifies a session cookie; a bearer header, an expired cookie or no cookie scheme reads none",
       both.sessionOf cReq == some "ada" && both.sessionOf bReq == none
         && both.sessionOf cExpReq == none && (Router.of [mountOf "api" bScheme]).sessionOf cReq == none),
+    ("scheme: where two sub-routers' cookie schemes both find a session in one request, the router reads the first's",
+      (Router.of [mountOf "web" cScheme, mountOf "admin" aScheme]).sessionOf twoReq == some "ada"
+        && (Router.of [mountOf "admin" aScheme, mountOf "web" cScheme]).sessionOf twoReq == some "root"),
     ("scheme: live options under a router bind a token to the app's own sessionOf first, else the router's",
       (both.liveOptions {}).sessionOf cReq == some "ada" && (both.liveOptions {}).sessionOf bReq == none
         && (both.liveOptions { sessionOf := fun _ => some "app" }).sessionOf cReq == some "app"),
