@@ -897,7 +897,13 @@ lanes_gate [
   Lanes.Auth.Rows.Failures.failed_bounded,
   Lanes.Auth.Rows.OAuthStates.claim_refuses_of_contains,
   Lanes.Auth.Rows.OAuthStates.claim_once,
-  Lanes.Auth.Rows.OAuthStates.pruneBefore_preserves_unexpired
+  Lanes.Auth.Rows.OAuthStates.pruneBefore_preserves_unexpired,
+  Lanes.Auth.Rows.Sessions.pruneTask_retention,
+  Lanes.Auth.Rows.Sessions.pruneTask_takes_ended,
+  Lanes.Auth.Rows.Sessions.wpTotal_pruneBefore,
+  Lanes.Auth.Rows.Sessions.pruneBefore_takes_ended,
+  Lanes.Auth.Rows.Sessions.pruneBefore_preserves_started,
+  Lanes.Auth.Rows.Sessions.pruneBefore_writesOnly
 ]
 
 -- Lanes.Web.ServerConfigSound

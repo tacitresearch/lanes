@@ -24,6 +24,28 @@ structure PruneTask (S E : Type) [DbState S] where
   /-- Pure `SERIALIZABLE` prune transaction given the cutoff wall-clock timestamp `cutoff_ms`. -/
   run : Int64 → TxnM S E Nat
 
+/-- The cutoff a prune task runs at when the wall clock reads `now_ms`: `retention_ms` before it,
+or `none`, and no run, while the clock reads less than `retention_ms` or more than an `Int64`
+holds past it (`cutoff?_eq_some`). What a run deletes at that cutoff is its task's `run`: each task
+proves its own (for sessions, `Auth.Rows.Sessions.pruneTask_takes_ended`). -/
+def PruneTask.cutoff? {S E : Type} [DbState S] (task : PruneTask S E) (now_ms : Nat) :
+    Option Int64 :=
+  if task.retention_ms ≤ now_ms ∧ now_ms - task.retention_ms < 2 ^ 63 then
+    some (Int64.ofNat (now_ms - task.retention_ms))
+  else none
+
+/-- **A prune's cutoff is exactly its retention before now**, and not negative. -/
+theorem PruneTask.cutoff?_eq_some {S E : Type} [DbState S] {task : PruneTask S E}
+    {now_ms : Nat} {c : Int64} (h : task.cutoff? now_ms = some c) :
+    0 ≤ c.toInt ∧ c.toInt + task.retention_ms = now_ms := by
+  unfold PruneTask.cutoff? at h
+  split at h
+  · rename_i hle
+    cases h
+    rw [Int64.toInt_ofNat_of_lt hle.2]
+    omega
+  · cases h
+
 /-- Prune terminal jobs (`.done`, `.failed`, `.cancelled`) older than `retention_ms` via
 `Jobs.Queue.pruneTerminalBefore`. -/
 def PruneTask.jobs {S E W : Type} [DbState S] (q : Jobs.Queue S W)

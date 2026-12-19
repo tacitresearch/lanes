@@ -133,6 +133,39 @@ Commands (the top-level write transactions):
             db)
       m db
   ```
+- `Rookery.pruneSessions_preserves`: The prune of ended sessions keeps `Valid`: it only takes rows off.
+  ```lean
+  ∀ (config : Rookery.Config) (cutoff_s : Int64),
+    Lanes.Db.DbM.Preserves
+      (Lanes.Auth.Rows.Sessions.pruneBefore Rookery.RookeryDb.sessionsRef cutoff_s ⋯ ⋯ ⋯)
+      (Rookery.Valid config)
+  ```
+- `Rookery.pruneSessions_takes`: **The session prune takes off exactly the sessions begun before `cutoff_s`**, leaving every other table as it was.
+  ```lean
+  ∀ (cutoff_s : Int64) {m : Lanes.Moment} {db : Rookery.RookeryDb},
+    Lanes.Db.DbM.wpTotal
+      (Lanes.Auth.Rows.Sessions.pruneBefore Rookery.RookeryDb.sessionsRef cutoff_s ⋯ ⋯ ⋯)
+      (fun x db' ↦
+        (∀ (k : Rookery.RookeryDb.sessionsCodec.KeyType),
+            db'.sessions.get k =
+              Option.filter (fun r ↦ !decide (r.started_s < cutoff_s)) (db.sessions.get k)) ∧
+          { members := db'.members, posts := db'.posts, follows := db'.follows,
+              windows := db'.windows, apiKeys := db'.apiKeys, failures := db'.failures,
+              sessions := db.sessions } =
+            db)
+      m db
+  ```
+- `Rookery.writes_prunes_sessions`: **Ended sessions are pruned**: `writes` holds the library's prune of the sessions begun before its cutoff, kept `Config.session_s`, past which a session lets no one in (`Auth.Rows.Sessions.pruneBefore_takes_ended`).
+  ```lean
+  ∀ (config : Rookery.Config),
+    ∃ p,
+      p ∈ (Rookery.writes config).prunes ∧
+        p.retention_ms = config.session_s * 1000 ∧
+          ∀ (cutoff_ms : Int64),
+            p.run cutoff_ms =
+              Lanes.Auth.Rows.Sessions.pruneBefore Rookery.RookeryDb.sessionsRef (cutoff_ms / 1000) ⋯
+                ⋯ ⋯
+  ```
 - `Rookery.logInAgainst_current`: **A stale check opens no session.** Whatever the log-in route commits once it has read the stored hash, as the endpoint runs it under any error formatter, it commits on a database where the member's hash is still the one read: the one the password was checked against.
   ```lean
   ∀ {R : Type} (draws : List ByteArray)

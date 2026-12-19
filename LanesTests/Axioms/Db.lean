@@ -107,6 +107,9 @@ lanes_gate [
   Lanes.Db.Sql.Op.exec_countBy_eq_of_disjoint
 ]
 
+-- Lanes.Db.Prune
+lanes_gate [Lanes.Db.PruneTask.cutoff?_eq_some]
+
 -- Lanes.Db.Jobs
 lanes_gate [
   Lanes.Db.Jobs.Run.key_inj,

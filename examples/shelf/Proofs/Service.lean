@@ -138,11 +138,11 @@ private theorem prunePending_preserves_dbHeld (held : List S3.Key) (cutoff_ms : 
     exact hheld k u ((TableMap.get_some_iff_mem _ _ _).mpr hmem.1) bytes hst
 
 private theorem pruneSessions_preserves_dbHeld (held : List S3.Key) (cutoff_ms : Int64) :
-    (pruneSessions cutoff_ms).Preserves (DbHeld held) := by
-  intro m db ⟨hkeyed, hheld⟩
-  unfold pruneSessions
-  db_wp
-  exact ⟨hkeyed, hheld⟩
+    (Auth.Rows.Sessions.pruneBefore (E := ShelfError) ShelfDb.sessionsRef (cutoff_ms / 1000)).Preserves
+      (DbHeld held) :=
+  DbM.preserves_of_writesOnly_one
+    (Auth.Rows.Sessions.pruneBefore_writesOnly ShelfDb.sessionsRef (cutoff_ms / 1000))
+    (fun _ _ h => h)
 
 /-! ## Workflow and route discipline -/
 
@@ -702,7 +702,9 @@ theorem listed_held_sent {X R : Type} [BEq X] [LawfulBEq X] (config : Config) (s
       (∃ cutoff_ms, ∃ f : Db.Outcome ShelfError Nat → R,
         app.task x = .txn (prunePending cutoff_ms) fun o => .done (f o)) ∨
       (∃ cutoff_ms, ∃ f : Db.Outcome ShelfError Nat → R,
-        app.task x = .txn (pruneSessions cutoff_ms) fun o => .done (f o)) ∨
+        app.task x =
+          .txn (Auth.Rows.Sessions.pruneBefore ShelfDb.sessionsRef (cutoff_ms / 1000)) fun o =>
+            .done (f o)) ∨
       (∃ who at_s, ∃ f : Db.Outcome ShelfError SessionId → R,
         app.task x = .txn (openSession who at_s) fun o => .done (f o)) ∨
       ∃ req deadline_ms, ∃ f : Model.Rpc.Reply StoreAnswer → R,

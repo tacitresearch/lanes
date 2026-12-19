@@ -188,16 +188,6 @@ def openSession (who : Member) (at_s : Int64) : TxnM ShelfDb ShelfError SessionI
 def closeSession (sid : SessionId) : TxnM ShelfDb ShelfError Unit :=
   Auth.Rows.Sessions.close ShelfDb.sessionsRef sid.val
 
-/-- The `started_s` column of `ShelfDb.sessions`, for pruning expired session rows. -/
-def sessionStarted : Column ShelfDb.sessionsCodec Int64 :=
-  Column.of ShelfDb.sessionsCodec 2 "started_s" (·.started_s)
-    (fun s t => { s with started_s := t }) (fun _ => rfl) (fun _ _ => rfl) (by decide)
-
-/-- Take off every session begun before `cutoff_ms / 1000`: past `Config.session_s`, it has
-expired and lets no one in. -/
-def pruneSessions (cutoff_ms : Int64) : TxnM ShelfDb ShelfError Nat :=
-  ShelfDb.sessionsRef.deleteWhereCount (sessionStarted.lt (cutoff_ms / 1000))
-
 /-- What S3's answer to `DELETE` means for the outbox job: `200`/`204` (`.deleted`) or `404`
 (`.missing` or `.refused 404 _`) means the object is gone (`.ok`), while any other refusal is
 retried. -/
@@ -278,6 +268,6 @@ def writes (config : Config) : App.Writes ShelfDb ShelfError ShelfCmd where
   workers := [deleteWorker config]
   prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,
     { name := "prune.uploads", retention_ms := pendingRetention_ms config, run := prunePending },
-    { name := "prune.sessions", retention_ms := config.session_s.val * 1000, run := pruneSessions }]
+    Auth.Rows.Sessions.pruneTask config.sessions ShelfDb.sessionsRef]
 
 end Shelf

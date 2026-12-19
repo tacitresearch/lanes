@@ -630,34 +630,34 @@ theorem closeSession_revokes (config : Config) (sid : SessionId) (at_s : Int64)
 
 /-- **The session prune keeps `ShelfInv`**: it writes only `sessions`. -/
 theorem pruneSessions_preserves (config : Config) (cutoff_ms : Int64) :
-    (pruneSessions cutoff_ms).Preserves (ShelfInv config) := by
-  intro m db ⟨hone, hbound, hpend⟩
-  unfold pruneSessions
-  db_wp
-  exact ⟨hone, hbound, hpend⟩
+    (Auth.Rows.Sessions.pruneBefore (E := ShelfError) ShelfDb.sessionsRef (cutoff_ms / 1000)).Preserves
+      (ShelfInv config) :=
+  DbM.preserves_of_writesOnly_one
+    (Auth.Rows.Sessions.pruneBefore_writesOnly ShelfDb.sessionsRef (cutoff_ms / 1000))
+    (fun _ _ hinv => hinv)
 
 /-- **The session prune takes off exactly the sessions begun before `cutoff_ms / 1000`**, leaving
 uploads and sign-in states unchanged. -/
 theorem pruneSessions_takes (cutoff_ms : Int64) {m : Moment} {db : ShelfDb} :
-    (pruneSessions cutoff_ms).wpTotal (fun _ db' =>
-      (∀ kv, kv ∈ db'.sessions.entries ↔
-        kv ∈ db.sessions.entries ∧ ¬ kv.2.started_s < cutoff_ms / 1000) ∧
-      db'.uploads = db.uploads ∧ db'.oauthStates = db.oauthStates) m db := by
-  unfold pruneSessions
-  db_wp
-  intro kv
-  simp only [TableMap.entries_deleteWhere, List.mem_filter]
-  have hlt : (sessionStarted.lt (cutoff_ms / 1000)).eval kv.2 =
-      decide (kv.2.started_s < cutoff_ms / 1000) := rfl
-  simp [hlt]
+    (Auth.Rows.Sessions.pruneBefore (E := ShelfError) ShelfDb.sessionsRef (cutoff_ms / 1000)).wpTotal
+      (fun _ db' =>
+        (∀ kv, kv ∈ db'.sessions.entries ↔
+          kv ∈ db.sessions.entries ∧ ¬ kv.2.started_s < cutoff_ms / 1000) ∧
+        db'.uploads = db.uploads ∧ db'.oauthStates = db.oauthStates) m db := by
+  rw [Auth.Rows.Sessions.wpTotal_pruneBefore ShelfDb.sessionsRef (cutoff_ms / 1000)]
+  refine ⟨fun kv => ?_, rfl, rfl⟩
+  simp [TableMap.entries_deleteWhere, List.mem_filter]
 
-/-- **Expired sessions are pruned**: `writes` holds `pruneSessions`, kept `config.session_s`,
-which the pruner runs (`Lanes.Db.IO.Prune`). -/
+/-- **Expired sessions are pruned**: `writes` holds the library's prune of the sessions begun
+before its cutoff (`Auth.Rows.Sessions.pruneTask`), kept `config.session_s`, which the pruner runs
+(`Lanes.Db.IO.Prune`). -/
 theorem writes_prunes_sessions (config : Config) :
     ∃ p ∈ (writes config).prunes,
-      p.retention_ms = config.session_s.val * 1000 ∧ p.run = pruneSessions :=
-  ⟨{ name := "prune.sessions", retention_ms := config.session_s.val * 1000, run := pruneSessions },
-    by simp [writes], rfl, rfl⟩
+      p.retention_ms = config.session_s.val * 1000 ∧
+        ∀ cutoff_ms, p.run cutoff_ms =
+          Auth.Rows.Sessions.pruneBefore ShelfDb.sessionsRef (cutoff_ms / 1000) :=
+  ⟨Auth.Rows.Sessions.pruneTask config.sessions ShelfDb.sessionsRef, by simp [writes], rfl,
+    fun _ => rfl⟩
 
 /-- **Every web command only grows `ShelfDb.deletesQueue`.** No command of the shelf's router
 ever drops, rewrites, or tampers with existing jobs or leases in the S3 delete outbox: `delete`
@@ -802,8 +802,7 @@ theorem pendingPrune_spares (config : Config) {k : Member × FileId} {u : Upload
     have hlt : (uploads.col.begun_ms.lt (Int64.ofNat (now_ms - pendingRetention_ms config))).eval u =
         decide (u.begun_ms < Int64.ofNat (now_ms - pendingRetention_ms config)) := rfl
     simp [hget, hlt, hkeep]
-  · simp only [pruneSessions]
-    db_wp
+  · exact (Auth.Rows.Sessions.wpTotal_pruneBefore ShelfDb.sessionsRef _ _ _ _ _ m db).mpr rfl
 
 /-- The empty database, which the shelf starts from, has no upload. -/
 theorem first_keeps (config : Config) : ShelfInv config ShelfDb.empty :=
@@ -848,7 +847,9 @@ theorem shelfInv_served {X R D OE : Type} [BEq X] (config : Config) (s : Web.Set
       (∃ cutoff_ms, ∃ f : Db.Outcome ShelfError Nat → R,
         app.task x = .txn (prunePending cutoff_ms) fun o => .done (f o)) ∨
       (∃ cutoff_ms, ∃ f : Db.Outcome ShelfError Nat → R,
-        app.task x = .txn (pruneSessions cutoff_ms) fun o => .done (f o)) ∨
+        app.task x =
+          .txn (Auth.Rows.Sessions.pruneBefore ShelfDb.sessionsRef (cutoff_ms / 1000)) fun o =>
+            .done (f o)) ∨
       (∃ who at_s, ∃ f : Db.Outcome ShelfError SessionId → R,
         app.task x = .txn (openSession who at_s) fun o => .done (f o)) ∨
       ∃ req deadline_ms, ∃ f : Model.Rpc.Reply StoreAnswer → R,

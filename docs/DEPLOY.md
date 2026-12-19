@@ -305,7 +305,9 @@ For outbox (`Lanes/Db/Lease.lean`) and `IdempotencyKeys.once` shapes:
 - **Periodic pruning (`Db.Pruner.start`, `Lanes/Db/IO/Prune.lean`):** Register `PruneTask.jobs`
   (`Queue.pruneTerminalBefore`, deleting only terminal jobs before `now_ms - retention_ms`) and
   `PruneTask.keys` (`IdempotencyKeys.pruneBefore`; keep `retention_ms` longer than client retry windows) in
-  `App.Writes.prunes`. Every prune task is part of `App.Writes` and carries a preservation proof in
+  `App.Writes.prunes`, and `Auth.Rows.Sessions.pruneTask` for row sessions. Each runs at
+  `PruneTask.cutoff?`, `retention_ms` before the wall clock, and not while the clock reads less than
+  `retention_ms`. Every prune task is part of `App.Writes` and carries a preservation proof in
   `App.Writes.invariant_sql` — omit `PruneTask.jobs` when an invariant references historical job rows
   (as `examples/payments` does in `Shop.pruneTasks` / `Shop.pruneTasks_preserve`).
 
