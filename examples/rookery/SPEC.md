@@ -251,8 +251,8 @@ Commands (the top-level write transactions):
     Rookery.Valid settings.config initDb →
       (Lanes.Check.Service.model
               (Lanes.Check.Service.ofApp (Rookery.writes settings.config)
-                (Rookery.Web.router settings) initDb requests observe scenario outside
-                answers)).toSpec.Invariant
+                (Rookery.Web.router settings) initDb requests observe scenario outside answers
+                Lanes.Mem.none)).toSpec.Invariant
         fun s ↦ Rookery.Valid settings.config s.db
   ```
 - `Rookery.Web.api_commands_as_token`: **A bot commands as its token alone (`Rookery.Web.api_commands_as_token`).** Every command an endpoint of `Web.router`'s API sub-router runs, as the router mounts it behind its scheme and past every answer a store may give a read, names the member the request's token names, never one named in its body, and carries the token's generation, which the command's transaction checks is still the member's current token (`apiTxn`). No browser endpoint is under `/api` (`router_routesDisjoint`), so these are the endpoints a request to `/api` reaches.
@@ -327,7 +327,9 @@ Commands (the top-level write transactions):
     (r : Rookery.Web.BrowserIn Unit (Option Rookery.TimelineCursor) Lanes.Http.Access.optional)
     (me : Lanes.Http.AuthenticatedAs Rookery.Web.BrowserUser),
     r.me = some me →
-      have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
+      have lb :=
+        Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db
+          (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.Kept.none;
       ∀ (posts : List Rookery.Post),
         Lanes.Db.DbM.runQuery
               (Rookery.watchTimelineQuery r.env.config r.now_s me.user.name me.user.session r.params)

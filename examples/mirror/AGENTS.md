@@ -20,7 +20,8 @@ test helper the library has is used from it, not written again here.
 
 The mirror has no database: it serves on `Db.Choice.none`, with no `--memory` and no
 `DATABASE_URL`. What it keeps is process memory (`Mem`), each instance its own, lost at a restart:
-its cache and its breaker, declared once as its `Mem.Of` (`Web.memory`). Each file has one place:
+its cache and its breaker, two stores of one memory (`Web.memory`) whose config is read at start
+and passed to `App.Config`, `Http.Loopback` and `Check.Service.ofApp`. Each file has one place:
 settings in `Mirror/Config.lean`, the route, the memory and the handler in `Mirror/Web.lean`, the
 bucket as the model check runs it in `Mirror/Model.lean`, the `App.Config` it is served with and
 the call to S3 in `Mirror/Serve.lean`, theorems in `Proofs/`, and checks in `Tests/`.

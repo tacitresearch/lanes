@@ -23,7 +23,7 @@ Commands (the top-level write transactions):
 - `Mirror.Web.router` (`Mirror/Web.lean`)
   - GET `/f/:any` (`file`): anonymous
   - Auth scheme in `Mirror.Web.subRouter`: none (no request is logged in)
-  - Process memory: `Mirror.Web.memory`, holding `Mirror.Web.MemState`, each instance's own and lost when it restarts; kept within by `Mirror.memory_preserves`
+  - Process memory: `Mirror.Web.MemOp`, its stores `breaker`, `cache`, each instance's own and lost when it restarts; a server takes it only as a `Mem.Kept`, with the proof of what its steps keep within; gated theorems that state a `Mem.Preserves` of a memory of these operations: `Mirror.memory_preserves`
 
 ## 4. Gated theorems (statements, without proofs)
 - `Mirror.Web.router_routesDisjoint`: **No two routes answer one request or share a name**: what a server checks before it starts, proved, so a route copied under a name already there does not build.
@@ -47,9 +47,10 @@ Commands (the top-level write transactions):
     (lb :
       Lanes.Http.Loopback Unit Empty Lanes.Db.NoCmd Mirror.Web.MirrorCall Mirror.Web.MirrorReply
         Mirror.Web.MemOp)
-    {breaker : Lanes.Mem.Breaker.State} {cache : List (Lanes.Mem.Cache.Entry String ByteArray)}
-    {name : String} {key : Lanes.S3.Key} {now_ms : Nat} {e : Lanes.Mem.Cache.Entry String ByteArray},
-    Mirror.Web.Holds lb breaker cache →
+    {cfg : Mirror.MemConfig} {breaker : Lanes.Mem.Breaker.State}
+    {cache : List (Lanes.Mem.Cache.Entry String ByteArray)} {name : String} {key : Lanes.S3.Key}
+    {now_ms : Nat} {e : Lanes.Mem.Cache.Entry String ByteArray},
+    Mirror.Web.Holds cfg lb breaker cache →
       Lanes.S3.Key.of? name = some key →
         List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = some e →
           have run := lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms));
@@ -62,9 +63,10 @@ Commands (the top-level write transactions):
     (lb :
       Lanes.Http.Loopback Unit Empty Lanes.Db.NoCmd Mirror.Web.MirrorCall Mirror.Web.MirrorReply
         Mirror.Web.MemOp)
-    {breaker : Lanes.Mem.Breaker.State} {cache : List (Lanes.Mem.Cache.Entry String ByteArray)}
-    {name : String} {key : Lanes.S3.Key} {now_ms : Nat},
-    Mirror.Web.Holds lb breaker cache →
+    {cfg : Mirror.MemConfig} {breaker : Lanes.Mem.Breaker.State}
+    {cache : List (Lanes.Mem.Cache.Entry String ByteArray)} {name : String} {key : Lanes.S3.Key}
+    {now_ms : Nat},
+    Mirror.Web.Holds cfg lb breaker cache →
       Lanes.S3.Key.of? name = some key →
         List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
           breaker.Shut now_ms →
@@ -78,9 +80,10 @@ Commands (the top-level write transactions):
     (lb :
       Lanes.Http.Loopback Unit Empty Lanes.Db.NoCmd Mirror.Web.MirrorCall Mirror.Web.MirrorReply
         Mirror.Web.MemOp)
-    {breaker : Lanes.Mem.Breaker.State} {cache : List (Lanes.Mem.Cache.Entry String ByteArray)}
-    {name : String} {key : Lanes.S3.Key} {now_ms : Nat},
-    Mirror.Web.Holds lb breaker cache →
+    {cfg : Mirror.MemConfig} {breaker : Lanes.Mem.Breaker.State}
+    {cache : List (Lanes.Mem.Cache.Entry String ByteArray)} {name : String} {key : Lanes.S3.Key}
+    {now_ms : Nat},
+    Mirror.Web.Holds cfg lb breaker cache →
       Lanes.S3.Key.of? name = some key →
         List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
           ¬breaker.Shut now_ms →
@@ -93,9 +96,10 @@ Commands (the top-level write transactions):
     (lb :
       Lanes.Http.Loopback Unit Empty Lanes.Db.NoCmd Mirror.Web.MirrorCall Mirror.Web.MirrorReply
         Mirror.Web.MemOp)
-    {breaker : Lanes.Mem.Breaker.State} {cache : List (Lanes.Mem.Cache.Entry String ByteArray)}
-    {name : String} {key : Lanes.S3.Key} {now_ms : Nat} {body : ByteArray},
-    Mirror.Web.Holds lb breaker cache →
+    {cfg : Mirror.MemConfig} {breaker : Lanes.Mem.Breaker.State}
+    {cache : List (Lanes.Mem.Cache.Entry String ByteArray)} {name : String} {key : Lanes.S3.Key}
+    {now_ms : Nat} {body : ByteArray},
+    Mirror.Web.Holds cfg lb breaker cache →
       Lanes.S3.Key.of? name = some key →
         List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
           ¬breaker.Shut now_ms →
@@ -106,13 +110,13 @@ Commands (the top-level write transactions):
                 Lanes.Rpc.Reply.answer (Mirror.Web.MirrorReply.object body) →
               have run := lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms));
               run.snd = Except.ok (Mirror.Web.served body "miss") ∧
-                Mirror.Web.Holds run.fst
+                Mirror.Web.Holds cfg run.fst
                   (have __src :=
-                    (Lanes.Mem.Breaker.step Mirror.Web.breakerConfig breaker
+                    (Lanes.Mem.Breaker.step cfg.breaker breaker
                         (Lanes.Mem.Breaker.Op.allow now_ms)).snd;
                   { round := __src.round, phase := Lanes.Mem.Breaker.Phase.closed 0 })
                   (if body.size ≤ Mirror.Web.cacheable_bytes then
-                    (Lanes.Mem.Cache.step Mirror.Web.cacheConfig (Lanes.Mem.Cache.live now_ms cache)
+                    (Lanes.Mem.Cache.step cfg.cache (Lanes.Mem.Cache.live now_ms cache)
                         (Lanes.Mem.Cache.Op.put now_ms name body)).snd
                   else Lanes.Mem.Cache.live now_ms cache)
   ```
@@ -122,9 +126,10 @@ Commands (the top-level write transactions):
     (lb :
       Lanes.Http.Loopback Unit Empty Lanes.Db.NoCmd Mirror.Web.MirrorCall Mirror.Web.MirrorReply
         Mirror.Web.MemOp)
-    {breaker : Lanes.Mem.Breaker.State} {cache : List (Lanes.Mem.Cache.Entry String ByteArray)}
-    {name : String} {key : Lanes.S3.Key} {now_ms : Nat},
-    Mirror.Web.Holds lb breaker cache →
+    {cfg : Mirror.MemConfig} {breaker : Lanes.Mem.Breaker.State}
+    {cache : List (Lanes.Mem.Cache.Entry String ByteArray)} {name : String} {key : Lanes.S3.Key}
+    {now_ms : Nat},
+    Mirror.Web.Holds cfg lb breaker cache →
       Lanes.S3.Key.of? name = some key →
         List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
           ¬breaker.Shut now_ms →
@@ -135,23 +140,24 @@ Commands (the top-level write transactions):
                 Lanes.Rpc.Reply.answer Mirror.Web.MirrorReply.refused →
               have run := lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms));
               run.snd = Except.ok Mirror.Web.refused ∧
-                Mirror.Web.Holds run.fst
+                Mirror.Web.Holds cfg run.fst
                   (have __src :=
-                    (Lanes.Mem.Breaker.step Mirror.Web.breakerConfig breaker
+                    (Lanes.Mem.Breaker.step cfg.breaker breaker
                         (Lanes.Mem.Breaker.Op.allow now_ms)).snd;
                   { round := __src.round, phase := Lanes.Mem.Breaker.Phase.closed 0 })
                   (Lanes.Mem.Cache.live now_ms cache)
   ```
-- `Mirror.Web.file_unanswered_opens`: **The calls in a row the bucket does not answer open the breaker**: run in `Loopback` on an instance whose breaker has counted one failure fewer than `breakerConfig.failures` and whose cache holds nothing for `name` at `now_ms`, when the bucket does not answer, the handler answers `unanswered`, and the breaker is open, in a round of its own, until `open_ms` after the call's deadline.
+- `Mirror.Web.file_unanswered_opens`: **The calls in a row the bucket does not answer open the breaker**: run in `Loopback` on an instance whose breaker has counted one failure fewer than its threshold (`failures`, at least one) and whose cache holds nothing for `name` at `now_ms`, when the bucket does not answer, the handler answers `unanswered`, and the breaker is open, in a round of its own, until `open_ms` after the call's deadline.
   ```lean
   ∀
     (lb :
       Lanes.Http.Loopback Unit Empty Lanes.Db.NoCmd Mirror.Web.MirrorCall Mirror.Web.MirrorReply
         Mirror.Web.MemOp)
-    {breaker : Lanes.Mem.Breaker.State} {cache : List (Lanes.Mem.Cache.Entry String ByteArray)}
-    {name : String} {key : Lanes.S3.Key} {now_ms : Nat},
-    Mirror.Web.Holds lb breaker cache →
-      breaker.phase = Lanes.Mem.Breaker.Phase.closed (Mirror.Web.breakerConfig.failures - 1) →
+    {cfg : Mirror.MemConfig} {breaker : Lanes.Mem.Breaker.State}
+    {cache : List (Lanes.Mem.Cache.Entry String ByteArray)} {name : String} {key : Lanes.S3.Key}
+    {now_ms : Nat},
+    Mirror.Web.Holds cfg lb breaker cache →
+      breaker.phase = Lanes.Mem.Breaker.Phase.closed (cfg.breaker.threshold - 1) →
         Lanes.S3.Key.of? name = some key →
           List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
             (lb.outside.step
@@ -161,37 +167,38 @@ Commands (the top-level write transactions):
                 Lanes.Rpc.Reply.unknown →
               have run := lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms));
               run.snd = Except.ok Mirror.Web.unanswered ∧
-                Mirror.Web.Holds run.fst
+                Mirror.Web.Holds cfg run.fst
                   { round := breaker.round + 1,
                     phase :=
                       Lanes.Mem.Breaker.Phase.opened
-                        (now_ms + Mirror.Web.get_ms + Mirror.Web.breakerConfig.open_ms) }
+                        (now_ms + Mirror.Web.get_ms + cfg.breaker.open_ms) }
                   (Lanes.Mem.Cache.live now_ms cache)
   ```
-- `Mirror.memory_preserves`: Each step of the mirror's memory keeps it within its bounds.
+- `Mirror.memory_preserves`: **Each step of the mirror's memory keeps it within its bounds**, under every config it reads at start.
   ```lean
-  Mirror.Web.memory.Preserves Mirror.Bounded
+  ∀ (cfg : Mirror.MemConfig), (Mirror.Web.memory cfg).Preserves (Mirror.Bounded cfg)
   ```
-- `Mirror.memory_bounded`: **Every instance's memory stays within its bounds**: in every state of the model, on any number of instances, under any requests and faults (crash, restart, unanswered call), the memory of each instance has its breaker's count below the threshold and at most `capacity` files in its cache.
+- `Mirror.memory_bounded`: **Every instance's memory stays within its bounds**: in every state of the model, on any number of instances, under any config, requests and faults (crash, restart, unanswered call), the memory of each instance has its breaker's count below the threshold and at most `capacity` files in its cache.
   ```lean
   ∀ (files : List (String × ByteArray)) (requests : List Lanes.Http.Request) (instances : Nat)
-    (faults : Lanes.Check.Service.Faults),
-    (Lanes.Check.Service.model (Mirror.service files requests instances faults)).toSpec.Invariant
+    (faults : Lanes.Check.Service.Faults) (cfg : Mirror.MemConfig),
+    (Lanes.Check.Service.model (Mirror.service files requests instances faults cfg)).toSpec.Invariant
       fun s ↦
-      ∀ (k : Nat), Mirror.Bounded ((Mirror.service files requests instances faults).memOf s k)
+      ∀ (k : Nat),
+        Mirror.Bounded cfg ((Mirror.service files requests instances faults cfg).memOf s k)
   ```
 
 ## 5. The propositions those statements name
-- `Mirror.Web.Holds`: The instance's memory holds `breaker` and `cache`.
+- `Mirror.Web.Holds`: The instance's memory is the mirror's under `cfg`, and holds `breaker` and `cache`.
   ```lean
-  fun lb breaker cache ↦
-    lb.memory = { M := Mirror.Web.MemState, mem := Mirror.Web.memory, now := (breaker, cache) }
+  fun cfg lb breaker cache ↦
+    lb.memory =
+      { M := Mirror.Web.MemState, mem := Mirror.Web.memory cfg,
+        now := { breaker := breaker, cache := cache } }
   ```
-- `Mirror.Bounded`: What an instance's memory keeps within: the breaker's count of failures below `breakerConfig.failures`, and the cache at most `cacheConfig.capacity` files.
+- `Mirror.Bounded`: What an instance's memory under `cfg` keeps within: the breaker's count of failures below its threshold, and the cache at most `capacity` files.
   ```lean
-  fun m ↦
-    Lanes.Mem.Breaker.Bounded Mirror.Web.breakerConfig m.fst ∧
-      m.snd.length ≤ Mirror.Web.cacheConfig.capacity
+  fun cfg m ↦ Lanes.Mem.Breaker.Bounded cfg.breaker m.breaker ∧ m.cache.length ≤ cfg.cache.capacity
   ```
 
 Sections 4 and 5 print with the notation of Lean and Lanes only.

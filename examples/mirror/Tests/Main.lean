@@ -32,11 +32,11 @@ def answering (down refusing : List Nat) (d : BucketState) (c : Rpc.Call MirrorC
     Option MirrorReply :=
   if c.id ∈ down then none else if c.id ∈ refusing then some .refused else (bucketAnswers d c.id).head?
 
-/-- The mirror in `Loopback`, the bucket holding `files`, leaving the calls `down` unanswered and
-refusing the calls `refusing`. -/
-def mirror (down : List Nat := []) (refusing : List Nat := []) :
+/-- The mirror in `Loopback`, its memory under `cfg`, the bucket holding `files`, leaving the calls
+`down` unanswered and refusing the calls `refusing`. -/
+def mirror (down : List Nat := []) (refusing : List Nat := []) (cfg : MemConfig := memConfig) :
     Loopback Unit Empty Db.NoCmd MirrorCall MirrorReply MemOp :=
-  Loopback.ofUnit router (Mem.held ((bucket files).fake (answering down refusing)))
+  Loopback.ofUnit router (Mem.held ((bucket files).fake (answering down refusing))) (kept cfg)
 
 /-- A name one byte longer than any key of S3. -/
 def longName : String := String.ofList (List.replicate 1025 'x')
@@ -56,7 +56,7 @@ def loopback : List (String × Bool) :=
   let (lb, refused) := lb.send (get "b")
   let callsWhileOpen := lb.nextCall
   let (lb, cachedWhileOpen) := lb.send (get "a")
-  let opened_ms := start_ms + get_ms + breakerConfig.open_ms
+  let opened_ms := start_ms + get_ms + memConfig.breaker.open_ms
   let (lb, stillOpen) := (lb.atTime (opened_ms - 1)).send (get "b")
   let callsStillOpen := lb.nextCall
   let lb := lb.atTime opened_ms
@@ -64,7 +64,7 @@ def loopback : List (String × Bool) :=
   let (lb, closed) := lb.send (get "b")
   let (_, fresh) := lb.restart.send (get "a")
   let warm := (mirror.send (get "a")).1
-  let expired := (warm.atTime (warm.now_ms + cacheConfig.ttl_ms)).send (get "a")
+  let expired := (warm.atTime (warm.now_ms + memConfig.cache.ttl_ms)).send (get "a")
   let atBound := (mirror.send (get "big")).1.send (get "big")
   let pastBound := (mirror.send (get "huge")).1.send (get "huge")
   let full := (mirror.send (get "full")).2
@@ -113,6 +113,45 @@ def loopback : List (String × Bool) :=
     ("mirror: the bucket's refusal is 502 and is an answer: three refusals leave the breaker closed",
       refusals.1.status == 502 && refusals.2.1.status == 404 && refusals.2.2 == 4) ]
 
+/-! ## The memory's config, read from the environment -/
+
+/-- The variables `setup` needs, then `extra`. -/
+def vars (extra : Environment.Vars) : Environment.Vars :=
+  [("S3_BUCKET", "files"), ("AWS_ACCESS_KEY_ID", "AKIDMIRROR"), ("AWS_SECRET_ACCESS_KEY", "secret")]
+    ++ extra
+
+/-- The memory's config `setup` reads with `extra` set, or none when it refuses them. -/
+def memoryOf (extra : Environment.Vars) : Option MemConfig :=
+  (Environment.read setup (vars extra)).toOption.map (·.memory)
+
+/-- What `setup` reads of the memory's config, at and one past each bound, and the mirror served
+under a config read from the environment. -/
+def configured : List (String × Bool) :=
+  let reads (name : String) (value : Nat) := (memoryOf [(name, toString value)]).isSome
+  let noCache := (memoryOf [("MIRROR_CACHE_FILES", "0")]).getD memConfig
+  let lb := (mirror (cfg := noCache)).send (get "a") |>.1
+  let (lb, again) := lb.send (get "a")
+  let callsNoCache := lb.nextCall
+  let quick := (memoryOf [("MIRROR_BREAKER_FAILURES", "1")]).getD memConfig
+  let lb := (mirror [0] (cfg := quick)).send (get "b") |>.1
+  let (lb, refusedAfterOne) := lb.send (get "b")
+  [ ("mirror config: with none of its variables set, the memory's config is memConfig",
+      memoryOf [] == some memConfig),
+    ("mirror config: a cache of 0 files keeps none, so a file asked for again is read again",
+      noCache.cache.capacity == 0 && cache? again == some "miss" && callsNoCache == 2),
+    ("mirror config: a breaker of 1 failure opens on the first call the bucket does not answer",
+      quick.breaker.failures == 1 && refusedAfterOne.status == 503 && lb.nextCall == 1),
+    ("mirror config: MIRROR_BREAKER_FAILURES is read from 1 to 100, and 0 and 101 are refused",
+      reads "MIRROR_BREAKER_FAILURES" 1 && reads "MIRROR_BREAKER_FAILURES" 100
+        && !reads "MIRROR_BREAKER_FAILURES" 0 && !reads "MIRROR_BREAKER_FAILURES" 101),
+    ("mirror config: MIRROR_BREAKER_OPEN_MS is read from 1 to 600000, and 0 and 600001 are refused",
+      reads "MIRROR_BREAKER_OPEN_MS" 1 && reads "MIRROR_BREAKER_OPEN_MS" 600_000
+        && !reads "MIRROR_BREAKER_OPEN_MS" 0 && !reads "MIRROR_BREAKER_OPEN_MS" 600_001),
+    ("mirror config: MIRROR_CACHE_FILES is read up to 4096, and 4097 is refused",
+      reads "MIRROR_CACHE_FILES" 4096 && !reads "MIRROR_CACHE_FILES" 4097),
+    ("mirror config: MIRROR_CACHE_TTL_MS is read up to 3600000, and 3600001 is refused",
+      reads "MIRROR_CACHE_TTL_MS" 3_600_000 && !reads "MIRROR_CACHE_TTL_MS" 3_600_001) ]
+
 /-! ## Served on a port, against a fake S3 -/
 
 /-- The mirror served by `App.start` with no store, reading from `s3`: a file from the bucket and
@@ -126,7 +165,10 @@ def live : IO (List (String × Bool)) := do
     let some key := S3.Key.of? "a" | return [("mirror served: `a` is a key", false)]
     let put ← (S3.exchange s3.bucket creds (.put key (bytes "A") none)).block
     Db.Store.withEmpty fun store => do
-      let server ← App.start App.Writes.unit router store { port := 0 } (opts := { call := Serve.performCall s3.bucket creds })
+      let some setup := (Environment.read setup (vars [])).toOption
+        | return [("mirror served: the environment is read", false)]
+      let server ← App.start App.Writes.unit router store { port := 0 }
+        (opts := { call := Serve.performCall s3.bucket creds }) (memory := kept setup.memory)
       try
         let fetch (name : String) := Client.fetch server.port (get name)
         let first ← fetch "a"
@@ -204,7 +246,7 @@ def instancesCheck : IO Testing.Result := do
     (safety 3 ++
       [ .sometimes "each of two instances keeps the file in its own cache" fun s =>
           idle s && (List.range 2).all fun k =>
-            (instancesChecked.memOf s k).2.any (·.key == "a"),
+            (instancesChecked.memOf s k).cache.any (·.key == "a"),
         .sometimes "the cache serves a file" fun s => (answered s).any (·.cache == some "hit") ])
     { states_max := 200_000 } Service.Label.kind
   return .check "mirror in the service model, two instances: every file served is one the bucket \
@@ -218,5 +260,5 @@ open Lanes.Testing Mirror.Tests in
 def main (args : List String) : IO UInt32 :=
   Lanes.Testing.run args
     [ .build "the proofs and their axiom gate" ["Proofs.Axioms"],
-      .tests [pure loopback, live],
+      .tests [pure loopback, pure configured, live],
       .checks [breakerCheck, instancesCheck] ]

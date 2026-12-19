@@ -6,7 +6,7 @@ import LanesTests.CoresLive
 import LanesTests.ServiceMem
 
 /-!
-A server's process memory (`Mem.Of`): every core of the process steps the one copy,
+A server's process memory (the `memory` it is served with): every core of the process steps the one copy,
 each step whole, and a server started again starts from `Mem.init`.
 -/
 
@@ -25,7 +25,8 @@ def hits : Router Unit String CoreCmd Empty Empty CountOp :=
         return Response.text s!"{n}" ] }]
 
 def serve (cores : Nat) : IO Running := do
-  Http.serve (Site.serveBackend hits (backend (← IO.mkRef []) (← IO.Promise.new)))
+  let memory := Mem.keep LanesTests.ServiceMem.counter (Mem.preserves_true _)
+  Http.serve (Site.serveBackend hits (backend (← IO.mkRef []) (← IO.Promise.new)) (memory := memory))
     { port := 0, cores }
 
 def count (r : Except IO.Error Response) : Option Nat :=

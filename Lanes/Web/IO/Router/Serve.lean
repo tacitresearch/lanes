@@ -964,12 +964,14 @@ private def Shell.wsClosed (sh : Shell S E Cmd C A L) (id : ReqId) : BaseIO Unit
 `Driver`, `.call` and `.compute` off the core, live subscriptions and pulls on the live machine,
 each stream's source stepped on the core, and stateless `Endpoint.ws` WebSocket sessions. Fails
 closed at startup if two sub-routers share a name (`Router.subRoutersDistinct`) or any two mounted
-endpoints do (`Router.duplicateNames`). The process keeps one copy of the application's memory
-(`Mem.Of`), which every core steps. -/
-def Site.serveBackend {M : Type} [Mem.Of L M] (router : Router S E Cmd C A L)
+endpoints do (`Router.duplicateNames`). The process keeps one copy of the application's `memory`
+(`Mem.Kept`: a memory with the proof of what it keeps within; none by default), which every core
+steps. It starts at `Mem.init`: every boot starts cold. -/
+def Site.serveBackend (router : Router S E Cmd C A L)
     (backend : Cores.Backend S E Cmd)
     (opts : RouterOptions C A L := by exact {})
-    (runLiveQuery : Option ({β : Type} → QueryM S E β → IO (Outcome E β)) := none) : Site where
+    (runLiveQuery : Option ({β : Type} → QueryM S E β → IO (Outcome E β)) := none)
+    (memory : Mem.Kept L := by exact Mem.Kept.none) : Site where
   start _ wake := do
     unless router.subRoutersDistinct do
       throw (IO.userError
@@ -1026,7 +1028,7 @@ def Site.serveBackend {M : Type} [Mem.Of L M] (router : Router S E Cmd C A L)
           wsEpoch.modify (· + 1)
       | none => pure (pure ())
     let samples ← Std.Mutex.new ({} : PublicSnapshot.Cache)
-    let cell := MemCell.ofRef (Mem.start L) (← IO.mkRef (Mem.start L).now)
+    let cell := MemCell.ofRef memory (← IO.mkRef memory.mem.init)
     return {
       prepare := Router.lowercaseHeaders
       metrics := opts.metrics
@@ -1095,11 +1097,13 @@ def Site.serveBackend {M : Type} [Mem.Of L M] (router : Router S E Cmd C A L)
 /-- Serve `router` on per-core event loops over `store`: `run` gives each command its
 transaction, counted under `CmdKind.cmdKind` (or an explicit `kind`). -/
 def Site.serve {S E : Type} [Db.DbState S] {Cmd : Type → Type v} [Lanes.CmdKind Cmd] {C A : Type} {L : Type → Type}
-    {M : Type} [Mem.Of L M] (router : Router S E Cmd C A L) (store : Db.Store S E)
+    (router : Router S E Cmd C A L) (store : Db.Store S E)
     (run : {R : Type} → Cmd R → Db.TxnM S E R)
     (kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind)
-    (opts : RouterOptions C A L := by exact {}) : Site :=
+    (opts : RouterOptions C A L := by exact {})
+    (memory : Mem.Kept L := by exact Mem.Kept.none) : Site :=
   Site.serveBackend router (store.backend.mapCmd fun c => (kind c, run c)) opts
     (runLiveQuery := some fun q => do Lanes.block (store.query "live.auth" (← Moment.read) q))
+    (memory := memory)
 
 end Lanes.Http

@@ -8,7 +8,7 @@ public import Lanes.Web.Http.Router.Loopback
 public import Lanes.Web.Http.RouterSound
 public import Lanes.Db.DbMSound
 
-/-! A route program in `Loopback`, one step at a time, a send without rate limits as the run of the router's handler (`Loopback.send_eq_execProgram`), per-route read confidentiality (`Loopback.runProgram_read_congr`, `Loopback.live_congr`, `Loopback.read_confidential`, `Loopback.liveRead_confidential`), and the SQL-level read confidentiality bridge (`Loopback.runProgram_read_sql_congr`, `Loopback.read_confidential_sql`). -/
+/-! A route program in `Loopback`, one step at a time, a send without rate limits as the run of the router's handler (`Loopback.send_eq_execProgram`), per-route read confidentiality (`Loopback.runProgram_read_congr`, `Loopback.live_congr`, `Loopback.read_confidential`, `Loopback.liveRead_confidential`), the SQL-level read confidentiality bridge (`Loopback.runProgram_read_sql_congr`, `Loopback.read_confidential_sql`), a route of no memory lifted into an application's run as it did, whatever the memory (`Loopback.runProgram_liftMem`), and a route whose memory operations are mapped into an application's run as it runs on the memory seen through the map (`Loopback.runProgram_mapMem`). -/
 
 @[expose] public section
 
@@ -91,20 +91,149 @@ variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {L 
   | done => rfl
   | query _ _ ih | txn _ _ ih | watch _ _ ih | call _ _ _ ih | offload _ _ ih => exact ih _ _
 
+/-- The instance with the router `router` and the memory `h`, of the operations `L'`, in place of
+its own. -/
+private def withMem {L' : Type → Type} (router : Router S E Cmd C A L') (h : Mem.Held L') :
+    Loopback S E Cmd C A L' :=
+  { router, memory := h, runQuery := lb.runQuery, runCmd := lb.runCmd, cmdWrote := lb.cmdWrote,
+    outside := lb.outside, db := lb.db, now_ms := lb.now_ms, nextId := lb.nextId,
+    nextCall := lb.nextCall, rngCounter := lb.rngCounter, commits := lb.commits,
+    streamChunks_max := lb.streamChunks_max, mint := lb.mint, rateLimitTable := lb.rateLimitTable,
+    subRateLimitTables := lb.subRateLimitTables, nextWsId := lb.nextWsId }
+
+section WithMem
+variable {L' : Type → Type} (router : Router S E Cmd C A L') (h : Mem.Held L')
+
+/-- A read, a transaction and a call answer whatever the router and the memory are, and leave
+them as they were. -/
+private theorem answer_withMem_watch (q : Db.QueryM S E β) :
+    (lb.withMem router h).answer (.watch q) =
+      ((lb.answer (.watch q)).1.withMem router h, (lb.answer (.watch q)).2) := by
+  cases lb; simp only [answer, withMem, moment]; split <;> rfl
+
+private theorem answer_withMem_txn (c : Cmd β) :
+    (lb.withMem router h).answer (.txn c) =
+      ((lb.answer (.txn c)).1.withMem router h, (lb.answer (.txn c)).2) := by
+  cases lb; simp only [answer, withMem, moment]; split <;> rfl
+
+private theorem answer_withMem_call (req : C) (deadline_ms : Nat) :
+    (lb.withMem router h).answer (.call req deadline_ms) =
+      ((lb.answer (.call req deadline_ms)).1.withMem router h, (lb.answer (.call req deadline_ms)).2) :=
+  rfl
+
+/-- Every local step of a route of no memory answers whatever the router and the memory are, and
+leaves them as they were. -/
+private theorem evalOffload_withMem (lb : Loopback S E Cmd C A Mem.None) (op : OffloadOp Mem.None β) :
+    (lb.withMem router h).evalOffload (OffloadOp.mapMem Mem.None.elim op) =
+      ((lb.evalOffload op).1.withMem router h, (lb.evalOffload op).2) := by
+  cases op with
+  | mem op => exact nomatch (op : Empty)
+  | liveToken | compute | randomBytes => rfl
+
+/-- A route of no memory, lifted, runs on the instance with any router and memory as it runs on
+the instance itself. -/
+private theorem runProgram_withMem (lb : Loopback S E Cmd C A Mem.None)
+    (p : RouteM.Of S E Cmd C A Mem.None α) :
+    (lb.withMem router h).runProgram (RouteM.mapMem Mem.None.elim p) =
+      ((lb.runProgram p).1.withMem router h, (lb.runProgram p).2) := by
+  induction p generalizing lb with
+  | done => rfl
+  | query q k ih => exact ih (lb.runQuery lb.moment lb.db q) lb
+  | watch q k ih =>
+    simp only [RouteM.mapMem, Db.Workflow.Of.mapOp, runProgram_watch]
+    rw [answer_withMem_watch]; exact ih _ _
+  | txn c k ih =>
+    simp only [RouteM.mapMem, Db.Workflow.Of.mapOp, runProgram_txn]
+    rw [answer_withMem_txn]; exact ih _ _
+  | call req deadline_ms k ih =>
+    simp only [RouteM.mapMem, Db.Workflow.Of.mapOp, runProgram_call]
+    rw [answer_withMem_call]; exact ih _ _
+  | offload op k ih =>
+    simp only [RouteM.mapMem, Db.Workflow.Of.mapOp, runProgram_offload]
+    rw [evalOffload_withMem]; exact ih _ _
+
+end WithMem
+
+/-- **A route written with no memory, lifted into an application that keeps one
+(`RouteM.mapMem`), runs as it did with none**: run on an instance that keeps any memory, it gives
+the answer the unlifted route gives on that instance keeping none (under any router `r` of no
+memory), and leaves the instance as that run leaves it, with its own router and memory as they
+were. -/
+theorem runProgram_liftMem (r : Router S E Cmd C A Mem.None) (p : RouteM.Of S E Cmd C A Mem.None α) :
+    lb.runProgram (RouteM.mapMem Mem.None.elim p) =
+      let none : Loopback S E Cmd C A Mem.None := { lb with router := r, memory := Mem.held Mem.none }
+      ({ (none.runProgram p).1 with router := lb.router, memory := lb.memory }, (none.runProgram p).2) := by
+  have h := runProgram_withMem lb.router lb.memory (lb.withMem r (Mem.held Mem.none)) p
+  have heta : (lb.withMem r (Mem.held Mem.none)).withMem lb.router lb.memory = lb := by cases lb; rfl
+  rw [heta] at h
+  exact h
+
+/-- A route lifted from no memory leaves the instance's memory as it was. -/
+theorem runProgram_liftMem_memory (p : RouteM.Of S E Cmd C A Mem.None α) :
+    (lb.runProgram (RouteM.mapMem Mem.None.elim p)).1.memory = lb.memory := by
+  rw [runProgram_liftMem lb (Router.of []) p]
+
+section MapMem
+variable {L₀ : Type → Type} (g : ∀ {β : Type}, L₀ β → L β) (r : Router S E Cmd C A L₀)
+
+/-- Each ask of a route of operations `L₀` is answered, on the instance seen through `g`, as the
+ask mapped by `g` is answered on the instance, which is then seen through `g`. -/
+private theorem answer_comap {γ : Type} (ask : Db.Workflow.Ask (Db.QueryM S E) Cmd (OffloadOp L₀) E C A γ) :
+    (lb.withMem r (lb.memory.comap g)).answer ask =
+      ((lb.answer (ask.mapOp (OffloadOp.mapMem g))).1.withMem r
+          ((lb.answer (ask.mapOp (OffloadOp.mapMem g))).1.memory.comap g),
+        (lb.answer (ask.mapOp (OffloadOp.mapMem g))).2) := by
+  cases ask with
+  | query => rfl
+  | watch q => cases lb; simp only [answer, withMem, moment, Db.Workflow.Ask.mapOp]; split <;> rfl
+  | txn c => cases lb; simp only [answer, withMem, moment, Db.Workflow.Ask.mapOp]; split <;> rfl
+  | call => rfl
+  | offload op => cases op <;> rfl
+
+/-- **A route whose memory operations `g` maps into an instance's own (`RouteM.mapMem g`) runs as
+it runs on the instance seen through `g`**: on the instance with the memory it holds taken by `g`
+(`Mem.Held.comap`) and any router `r` of the route's operations, the route gives the answer the
+mapped route gives on the instance, and leaves it as the mapped run leaves the instance, seen
+through `g`. So whatever is proved of a route run on a memory of its own operations holds of it
+mapped into an application's, of the memory seen through the map (`Mem.Preserves.comap`). -/
+theorem runProgram_mapMem (p : RouteM.Of S E Cmd C A L₀ α) :
+    let seen : Loopback S E Cmd C A L₀ := { lb with router := r, memory := lb.memory.comap g }
+    let out := lb.runProgram (RouteM.mapMem g p)
+    seen.runProgram p = ({ out.1 with router := r, memory := out.1.memory.comap g }, out.2) := by
+  show (lb.withMem r (lb.memory.comap g)).runProgram p =
+    ((lb.runProgram (RouteM.mapMem g p)).1.withMem r ((lb.runProgram (RouteM.mapMem g p)).1.memory.comap g),
+      (lb.runProgram (RouteM.mapMem g p)).2)
+  induction p generalizing lb with
+  | done => rfl
+  | query q k ih => exact ih _ lb
+  | watch q k ih =>
+    simp only [RouteM.mapMem, Db.Workflow.Of.mapOp, runProgram_watch]
+    rw [answer_comap]; exact ih _ _
+  | txn c k ih =>
+    simp only [RouteM.mapMem, Db.Workflow.Of.mapOp, runProgram_txn]
+    rw [answer_comap]; exact ih _ _
+  | call req deadline_ms k ih =>
+    simp only [RouteM.mapMem, Db.Workflow.Of.mapOp, runProgram_call]
+    rw [answer_comap]; exact ih _ _
+  | offload op k ih =>
+    simp only [RouteM.mapMem, Db.Workflow.Of.mapOp, runProgram_offload]
+    rw [← answer_offload, answer_comap]; exact ih _ _
+
+end MapMem
+
 section OfSchema
 variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
-  {M : Type} [Mem.Of L M]
   (router : Router S E Cmd C A L) (runCmd : ∀ {β : Type}, Cmd β → Db.TxnM S E β) (init : S)
-  (outside : Mem.Held (Rpc.Calls C A))
+  (outside : Mem.Held (Rpc.Calls C A)) (memory : Mem.Kept L)
 
-@[simp] theorem ofSchema_db : (ofSchema router runCmd init outside).db = init := rfl
-@[simp] theorem ofSchema_router : (ofSchema router runCmd init outside).router = router := rfl
-@[simp] theorem ofSchema_outside : (ofSchema router runCmd init outside).outside = outside := rfl
-@[simp] theorem ofSchema_memory : (ofSchema router runCmd init outside).memory = Mem.start L := rfl
+@[simp] theorem ofSchema_db : (ofSchema router runCmd init outside memory).db = init := rfl
+@[simp] theorem ofSchema_router : (ofSchema router runCmd init outside memory).router = router := rfl
+@[simp] theorem ofSchema_outside : (ofSchema router runCmd init outside memory).outside = outside := rfl
+@[simp] theorem ofSchema_memory : (ofSchema router runCmd init outside memory).memory = memory.held := rfl
 
 /-- A query in `ofSchema` is its run on the database: its value, or its abort. -/
 @[simp] theorem ofSchema_runQuery {β : Type} (m : Moment) (db : S) (q : Db.QueryM S E β) :
-    (ofSchema router runCmd init outside).runQuery m db q =
+    (ofSchema router runCmd init outside memory).runQuery m db q =
       match q.runQuery m db with
       | .ok a => .ok a
       | .error e => .aborted e := rfl
@@ -723,11 +852,10 @@ theorem ReadFault.answer_answers {S E β : Type} [Db.DbState S] (f : Option Read
 /-- **A `Loopback` built over the schema answers every read as a store may** (`RouteM.Answers`):
 by the query's semantics on its database. -/
 theorem ofSchema_runQuery_answers {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A β : Type} {L : Type → Type}
-    {M : Type} [Mem.Of L M]
     (router : Router S E Cmd C A L) (runCmd : ∀ {β : Type}, Cmd β → Db.TxnM S E β) (init : S)
-    (outside : Mem.Held (Rpc.Calls C A)) (m : Moment) (db : S)
+    (outside : Mem.Held (Rpc.Calls C A)) (memory : Mem.Kept L) (m : Moment) (db : S)
     (q : Db.QueryM S E β) :
-    RouteM.Answers q ((Loopback.ofSchema router runCmd init outside).runQuery m db q) :=
+    RouteM.Answers q ((Loopback.ofSchema router runCmd init outside memory).runQuery m db q) :=
   ReadFault.answer_answers none q m db
 
 /-- When a store faults a read, by a rule of the moment, the query and the query's outcome by its

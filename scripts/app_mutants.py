@@ -20,11 +20,13 @@ starts with its application's, a directory of `examples/`. For each, in that dir
 the file changed and written back however the run ends:
 
 1. `lake build +Proofs.Axioms`, the axiom gate and every proof it imports. A Lean error at a
-   line of `Proofs/` is `proved`: the report names the declarations that stopped building. A
-   proof may stop building because its steps no longer fit the code, not because its statement
-   became false: the report says which proof to read, not that the statement is strong. A
-   Lean error elsewhere is `INVALID`: the mutant does not compile as production code, and is to
-   be rewritten.
+   line of `Proofs/`, or in a theorem the application keeps beside its code (the proof a
+   served memory carries, `Mem.keep m h`, is in a module its server imports, which imports no
+   proofs), is `proved`: the report names the declarations that stopped building. A proof may
+   stop building because its steps no longer fit the code, not because its statement became
+   false: the report says which proof to read, not that the statement is strong. A Lean error
+   elsewhere is `INVALID`: the mutant does not compile as production code, and is to be
+   rewritten.
 2. If the proofs still build, `lake test`. A test that fails, or a file of `Tests/` that no
    longer builds, is `tested`; a run in which every test passes is `SURVIVED`.
 
@@ -331,24 +333,24 @@ MUTANTS = [
     # examples/mirror has no store and no command: its route reads a file through the instance's
     # cache and breaker (`Mem`), and the call that reads it from S3.
     ("mirror cache: a file in the cache is not served from it", "examples/mirror/Mirror/Web.lean",
-     "  if let some body ← Http.HandlerM.mem (.right (.get now_ms name)) then",
+     "  if let some body ← Http.HandlerM.mem (.cache (.get now_ms name)) then",
      "  if let some body ← (pure none : Http.HandlerM.Of Unit Empty Db.NoCmd MirrorCall MirrorReply "
      "MemOp (Option ByteArray)) then"),
     ("mirror cache: a file whose time has passed is served", "examples/mirror/Mirror/Web.lean",
-     "  if let some body ← Http.HandlerM.mem (.right (.get now_ms name)) then",
-     "  if let some body ← Http.HandlerM.mem (.right (.get 0 name)) then"),
+     "  if let some body ← Http.HandlerM.mem (.cache (.get now_ms name)) then",
+     "  if let some body ← Http.HandlerM.mem (.cache (.get 0 name)) then"),
     ("mirror cache: a file from the cache is said to come from the bucket",
      "examples/mirror/Mirror/Web.lean",
      "    return served body \"hit\"",
      "    return served body \"miss\""),
     ("mirror cache: a file the bucket answers with is not kept", "examples/mirror/Mirror/Web.lean",
-     "    if body.size ≤ cacheable_bytes then Http.HandlerM.mem (.right (.put now_ms name body))",
+     "    if body.size ≤ cacheable_bytes then Http.HandlerM.mem (.cache (.put now_ms name body))",
      "    if body.size ≤ cacheable_bytes then pure ()"),
     ("mirror cache: a file larger than cacheable_bytes is kept", "examples/mirror/Mirror/Web.lean",
      "    if body.size ≤ cacheable_bytes then Http.HandlerM.mem",
      "    if body.size ≤ cacheable_bytes + 1 then Http.HandlerM.mem"),
     ("mirror breaker: a call goes while the breaker is open", "examples/mirror/Mirror/Web.lean",
-     "  let some ticket ← Http.HandlerM.mem (.left (.allow now_ms)) | return shut",
+     "  let some ticket ← Http.HandlerM.mem (.breaker (.allow now_ms)) | return shut",
      "  let some ticket ← (pure (some ⟨0⟩) : Http.HandlerM.Of Unit Empty Db.NoCmd MirrorCall "
      "MirrorReply MemOp (Option Mem.Breaker.Ticket)) | return shut"),
     ("mirror breaker: a call the bucket does not answer is reported answered",
@@ -356,16 +358,24 @@ MUTANTS = [
      "  let outcome : Mem.Breaker.Outcome := match reply with | .answer _ => .answered | .unknown => .unanswered",
      "  let outcome : Mem.Breaker.Outcome := .answered"),
     ("mirror breaker: no call is reported", "examples/mirror/Mirror/Web.lean",
-     "  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) outcome))",
+     "  Http.HandlerM.mem (.breaker (.report ticket (now_ms + get_ms) outcome))",
      "  pure ()"),
     ("mirror breaker: a call is reported as ended when its request arrived",
      "examples/mirror/Mirror/Web.lean",
-     "  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) outcome))",
-     "  Http.HandlerM.mem (.left (.report ticket now_ms outcome))"),
+     "  Http.HandlerM.mem (.breaker (.report ticket (now_ms + get_ms) outcome))",
+     "  Http.HandlerM.mem (.breaker (.report ticket now_ms outcome))"),
     ("mirror breaker: a call is reported with another round's ticket",
      "examples/mirror/Mirror/Web.lean",
-     "  Http.HandlerM.mem (.left (.report ticket (now_ms + get_ms) outcome))",
-     "  Http.HandlerM.mem (.left (.report ⟨0⟩ (now_ms + get_ms) outcome))"),
+     "  Http.HandlerM.mem (.breaker (.report ticket (now_ms + get_ms) outcome))",
+     "  Http.HandlerM.mem (.breaker (.report ⟨0⟩ (now_ms + get_ms) outcome))"),
+    ("mirror memory: a step of the cache closes the breaker", "examples/mirror/Mirror/Web.lean",
+     "    | .cache op => let (r, c) := (Mem.cache String ByteArray cfg.cache).step s.cache op; "
+     "(r, { s with cache := c })",
+     "    | .cache op => let (r, c) := (Mem.cache String ByteArray cfg.cache).step s.cache op; "
+     "(r, { breaker := (Mem.breaker cfg.breaker).init, cache := c })"),
+    ("mirror memory: the breaker is stepped under the cache's config", "examples/mirror/Mirror/Config.lean",
+     "        failures := (← get \"MIRROR_BREAKER_FAILURES\" memConfig.breaker.failures",
+     "        failures := (← get \"MIRROR_CACHE_FILES\" memConfig.breaker.failures"),
     ("mirror key: a name that is no key is refused as if the breaker were open",
      "examples/mirror/Mirror/Web.lean",
      "  let some key := S3.Key.of? name | return noFile",
@@ -853,6 +863,10 @@ TESTED = {
     "mirror serve: an object larger than file_max_bytes is served":
         "as the mutant before: `performCall` is the IO adapter, so the served test puts an object "
         "one byte larger than `file_max_bytes` in the fake S3, and asks for `502`",
+    "mirror memory: the breaker is stepped under the cache's config":
+        "which variable a setting is read from is the environment's reader, which no theorem "
+        "states (the theorems hold under every config): the config tests read each variable at "
+        "and one past its bounds",
     "counter increment: the page answered at the limit has no element the form's htmx targets":
         "a view's markup has no theorem: that each `hx-target` id is on the page it is rendered "
         "on is `Page.missingTargets`, which the test asks of the page answered at the limit",
@@ -889,11 +903,11 @@ def declaration(lines, number):
 
 
 def build_verdict(code, out, limit_s, read=lambda path: []):
-    """How a build of a mutant ended: `passed`; `proved` at a Lean error in `Proofs/`, with the
-    first place and each declaration that stopped building (`read` gives a file's lines);
-    `tested` at one in `Tests/`; `invalid` at one in the application's own code; and `error`
-    when the build fails with no Lean error at a line or for a reason of the machine, which is
-    no kill."""
+    """How a build of a mutant ended: `passed`; `proved` at a Lean error in `Proofs/` or in a
+    theorem of the application's own code, with the first place and each declaration that
+    stopped building (`read` gives a file's lines); `tested` at one in `Tests/` only; `invalid`
+    at one in the application's own code outside a theorem; and `error` when the build fails
+    with no Lean error at a line or for a reason of the machine, which is no kill."""
     if code is None:
         return "error", f"the build had not ended after {limit_s} s"
     if code == 0:
@@ -907,14 +921,19 @@ def build_verdict(code, out, limit_s, read=lambda path: []):
         errors = [t.strip() for t in out.splitlines() if "error" in t]
         return "error", ("the build failed with no Lean error at a line"
                          f" ({errors[0] if errors else 'nothing reported'})")
+    def proof(q, k):
+        return q.startswith("Proofs/") or (
+            not q.startswith("Tests/")
+            and declaration(read(q), k).split(" ", 1)[0] in ("theorem", "lemma"))
     for p, n in places:
-        if not p.startswith(("Proofs/", "Tests/")):
+        if not p.startswith("Tests/") and not proof(p, n):
             return "invalid", f"{p}:{n} does not build: it is no mutant"
-    p, n = places[0]
-    if not p.startswith("Proofs/"):
+    proofs = [(q, k) for q, k in places if proof(q, k)]
+    if not proofs:
+        p, n = places[0]
         return "tested", f"{p}:{n} does not build"
-    stopped = list(dict.fromkeys(declaration(read(q), k) for q, k in places
-                                 if q.startswith("Proofs/")))
+    p, n = proofs[0]
+    stopped = list(dict.fromkeys(declaration(read(q), k) for q, k in proofs))
     more = f", and {len(stopped) - 1} more ({', '.join(stopped[1:])})" if stopped[1:] else ""
     return "proved", f"{p}:{n}, {stopped[0]}{more}"
 

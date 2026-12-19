@@ -74,4 +74,15 @@ def cache (K V : Type) [BEq K] (cfg : Cache.Config) : Mem (Cache.Op K V) (List (
   init := []
   step := Cache.step cfg
 
+/-- **The cache never holds more than `capacity` entries**, in every state it reaches: the proof
+`Mem.keep` takes for a cache, here beside it so an application's executable code can give it. -/
+theorem Cache.preserves_bounded {K V : Type} [BEq K] {cfg : Cache.Config} :
+    (cache K V cfg).Preserves (fun s => s.length ≤ cfg.capacity) where
+  init := Nat.zero_le _
+  step s op hs := by
+    cases op with
+    | get now_ms key => exact Nat.le_trans (List.length_filter_le _ _) hs
+    | put now_ms key value => exact List.length_take_le _ _
+    | erase key => exact Nat.le_trans (List.length_filter_le _ _) hs
+
 end Lanes.Mem

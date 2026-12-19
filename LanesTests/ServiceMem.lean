@@ -29,9 +29,6 @@ def counter : Mem CountOp Nat where
     | .incr => (m + 1, m + 1)
     | .get => (m, m)
 
-/-- The application's memory: what `Http.Loopback`, the server and `Service.ofApp` keep. -/
-instance : Mem.Of CountOp Nat := ⟨counter⟩
-
 /-- Adds one to its instance's count, and finishes with the count it saw. -/
 def incr : Service.Program CounterDb String Unit Unit Nat CountOp :=
   .offload (.mem .incr) .done
@@ -79,18 +76,12 @@ def modelTests : List (String × Bool) :=
     [ .sometimes "a restart forgets one instance's memory and keeps the other's" fun s =>
         idle s && saw s == [1, 1, 2] && s.faults.restarts == 0
           && (app 3 2).memOf s 0 + (app 3 2).memOf s 1 == 2 ]
-  let both := Mem.both counter counter
-  let (a, m₁) := both.step both.init (.left .incr)
-  let (b, m₂) := both.step m₁ (.right .incr)
-  let (c, m₃) := both.step m₂ (.left .incr)
   [ ("Service.model: one instance keeps its memory between tasks", one.ok),
     ("Service.model: each of two instances keeps its own memory", two.ok),
     ("Service.model: a memory step is taken",
       (two.coverage.lookup "stepped").any (· > 0)),
     ("Service.model: a restart loses the memory of its instance", restarted.ok),
-    ("Service.model: a restart loses the memory of its instance alone", alone.ok),
-    ("Mem.both: each side steps its own memory",
-      a == 1 && b == 1 && c == 2 && m₃ == (2, 1)) ]
+    ("Service.model: a restart loses the memory of its instance alone", alone.ok) ]
 
 /-! ## Which instance, which task
 
@@ -195,7 +186,16 @@ def identityTests : List (String × Bool) :=
 
 /-! ## A handler's memory -/
 
-/-- One endpoint that counts its hits in the memory of the instance serving it. -/
+/-- A sub-router written with no memory (`Mem.None`), as in an application that keeps none. -/
+def pingSub : Http.SubRouter CounterDb String TokenCmd Unit Unit Empty Empty Unit :=
+  { name := "ping"
+    endpoints := [
+      Http.Endpoint.read "ping" (.get (.seg "ping")) .anon fun _ => do
+        let bytes ← Http.HandlerM.randomBytes 1
+        return Http.Response.text s!"pong {bytes.1.size}" 200 ] }
+
+/-- One endpoint that counts its hits in the memory of the instance serving it, and the ping
+sub-router lifted into the counting application (`SubRouter.mapMem`). -/
 def hitsRouter : Http.Router CounterDb String TokenCmd Empty Empty CountOp :=
   Http.Router.of [({
     name := "hits"
@@ -203,15 +203,18 @@ def hitsRouter : Http.Router CounterDb String TokenCmd Empty Empty CountOp :=
       Http.Endpoint.write "hit" (.post (.seg "hit")) .anon (policy := Http.RoutePolicy.api) fun _ => do
         let n ← Http.HandlerM.mem CountOp.incr
         return Http.Response.text s!"{n}" 200
-    ] } : Http.SubRouter CounterDb String TokenCmd Unit Unit Empty Empty Unit CountOp).mount]
+    ] } : Http.SubRouter CounterDb String TokenCmd Unit Unit Empty Empty Unit CountOp).mount,
+    (pingSub.mapMem Mem.None.elim).mount]
 
 def hit : Http.Request := { method := .post, path := ["hit"] }
+
+def ping : Http.Request := { method := .get, path := ["ping"] }
 
 def body (r : Http.Response) : String := (String.fromUTF8? r.body).getD ""
 
 def hitsSetup (requests instances : Nat) (faults : Service.Faults := {}) :=
   Service.ofApp tokenWrites hitsRouter CounterDb.empty (List.replicate requests hit) body
-    { faults, instances }
+    { faults, instances } (memory := counter)
 
 abbrev HitsSt := Service.State (Service.AppTask tokenWrites) CounterDb
   (Service.AppReply tokenWrites Empty) (Service.AppResult tokenWrites String) Unit Nat
@@ -228,16 +231,19 @@ def hitsIdle (s : HitsSt) : Bool := s.todo.isEmpty && s.tasks.isEmpty && s.lost.
 next answers two, and after a restart the count starts again. -/
 theorem loopback_steps_memory :
     let lb := Http.Loopback.ofSchema hitsRouter tokenWrites.commands.run CounterDb.empty
+      (memory := Mem.keep counter (Mem.preserves_true counter))
     let lb₁ := (lb.evalOffload (.mem CountOp.incr)).1
     (lb.evalOffload (.mem CountOp.incr)).2 = 1 ∧ (lb₁.evalOffload (.mem CountOp.incr)).2 = 2 ∧
       (lb₁.restart.evalOffload (.mem CountOp.incr)).2 = 1 := by
   simp only [Http.Loopback.evalOffload_mem, Http.Loopback.restart_memory, Http.Loopback.ofSchema_memory,
-    Mem.start, Mem.held, Mem.Held.step, Mem.Held.restart]
+    Mem.Kept.held, Mem.keep, Mem.held, Mem.Held.step, Mem.Held.restart]
   exact ⟨rfl, rfl, rfl⟩
 
 def routeTests : List (String × Bool) :=
   let lb := Http.Loopback.ofSchema hitsRouter tokenWrites.commands.run CounterDb.empty
+    (memory := Mem.keep counter (Mem.preserves_true counter))
   let (lb, first) := lb.send hit
+  let (lb, pinged) := lb.send ping
   let (lb, second) := lb.send hit
   let (_, fresh) := lb.restart.send hit
   let one := Check.search (Service.model (hitsSetup 2 1))
@@ -254,10 +260,50 @@ def routeTests : List (String × Bool) :=
     {} Service.Label.kind
   [ ("Loopback: a handler's memory step is kept for the next request",
       body first == "1" && body second == "2"),
+    ("SubRouter.mapMem: a route lifted from no memory answers, and the count goes on past it",
+      pinged.status == 200 && body pinged == "pong 1" && body second == "2"),
     ("Loopback.restart: the memory starts again", body fresh == "1"),
     ("Service.ofApp: a router's memory steps on one instance", one.ok),
     ("Service.ofApp: each instance of a router keeps its own memory", two.ok),
     ("Service.ofApp: a restart loses a router's memory", restarted.ok) ]
+
+/-! ## A route of one store in a memory of two -/
+
+/-- Two stores, named: the count, and whether the instance has met. -/
+inductive TwoOp : Type → Type where
+  | count {β : Type} (op : CountOp β) : TwoOp β
+  | met {β : Type} (op : ArriveOp β) : TwoOp β
+
+/-- Each operation steps the store it names and leaves the other as it was. -/
+def two : Mem TwoOp (Nat × Bool) where
+  init := (counter.init, arrived.init)
+  step s
+    | .count op => let (b, n) := counter.step s.1 op; (b, (n, s.2))
+    | .met op => let (b, m) := arrived.step s.2 op; (b, (s.1, m))
+
+/-- Counts twice and answers the count: a route written against the count alone. -/
+def countTwice : Http.RouteM.Of CounterDb String TokenCmd Empty Empty CountOp Nat :=
+  .offload (.mem .incr) fun _ => .offload (.mem .incr) .done
+
+/-- The two-store instance, with no routes. -/
+def twoLb : Http.Loopback CounterDb String TokenCmd Empty Empty TwoOp :=
+  Http.Loopback.ofSchema (Http.Router.of []) tokenWrites.commands.run CounterDb.empty
+    (memory := Mem.keep two (Mem.preserves_true two))
+
+/-- **A route of the count alone, mapped into the two stores (`RouteM.mapMem .count`), answers as
+it answers on the memory seen through `.count`** (`Loopback.runProgram_mapMem`). -/
+theorem countTwice_mapMem (r : Http.Router CounterDb String TokenCmd Empty Empty CountOp) :
+    (twoLb.runProgram (Http.RouteM.mapMem TwoOp.count countTwice)).2 =
+      (({ twoLb with router := r, memory := twoLb.memory.comap TwoOp.count } :
+        Http.Loopback CounterDb String TokenCmd Empty Empty CountOp).runProgram countTwice).2 := by
+  rw [Http.Loopback.runProgram_mapMem]
+
+def mapTests : List (String × Bool) :=
+  let (lb, n) := twoLb.runProgram (Http.RouteM.mapMem TwoOp.count countTwice)
+  let first : Http.RouteM.Of CounterDb String TokenCmd Empty Empty TwoOp Bool := .offload (.mem (.met .arrive)) .done
+  [ ("RouteM.mapMem: a route of one store steps that store", n == 2),
+    ("RouteM.mapMem: a route of one store leaves the other as it was",
+      (lb.runProgram first).2 && (twoLb.runProgram first).2) ]
 
 /-- The breaker and the cache at their bounds and one past them. -/
 def libraryTests : List (String × Bool) :=
@@ -297,6 +343,6 @@ def libraryTests : List (String × Bool) :=
     ("Mem.cache: a put replaces the key's value", get (put two 5 "a" 9) 6 "a" == some 9),
     ("Mem.cache: an erase forgets the key", get (c.step two (.erase "b")).2 3 "b" == none) ]
 
-def tests (_ : Unit) : List (String × Bool) := modelTests ++ identityTests ++ routeTests ++ libraryTests
+def tests (_ : Unit) : List (String × Bool) := modelTests ++ identityTests ++ routeTests ++ mapTests ++ libraryTests
 
 end LanesTests.ServiceMem

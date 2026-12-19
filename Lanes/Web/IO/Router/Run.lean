@@ -59,8 +59,8 @@ structure MemCell (L : Type → Type) where
   step : {β : Type} → L β → BaseIO β
 
 /-- The memory cell that keeps the state of `memory` in `ref`, which the process makes when it
-starts. -/
-def MemCell.ofRef {L : Type → Type} (memory : Mem.Held L) (ref : IO.Ref memory.M) :
+starts, at `Mem.init`. -/
+def MemCell.ofRef {L : Type → Type} (memory : Mem.Kept L) (ref : IO.Ref memory.M) :
     MemCell L :=
   { step := fun op => ref.modifyGet fun m => memory.mem.step m op }
 

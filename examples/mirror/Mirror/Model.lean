@@ -82,11 +82,11 @@ def get (name : String) : Http.Request := { method := .get, path := ["f", name] 
 def bytes (text : String) : ByteArray := text.toUTF8
 
 /-- The mirror as `Check.Service.model` runs it: `requests` through `Web.router` on `instances`
-instances, under `faults`, against a bucket holding `files`. -/
+instances, each keeping its memory under `cfg`, under `faults`, against a bucket holding `files`. -/
 def service (files : List (String × ByteArray)) (requests : List Http.Request)
-    (instances : Nat := 1) (faults : Service.Faults := {}) :=
+    (instances : Nat := 1) (faults : Service.Faults := {}) (cfg : MemConfig := memConfig) :=
   Service.ofApp writes router () requests Answered.of { faults, instances } (appBucket files)
-    fun d id => (bucketAnswers d id).map .route
+    (fun d id => (bucketAnswers d id).map .route) (memory cfg)
 
 /-- A state of `service`'s runs. -/
 abbrev State := Service.State (Service.AppTask writes) Unit (Service.AppReply writes MirrorReply)

@@ -99,7 +99,9 @@ Commands (the top-level write transactions):
 - `{{Name}}.Web.home_shows`: **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on any database, the page's handler for any request ends in a response, not a store fault, and its body is the page with the view of the count `readCount` reads from it, in the region `countId` that watches the request's own route.
   ```lean
   ∀ (db : {{Name}}.{{Name}}Db) (request : Lanes.Http.Request),
-    have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
+    have lb :=
+      Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db
+        (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.Kept.none;
     ∃ c,
       Lanes.Db.DbM.runQuery {{Name}}.readCount lb.moment db = Except.ok c ∧
         Except.map (fun x ↦ x.body)

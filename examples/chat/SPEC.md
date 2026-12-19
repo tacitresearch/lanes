@@ -151,7 +151,9 @@ Commands (the top-level write transactions):
 - `Chat.Web.home_shows`: **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on any database, the page's handler for any request ends in a response, not a store fault, and its body is the page with the lines `recentLines` reads from it, in the region `linesId` that watches the request's own route, and the form to say a line.
   ```lean
   ∀ (db : Chat.ChatDb) (request : Lanes.Http.Request),
-    have lb := Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db;
+    have lb :=
+      Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db
+        (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.Kept.none;
     ∃ ns,
       Lanes.Db.DbM.runQuery Chat.recentLines lb.moment db = Except.ok ns ∧
         Except.map (fun x ↦ x.body)
