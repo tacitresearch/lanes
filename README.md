@@ -222,7 +222,7 @@ the same slots (`docs/APP_LAYOUT.md`). Every package in `examples/` is standalon
 
 | Shape | What you build & verify | Example |
 | :--- | :--- | :--- |
-| **Store-less, session-cookie, or static site** | Zero DB (`App.Writes.unit`), typed routes, `Lanes.Html`, AEAD session cookies, static assets, `--export` HTML parity | `examples/site` |
+| **Store-less, session-cookie, or static site** | Zero DB (`App.Writes.unit`), typed routes, `Lanes.Html`, AEAD session cookies, static assets, pages cached by a CDN (`RoutePolicy.cache`: `Cache-Control`, ETag, `304`), `--export` HTML parity | `examples/site` |
 | **Minimal full-stack starter** | `lanes new` template: `live table`, `QueryM`/`TxnM`, `Find.Db` search, `Check.Service` model check, kernel invariant proof | `examples/counter` |
 | **Multi-replica live SSR app** | Read-your-writes `TxnM`, bounded table, stateless `/_lanes/live` SSE + HTMX, multi-replica catch-up model check | `examples/chat` |
 | **Transactional outbox, `--worker-only`, & CLI** | Lease-fenced workers, idempotency keys, sealed `App.withStore` CLI, proved at-most-once Stripe charging | `examples/payments` |
@@ -245,7 +245,7 @@ or the API docs search.
 | `docs/TUTORIAL.md` | End-to-end walkthrough: install `lanes`, scaffold, add a route & command, test, and prove |
 | `docs/COOKBOOK.md` | Copyable idioms: tables, queries, routes, auth, outbox workers, `Loopback` tests, and proofs |
 | `docs/APP_LAYOUT.md` | Application slots, import layering rules, and example layouts |
-| `docs/SCHEMA.md` & `docs/ROUTES.md` | `lanes_data` schemas, migrations, and typed routes, query params and opt-in public snapshots with per-endpoint reuse windows |
+| `docs/SCHEMA.md` & `docs/ROUTES.md` | `lanes_data` schemas, migrations, and typed routes, query params, typed HTTP caching (`Cache-Control`, ETag, `304`) and opt-in public snapshots with per-endpoint reuse windows |
 | `docs/FORMS.md` & `docs/LIVE.md` | `<Form>` + CSRF + HTMX, stateless `/_lanes/live` SSE, and WebSocket routes |
 | `docs/ARCHITECTURE.md` & `docs/DEPLOY.md` | Per-core event loop architecture, package layers, and production deployment |
 | `TRUST.md` & `oracles/README.md` | Complete claims ledger, unproved TCB line counts, assumptions, and differential oracles |

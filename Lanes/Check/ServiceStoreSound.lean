@@ -99,7 +99,7 @@ theorem UsesProgram.restProgram {h : CmdHandler S E Cmd} (mem : Mem L M) :
           | exact UsesProgram.restProgram mem seen (hu _)
           | exact UsesProgram.restProgram mem seen (hu.2 _)
 
-variable (app : Setup X S E Q A R D OE L M)
+variable (app : Setup X S E Q A R D OE L M) [BEq X]
 
 /-- The database a step leaves is the one it found, or the one a transaction of a task in
 flight, or of one not answered, commits from it. -/
@@ -124,7 +124,7 @@ theorem stepTask_commits {s s' : State X S A R D M} {i : Nat} {r : Running X S A
       | ok res =>
         obtain ⟨a, db', used⟩ := res
         exact .inr ⟨_, c, k, a, used, heq, by simp [Setup.commit, Setup.put, hrun]⟩
-    · exact .inl (storeFaults_db (lose := fun s => { s with lost := s.lost ++ [r] }) (fun _ => rfl) h)
+    · exact .inl (storeFaults_db (lose := State.lose r) (fun _ => rfl) h)
   · simp only [List.mem_cons, Prod.mk.injEq] at h
     rcases h with ⟨-, rfl⟩ | h
     · exact .inl rfl
@@ -142,7 +142,6 @@ theorem stepTask_commits {s s' : State X S A R D M} {i : Nat} {r : Running X S A
   · simp only [List.mem_singleton, Prod.mk.injEq] at h
     obtain ⟨-, rfl⟩ := h; exact .inl rfl
 
-variable [BEq X]
 
 theorem next_commits {s s' : State X S A R D M} {l : Label X A OE} (h : (l, s') ∈ app.next s) :
     s'.db = s.db ∨ s'.db = DbState.clearUnlogged s.db ∨
@@ -151,7 +150,7 @@ theorem next_commits {s s' : State X S A R D M} {l : Label X A OE} (h : (l, s') 
         app.left r = .txn c k ∧ c.run moment (ids firstId) 0 s.db = .ok (a, s'.db, used) := by
   simp only [Setup.next, List.mem_append] at h
   rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
-  · obtain ⟨_, _, -, -, ⟨-, rfl⟩ | ⟨-, -, rfl⟩⟩ := (mem_startSteps app).mp h <;> exact .inl rfl
+  · obtain ⟨_, _, -, ⟨-, -, rfl⟩ | ⟨-, -, -, rfl⟩⟩ := (mem_startSteps app).mp h <;> exact .inl rfl
   · simp only [Setup.taskSteps, List.mem_flatMap] at h
     obtain ⟨⟨r, i⟩, -, h⟩ := h
     rcases stepTask_commits app h with hdb | ⟨β, c, k, a, used, heq, hrun⟩

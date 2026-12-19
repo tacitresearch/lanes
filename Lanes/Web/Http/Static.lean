@@ -140,11 +140,35 @@ def url (a : Asset) : String :=
 
 end Asset
 
-/-- Whether an `If-None-Match` header value matches `etag` (exact, weak `W/` prefix, or `*`). -/
-private def matchesEtag (header etag : String) : Bool :=
-  header == etag || (header.splitOn ",").any fun part =>
-    let item := part.trimAscii.toString
-    item == "*" || item == etag || item == "W/" ++ etag
+/-- Whether an `If-None-Match` header value matches `etag` (exact, weak `W/` prefix, in a list of
+quoted entity tags, or the whole value `*`): the
+weak comparison RFC 9110 §13.1.2 asks of `If-None-Match`, for static assets and for the routes that
+declare a `Freshness` (`Cache.revalidate`) alike. -/
+def matchesEtag (header etag : String) : Bool :=
+  header == etag || header.trimAscii.toString == "*" || (etagList header.toList).contains etag
+where
+  /-- The rest of a quoted entity tag after its opening quote: its opaque characters, commas
+  included, and what follows its closing quote; `none` when it is not closed. -/
+  quoted : List Char → Option (List Char × List Char)
+    | [] => none
+    | '"' :: rest => some ([], rest)
+    | c :: rest => (quoted rest).map fun (q, r) => (c :: q, r)
+  /-- The entity tags of an `If-None-Match` list (RFC 9110 §8.8.3: `[W/]"opaque"`, separated by
+  commas and blanks, a comma inside the quotes being part of the tag), each with its `W/` dropped
+  and its quotes kept, up to the first item that is not one. -/
+  etagList (cs : List Char) : List String := go cs.length cs
+  go : Nat → List Char → List String
+    | 0, _ | _, [] => []
+    | n + 1, c :: rest =>
+      if c == ' ' || c == '\t' || c == ',' then go n rest
+      else
+        let opened := match c :: rest with
+          | 'W' :: '/' :: '"' :: r => some r
+          | '"' :: r => some r
+          | _ => none
+        match opened.bind quoted with
+        | some (q, r) => ("\"" ++ String.ofList q ++ "\"") :: go n r
+        | none => []
 
 /-- Whether `If-Modified-Since` shows the asset (`lmUnix_s`) has not been modified since the
 client's cached copy. -/

@@ -82,6 +82,38 @@ optional `Query` argument for typed query parameters (`Query.optInt64 "after"`, 
 `Query.map`). `Route.under segs r` moves a route under a sub-router's prefix and keeps its links
 (`Http.Route.under_link`). `Route.catchAllGet p` captures every remaining segment.
 
+## Caching a response
+
+A route says what a cache may keep of its answers with `RoutePolicy.cache`, a `Freshness`:
+`.noStore`, `.privateFor maxAge_s` (the browser's cache only), or `.publicFor maxAge_s shared_s?`
+(any cache, a CDN's too, for `shared_s` when given). Declare it on the endpoint's policy, or on a
+sub-router's `defaultPolicy` for its routes that give no policy of their own: an endpoint's
+`policy` replaces the default whole, and `Endpoint.static` gives its own, so static assets keep
+their `Cache-Control` and ETag (`Static.Asset`):
+
+```lean
+def subRouter : Http.SubRouter Unit Empty Db.NoCmd where
+  name := "site"
+  defaultPolicy := some { cache := some (.publicFor 60 (some 600)) }
+  endpoints := [.read "home" Routes.home .anon fun _ => return .html page]
+```
+
+The router writes `Cache-Control` from it (`Freshness.render`, in place of any the handler wrote),
+in pure code that `Http.Loopback` and the server both run, after the sub-router's middleware:
+
+- A `200` that a cache keeps gets the strong ETag of its body, on `GET` and `HEAD`; a request whose
+  `If-None-Match` names it (as `W/` or not, in a list of quoted tags across one or more lines, or the whole value `*`) is answered `304` with the same
+  headers and no body. A stream's head, an answer whose handler gave no body, gets `Cache-Control`
+  and no ETag, whatever body middleware gives it.
+- A public answer is sent as private (`private, max-age` of the same age) from an endpoint that is
+  not `.anon`, or to a request with a `Cookie` or `Authorization` header. An answer a cache keeps carries `Vary: Cookie, Authorization`, so a shared cache gives a public
+  one only to a request with neither, and a browser does not reuse a private one after a log-out.
+- An answer that sets a cookie, or is not a `200`, is sent `no-store`.
+
+A route that declares nothing (`cache := none`, the default) keeps the handler's own headers.
+`Cache.mapResponse_safe` and `SubRouter.mountEndpoint_cacheSafe` prove the safety rules,
+`Cache.answer_notModified` and `Cache.answer_full` the `304` and the full answer.
+
 ## Sharing a public read
 
 For a fixed anonymous GET whose entire handler is one query and a request-independent
@@ -97,12 +129,14 @@ and literal path, including expired entries until replacement or site shutdown.
 Each cached response includes its headers and up to 1 MiB of body data.
 The body limit excludes headers and references held by in-flight requests.
 
-Use only for data that every caller can read. Declare `cache-control: public, max-age=1`
-on a 200 response of at most 1 MiB with only content-type, cache-control and explicitly
-listed lowercase x- metadata headers. Never opt in if a handler, middleware or response
+Use only for data that every caller can read. The endpoint declares a public freshness
+(`cache := some (.publicFor 1)`, see above), and a 200 response of at most 1 MiB is shared
+when its headers are only content-type and those the cache writes (cache-control, etag, vary)
+and explicitly listed lowercase x- metadata headers. Never opt in if a handler, middleware or response
 depends on the caller, headers, origin, tenant, or credentials. Cookies, authorization,
-cache-control requests, bodies and query parameters bypass sharing.
+cache-control and if-none-match requests, bodies and query parameters bypass sharing.
 The server window does not change client caching. The original response retains its
-HTTP directive and all shared responses carry no-store.
+HTTP directive and all shared responses carry no-store: the one exception to the
+`Cache-Control` a route declares, since a shared response is up to a window old.
 The server still runs route and rate checks. The loopback model executes the original
 query each time, so test freshness and coalescing on a live server.

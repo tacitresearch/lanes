@@ -235,7 +235,7 @@ def breakerCheck : IO Testing.Result := do
     (safety 4 ++
       [ .sometimes "the cache serves a file" fun s => (answered s).any (·.cache == some "hit"),
         .sometimes "the breaker refuses a request" fun s => (answered s).any (·.status == 503) ])
-    { constraint := fun s => s.tasks.length ≤ 3, states_max := 500_000 } Service.Label.kind
+    { constraint := fun s => s.tasks.length ≤ 3, states_max := 1_500_000 } Service.Label.kind
   return .check "mirror in the service model, one instance: every file served is one the bucket \
     was sent, and a file from the cache and a request the breaker refuses make no call, with \
     requests three at a time and three calls unanswered"
