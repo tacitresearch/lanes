@@ -230,6 +230,36 @@ byte. -/
 def instancesChecked :=
   service [("a", bytes "A"), ("b", ⟨#[0xff, 0xfe]⟩)] [get "a", get "a", get "b"] 2 { restarts := 1 }
 
+/-- The breaker opened by one call the bucket leaves unanswered, as `ticks` reads it. -/
+def openedByOne : MemConfig := { memConfig with breaker := { memConfig.breaker with failures := 1 } }
+
+/-- Three requests for `a` on one instance, with one call the bucket does not answer and one
+restart, while the clock moves past the cache's time and past the breaker's: a file may expire
+from the cache, and the breaker may let one call try the bucket. -/
+def clockChecked :=
+  service [("a", bytes "A")] (List.replicate 3 (get "a")) 1 { callUnknowns := 1, restarts := 1 }
+    openedByOne (ticks openedByOne)
+
+def clockCheck : IO Testing.Result := do
+  let report := Check.search (Service.model clockChecked)
+    (safety 3 ++
+      [ .sometimes "a file the cache holds expires: the clock passes its time" fun s =>
+          (clockChecked.memOf s 0).cache.any fun e => e.key == "a" && e.until_ms ≤ s.now_ms,
+        .sometimes "past the cache's time, a request fetches the file from the bucket and \
+            caches it anew" fun s =>
+          (clockChecked.memOf s 0).cache.any fun e =>
+            e.key == "a" && openedByOne.cache.ttl_ms < e.until_ms,
+        .sometimes "the breaker, open past its time, lets one call try the bucket" fun s =>
+          match (clockChecked.memOf s 0).breaker.phase with
+          | .trying _ => true
+          | _ => false ])
+    { states_max := 500_000 } Service.Label.kind
+  return .check "mirror in the service model, with the clock: every file served is one the \
+    bucket was sent, and the calls are no more than the requests not served from the cache nor \
+    refused, while a file expires from the cache and the breaker tries the bucket again, with a \
+    call unanswered and a restart"
+    report (report.render (fun s => reprStr (answered s)) Service.Label.kind)
+
 def breakerCheck : IO Testing.Result := do
   let report := Check.search (Service.model breakerChecked)
     (safety 4 ++
@@ -261,4 +291,4 @@ def main (args : List String) : IO UInt32 :=
   Lanes.Testing.run args
     [ .build "the proofs and their axiom gate" ["Proofs.Axioms"],
       .tests [pure loopback, pure configured, live],
-      .checks [breakerCheck, instancesCheck] ]
+      .checks [breakerCheck, instancesCheck, clockCheck] ]
