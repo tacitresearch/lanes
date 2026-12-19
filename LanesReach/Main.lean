@@ -768,7 +768,8 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
           ++ "a memory when `main` starts two (operations compared as Lean does; of two "
           ++ "constants, or of one at two configurations) or which one it starts was not read (one "
           ++ "passed to a function too), or by "
-          ++ "none; none; or not read",
+          ++ "none, with which memory `main` starts marked as there too; operations under another "
+          ++ "name read as those (`Mem.None` as none); none; or not read",
           let fx := "LanesReach.Fixture.Memory"
           let kept := ", each instance's own and lost when it restarts; kept within by "
           let one := "**of one memory only**, not of every configuration"
@@ -799,6 +800,11 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
             "  - It has no route.",
             "  - Its process memory was not read: its type did not reduce.",
             "  - It has no route.",
+            s!"  - Process memory: `{fx}.KnotOp`, its stores `pull`, holding `Nat`, each instance's "
+              ++ "own and lost when it restarts; **no gated theorem says what it keeps within** "
+              ++ "(`Mem.Preserves`); **`main` starts more than one memory of these operations: which "
+              ++ "one this router is served with was not read**",
+            "  - It has no route.",
             s!"  - Process memory: `{fx}.LevelOp`, its stores `read`, holding `Nat`{kept}"
               ++ s!"`{fx}.level_preserves`; **`main` starts more than one memory of these "
               ++ "operations: which one this router is served with was not read**",
@@ -807,6 +813,13 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
               ++ s!"`{fx}.pile_preserves` ({one}); **which memory `main` starts was not read**",
             "  - It has no route.",
             "  - Process memory: none",
+            "  - It has no route.",
+            "  - Process memory: none",
+            "  - It has no route.",
+            s!"  - Process memory: `{fx}.TallyAlias`, its stores `read`, holding `Nat`{kept}"
+              ++ s!"`{fx}.tally_preserves` ({one}), `{fx}.tallyAlias_preserves` ({one}); **`main` "
+              ++ "starts more than one memory of these operations: which one this router is served "
+              ++ "with was not read**",
             "  - It has no route.",
             s!"  - Process memory: `{fx}.ShadeOp`, its stores `read`, each instance's own and lost "
               ++ s!"when it restarts; kept within by `{fx}.shade_unit_preserves` (**of memories "
@@ -819,7 +832,8 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
               ++ "with was not read**",
             "  - It has no route.",
             s!"  - Process memory: `{fx}.TickOp`, its stores `tick`, each instance's own and lost when "
-              ++ "it restarts; **no gated theorem says what it keeps within** (`Mem.Preserves`)",
+              ++ "it restarts; **no gated theorem says what it keeps within** (`Mem.Preserves`); "
+              ++ "**which memory `main` starts was not read**",
             "  - It has no route.",
             s!"  - Process memory: `{fx}.TimeOp`, its stores `now`{kept}`{fx}.clock_preserves` "
               ++ s!"({one}); **which memory `main` starts was not read**"]),

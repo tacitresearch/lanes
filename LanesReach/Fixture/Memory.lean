@@ -9,8 +9,9 @@ theorem of one memory only, of two memories `main` starts; one of a memory `main
 configurations, and one two helpers start at a variable each; one kept by a theorem of the
 memories a binder makes, by one of memories holding a state `main` starts none of, one under another name for the state it
 starts, and one of a state its binder picks; one started through a helper of any
-state; one started twice, once under another name for its operations; one started once through a
-function; one by a theorem whose memory `main` starts is not read; one by none; one whose type
+state; one started twice, once under another name for its operations, and one whose type names
+them by that name; one started once through a function; one no theorem keeps that `main` starts at
+two configurations; one under another name for no memory; one by a theorem whose memory `main` starts is not read; one by none; one whose type
 does not reduce; and one that keeps none. -/
 
 namespace LanesReach.Fixture.Memory
@@ -199,6 +200,17 @@ def bareStart (start : {Op : Type → Type} → {M : Type} → Mem Op M → Mem.
 alone. -/
 def bareStarts : List (Mem.Held PileOp) := bareStart @Mem.held
 
+/-- The operations of a knot no theorem keeps, which `main` starts at two configurations. -/
+inductive KnotOp : Type → Type where
+  | pull : KnotOp Nat
+
+/-- A knot. -/
+def knot (n : Nat) : Mem KnotOp Nat :=
+  { init := n, step := fun k op => match op with | .pull => (k, k) }
+
+/-- Another name for no memory. -/
+abbrev NoMemory := Mem.None
+
 /-- The operations of a clock no theorem keeps. -/
 inductive TickOp : Type → Type where
   | tick : TickOp Nat
@@ -241,6 +253,15 @@ def timed : Http.Router Unit Empty Db.NoCmd Empty Empty TimeOp := Http.Router.of
 /-- A router whose memory no theorem keeps. -/
 def ticked : Http.Router Unit Empty Db.NoCmd Empty Empty TickOp := Http.Router.of []
 
+/-- A router whose memory no theorem keeps, which `main` starts at two configurations. -/
+def knotted : Http.Router Unit Empty Db.NoCmd Empty Empty KnotOp := Http.Router.of []
+
+/-- A router whose operations are named by another name, whose stores are theirs. -/
+def renamed : Http.Router Unit Empty Db.NoCmd Empty Empty TallyAlias := Http.Router.of []
+
+/-- A router that keeps no memory, under another name for none. -/
+def quiet : Http.Router Unit Empty Db.NoCmd Empty Empty NoMemory := Http.Router.of []
+
 /-- A router that keeps no memory. -/
 def plain : Http.Router Unit Empty Db.NoCmd Empty Empty := Http.Router.of []
 
@@ -262,6 +283,8 @@ def start : List Unit :=
     (fun _ => ()) (Mem.held (gauge 100)), (fun _ => ()) leveled, (fun _ => ()) (startLevel 1),
     (fun _ => ()) (startLevelAgain 2), (fun _ => ()) shaded, (fun _ => ()) (startShade shade),
     (fun _ => ()) tallied, (fun _ => ()) (Mem.held tally), (fun _ => ()) (Mem.held tallyAlias),
-    (fun _ => ()) piled, (fun _ => ()) (Mem.held pile), (fun _ => ()) ([pile].map Mem.held)]
+    (fun _ => ()) piled, (fun _ => ()) (Mem.held pile), (fun _ => ()) ([pile].map Mem.held),
+    (fun _ => ()) knotted, (fun _ => ()) (Mem.held (knot 1)), (fun _ => ()) (Mem.held (knot 2)),
+    (fun _ => ()) renamed, (fun _ => ()) quiet]
 
 end LanesReach.Fixture.Memory

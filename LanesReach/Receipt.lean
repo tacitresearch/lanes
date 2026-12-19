@@ -621,7 +621,8 @@ def concludesPreservesIn (env : Environment) (ops type : Expr) : IO (Option Kept
   return (← runMeta env (concludesPreserves ops type)).join
 
 /-- What the router or sub-router `c` keeps in process memory: from the operations its type names
-(`L`, its last argument), none for `Mem.None`, else those operations, their stores, and the
+(`L`, its last argument), none for `Mem.None` (under any name), else those operations, their
+stores (the constructors of the inductive type they reduce to), and the
 theorems of `gated` that conclude a `Mem.Preserves` of a memory of them (`concludesPreserves`).
 `none` when its type was not read. -/
 private def memoryOf (c : Name) (gated : List Name) : MetaM (Option (Option MemLine)) := do
@@ -633,9 +634,10 @@ private def memoryOf (c : Name) (gated : List Name) : MetaM (Option (Option MemL
       let some unfolded ← Meta.unfoldDefinition? ty | return none
       ty := unfolded
     let some ops := ty.getAppArgs.back? | return none
-    if ops.isConstOf `Lanes.Mem.None then return some none
+    -- Operations are read as Lean reads them, so another name for none or for an inductive type is it.
+    if ← Meta.isDefEq ops (mkConst `Lanes.Mem.None) then return some none
     let env ← getEnv
-    let stores := match ops.getAppFn.constName?.bind env.find? with
+    let stores := match (← Meta.whnf ops).getAppFn.constName?.bind env.find? with
       | some (.inductInfo i) => i.ctors.map (·.componentsRev.head!)
       | _ => []
     let mut keptBy := []
@@ -848,8 +850,8 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
       let kept := if line.keptBy.isEmpty then
           "**no gated theorem says what it keeps within** (`Mem.Preserves`)"
         else "kept within by " ++ ", ".intercalate keptBy.toList
-      let unread := if line.keptBy.isEmpty then ""
-        else if !read then "; **which memory `main` starts was not read**"
+      -- Which memory `main` starts is a gap whether or not a theorem keeps one.
+      let unread := if !read then "; **which memory `main` starts was not read**"
         else if several then "; **`main` starts more than one memory of these operations: which \
           one this router is served with was not read**"
         else ""
