@@ -768,6 +768,60 @@ def liveOriginEnforcement : IO (List (String × Bool)) := do
     server.stop.block
     throw e
 
+/-- The session cookie of `sessionRouter`. -/
+def sessionCookie : SealedCookie String :=
+  { box := ⟨{ name := "live-session" }⟩, name := "session", secure := false, lifetime := .maxAge 3600 }
+
+/-- `note` under a cookie session scheme, so the router reads a request's session from its cookie
+(`Router.sessionOf`). -/
+def sessionRouter (keys : Auth.Keys) : Router LiveNotesDb String (TxnM LiveNotesDb String) :=
+  let sub : SubRouter LiveNotesDb String (TxnM LiveNotesDb String) String Unit Empty Empty String :=
+    { name := "main"
+      auth := Auth.cookieScheme sessionCookie keys origin id (fun _ u => u) (.pure some)
+      endpoints := [
+        Endpoint.read "note" (Route.get ("notes" /> .slug)) .anon (policy := some { csrf := false, securityHeaders := false })
+          (fun r =>
+            match r.captures.text.toInt? with
+            | some i =>
+              HandlerM.live r.request (readQ (Int64.ofInt i)) fun
+                | .ok (a, _) => return Response.text s!"{a.map (·.body)}"
+                | .error e => return Response.text e 500
+            | none => return Response.text "not found\n" 404)] }
+  Router.of [sub.mount]
+
+/-- With no `Live.Options.sessionOf` of the app's own, the server binds a watch token minted for a
+page fetched under a session cookie its router's scheme verifies to that session
+(`Router.liveOptions`): the token subscribes under that session, and is refused without it or under
+another. -/
+def sessionBinding : IO (List (String × Bool)) := do
+  let mem ← Memory.Database.new (begin := some ⟨0, by decide⟩)
+  let .ok () ← mem.declareSchema LiveNotesDb.schema
+    | return [("live session: declares schema", false)]
+  let keys : Auth.Keys := { current := ⟨0, Hmac.Key.of key⟩ }
+  let server ← Http.serve
+    (Site.serve (sessionRouter keys) (mem.store LiveNotesDb String [lanes_live_notes.table.name]) id
+      (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000 }
+                 announcements := some mem.announcements }))
+    { port := 0, cores := 1, poll_ms := 20 }
+  let port := server.port
+  try
+    let now_s := (← Clock.wallMs) / 1000
+    let session (claim : String) : List (String × String) :=
+      ((sessionCookie.make keys now_s 3600 claim).map fun c => (c.name, c.value)).toList
+    let page ← get port ["notes", "1"] [("cookie", cookieHeader (session "ada"))]
+    let tok := (page.header? Live.tokenHeader).getD ""
+    let same ← Testing.Live.post port origin (.create [{ id := 0, token := tok }]) (session "ada")
+    let none ← Testing.Live.post port origin (.create [{ id := 0, token := tok }])
+    let other ← Testing.Live.post port origin (.create [{ id := 0, token := tok }]) (session "bob")
+    server.stop.block
+    return [
+      ("live session: with no sessionOf of the app's own, a token minted for a page fetched under a session cookie the router's scheme verifies subscribes under that session, and is refused with 403 without one or under another",
+        !(session "ada").isEmpty && !tok.isEmpty
+          && same.status == 200 && none.status == 403 && other.status == 403) ]
+  catch e =>
+    server.stop.block
+    throw e
+
 /-- 2-instance stateless Live test: Instance A mints an authenticated `__lanes_live` cookie scoped
 strictly to `Path=/_lanes/live` on `POST /_lanes/live`. On Instance B (zero shared RAM, sharing
 only `Auth.Keys` and the DB), `POST /_lanes/live` (`upsert` and `remove`) returns `404` when the
@@ -885,6 +939,6 @@ def live : IO (List (String × Bool)) := do
   discard <| mem.declareSchema LiveNotesDb.schema
   let base ← serving "live serve" (mem.store LiveNotesDb String [lanes_live_notes.table.name]) mem.announcements 300
   return base ++ (← pushNotifyAndDisconnect) ++ (← clientShare) ++ (← liveOriginEnforcement)
-    ++ (← statelessMultiInstance)
+    ++ (← sessionBinding) ++ (← statelessMultiInstance)
 
 end LanesTests.LiveServe

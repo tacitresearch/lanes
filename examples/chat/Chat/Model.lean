@@ -16,7 +16,8 @@ def routes (config : Config) : Service.Routes ChatDb ChatError Cmd Unit Unit whe
 given the token a server with those keys mints. -/
 def route {R : Type} (config : Config) (origin : String) (observe : Http.Response → R) (request : Http.Request)
     (keys : Option Auth.Keys := none) : Workflow ChatDb ChatError Unit Unit R :=
-  ((keys.map fun keys => (routes config).serving {} keys 0 request).getD (routes config)).decide (Web.router origin) observe request
+  let router := Web.router origin
+  ((keys.map fun keys => (routes config).serving (router.liveOptions {}) keys 0 request).getD (routes config)).decide router observe request
 
 /-- What a window asks of the room over HTTP. -/
 inductive Ask where

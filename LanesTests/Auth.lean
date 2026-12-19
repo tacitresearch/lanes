@@ -601,7 +601,19 @@ def schemeTests : List (String × Bool) :=
     { method := .get, path := [], arrived_ms := 150_000,
       headers := (tok.map fun t => ("authorization", s!"Bearer {t}")).toList }
   let bExpReq : Request := { bReq with arrived_ms := 200_000 }
-  [ ("scheme: cookieScheme extracts sealed cookie, sets .cookie source and CSRF token, rejects expired",
+  let mountOf (name : String) (auth : AuthScheme AuthTestDb String String) :
+      Mounted AuthTestDb String (Db.TxnM AuthTestDb String) :=
+    SubRouter.mount ({ name, auth, endpoints := [] } :
+      SubRouter AuthTestDb String (Db.TxnM AuthTestDb String) String Unit Empty Empty String)
+  let both : Router AuthTestDb String (Db.TxnM AuthTestDb String) :=
+    Router.of [mountOf "api" bScheme, mountOf "web" cScheme]
+  [ ("scheme: a router reads a request's session from the first sub-router whose scheme verifies a session cookie; a bearer header, an expired cookie or no cookie scheme reads none",
+      both.sessionOf cReq == some "ada" && both.sessionOf bReq == none
+        && both.sessionOf cExpReq == none && (Router.of [mountOf "api" bScheme]).sessionOf cReq == none),
+    ("scheme: live options under a router bind a token to the app's own sessionOf first, else the router's",
+      (both.liveOptions {}).sessionOf cReq == some "ada" && (both.liveOptions {}).sessionOf bReq == none
+        && (both.liveOptions { sessionOf := fun _ => some "app" }).sessionOf cReq == some "app"),
+    ("scheme: cookieScheme extracts sealed cookie, sets .cookie source and CSRF token, rejects expired",
       match cScheme.authenticate cReq with
       | some a =>
         a.user == "ada" && a.source == .cookie "ada" && Auth.checkForm keys "ada" a.csrfToken

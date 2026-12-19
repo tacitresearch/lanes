@@ -527,6 +527,18 @@ lanes_gate [
   Lanes.Http.Live.next_some
 ]
 
+-- Lanes.Web.Http.Router.Endpoint
+lanes_gate [
+  Lanes.Http.SubRouter.mount_sessionOf_cookie,
+  Lanes.Http.Router.sessionOf_cookie
+]
+
+-- Lanes.Web.LiveState
+lanes_gate [
+  Lanes.Http.Router.liveOptions_sessionOf_given,
+  Lanes.Http.Router.liveOptions_sessionOf_router
+]
+
 -- Lanes.Web.LiveStateSound
 lanes_gate [
   Lanes.Http.Live.StreamTable.undoUpsert_other,

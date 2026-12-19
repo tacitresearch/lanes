@@ -930,6 +930,10 @@ structure Mounted (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
   name : String
   endpoints : List (MountedEndpoint S E Cmd C A L)
   endpoints_under : ∀ ep ∈ endpoints, ep.subRouter = name
+  /-- The session key its auth scheme reads from a request (`AuthScheme.extract`, then
+  `AuthenticatedAs.sessionKey?`): a session cookie the scheme verifies, `none` for a bearer header
+  or no credential. `Router.sessionOf` asks each sub-router in turn. -/
+  sessionOf : Request → Option String
 
 /-- Erase `U`, `Cred`, and `Env` from a `SubRouter`, proving body-limit, auth, CSRF, and AuthZ
 enforcement (both pure and DB-backed `AuthResolver`) once for every mounted endpoint: what
@@ -940,7 +944,23 @@ def SubRouter.mount {S E : Type} [DbState S] {Cmd : Type → Type v} {U Env C A 
     endpoints_under := fun ep hep => by
       simp only [List.mem_map] at hep
       obtain ⟨_, _, rfl⟩ := hep
-      rfl }
+      rfl
+    sessionOf := fun req => (sub.auth.extract req).bind (·.sessionKey?) }
+
+/-- A mounted sub-router reads a request's session key as its auth scheme does. -/
+@[simp] theorem SubRouter.mount_sessionOf {S E : Type} [DbState S] {Cmd : Type → Type v}
+    {U Env C A Cred : Type} {L : Type → Type} (sub : SubRouter S E Cmd U Env C A Cred L)
+    (req : Request) : sub.mount.sessionOf req = (sub.auth.extract req).bind (·.sessionKey?) := rfl
+
+/-- A mounted sub-router whose auth scheme verifies a session cookie in `req` reads that
+cookie's session key. -/
+theorem SubRouter.mount_sessionOf_cookie {S E : Type} [DbState S] {Cmd : Type → Type v}
+    {U Env C A Cred : Type} {L : Type → Type} (sub : SubRouter S E Cmd U Env C A Cred L)
+    {req : Request} {cred : Cred} {key : String}
+    (h : sub.auth.verify (req.arrived_ms / 1000) req = some ⟨cred, .cookie key⟩) :
+    sub.mount.sessionOf req = some key := by
+  simp only [mount_sessionOf, AuthScheme.extract, h, Option.map_some, Option.bind_some,
+    AuthenticatedAs.sessionKey?, Auth.Source.sessionKey?]
 
 /-- Unified application router composed from mounted `SubRouter`s, with trusted-proxy resolution,
 trailing-slash policy (`strict | strip | redirect`), CORS, rate-limiting, `Accept`-negotiated
@@ -1002,6 +1022,31 @@ def of {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type �
     (rateLimit : Option RateLimitPolicy := none)
     (liveCheckSession : Option (String → QueryM S E Bool) := none) : Router S E Cmd C A L :=
   { subs, proxy, trailingSlash, cors, rateLimit, liveCheckSession }
+
+/-- The session key of `req` as the first of its sub-routers whose auth scheme finds one reads
+it (`Mounted.sessionOf`): what the server binds a live watch token to, after any
+`Live.Options.sessionOf` the app gives (`Router.liveOptions`). -/
+def sessionOf {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) (req : Request) : Option String :=
+  router.subs.findSome? (·.sessionOf req)
+
+@[simp] theorem sessionOf_of {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    {L : Type → Type} (subs : List (Mounted S E Cmd C A L)) (proxy : TrustedProxyConfig)
+    (trailingSlash : TrailingSlashPolicy) (cors : Option Cors.Config)
+    (rateLimit : Option RateLimitPolicy) (liveCheckSession : Option (String → QueryM S E Bool))
+    (req : Request) :
+    (Router.of subs proxy trailingSlash cors rateLimit liveCheckSession).sessionOf req =
+      subs.findSome? (·.sessionOf req) := rfl
+
+/-- A router whose first sub-router's auth scheme verifies a session cookie in `req` reads that
+cookie's session key. -/
+theorem sessionOf_cookie {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    {L : Type → Type} {U Env Cred : Type} (router : Router S E Cmd C A L)
+    (sub : SubRouter S E Cmd U Env C A Cred L) (rest : List (Mounted S E Cmd C A L))
+    (hsubs : router.subs = sub.mount :: rest) {req : Request} {cred : Cred} {key : String}
+    (h : sub.auth.verify (req.arrived_ms / 1000) req = some ⟨cred, .cookie key⟩) :
+    router.sessionOf req = some key := by
+  simp only [sessionOf, hsubs, List.findSome?_cons, SubRouter.mount_sessionOf_cookie sub h]
 
 /-- Whether no two of `names` are one. -/
 def distinctNames : List String → Bool

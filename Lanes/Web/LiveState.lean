@@ -631,3 +631,42 @@ def disconnect (st : StreamTable) (headId : ReqId) : Option Nat × StreamTable :
 end StreamTable
 
 end Lanes.Http.Live
+
+namespace Lanes.Http.Router
+
+universe v
+
+open Lanes.Db
+
+/-- `opts` as the server runs `/_lanes/live` under `router` (`Live.Shell.start`): a request's
+session is what `opts.sessionOf` finds, else what `router.sessionOf` finds, so a watch token minted
+for a signed-in page is bound to its session with no wiring by the app. -/
+def liveOptions {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) (opts : Live.Options) : Live.Options :=
+  { opts with sessionOf := fun req => (opts.sessionOf req).or (router.sessionOf req) }
+
+@[simp] theorem liveOptions_sessionOf {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    {L : Type → Type} (router : Router S E Cmd C A L) (opts : Live.Options) (req : Request) :
+    (router.liveOptions opts).sessionOf req = (opts.sessionOf req).or (router.sessionOf req) := rfl
+
+/-- The session the app's own `Live.Options.sessionOf` finds is the one a token is bound to. -/
+theorem liveOptions_sessionOf_given {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    {L : Type → Type} (router : Router S E Cmd C A L) {opts : Live.Options} {req : Request}
+    {key : String} (h : opts.sessionOf req = some key) :
+    (router.liveOptions opts).sessionOf req = some key := by
+  simp only [liveOptions_sessionOf, h, Option.some_or]
+
+/-- Where the app's own `Live.Options.sessionOf` finds none, a token is bound to the session the
+router's auth schemes read (`Router.sessionOf`). -/
+theorem liveOptions_sessionOf_router {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    {L : Type → Type} (router : Router S E Cmd C A L) {opts : Live.Options} {req : Request}
+    (h : opts.sessionOf req = none) :
+    (router.liveOptions opts).sessionOf req = router.sessionOf req := by
+  simp only [liveOptions_sessionOf, h, Option.none_or]
+
+/-- Every other live option is the app's own. -/
+theorem liveOptions_eq {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type}
+    {L : Type → Type} (router : Router S E Cmd C A L) (opts : Live.Options) :
+    { router.liveOptions opts with sessionOf := opts.sessionOf } = opts := rfl
+
+end Lanes.Http.Router
