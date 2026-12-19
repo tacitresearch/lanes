@@ -721,8 +721,8 @@ shared DNS `HostBook`, HA multi-host failover (`targetSessionAttrs`), out-of-ban
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/Core.lean`, 354 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 208 lines\
-`Lanes/Services/Postgres/IO/App.lean`, 54 lines
+`Lanes/Services/Postgres/IO/Database.lean`, 212 lines\
+`Lanes/Services/Postgres/IO/App.lean`, 53 lines
 
 `IO/Core.lean` is the one typed-store driver (`Postgres.Core`). It runs on HTTP core loops
 (`Postgres.onCores`) and on the runner a `Database` starts at `Database.open` and stops at
@@ -744,8 +744,10 @@ the store `main` chooses.
   - On HTTP core loops, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
     checkin, expiry, and its close (`Pool.Event.close`) at core stop, and opens a connection only
     when `Lanes.Pool.step` says `connect`, so a loop's connections stay within its slice.
-  - A core's driver refuses to open (`Postgres.onCores`) and a database to open
-    (`Postgres.Database.open`) when `Postgres.sliceProblem` names a problem.
+  - A core's driver refuses to open (`Postgres.onCores`), so `Http.serve` throws why, and a
+    database to open (`Postgres.Database.open`) when `Postgres.sliceProblem` names a problem. A
+    `main` that opens a `Database` itself closes it on every path, as `Postgres.App.store` does:
+    until then the runner's thread runs, and Lean's `main` waits for it before it reports a throw.
   - The driver numbers connections and clients from one counter, so no number is used twice
     (the premise of `Pool.never_again`). A connection is reported opened only once it is.
   - A `Script` job sends each request on one connection and is given each reply in order; it

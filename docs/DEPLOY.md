@@ -240,7 +240,10 @@ or live SSE routes.
     `Db.Store.{txn,query}` calls.
   - The remaining `max - runner_max` connections divide evenly across the `cores` HTTP loops
     (`Postgres.slices_sum`). Startup fails closed if `runner_max == 0` or `max < runner_max + cores`
-    (`Postgres.sliceProblem`). `Postgres.App.store` automatically raises `max` to `1 + cores` when
+    (`Postgres.sliceProblem`): `Postgres.Database.open` or `Http.serve` throws why. A `main` that
+    opens a `Postgres.Database` itself closes it on every path, a throw's included: while its
+    runner runs, a Lean `main` that threw never ends, and never prints the error.
+    `Postgres.App.store` automatically raises `max` to `1 + cores` when
     `10` is too small (`Postgres.fitMax`) — cap `cores` or `--cpuset-cpus` on wide hosts so
     `replicas × Pool.Config.max` stays below PostgreSQL's `max_connections` (`100` by default):
 

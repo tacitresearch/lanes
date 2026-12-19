@@ -44,11 +44,10 @@ the sequence (`MigrationOp.createSequence`). -/
     let pg ← Postgres.Database.open
       { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv conninfo) { pool with max }
         runner_max := 1, migrations := migs, source, counts := some counts, live, allowExtraColumns }
-    let ps ← (pg.prepareSchema schema liveTables).block
-    unless ps.isEmpty do
-      Lanes.block pg.close
-      return .error ps
-    try return .ok (← body (pg.store S E liveTables) { listen := pg.listen })
+    try
+      let ps ← (pg.prepareSchema schema liveTables).block
+      unless ps.isEmpty do return .error ps
+      return .ok (← body (pg.store S E liveTables) { listen := pg.listen })
     finally Lanes.block pg.close
 
 end Lanes.Postgres.App

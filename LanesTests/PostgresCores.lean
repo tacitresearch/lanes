@@ -374,4 +374,49 @@ def pooled : IO (List (String × Bool)) := do
     ("postgres pool on a server: a core and the runner each call on a connection of their own",
       onCore.1 == 200 && ownEach && (onCoreAgain.toOption.map (·.1)) == some 200) ]
 
+/-- A pool at the bound of two cores and one past it, each on a database whose runner holds a
+connection, as `bench/LanesDb.lean` serves one after its schema's check: at the bound, the
+runner's one connection and one for each core, it serves on both; one past it, `Http.serve`
+refuses and says why with the pool's `max`, the runner's, the cores and what they need, and the
+database answers on the runner's connection still and closes with no connection left. -/
+def slices : IO (List (String × Bool)) := do
+  let some cfg ← LanesTests.PostgresLive.server
+    | return ← Lanes.Testing.skip "postgres pool slices on a server" .postgres
+  let errors ← (LanesTests.PostgresStore.reset cfg).block
+  unless errors.isEmpty do return [(s!"postgres pool slices: the table is created: {errors}", false)]
+  let cores := 2
+  let config : ServerConfig := { port := 0, cores, offload_max := 0 }
+  let pid := Script.statement { sql := "SELECT pg_backend_pid()::text" }
+  let atBound ← Database.open { pool := ← Pool.new cfg { max := 1 + cores } }
+  let served ← try
+      let ran ← (atBound.script pid).block
+      let server ← Http.serve (Site.serve asksRouter (atBound.store PgStoreDb String) id) config
+      let counted ← (List.range cores).mapM fun _ => get server.port "count"
+      server.stop.block
+      pure (ran matches .ok _ && server.cores == cores && counted.all (· == (200, "0")))
+    finally atBound.close.block
+  let short ← Database.open { pool := ← Pool.new cfg { max := cores } }
+  let (refusal, same, closed) ← try
+      let before ← (short.script pid).block
+      let refusal ← match ← (Http.serve (Site.serve asksRouter (short.store PgStoreDb String) id) config).toBaseIO with
+        | .ok server => server.stop.block; pure none
+        | .error e => pure (some (toString e))
+      let after ← (short.script pid).block
+      let same := match before, after with
+        | .ok b, .ok a => (Sql.rowsOf b).map (·.rows) == (Sql.rowsOf a).map (·.rows)
+        | _, _ => false
+      short.close.block
+      pure (refusal, same, (← short.connections) == 0)
+    finally short.close.block
+  let names := refusal.any fun why =>
+    ["lanes: PostgreSQL: Pool.Config.max is 2", "the runner's 1", "each of 2 cores", "need 3"].all
+      fun (part : String) => why.contains part
+  return [
+    ("postgres pool slices: the runner's one connection and one for each of two cores serve on both",
+      served),
+    ("postgres pool slices: one connection fewer, the server refuses and says why: the pool's max, the runner's, the cores and what they need",
+      names),
+    ("postgres pool slices: after a server refused, the database answers on the runner's connection and closes with none left",
+      same && closed) ]
+
 end LanesTests.PostgresCores

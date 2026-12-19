@@ -59,7 +59,11 @@ def Config.flowConfig (c : Database.Config) : CallFlow.Config :=
   { attempts_max := c.attempts_max, backoff_ms := c.backoff_ms, backoff_max_ms := c.backoff_max_ms }
 
 /-- Open `c`, starting the runner its calls off the HTTP cores run on; refused when the pool's
-`max` cannot give the runner `runner_max` (`Postgres.sliceProblem`). -/
+`max` cannot give the runner `runner_max` (`Postgres.sliceProblem`). The cores are not known
+yet: a server of more than `max - runner_max` of them is refused by `Http.serve`, which throws
+why (`Postgres.onCores`). Close the database on every path from here, a throw's included
+(`Postgres.App.store` does): until then its runner's thread runs, and a Lean `main` waits for
+every thread to end before it reports what it threw, so it would never end. -/
 def «open» (c : Database.Config) : IO Database := do
   if let some why := sliceProblem c.pool.policy.max c.runner_max 0 then
     throw (IO.userError s!"lanes: PostgreSQL: {why}")

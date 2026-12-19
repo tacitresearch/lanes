@@ -12,7 +12,9 @@ at `LANES_POSTGRES=host:port` as `scripts/postgres-test-server` makes it. Withou
 `LANES_POSTGRES` it starts with no database, for `GET /` alone.
 
 It is served by `Http.Site.serve` on `Postgres.Database.store`: on loops, `cores`
-of them, or as many as the process has CPUs and the pool connections. With
+of them, or one for each CPU the process may run on. `pool` holds one connection for the
+database's runner and one at least for each loop, or the server is refused at its start, which
+says why (`Postgres.sliceProblem`) and ends the process with `1`. With
 `live`, `GET /read/<k>` is a live route (`docs/LIVE.md`), answered with its version and encrypted
 watch token, and each write announces its change to `lanes_announced`.
 
@@ -120,23 +122,29 @@ def main (args : List String) : IO UInt32 := do
   let pool ← Postgres.Pool.new cfg
     { max := (option args "pool").getD 64, waiting_max := (option args "waiting").getD 100 }
   let db ← Postgres.Database.open { pool, migrations }
-  let live := args.contains "live"
-  let liveTables := if live then [benchCounts.table.name] else []
-  if given then
-    let problems ← (db.prepareSchema BenchDb.schema liveTables).block
-    unless problems.isEmpty do
-      IO.eprintln s!"benchDb: the database is not ready: {problems}"
-      Lanes.block db.close
-      return 1
-  let opts : Http.RouterOptions :=
-    if live then
-      { live := { keys := [⟨0, Hmac.Key.of "benchDb, thirty-two bytes or more of it".toUTF8⟩] }
-        announcements := some { listen := db.listen } }
-    else {}
-  let server : Http.Running ←
-    Http.serve (Http.Site.serve (router live) (db.store BenchDb String liveTables) runCmd (opts := opts)) config
-  IO.println s!"listening on {server.port}"
-  (← IO.getStdout).flush
-  Lanes.block server.wait
-  Lanes.block db.close
-  return 0
+  -- Closed on every path, a throw's included: until then its runner runs, and the process would
+  -- never end (`Postgres.Database.open`).
+  try
+    let live := args.contains "live"
+    let liveTables := if live then [benchCounts.table.name] else []
+    if given then
+      let problems ← (db.prepareSchema BenchDb.schema liveTables).block
+      unless problems.isEmpty do
+        IO.eprintln s!"benchDb: the database is not ready: {problems}"
+        return 1
+    let opts : Http.RouterOptions :=
+      if live then
+        { live := { keys := [⟨0, Hmac.Key.of "benchDb, thirty-two bytes or more of it".toUTF8⟩] }
+          announcements := some { listen := db.listen } }
+      else {}
+    let server : Http.Running ← try
+        Http.serve (Http.Site.serve (router live) (db.store BenchDb String liveTables) runCmd (opts := opts)) config
+      catch e =>
+        IO.eprintln s!"benchDb: not started: {e}"
+        return 1
+    IO.println s!"listening on {server.port}"
+    (← IO.getStdout).flush
+    Lanes.block server.wait
+    return 0
+  finally
+    Lanes.block db.close
