@@ -718,7 +718,8 @@ theorem live_sound [BEq S] [EquivBEq S] [Hashable S] [BEq L] [LawfulBEq L]
   have ⟨hfail, hcomp⟩ : (live m f props opts).failure = none ∧ (live m f props opts).complete = true := by
     simp only [LiveReport.ok, LiveReport.verdict, beq_iff_eq] at hok
     cases hf : (live m f props opts).failure with
-    | some _ => simp [hf] at hok
+    | some failure =>
+      cases failure <;> cases hc : (live m f props opts).complete <;> simp [hf, hc] at hok
     | none =>
       cases hc : (live m f props opts).complete with
       | false => simp [hf, hc] at hok

@@ -215,7 +215,30 @@ def runTests : List (String × Bool) :=
   let bounded := Check.search counting below { depth_max := some 1 }
   let failed := Check.search counting [.always "below two" fun n => n < 2]
   let results := [Result.check "all" complete, Result.check "cut" bounded "the report"]
-  [ ("kit runner: a complete pass passes, a search cut by a bound is bounded, a violation fails",
+  let exactly := Check.search counting below { states_max := 4 }
+  let missing := [Check.Property.sometimes "three" (· == (3 : Nat))]
+  let short := Check.search counting missing { states_max := 3 }
+  let zero := Check.search counting below { depth_max := some 0 }
+  let fork : Check.Machine Nat Unit := { init := [0, 1], next := counting.next }
+  let both := Check.search fork below { states_max := 1, depth_max := some 0 }
+  let violated := Check.search (L := Unit) { fork with next := fun _ => [] } below
+    { states_max := 1, checkDeadlock := true }
+  let live := Check.live counting .none [⟨"three", (· == 3), fun _ => true⟩] { states_max := 3 }
+  let detail := short.render toString (fun _ => "next")
+  [ ("search reports the first refused state, never a merely full queue",
+      exactly.ok && exactly.cutoffs == {} && short.cutoffs == { states := some 3 }
+        && short.verdict.exitCode == 2 && detail.startsWith "INCOMPLETE" && detail.contains "states_max=3"
+        && detail.contains "three" && (toJson [Result.check "cut" short detail]).compress.contains "states_max=3"),
+    ("search records depth zero and both limits together",
+      zero.cutoffs == { depth := some 0 } && both.cutoffs == { states := some 1, depth := some 0 }),
+    ("liveness reports a missing trigger as incomplete when exploration stopped early",
+      live.verdict.exitCode == 2 && live.cutoffs.states == some 3
+        && (live.render toString (fun _ => "next")).contains "states_max=3"),
+    ("search with a missing witness fails on a complete graph",
+      (Check.search counting [.sometimes "four" (· == 4)]).verdict.exitCode == 1),
+    ("a real deadlock after truncation still fails", violated.cutoffs.states == some 1
+      && violated.verdict.exitCode == 1),
+    ("kit runner: a complete pass passes, a search cut by a bound is bounded, a violation fails",
       (Result.check "c" complete).status == .passed && (Result.check "b" bounded).status == .bounded
         && (Result.check "f" failed).status == .failed && complete.ok && !bounded.ok
         && bounded.passed && !failed.passed),

@@ -141,6 +141,18 @@ inductive Failure (S L : Type) where
   | deadlock (trace : Trace S L)
   | unreached (properties : List String)
 
+/-- The limits that actually excluded work. A full queue alone is no evidence of a cutoff. -/
+structure Cutoffs where
+  states : Option Nat := none
+  depth : Option Nat := none
+  deriving DecidableEq, Repr
+
+def Cutoffs.render (limits : Cutoffs) : String :=
+  let reasons := (limits.states.map fun n => s!"states_max={n}").toList ++
+    (limits.depth.map fun n => s!"depth_max={n}").toList
+  if reasons.isEmpty then "INCOMPLETE: exploration or certification did not finish"
+  else "INCOMPLETE: search stopped at " ++ ", ".intercalate reasons
+
 /-- What a search found. A pass covers every reachable state only when `complete` is true
 (`Check.search_sound`). -/
 structure Report (S L : Type) where
@@ -155,6 +167,7 @@ structure Report (S L : Type) where
   /-- Whether every reachable state within the constraint was explored. If `false`, a bound
   cut the search short and a passing result covers only the part explored. -/
   complete : Bool
+  cutoffs : Cutoffs := {}
   /-- How many transitions carried each label name, most frequent first. -/
   coverage : List (String × Nat)
 
@@ -185,9 +198,10 @@ namespace Report
 variable {S L : Type}
 
 def verdict (r : Report S L) : Verdict :=
-  if r.failure.isSome then .failed
-  else if r.complete then .complete
-  else .bounded
+  match r.failure with
+  | some (.unreached _) => if r.complete then .failed else .bounded
+  | some _ => .failed
+  | none => if r.complete then .complete else .bounded
 
 /-- A complete pass: no property failed and every reachable state was explored. -/
 def ok (r : Report S L) : Bool :=
@@ -200,7 +214,9 @@ def passed (r : Report S L) : Bool :=
 theorem ok_iff (r : Report S L) :
     r.ok = true ↔ r.failure = none ∧ r.complete = true := by
   unfold ok verdict
-  cases r.failure <;> cases r.complete <;> simp
+  cases r.failure with
+  | none => cases r.complete <;> simp
+  | some f => cases f <;> cases r.complete <;> simp
 
 theorem passed_iff (r : Report S L) : r.passed = true ↔ r.failure = none := by
   unfold passed
@@ -225,12 +241,10 @@ def render (showState : S → String) (showLabel : L → String) (r : Report S L
     | some (.deadlock t) =>
       [s!"FAIL: deadlock after {t.steps.length} steps", t.render showState showLabel]
     | some (.unreached ps) =>
-      [s!"FAIL: never reached: {", ".intercalate (ps.map fun p => s!"\"{p}\"")}"]
-    | none =>
-      let note :=
-        if r.complete then "complete"
-        else "bounded — search cut short, not a proof"
-      [s!"PASS ({note})"]
+      let missing := ", ".intercalate (ps.map fun p => s!"\"{p}\"")
+      if r.complete then [s!"FAIL: never reached: {missing}"]
+      else [r.cutoffs.render, s!"  No witness yet for {missing}"]
+    | none => if r.complete then ["PASS (complete)"] else [r.cutoffs.render]
   let stats := s!"states: {r.states}, transitions: {r.transitions}, depth: {r.depth}"
   "\n".intercalate (verdict ++ [stats])
 
@@ -317,6 +331,7 @@ structure Search (S L : Type) [BEq S] [Hashable S] where
   failure : Option (Failure S L) := none
   witnesses : List (Option (Path S L))
   complete : Bool := true
+  cutoffs : Cutoffs := {}
   transitions : Nat := 0
   depth : Nat := 0
   coverage : Std.HashMap String Nat := {}
@@ -330,7 +345,8 @@ check the properties in it. Expects a search with no failure. -/
 def add (props : List (Property S)) (opts : Options S) (path : Path S L) (hash : UInt64)
     (depth : Nat) (st : Search S L) : Search S L :=
   if st.seen.contains ⟨path.last, hash⟩ then st
-  else if st.queue.size ≥ opts.states_max then { st with complete := false }
+  else if st.queue.size ≥ opts.states_max then
+    { st with complete := false, cutoffs.states := some opts.states_max }
   else
     { st with
       queue := st.queue.push { path, depth }
@@ -375,7 +391,8 @@ def successors (m : Machine S L) (opts : Options S) (v : Visited S L) : List (L 
 /-- Expand the stored state `v`, which is the one at `head`, given its `successors`. -/
 def expandGiven (props : List (Property S)) (opts : Options S) (labelName : L → String)
     (st : Search S L) (v : Visited S L) (succs : List (L × Hashed S)) : Search S L :=
-  if opts.depth_max.any (v.depth ≥ ·) then { st with complete := false, head := st.head + 1 }
+  if opts.depth_max.any (v.depth ≥ ·) then
+    { st with complete := false, cutoffs.depth := opts.depth_max, head := st.head + 1 }
   else if opts.checkDeadlock && succs.isEmpty && !opts.terminal v.path.last then
     { st with failure := some (.deadlock v.path.toTrace) }
   else
@@ -411,6 +428,7 @@ def report (props : List (Property S)) (st : Search S L) : Report S L where
   states := st.queue.size
   transitions := st.transitions
   depth := st.depth
+  cutoffs := st.cutoffs
   complete := st.complete && (st.failure.isSome || st.head ≥ st.queue.size)
   coverage := st.coverage.toList.mergeSort fun a b => a.2 > b.2 || (a.2 == b.2 && a.1 ≤ b.1)
 
