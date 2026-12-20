@@ -398,7 +398,7 @@ Assumed of every C file (`native/`):
 `Lanes/Runtime/IO/Socket.lean`, 39 lines\
 `Lanes/Web/IO/Router/Run.lean`, 86 lines\
 `Lanes/Web/IO/Router/Serve.lean`, 1052 lines\
-`Lanes/Web/IO/App.lean`, 441 lines
+`Lanes/Web/IO/App.lean`, 492 lines
 
 - **Assumed:** For an endpoint in `Http.RouterOptions.publicSnapshots`, the application
   promises a fixed anonymous GET consisting of one query followed by a public response
