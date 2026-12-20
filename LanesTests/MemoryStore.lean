@@ -367,35 +367,47 @@ private def modes : IO (List (String × Bool)) := do
     writes := App.Writes.unit
     server := { App.serverConfig with port := 0, cores := 1, ops := { App.serverConfig.ops with accessLog := .off } }
     cli := some fun client => do cliArgs.set (some client.args); return 7
-    -- The app's own metrics family, which its options add: a worker-only replica serves it too.
-    options := fun _ opts => { opts with metrics := do
-      return (← opts.metrics) ++ [{ name := "modes_test_jobs_total", help := "Jobs.", series := .counter [([], 3)] }] }
+    router := fun _ => Router.of [SubRouter.mount (U := Unit) {
+      name := "main"
+      endpoints := [.read "sample" (.get (.seg "sample")) .anon
+        (policy := some { cache := some (.publicFor 1) }) fun _ => do
+          let text ← HandlerM.total (pure "shared" : QueryM Unit Empty String)
+          return Response.text text] }]
+    -- Both modes inherit the same settings. Only the HTTP server mounts the sample route.
+    options := fun _ opts => { opts with
+      publicSnapshots := [{ endpoint := "sample" }]
+      metrics := do
+        return (← opts.metrics) ++ [{ name := "modes_test_jobs_total", help := "Jobs.", series := .counter [([], 3)] }] }
     env := some {
       host := "127.0.0.1", origin := none, idle_ms := 10000, drain_ms := 1000
       database := none, liveKey := none, uses := .server } }
-  let seen ← IO.mkRef (none : Option (Nat × Nat × Nat × Bool))
-  let workerExit ← App.run
-    { cfg with waitForStop := some fun srv => do
-        let ready ← Client.fetch srv.port (Ops.get "/readyz")
-        let root ← Client.fetch srv.port { method := .get, path := [] }
-        let liveSub ← Client.fetch srv.port { method := .post, path := ["_lanes", "live"] }
-        let metrics ← Client.fetch srv.port (Ops.get "/metrics")
-        let appMetric := ((String.fromUTF8? metrics.body).getD "").splitOn "modes_test_jobs_total 3"
-        seen.set (some (ready.status, root.status, liveSub.status, appMetric.length > 1))
-        Lanes.block srv.stop }
-    [App.workerOnlyFlag, "0"]
+  let web := { cfg with env := cfg.env.map fun e => { e with origin := some "http://127.0.0.1" } }
+  let sample ← Testing.withApp web ["0"] fun port => get port "sample"
+  let missing ← Testing.withApp { web with router := fun _ => Router.of [] } ["0"] fun _ => pure ()
+  let worker ← Testing.withApp cfg [App.workerOnlyFlag, "0"] fun port => do
+    let ready ← Client.fetch port (Ops.get "/readyz")
+    let page ← Client.fetch port { method := .get, path := ["sample"] }
+    let liveSub ← Client.fetch port { method := .post, path := ["_lanes", "live"] }
+    let metrics ← Client.fetch port (Ops.get "/metrics")
+    let appMetric := ((String.fromUTF8? metrics.body).getD "").contains "modes_test_jobs_total 3"
+    return (ready.status, page.status, liveSub.status, appMetric)
   let cliExit ← App.run cfg ["--memory", "cli", "status", "1"]
   let cliArgsMemory ← cliArgs.get
   let _ ← App.run cfg ["cli", "status", "10", "--memory"]
   let cliArgsTrailing ← cliArgs.get
   let noCli ← App.run { cfg with cli := none } ["cli", "status"]
   let served ← App.run { cfg with waitForStop := some fun srv => Lanes.block srv.stop } ["0"]
-  let seenNow ← seen.get
   return [
-    ("app modes: a worker-only replica on port 0 starts with no origin, serves /readyz, and no route or live updates",
-      workerExit == 0 && seenNow.map (fun (a, b, c, _) => (a, b, c)) == some (200, 404, 404)),
+    ("app modes: the web server mounts the configured public snapshot endpoint",
+      sample.toOption == some (200, "shared")),
+    ("app modes: web startup still rejects a missing snapshot endpoint",
+      match missing with
+      | .error why => why.contains "unknown or ambiguous public snapshot endpoint: sample"
+      | .ok _ => false),
+    ("app modes: a worker-only replica on port 0 ignores web snapshots, serves /readyz without an origin, and no page or live updates",
+      worker.toOption.map (fun (a, b, c, _) => (a, b, c)) == some (200, 404, 404)),
     ("app modes: a worker-only replica applies the app's options: its own metrics family is served",
-      seenNow.map (·.2.2.2) == some true),
+      worker.toOption.map (·.2.2.2) == some true),
     ("app modes: cli after --memory runs the command with the arguments after it",
       cliExit == 7 && cliArgsMemory == some ["status", "1"]),
     ("app modes: a --memory after cli is the command's argument, not a store flag",

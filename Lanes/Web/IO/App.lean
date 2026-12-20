@@ -342,7 +342,7 @@ structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKin
   (this `port` when they give none). -/
   server : ServerConfig := serverConfig
   /-- Applied to the options `App.run` makes (`call`, live keys, origin, `cookieSecure`, announcements,
-  metrics), on a worker-only replica too: there with no origin, and its live settings dropped. -/
+  metrics). Worker-only replicas have no origin and drop live and public snapshot settings. -/
   options : OptionsContext → RouterOptions C A L → RouterOptions C A L := fun _ => id
   /-- The environment settings, when not read from the environment. -/
   env : Option EnvConfig := none
@@ -472,9 +472,9 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
         fun store ann counts => do
       match origin with
       | none =>
-        -- The app's options apply (its call, its metrics), with no live updates: no route.
+        -- Workers keep the app's call and metrics, but have no endpoints to watch or snapshot.
         let opts := handlers.options { call := handlers.call, metrics := counts.metrics }
-        serve (Http.Router.of []) { opts with live := {}, announcements := none } store
+        serve (Http.Router.of []) { opts with live := {}, announcements := none, publicSnapshots := [] } store
       | some origin =>
         let given : List Auth.Signer := (env.liveKey.map fun key => ⟨0, key⟩).toList
         let base := handlers.options

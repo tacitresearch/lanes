@@ -135,7 +135,8 @@ checks enabled.
 For a fixed anonymous GET whose entire handler is one query and a request-independent
 response, list its endpoint name in `Http.RouterOptions.publicSnapshots`, for example
 `[{ endpoint := "sample", windowMs := 500 }]`. The mounted route supplies its literal path,
-including the prefix. Startup rejects unknown or repeated names, captures, wildcard paths,
+including the prefix. Worker-only replicas ignore these settings because they serve no application routes.
+Web server startup rejects unknown or repeated names, captures, wildcard paths,
 non-public policies, login-aware routes and CORS. A rename requires updating the opt-in.
 Each site shares a successful response for one second from query start by default.
 Set `Http.PublicSnapshot.windowMs` per endpoint to change this server reuse window.
