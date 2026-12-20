@@ -31,6 +31,27 @@ lanes_data inductive ItemCmd : Type → Type where
   | add : ItemCmd Item
   deriving CmdKind
 
+section HandlerTypes
+
+private abbrev ReadHandler :=
+  Http.ReadHandlerM.Of ItemDb String Nat Bool Mem.Breaker.Op
+private abbrev Handler :=
+  Http.HandlerM.Of ItemDb String ItemCmd Nat Bool Mem.Breaker.Op
+
+-- The same operations elaborate at the right capability. A read cannot issue a
+-- command, swap in a cache, or assume a different answer from the outside.
+example : Handler (Except String Item) := Http.HandlerM.cmd ItemCmd.add
+example : ReadHandler (Rpc.Reply Bool) := Http.HandlerM.call 0 100
+example : ReadHandler (Option Mem.Breaker.Ticket) := Http.HandlerM.mem (.allow 0)
+example : True := by
+  fail_if_success (have : ReadHandler (Except String Item) := Http.HandlerM.cmd ItemCmd.add)
+  fail_if_success (have : ReadHandler (Rpc.Reply Nat) := Http.HandlerM.call 0 100)
+  let op : Mem.Cache.Op String ByteArray (Option ByteArray) := .get 0 "key"
+  fail_if_success (have : ReadHandler (Option ByteArray) := Http.HandlerM.mem op)
+  trivial
+
+end HandlerTypes
+
 def runCmd : ∀ {R : Type}, ItemCmd R → TxnM ItemDb String R
   | _, .add => do
     let item : Item := { id := ← DbM.freshId }

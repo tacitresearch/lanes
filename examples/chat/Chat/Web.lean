@@ -89,9 +89,12 @@ def Page (lines : Html) (form : Html) : Html :=
 /-- No layout: the fragment alone, as htmx is answered it. -/
 def alone (fragment : Html) : Html := fragment
 
+abbrev ReadHandler := ReadHandlerM ChatDb ChatError
+abbrev Handler := HandlerM ChatDb ChatError Cmd
+
 /-- The room's page, its lines read live: when a line is said, `live.js` fetches this page again
 and shows the lines it reads. -/
-def home (request : Request) : ReadHandlerM ChatDb ChatError Response :=
+def home (request : Request) : ReadHandler Response :=
   HandlerM.liveTotal request recentLines fun ns live =>
     return .html (Page <Live of={live} id={linesId} tag="ul">{LinesView ns}</Live> SayForm).document
 
@@ -99,7 +102,7 @@ def home (request : Request) : ReadHandlerM ChatDb ChatError Response :=
 swaps it in, and on the page to a browser without htmx (no script, or htmx not loaded yet), a page
 that is not live. -/
 def refuse (request : Request) (form : Html) (status : Nat) :
-    HandlerM ChatDb ChatError Cmd Response := do
+    Handler Response := do
   -- `Response.view` gives htmx the form alone; asking first skips reading lines it would not show.
   if request.isHtmx then return Response.view request alone form status
   let ns ← HandlerM.total recentLines
@@ -110,14 +113,14 @@ so reloading it does not say the line again; to htmx it is an empty form, and `<
 line. A room with no id left answers the form with why (`422`, which htmx swaps in): a retry is
 refused alike. It is a handler, not a function to a response, because the page a browser without
 htmx is answered on reads the lines. -/
-def answer (request : Request) : Except ChatError ChatLine → HandlerM ChatDb ChatError Cmd Response
+def answer (request : Request) : Except ChatError ChatLine → Handler Response
   | .ok _ =>
     return if request.isHtmx then Response.view request alone SayForm
       else Response.redirectFor request Routes.home ()
   | .error e => refuse request (SayForm ((Form.Data.ofRequest request).addError "line" e.message)) 422
 
 /-- Say the form's line, or answer the form with why it is refused (`422`). -/
-def say (request : Request) : HandlerM ChatDb ChatError Cmd Response := do
+def say (request : Request) : Handler Response := do
   match Form.run lineForm request with
   | .error data => refuse request (SayForm data) 422
   | .ok line => answer request (← HandlerM.cmd (Cmd.say line))

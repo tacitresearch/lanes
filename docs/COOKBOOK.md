@@ -282,7 +282,12 @@ def withApi (origin : String) : Http.Router AppDb AppError Cmd :=
 ```
 
 - Every endpoint declares `Http.Access` explicitly: `.anon`, `.required`, or `.optional`.
-- `.read` takes a `ReadHandlerM` — its type rules out issuing any `Cmd`.
+- `.read` takes a `ReadHandlerM`. Its type rules out issuing any `Cmd`. When the same
+  signature occurs often, give the partially applied type a local name, as Chat
+  and Rookery do. For example, `abbrev ReadHandler := Http.ReadHandlerM AppDb AppError`
+  and `abbrev Handler := Http.HandlerM AppDb AppError Cmd` keep the distinction
+  visible at each definition. Use `Http.ReadHandlerM.Of` for explicit call,
+  reply and memory types, as in Mirror.
 - For read-only queries that cannot abort (`QueryM AppDb Empty α`), use `Http.HandlerM.total` (or
   `Http.HandlerM.liveTotal` for live pages), `Db.QueryM.ofTotal` / `Db.DbM.ofTotal` (instead of
   `.mapError nofun`), and `Http.WsWatch.perSocketTotal` / `Http.WsWatch.topicTotal` /
@@ -379,6 +384,12 @@ Pair each pure worker with its IO call in `Serve.lean` (`App.Config`); `App.Conf
 pairing against `writes` by `rfl`. Derive outbound idempotency keys from `Db.Jobs.Run.key` (proved
 injective), and deduplicate incoming write requests with `Db.IdempotencyKeys.once` (`examples/payments`,
 `examples/rookery`).
+
+When a command needs evidence from an earlier reply, `Service.CommandsAfter`
+tracks it through the actual route. The transfer theorem
+`Service.CommandsAfter.toWorkflow` requires a proof about each command and
+all replies after the model projects them, including an unknown result. Shelf's
+`Proofs/Service.lean` uses it to require a successful HEAD for the same file.
 
 For model checks, pass that same worker to `Lease.besideWorker`. Supply a
 `Lease.Scenario` for the number of workers, initial tasks, outside answers, events,
