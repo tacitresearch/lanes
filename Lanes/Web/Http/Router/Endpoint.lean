@@ -1132,6 +1132,25 @@ def subPreflight? {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} 
   router.endpoints.findSome? fun ep =>
     if ep.matchPath normSegs then ep.cors.bind (·.preflight? req) else none
 
+/-- Skip the mounted path scan when no CORS policy could answer. The logical definition
+above stays reducible for applications that discharge the no-preflight premise by `rfl`. -/
+@[no_expose] def subPreflightFast? {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) (req : Request) : Option Response :=
+  if Cors.isPreflight req then router.subPreflight? req else none
+
+@[csimp] theorem subPreflight?_eq_fast : @subPreflight? = @subPreflightFast? := by
+  funext S E inst Cmd C A L router req
+  unfold subPreflightFast?
+  split
+  · rfl
+  · rename_i h
+    unfold subPreflight?
+    rw [List.findSome?_eq_none_iff]
+    intro ep _
+    split
+    · cases ep.cors <;> simp [Cors.Config.preflight?, h]
+    · rfl
+
 /-- What the router makes of a request: the endpoint that matched it, if one did, and the program. -/
 structure Routed (S : Type) [DbState S] (E : Type) (Cmd : Type → Type v)
     (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) : Type (max 1 v) where

@@ -740,6 +740,7 @@ lanes_gate [
   Lanes.Http.Router.methodNotAllowed_405,
   Lanes.Http.Router.findEndpoint_eq_none,
   Lanes.Http.Router.subPreflight?_eq_none,
+  Lanes.Http.Router.subPreflight?_eq_fast,
   Lanes.Http.Router.trailingSlash_redirect_308,
   Lanes.Http.TrailingSlashPolicy.redirectTarget?_not_protocolRelative,
   Lanes.Http.Router.forall_routes,

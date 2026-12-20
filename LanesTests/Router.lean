@@ -1961,6 +1961,22 @@ where
                 r.status == 304 && r.body.isEmpty
                   && r.header? "cache-control" == some Static.immutableCacheControl
               | none => false)),
+      ("router: mounted CORS answers only preflights for a matching endpoint and leaves GET alone",
+        let sub : SubRouter Unit String (TxnM Unit String) Unit := {
+          name := "api", prefixSegs := ["v1"]
+          cors := some { origins := .allowList ["https://sub.example"], allowMethods := [.get] }
+          endpoints := [Endpoint.read "ping" (.get (.seg "ping")) .anon (policy := RoutePolicy.api)
+            fun _ => return Response.text "ok"] }
+        let lb := Loopback.ofSchema (Router.of [sub.mount]) id ()
+        let origin := ("origin", "https://sub.example")
+        let requested := ("access-control-request-method", "GET")
+        let pre : Request := { method := .options, path := ["v1", "ping"], headers := [origin, requested] }
+        let status (req : Request) := (lb.send req).2.status
+        status pre == 204
+          && status { pre with headers := [("origin", "https://other.example"), requested] } == 403
+          && status { pre with path := ["v1", "missing"] } == 404
+          && status { pre with headers := [origin] } == 405
+          && status { pre with method := .get } == 200),
       ("router: sub-router cors attaches Access-Control-Allow-Origin on 429 rate-limit refusals in Loopback.send and Serving.enter",
         let subCors : Cors.Config := { origins := .allowList ["https://sub.example"] }
         let subRl : RateLimitPolicy := {
