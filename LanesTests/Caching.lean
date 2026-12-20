@@ -196,6 +196,8 @@ private def policyChecks : List (String × Bool) :=
   let valid := fun (names : List String) => (PublicSnapshot.validate mounted
     (names.map fun name => { endpoint := name })).isOk
   let snap : PublicSnapshot := { endpoint := "public", metadata := ["x-cursor"] }
+  let req : Request := { method := .get, path := ["v1", "public"] }
+  let selected := fun r => (PublicSnapshot.select? mounted [snap] "public" r).isSome
   let maxBody : Response := { Response.text "" with body := ⟨Array.replicate 1048576 0⟩ }
   [ ("mounted cache override preserves CSRF, body limit, security headers and flash",
       mounted.endpoints.map (·.policy) == [base, fresh, fresh, RoutePolicy.api, fresh]
@@ -207,6 +209,18 @@ private def policyChecks : List (String × Bool) :=
       valid ["public"] && !valid ["public", "public"] && !valid ["renamed"]
         && !valid ["default"] && !valid ["change"] && !valid ["capture"]
         && (PublicSnapshot.validate router [{ endpoint := "mine" }]).isOk == false),
+    ("snapshot selection requires the mounted GET and excludes private and conditional requests",
+      selected req && !selected { req with path := ["public"] }
+        && !selected { req with method := .head }
+        && !selected { req with query := [("x", "1")] }
+        && !selected { req with body := "x".toUTF8 }
+        && ["Cookie", "Authorization", "Cache-Control", "If-None-Match"].all
+          (fun h => !selected { req with headers := [(h, "x")] })),
+    ("a stored snapshot cannot extend freshness or retain a cookie",
+      let response := (Response.text "sample").withHeader "cache-control" "public, max-age=30"
+      (snap.sample? response).any (fun r => r.header? "cache-control" == some "no-store")
+        && (snap.sample? (response.withHeader "set-cookie" "a=b")).isNone
+        && response.header? "cache-control" == some "public, max-age=30"),
     ("snapshot metadata and size bounds exclude cookies, extra headers and one byte over",
       snap.shareable (maxBody.withHeader "x-cursor" "1")
         && !snap.shareable (maxBody.withHeader "x-extra" "2")

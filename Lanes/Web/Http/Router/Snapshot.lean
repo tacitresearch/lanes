@@ -29,6 +29,12 @@ def fixed : PathPat → Bool
   | .exact parts => parts.all fun part => match part with | .lit _ => true | _ => false
   | _ => false
 
+/-- The same mounted endpoint constraints apply at startup and on each lookup. -/
+def eligible {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (ep : MountedEndpoint S E Cmd C A L) : Bool :=
+  ep.method == .get && fixed ep.pathPattern && ep.auth == .anon && ep.allowHead &&
+    ep.cors.isNone && ep.policy.cache.any (·.isPublic)
+
 /-- Require an explicit opt-in and a uniquely named, fixed, anonymous public GET.
 A handler's independence from caller data is still a promise made by the application. -/
 def validate {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
@@ -38,10 +44,20 @@ def validate {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L
     if seen.contains spec.endpoint then throw s!"duplicate public snapshot: {spec.endpoint}"
     let [ep] := router.endpoints.filter (·.name == spec.endpoint)
       | throw s!"unknown or ambiguous public snapshot endpoint: {spec.endpoint}"
-    unless ep.method == .get && fixed ep.pathPattern && ep.auth == .anon && ep.allowHead &&
-        ep.cors.isNone && ep.policy.cache.any (·.isPublic) do
+    unless eligible ep do
       throw s!"public snapshot requires a fixed anonymous public GET without CORS: {spec.endpoint}"
     seen := spec.endpoint :: seen
+
+/-- Select only a request for the mounted public representation. In particular, a conditional
+request must run its own revalidation, whether or not another request is in flight. -/
+def select? {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
+    (router : Router S E Cmd C A L) (specs : List PublicSnapshot) (kind : String)
+    (request : Request) : Option PublicSnapshot :=
+  (specs.find? (·.endpoint == kind)).filter fun _ =>
+    request.method == .get && request.query.isEmpty && request.body.isEmpty &&
+    !request.headers.any (fun (name, _) =>
+      ["cookie", "authorization", "cache-control", "if-none-match"].contains name.toLower) &&
+    (router.route request).endpoint.any (fun ep => ep.name == kind && eligible ep)
 
 abbrev Key := String × List String
 
@@ -106,6 +122,13 @@ def shareable (spec : PublicSnapshot) (r : Response) : Bool :=
   r.status == 200 && r.body.size ≤ 1048576 &&
     r.headers.all (fun (k, _) => k == "content-type" || k == "cache-control" || k == "etag" ||
       k == "vary" || (k.startsWith "x-" && spec.metadata.contains k))
+
+/-- Keep the leader's response unchanged. A waiter cannot renew its freshness window. -/
+def sample? (spec : PublicSnapshot) (r : Response) : Option Response :=
+  if spec.shareable r then
+    some { r with headers := r.headers.map fun (name, value) =>
+      (name, if name == "cache-control" then "no-store" else value) }
+  else none
 
 end PublicSnapshot
 

@@ -779,15 +779,7 @@ private partial def Shell.ask (sh : Shell S E Cmd C A L) (id : ReqId) (request :
     -- Serving has already routed and checked policy and limits. Never intercept
     -- commands, authentication queries, or reads for callers sending credentials.
     let key := (kind, request.path)
-    let spec? := sh.opts.publicSnapshots.find? fun spec => spec.endpoint == kind
-    let some spec := spec?.filter (fun _ => request.method == .get && request.query.isEmpty && request.body.isEmpty &&
-      -- A conditional request is answered by its own run, which `Cache.answer` revalidates: a
-      -- snapshot would give it a full `200`, and a `304` it led would not be shareable.
-      !request.headers.any (fun (name, _) =>
-        ["cookie", "authorization", "cache-control", "if-none-match"].contains name) &&
-      ((sh.cfg.router.route request).endpoint.any fun ep =>
-        ep.name == kind && ep.auth == .anon && ep.allowHead && ep.cors.isNone &&
-          ep.policy.cache.any (·.isPublic))) | do
+    let some spec := PublicSnapshot.select? sh.cfg.router sh.opts.publicSnapshots kind request | do
       sh.driver.query id kind (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
       return
     match ← PublicSnapshot.acquire sh.samples key IO.monoMsNow spec.windowMs with
@@ -797,11 +789,7 @@ private partial def Shell.ask (sh : Shell S E Cmd C A L) (id : ReqId) (request :
       sh.driver.query id kind (← sh.moment) q fun o => do
         let next := k o
         let result := match next with
-          | .done (.response r) =>
-            if PublicSnapshot.shareable spec r then
-              some { r with headers := r.headers.map fun (name,v) =>
-                (name, if name == "cache-control" then "no-store" else v) }
-            else none
+          | .done (.response r) => spec.sample? r
           | .done (.stream ..) | .done (.streamPull ..) | .done (.ws ..)
           | .query .. | .txn .. | .call .. | .watch .. | .offload .. => none
         PublicSnapshot.complete sh.samples key generation result

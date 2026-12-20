@@ -397,7 +397,7 @@ Assumed of every C file (`native/`):
 `Lanes/Db/IO/Prune.lean`, 77 lines\
 `Lanes/Runtime/IO/Socket.lean`, 39 lines\
 `Lanes/Web/IO/Router/Run.lean`, 86 lines\
-`Lanes/Web/IO/Router/Serve.lean`, 1064 lines\
+`Lanes/Web/IO/Router/Serve.lean`, 1052 lines\
 `Lanes/Web/IO/App.lean`, 441 lines
 
 - **Assumed:** For an endpoint in `Http.RouterOptions.publicSnapshots`, the application
@@ -925,7 +925,7 @@ the store `main` chooses.
 ### Shared application configuration and public GET snapshots
 
 `Lanes/Web/Application.lean`, 28 lines\
-`Lanes/Web/Http/Router/Snapshot.lean`, 112 lines
+`Lanes/Web/Http/Router/Snapshot.lean`, 135 lines
 
 - `App.Definition` groups the writes, origin-dependent router and proof-carrying memory
   supplied to the model and the server. The wiring remains an application obligation.
