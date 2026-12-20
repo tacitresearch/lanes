@@ -28,7 +28,7 @@ Commands (the top-level write transactions):
 Cache policies describe the mounted routes. Credentials or the response can restrict storage further.
 - `Shelf.Web.router` (`Shelf/Web.lean`)
   - GET `/` (`home`): login optional, cache headers left to handler
-  - GET `/files/:int64` (`upload`): login required, cache headers left to handler
+  - GET `/files/:int64` (`upload`): login required, cache policy `no-store`
   - POST `/files` (`begin`): login required, CSRF checked, cache headers left to handler
   - POST `/files/:int64/uploaded` (`uploaded`): login required, CSRF checked, cache headers left to handler
   - POST `/files/:int64/delete` (`delete`): login required, CSRF checked, cache headers left to handler

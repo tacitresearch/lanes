@@ -177,30 +177,49 @@ def checks (label : String) (send : Request → IO Response) : IO (List (String 
 private def policyChecks : List (String × Bool) :=
   let base : RoutePolicy := { body_max := some 2, flash := false, cache := some .noStore }
   let fresh : RoutePolicy := { base with cache := some publicly }
+  let keys : Auth.Keys := .of (.of "signed-flash-for-cache-tests-0123456789".toUTF8)
+  let flash : Flash.Config := { secure := false }
   let group : SubRouter Unit Empty Db.NoCmd := {
     name := "group"
     prefixSegs := ["v1"]
-    auth := { origin := some "https://test.example" }
+    auth := { origin := some "https://test.example", keys := some keys, flash := some flash }
     defaultPolicy := some base
     endpoints := [
       .read "default" (.get (.seg "default")) .anon (fun _ => return Response.text "ok"),
-      .read "public" (.get (.seg "public")) .anon (fun _ => return Response.text "ok") fresh,
+      .read "public" (.get (.seg "public")) .anon
+        (fun _ => return Response.html "ok") fresh,
+      .read "clear" (.get (.seg "clear")) .anon
+        (fun _ => return Response.html "ok") (some { fresh with flash := true }),
       .write "change" (.post (.seg "change")) .anon (fun _ => return Response.text "ok") fresh,
       .write "replace" (.post (.seg "replace")) .anon (fun _ => return Response.text "ok") RoutePolicy.api,
       .read "capture" (.get ("user" /> .slug)) .anon (fun _ => return Response.text "ok") fresh ] }
   let mounted := Router.of [group.mount]
+  let lb := Loopback.ofUnit mounted
+  let signed := (Flash.set keys flash (lb.now_ms / 1000) "received" (Response.empty 303)).getD (Response.empty 500)
+  let cookie := ((signed.header? "set-cookie").getD "").splitOn ";" |>.headD ""
   let submit := fun path origin body =>
     let req : Request := { method := .post, path := ["v1", path],
                            headers := [("origin", origin)], body := String.toUTF8 body }
-    ((Loopback.ofUnit mounted).send req).2.status
+    (lb.send req).2.status
   let valid := fun (names : List String) => (PublicSnapshot.validate mounted
     (names.map fun name => { endpoint := name })).isOk
   let snap : PublicSnapshot := { endpoint := "public", metadata := ["x-cursor"] }
   let req : Request := { method := .get, path := ["v1", "public"] }
   let selected := fun r => (PublicSnapshot.select? mounted [snap] "public" r).isSome
   let maxBody : Response := { Response.text "" with body := ⟨Array.replicate 1048576 0⟩ }
-  [ ("mounted cache override preserves CSRF, body limit, security headers and flash",
-      mounted.endpoints.map (·.policy) == [base, fresh, fresh, RoutePolicy.api, fresh]
+  let rendered := fun path => (lb.send
+    { req with path := ["v1", path], headers := [("cookie", cookie)] }).2
+  let kept := rendered "public"
+  let cleared := rendered "clear"
+  [ ("mounted HTML keeps security headers, only a consumed flash clears a cookie and forces no-store",
+      kept.header? "x-content-type-options" == some "nosniff"
+        && (kept.header? "set-cookie").isNone
+        && headerValues kept.headers "cache-control" == ["private, max-age=60"]
+        && cleared.setsCookie (Flash.cookieName flash)
+        && headerValues cleared.headers "cache-control" == ["no-store"]
+        && (cleared.header? "etag").isNone),
+    ("mounted cache override preserves CSRF, body limit, security headers and flash",
+      mounted.endpoints.map (·.policy) == [base, fresh, { fresh with flash := true }, fresh, RoutePolicy.api, fresh]
         && submit "change" "https://test.example" "ab" == 200
         && submit "change" "https://test.example" "abc" == 413
         && submit "change" "https://other.example" "ab" == 403

@@ -29,17 +29,17 @@ Commands (the top-level write transactions):
 Cache policies describe the mounted routes. Credentials or the response can restrict storage further.
 - `Rookery.Web.router` (`Rookery/Web/Router.lean`)
   - GET `/style.css` (`assets`): anonymous, cache headers left to handler
-  - GET `/` (`home`): login optional, cache headers left to handler
-  - GET `/login` (`login-page`): login optional, cache headers left to handler
-  - POST `/signup` (`signup`): login optional, CSRF checked, cache headers left to handler
-  - POST `/login` (`login`): login optional, CSRF checked, cache headers left to handler
-  - POST `/logout` (`logout`): login required, CSRF checked, cache headers left to handler
-  - POST `/token` (`token`): login required, CSRF checked, cache headers left to handler
-  - POST `/post` (`post`): login required, CSRF checked, cache headers left to handler
-  - POST `/delete` (`delete`): login required, CSRF checked, cache headers left to handler
-  - POST `/follow` (`follow`): login required, CSRF checked, cache headers left to handler
-  - POST `/unfollow` (`unfollow`): login required, CSRF checked, cache headers left to handler
-  - GET `/u/:any` (`profile`): login optional, cache headers left to handler
+  - GET `/` (`home`): login optional, cache policy `no-store`
+  - GET `/login` (`login-page`): login optional, cache policy `no-store`
+  - POST `/signup` (`signup`): login optional, CSRF checked, cache policy `no-store`
+  - POST `/login` (`login`): login optional, CSRF checked, cache policy `no-store`
+  - POST `/logout` (`logout`): login required, CSRF checked, cache policy `no-store`
+  - POST `/token` (`token`): login required, CSRF checked, cache policy `no-store`
+  - POST `/post` (`post`): login required, CSRF checked, cache policy `no-store`
+  - POST `/delete` (`delete`): login required, CSRF checked, cache policy `no-store`
+  - POST `/follow` (`follow`): login required, CSRF checked, cache policy `no-store`
+  - POST `/unfollow` (`unfollow`): login required, CSRF checked, cache policy `no-store`
+  - GET `/u/:any` (`profile`): login optional, cache policy `no-store`
   - GET `/api/timeline` (`api-timeline`): login required, cache headers left to handler
   - POST `/api/post` (`api-post`): login required, CSRF check off, cache headers left to handler
   - POST `/api/delete` (`api-delete`): login required, CSRF check off, cache headers left to handler

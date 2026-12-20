@@ -117,9 +117,9 @@ EXTENSIONS = [
      "      | .unsigned => return Said.unsigned.response\n  ]",
      "      | .unsigned => return Said.unsigned.response,\n"
      '    .read "lanes-extension-read" (.get (.seg "lanes-extension-read")) .anon\n'
-     "      (policy := RoutePolicy.api) fun _ => return Http.Response.text \"\" 200,\n"
+     "      fun _ => return Http.Response.text \"\" 200,\n"
      '    .write "lanes-extension-write" (.post (.seg "lanes-extension-write")) .anon\n'
-     "      (policy := RoutePolicy.api) fun _ => do\n"
+     "      fun _ => do\n"
      "      let _ ← Http.HandlerM.cmd Cmd.lanesExtension\n"
      '      return Http.Response.text "" 200\n  ]'),
 

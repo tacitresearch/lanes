@@ -365,7 +365,7 @@ def uploadPage (config : Config) (s : Settings) (names : Http.CsrfNames)
     let begun_s := begun_ms.toNatClampNeg / 1000
     if begun_s + config.upload_s.val ≤ at_s then
       return page (Message "Expired" "This upload's form has expired: begin the upload again.") 410
-    else return (page (UploadPage config s names me file begun_s)).noStore
+    else return page (UploadPage config s names me file begun_s)
   | _ => return page (Message "No such upload" "You have no upload under this id waiting for its file.") 404
 
 /-- The page that tells an identity that is not a member it is not one, with no session. -/
@@ -405,7 +405,8 @@ def shelfSub (config : Config) (s : Settings) :
     formatError := faultPage
     endpoints := [
       .read "home" Routes.home .optional fun r => home config s r.csrf r.me r.arrived_s,
-      .read "upload" Routes.upload .required fun r => uploadPage config s r.csrf r.me r.captures r.arrived_s,
+      .read "upload" Routes.upload .required (policy := some { cache := some .noStore })
+        fun r => uploadPage config s r.csrf r.me r.captures r.arrived_s,
       .write "begin" Routes.begin .required fun r => do
         return (Said.outcome .begun (← Http.HandlerM.cmd (.begin r.me.user.member))).response r.request,
       .write "uploaded" Routes.uploaded .required fun r => do

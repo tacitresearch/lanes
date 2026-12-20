@@ -130,6 +130,12 @@ def loopback : IO (List (String × Bool)) :=
     let copiedBegin ← fetch (post Routes.begin () () alice)
     let bobStillIn ← fetch (Routes.home.request () () (as bob))
     return [
+      ("shelf: only the personal home declares no-store, including the pending list",
+        (signedOut.header? "cache-control").isNone &&
+        [pendingPage, alicePage, bobPage].all fun r => headerValues r.headers "cache-control" == ["no-store"]),
+      ("shelf: upload forms, expired forms and missing uploads forbid storage once",
+        [uploadPage, expired, notBobsUpload, storedUpload].all fun r =>
+          headerValues r.headers "cache-control" == ["no-store"] && (r.header? "etag").isNone),
       ("shelf: signed out, GET / links each provider's sign-in",
         signedOut.status == 200 && Testing.page signedOut fun p =>
           (p.elements "a").any (·.attr? "href" == some (Routes.signIn.link ⟨"id", by decide⟩))),

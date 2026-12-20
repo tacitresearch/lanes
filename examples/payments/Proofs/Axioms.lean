@@ -49,6 +49,7 @@ lanes_gate [
   Shop.Expiry.kept_of_sent,
   Shop.placeOrder_refuses,
   Shop.Web.router_routesDisjoint,
+  Shop.Web.api_anonymous,
   Shop.Web.router_webhook_signed,
   Shop.Web.router_405_on_wrong_method,
   Shop.Web.orderStatus_shows

@@ -179,6 +179,10 @@ def webhookEvent (config : Config) (request : Request) : Hook :=
 def orderStatus (order : OrderId) : Http.ReadHandlerM ShopDb ShopError Response := do
   return (Said.order (← Http.HandlerM.total (statusQuery order))).response
 
+/-- The status endpoint shared by the mount and its membership proof. -/
+def orderStatusEndpoint : Http.Endpoint ShopDb ShopError Cmd :=
+  .read "orderStatus" Routes.orderStatus .anon fun r => orderStatus r.captures
+
 /-- The shop's router, as its sub-router and its proofs name it. -/
 abbrev Router :=
   Http.Router ShopDb ShopError Cmd
@@ -189,6 +193,7 @@ by itself (no cookie): a customer's order is guarded by its `Idempotency-Key`, a
 Stripe's signature. Do not copy the policy onto a route a cookie authenticates. -/
 def subRouter (config : Config) : Http.SubRouter ShopDb ShopError Cmd where
   name := "shop"
+  defaultPolicy := some (RoutePolicy.api none)
   -- Every error of this API is JSON, a store fault's included. An order placed again under its
   -- Idempotency-Key (`POST /orders`, `Routes.placeOrder`) is placed at most once, so that is how
   -- its client checks a `504`; no other route dedupes by the key.
@@ -197,14 +202,13 @@ def subRouter (config : Config) : Http.SubRouter ShopDb ShopError Cmd where
       Response.jsonError s!"{msg} (send it again under the same Idempotency-Key)" status
     else Response.jsonError msg status
   endpoints := [
-    .write "placeOrder" Routes.placeOrder .anon (policy := RoutePolicy.api) fun r => do
+    .write "placeOrder" Routes.placeOrder .anon fun r => do
       match placeParams r.request with
       | .error p => return (Said.problem p).response
       | .ok (key, order, amount) =>
         return (Said.outcome (Said.place order) (← Http.HandlerM.cmd (.place key order amount))).response,
-    .read "orderStatus" Routes.orderStatus .anon (policy := RoutePolicy.api) fun r =>
-      orderStatus r.captures,
-    .write "stripeWebhook" Routes.stripeWebhook .anon (policy := RoutePolicy.api) fun r => do
+    orderStatusEndpoint,
+    .write "stripeWebhook" Routes.stripeWebhook .anon fun r => do
       match webhookEvent config r.request with
       | .event w => return (Said.outcome Said.settled (← Http.HandlerM.cmd (.webhook w))).response
       | .ignored => return (Said.took .ignored).response

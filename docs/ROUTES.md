@@ -117,6 +117,16 @@ body limit, CSRF check, flash settings and security headers. The route listing a
 the mounted declaration. A value depending on runtime input can appear as “cache policy not read”.
 
 A route that declares nothing (`cache := none`, the default) keeps the handler's own headers.
+Shelf uses this distinction on its optional-auth home page. Only a signed-in page
+includes personalized links and sets `no-store`. Its upload endpoint always declares
+`no-store`, including missing and expired forms. Rookery declares `no-store` on
+the browser group so that redirects, flash responses and errors inherit it. Static
+assets retain their own policy and ETag.
+
+Payments applies `RoutePolicy.api` to its anonymous JSON group. Its proof checks
+that the group extracts no credentials and every mounted endpoint is anonymous
+with that policy. Keep cookie-authenticated routes in a separate group with CSRF
+checks enabled.
 `Cache.mapResponse_safe` and `SubRouter.mountEndpoint_cacheSafe` prove the safety rules,
 `Cache.answer_notModified` and `Cache.answer_full` the `304` and the full answer.
 

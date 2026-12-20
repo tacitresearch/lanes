@@ -71,7 +71,11 @@ def posting : IO (List (String × Bool)) := pure <|
         home.status == 200 && home.header? "cache-control" == some "no-store"
           && home.header? "x-content-type-options" == some "nosniff"
           && page home fun p => ((p.byId timelineId).bind (·.attr? "data-lanes-live")) == some "/"),
-      ("loopback: the stylesheet is served with an ETag", css.status == 200 && (css.header? "etag").isSome),
+      ("loopback: pages, redirects with flash and validation errors each forbid storage once",
+        [home, posted, noticed, long].all fun r =>
+          headerValues r.headers "cache-control" == ["no-store"] && (r.header? "etag").isNone),
+      ("loopback: the stylesheet keeps its ETag and its own cache policy",
+        css.status == 200 && (css.header? "etag").isSome && css.header? "cache-control" != some "no-store"),
       ("loopback: a post goes on to home (303) with its notice",
         posted.status == 303 && posted.header? "location" == some "/"
           && page noticed fun p => (noticeOf p).any (·.startsWith "Posted #")),
