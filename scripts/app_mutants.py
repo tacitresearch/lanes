@@ -200,7 +200,10 @@ MUTANTS = [
      "  | .missing => return .notSeen", "  | .missing => return .listed"),
     ("shelf delete: a member takes another's upload off", "examples/shelf/Shelf/Domain.lean",
      "  match ← ShelfDb.uploadsRef.deleteReturning (who, file) with\n  | some u =>",
-     "  match ← (do let n ← ShelfDb.uploadsRef.deleteWhereCount (uploads.col.id.eq file); pure (if n > 0 then some { owner := who, id := file, state := .pending, begun_ms := 0 } else none)) with\n  | some u =>"),
+     "  let n ← ShelfDb.uploadsRef.deleteWhereCount (uploads.col.id.eq file)\n"
+     "  let removed : Option Upload := if n > 0 then\n"
+     "    some { owner := who, id := file, state := .pending, begun_ms := 0 } else none\n"
+     "  match removed with\n  | some u =>"),
     ("shelf delete: the upload stays on the shelf", "examples/shelf/Shelf/Domain.lean",
      "  match ← ShelfDb.uploadsRef.deleteReturning (who, file) with",
      "  match ← ShelfDb.uploadsRef.get (who, file) with"),
@@ -657,13 +660,14 @@ MUTANTS = [
      "    (.db fun c _ => sessionUserQuery s.config c)\n"
      "    (flash := some s.flash)\n"
      "    (onUnauthenticated := fun req => sessionGone req s)",
-     "  { Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "  { (Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
      "      (fun now_s c =>\n"
      "        let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }\n"
      "        { user, at_s := Int64.ofNat now_s })\n"
      "      (.db fun c _ => sessionUserQuery s.config c)\n"
      "      (flash := some s.flash)\n"
-     "      (onUnauthenticated := fun req => sessionGone req s)\n"
+     "      (onUnauthenticated := fun req => sessionGone req s) :\n"
+     "      AuthScheme RookeryDb BrowserUser RookeryError SessionCred)\n"
      "    with verify := fun _ _ => none }"),
     ("rookery browser: a session logged out still lets its cookie in",
      "examples/rookery/Rookery/Web/Auth.lean",
@@ -703,13 +707,14 @@ MUTANTS = [
      "    (.db fun c _ => sessionUserQuery s.config c)\n"
      "    (flash := some s.flash)\n"
      "    (onUnauthenticated := fun req => sessionGone req s)",
-     "  { Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "  { (Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
      "      (fun now_s c =>\n"
      "        let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }\n"
      "        { user, at_s := Int64.ofNat now_s })\n"
      "      (.db fun c _ => sessionUserQuery s.config c)\n"
      "      (flash := some s.flash)\n"
-     "      (onUnauthenticated := fun req => sessionGone req s)\n"
+     "      (onUnauthenticated := fun req => sessionGone req s) :\n"
+     "      AuthScheme RookeryDb BrowserUser RookeryError SessionCred)\n"
      "    with customCheckCsrf := some fun _ _ => true }"),
     ("rookery csrf: the browser's forms are not checked", "examples/rookery/Rookery/Web/Router.lean",
      "    defaultPolicy := some { body_max := some s.config.maxBody_bytes }",
@@ -846,10 +851,6 @@ TESTED = {
     "rookery logIn: the form checks the rule for new passwords":
         "what a form reads is not stated by a theorem: the test logs a member in after the rule "
         "for new passwords is raised past their password",
-    "rookery browser: no session cookie lets anyone in":
-        "the session theorems are of safety, whom a cookie may let in, which letting no one in "
-        "keeps: that a live session's cookie opens until its expiry is a run, which the expiry "
-        "test makes",
     "rookery visitor: an IPv4-mapped address is another visitor than its IPv4 address":
         "which address a visitor is, is text the key prints; no theorem is about `Ip.print`, so "
         "the test compares the keys of a mapped address and its IPv4 address",
@@ -931,7 +932,10 @@ def build_verdict(code, out, limit_s, read=lambda path: []):
             and declaration(read(q), k).split(" ", 1)[0] in ("theorem", "lemma"))
     for p, n in places:
         if not p.startswith("Tests/") and not proof(p, n):
-            return "invalid", f"{p}:{n} does not build: it is no mutant"
+            match = next(m for m in LEAN_ERROR.finditer(out)
+                         if m[1] == p and int(m[2]) == n)
+            detail = out[match.end():].split("\nerror:", 1)[0]
+            return "invalid", f"{p}:{n} does not build: {' '.join(detail.split())[:400]}"
     proofs = [(q, k) for q, k in places if proof(q, k)]
     if not proofs:
         p, n = places[0]

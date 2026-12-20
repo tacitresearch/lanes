@@ -63,7 +63,7 @@ class Builds(unittest.TestCase):
 
     def test_production_code_that_does_not_build_is_invalid(self):
         out = "error: Chat/Domain.lean:80:4: type mismatch\nerror: build failed"
-        self.assertEqual(self.verdict(out)[0], "invalid")
+        self.assertEqual(self.verdict(out), ("invalid", "Chat/Domain.lean:80 does not build: type mismatch"))
         out = "error: Proofs/Domain.lean:6:2: a\nerror: Chat/Web.lean:3:0: b"
         self.assertEqual(self.verdict(out)[0], "invalid")
 
