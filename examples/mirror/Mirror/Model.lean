@@ -48,19 +48,6 @@ def bucketAnswers (d : BucketState) (id : Nat) : List MirrorReply :=
 /-- The mirror writes nothing. -/
 abbrev writes : App.Writes Unit Empty Db.NoCmd := App.Writes.unit
 
-/-- `bucket` as `Service.ofApp` calls it: a route's call is the bucket's; the mirror has no
-workers to call it. -/
-def appBucket (files : List (String × ByteArray)) :
-    Model.Rpc.Server BucketState (Service.AppCall writes MirrorCall)
-      (Service.AppReply writes MirrorReply) Empty where
-  init := (bucket files).init
-  receive d c := match c.request with
-    | .route q => (bucket files).receive d ⟨c.id, c.deadline_ms, q⟩
-    | .worker .. => d
-  answer d id
-    | .route a => (bucket files).answer d id a
-    | .worker .. => none
-
 /-- What the model check reads off an answer: its status, its bytes, and whether the cache served
 it (`x-mirror-cache`). -/
 structure Answered where
@@ -86,9 +73,10 @@ def service (files : List (String × ByteArray)) (requests : List Http.Request)
     (ticks : List Nat := []) :=
   let app := application cfg
   let mem : Mem MemOp MemState := app.memory.mem
+  let outside := Service.routeOnly writes (bucket files) bucketAnswers
   Service.ofApp writes (app.router "") () requests Answered.of
-    { faults, instances, clock := fun _ _ => ticks } (appBucket files)
-    (fun d id => (bucketAnswers d id).map .route) mem
+    { faults, instances, clock := fun _ _ => ticks }
+    outside.server outside.answers mem
 
 /-- The times a model check's clock moves to, for `cfg`: past every entry the cache holds from 0
 (`ttl_ms`), and from there past a breaker opened by a call from that time (`get_ms + open_ms`

@@ -380,6 +380,13 @@ pairing against `writes` by `rfl`. Derive outbound idempotency keys from `Db.Job
 injective), and deduplicate incoming write requests with `Db.IdempotencyKeys.once` (`examples/payments`,
 `examples/rookery`).
 
+For model checks, pass that same worker to `Lease.besideWorker`. Supply a
+`Lease.Scenario` for the number of workers, initial tasks, outside answers, events,
+bounds and faults. The worker supplies the lease and the transactions run at completion.
+See `examples/payments/Shop/Model/Service.lean`. With no workers, `Service.routeOnly`
+lifts a route server and its answer generator, requiring a proof that the worker list
+is empty. Mirror uses it to keep the same bucket in Loopback and the service model.
+
 ---
 
 ## 7. Test with `Loopback.session` and `Testing.page`

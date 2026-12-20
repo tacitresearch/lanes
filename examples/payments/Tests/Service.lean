@@ -54,13 +54,14 @@ def fresh (d : Held) : Stripe.IntentId := s!"pi_{d.inner.inner.resources.length 
 
 /-- The shop with two charge workers in scenario `f`. -/
 def app (f : Scenario) :=
-  service config front 2 (fun d _ => .made (fresh d) .processing :: f.refusals) f.places
-    (fun d =>
+  service config front {
+    workers := 2, todo := f.places, faults := f.service, tasks_max := some 8
+    answers := fun d _ => .made (fresh d) .processing :: f.refusals
+    events := fun d =>
       (d.inner.inner.resources.flatMap fun t =>
         f.statuses.map fun st => (⟨t.id, st, t.params⟩, [.hook ⟨t.id, st, t.params⟩]))
       ++ d.inner.inner.unseen.map fun (_, p) =>
-        (⟨fresh d, .succeeded, p⟩, [.hook ⟨fresh d, .succeeded, p⟩]))
-    f.service (tasks_max := 8)
+        (⟨fresh d, .succeeded, p⟩, [.hook ⟨fresh d, .succeeded, p⟩]) }
 
 /-- What some run reaches, in scenario `f`. -/
 def witnesses (f : Scenario) : List (Check.Property St) :=

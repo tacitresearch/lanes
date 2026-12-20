@@ -60,6 +60,10 @@ def wake (db : S) (now_ms : Nat) : List Nat :=
 def due (db : S) (now_ms : Nat) : Bool :=
   (jobs q db).any fun j => j.status == .pending && j.due_ms.toInt ≤ now_ms
 
+/-- Enough slots for the initial tasks and each worker's round and batch. -/
+def taskLimit (todo workers : Nat) (cfg : Config A) : Nat :=
+  todo + workers * (cfg.jobs.batch_max + 1)
+
 /-- `workers` workers on one table beside the application's own tasks `front` and `outside`, the
 clock moving to each time a pending job is next due. Unless `idleRounds`, a round starts only
 while a job is due: one that finds none changes nothing. -/
@@ -69,7 +73,7 @@ def beside (front : F → Workflow S E (Call W) A R) (workers : Nat) (cfg : Conf
     (answers : Held W M D → Nat → List A) (todo : List F := [])
     (events : Held W M D → List (OE × List F) := fun _ => []) (faults : Service.Faults := {})
     (idleRounds : Bool := false)
-    (tasks_max : Nat := todo.length + workers * (cfg.jobs.batch_max + 1))
+    (tasks_max : Nat := taskLimit todo.length workers cfg)
     (onAnswer : Job W → A → Jobs.Verdict → TxnM S E Unit := fun _ _ _ => pure ()) :
     Service.Setup (F ⊕ Of W) S E (Call W) A (R ⊕ Result W) (Held W M D) OE where
   task
@@ -155,5 +159,50 @@ def finishes {St : Type} (jobs : St → List (Job W)) (id : Int64) : Check.Liven
   name := s!"job {id.toInt}, once pending, is in time done, failed or cancelled"
   p s := pending (jobs s) id
   q s := !pending (jobs s) id
+
+/-- The bounded workload supplied by the test. The application owns its worker's
+queue, lease policy, finish effects and reply transaction. -/
+structure Scenario (F D A OE : Type) where
+  workers : Nat
+  answers : D → Nat → List A
+  todo : List F := []
+  events : D → List (OE × List F) := fun _ => []
+  faults : Service.Faults := {}
+  idleRounds : Bool := false
+  tasks_max : Option Nat := none
+
+section Worker
+variable (worker : App.Worker S E)
+    (front : F → Workflow S E (Call worker.W) worker.A R) (db : S)
+    (outside : Model.Rpc.Server (Held worker.W M D)
+      (Outside.Idempotent.Keyed Run worker.W) worker.A OE)
+    (scenario : Scenario F (Held worker.W M D) worker.A OE)
+
+/-- Run the deployed worker beside front-end tasks. The default bound accounts
+for every initial task and every worker's batch and round. -/
+def besideWorker :
+    Service.Setup (F ⊕ Of worker.W) S E (Call worker.W) worker.A (R ⊕ Result worker.W)
+      (Held worker.W M D) OE :=
+  beside worker.queue front scenario.workers worker.lease worker.onEnd db outside
+    scenario.answers scenario.todo scenario.events scenario.faults scenario.idleRounds
+    (scenario.tasks_max.getD (taskLimit scenario.todo.length scenario.workers worker.lease))
+    worker.onAnswer
+
+/-- The entire setup agrees, including scheduling, clock, retries, faults and delivery. -/
+theorem besideWorker_eq :
+    besideWorker worker front db outside scenario =
+      beside worker.queue front scenario.workers worker.lease worker.onEnd db outside
+        scenario.answers scenario.todo scenario.events scenario.faults scenario.idleRounds
+        (scenario.tasks_max.getD (taskLimit scenario.todo.length scenario.workers worker.lease))
+        worker.onAnswer := rfl
+
+@[simp] theorem besideWorker_task (x : Of worker.W) :
+    (besideWorker worker front db outside scenario).task (.inr x) =
+      (worker.workflow x.2).map Sum.inr := rfl
+
+@[simp] theorem besideWorker_front (x : F) :
+    (besideWorker worker front db outside scenario).task (.inl x) =
+      (front x).map Sum.inl := rfl
+end Worker
 
 end Lanes.Db.Lease

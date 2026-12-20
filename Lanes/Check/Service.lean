@@ -976,6 +976,50 @@ instance {S E : Type} [DbState S] {Cmd : Type → Type} {writes : App.Writes S E
     | .route a => mixHash 1 (hash a)
     | .worker i a => mixHash 2 (mixHash (hash i.val) (hash a))
 
+/-- An outside service and the answers explored for its pending calls. -/
+structure OutsideCalls (D Q A OE : Type) where
+  server : Model.Rpc.Server D Q A OE
+  answers : D → Nat → List A
+
+section RouteOnly
+variable {S E : Type} [DbState S] {Cmd : Type → Type} {D C A OE : Type}
+    (writes : App.Writes S E Cmd) (server : Model.Rpc.Server D C A OE)
+    (answers : D → Nat → List A) (empty : writes.workers = [])
+
+/-- A worker-free app can use the same server as Loopback. Keep every offered
+answer, including unsolicited replies, and preserve external events. -/
+def routeOnly (h : writes.workers = [] := by rfl) :
+    OutsideCalls D (AppCall writes C) (AppReply writes A) OE where
+  server := {
+    init := server.init
+    receive d call := match call.request with
+      | .route q => server.receive d ⟨call.id, call.deadline_ms, q⟩
+      | .worker i _ => False.elim (by have := i.isLt; simp [h] at this)
+    answer d id
+      | .route a => server.answer d id a
+      | .worker i _ => False.elim (by have := i.isLt; simp [h] at this)
+    event := server.event }
+  answers d id := (answers d id).map .route
+
+@[simp] theorem routeOnly_init :
+    (routeOnly writes server answers empty).server.init = server.init := rfl
+
+@[simp] theorem routeOnly_receive (d : D) (id deadline : Nat) (q : C) :
+    (routeOnly writes server answers empty).server.receive d ⟨id, deadline, .route q⟩ =
+      server.receive d ⟨id, deadline, q⟩ := rfl
+
+@[simp] theorem routeOnly_answer (d : D) (id : Nat) (a : A) :
+    (routeOnly writes server answers empty).server.answer d id (.route a) =
+      server.answer d id a := rfl
+
+@[simp] theorem routeOnly_event (d : D) (e : OE) :
+    (routeOnly writes server answers empty).server.event d e = server.event d e := rfl
+
+@[simp] theorem routeOnly_answers (d : D) (id : Nat) :
+    (routeOnly writes server answers empty).answers d id = (answers d id).map .route := rfl
+
+end RouteOnly
+
 def workerDue {S : Type} [DbState S] {W : Type} (q : Jobs.Queue S W) (db : S) (now_ms : Nat) : Bool :=
   ((q.ref.getMap db).rows.filterMap q.decodeJobRow).any fun j =>
     j.status == .pending && j.due_ms.toInt ≤ now_ms
