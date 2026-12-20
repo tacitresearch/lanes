@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lean
 import LanesCli.Lint
 import LanesCli.New
-import LanesCli.Routes
+import Lanes.Web.Http.Cache
 import LanesCli.Toml
 import LanesReach.Graph
 
@@ -93,6 +93,19 @@ inductive Csrf where
   | off
   deriving BEq, Repr
 
+/-- The mounted policy can leave headers to the handler. An expression that did
+not reduce is different from that deliberate choice. -/
+inductive CacheDeclaration where
+  | unread
+  | handler
+  | declared (freshness : Http.Freshness)
+  deriving BEq, Repr
+
+def CacheDeclaration.text : CacheDeclaration → String
+  | .unread => "cache policy not read"
+  | .handler => "cache headers left to handler"
+  | .declared f => s!"cache policy `{f.render}`"
+
 /-- One route of a router, read from the router's value. -/
 structure RouteLine where
   /-- The endpoint's name, when it is written as a literal. -/
@@ -103,6 +116,7 @@ structure RouteLine where
   access : Option Access
   /-- The route's CSRF check; `none` when that was not read. -/
   csrf : Option Csrf := none
+  cache : CacheDeclaration := .unread
   deriving BEq, Repr
 
 /-- The line of a route, such as POST `/posts` (`create`): login required, CSRF checked. Its CSRF
@@ -117,7 +131,7 @@ def RouteLine.text (r : RouteLine) : String :=
     | some .checked => ", CSRF checked"
     | some .off => ", CSRF check off"
     | none => ", CSRF not read"
-  s!"{r.method} {paths}{name}: {who}{csrf}"
+  s!"{r.method} {paths}{name}: {who}{csrf}, {r.cache.text}"
 
 /-- Where `committed` first differs from `generated`: the line's number from 1, and the line of
 each, `none` past its end. -/
@@ -425,6 +439,31 @@ private def accessOf (fuel : Nat) (e : Expr) : MetaM (Option Name) := do
     | some next => accessOf fuel next
     | none => return none
 
+private def ageOf (value : Expr) : MetaM (Option Nat) := do
+  return (← Meta.whnf value).rawNatLit?
+
+/-- Read literals after mounting, including inherited policies. Never run application code. -/
+private def cacheOf (endpoint : Expr) : MetaM CacheDeclaration := do
+  let some policy ← field? endpoint `policy | return .unread
+  let some value ← field? policy `cache | return .unread
+  let opt ← Meta.whnf value
+  if opt.isAppOf `Option.none then return .handler
+  unless opt.isAppOfArity `Option.some 2 do return .unread
+  let f ← Meta.whnf opt.appArg!
+  match f.getAppFn.constName?, f.getAppArgs with
+  | some `Lanes.Http.Freshness.noStore, #[] => return .declared .noStore
+  | some `Lanes.Http.Freshness.privateFor, #[age] =>
+    let some n ← ageOf age | return .unread
+    return .declared (.privateFor n)
+  | some `Lanes.Http.Freshness.publicFor, #[age, shared] =>
+    let some n ← ageOf age | return .unread
+    let shared ← Meta.whnf shared
+    if shared.isAppOf `Option.none then return .declared (.publicFor n)
+    unless shared.isAppOfArity `Option.some 2 do return .unread
+    let some m ← ageOf shared.appArg! | return .unread
+    return .declared (.publicFor n (some m))
+  | _, _ => return .unread
+
 /-- One mounted endpoint's value as a line: what was not read is `?`. -/
 private def routeOf (endpoint : Expr) : MetaM RouteLine := do
   let constOf := fun (field : Name) => do
@@ -458,7 +497,7 @@ private def routeOf (endpoint : Expr) : MetaM RouteLine := do
         | _ => none
       | none => pure none
     | none => pure none
-  return { name, method, paths, access, csrf }
+  return { name, method, paths, access, csrf, cache := ← cacheOf endpoint }
 
 /-- The routes of the router or sub-router `c`, in the order it tries them, with its arguments
 left as variables: `none` when its value does not reduce to a list of endpoints. -/
@@ -594,6 +633,55 @@ private def codeBlock (text : String) : List String :=
   ["  ```lean"] ++ (text.splitOn "\n").map (fun line => if line.isEmpty then "" else s!"  {line}")
     ++ ["  ```"]
 
+/-- Route facts for both the CLI and the receipt. -/
+def routeLines (appName : String) (gated : List Name) (facts : Facts) (analysis : Analysis) :
+    IO (Array String) := do
+  let env := facts.env
+  let appModule := New.moduleName appName
+  let mut out := #["Cache policies describe the mounted routes. Credentials or the response can restrict storage further."]
+  let returning := fun (head : Name) =>
+    (analysis.reached.fold (init := #[]) fun acc c _ =>
+      if (moduleOf env c).any facts.scope.judged
+          && (env.find? c).any (returnsHead env ·.type head) then acc.push c else acc)
+      |>.qsort (·.toString < ·.toString)
+  let fileOf := fun (c : Name) => ((moduleOf env c).map modulePath).getD "?"
+
+  let routers := returning `Lanes.Http.Router
+  let isSub := fun (c : Name) =>
+    !(`Lanes.Http.SubRouter).isPrefixOf c && (env.find? c).any (returnsHead env ·.type `Lanes.Http.SubRouter)
+  let named := routers.toList.map fun c => (c, subRoutersOf facts isSub c)
+  let mounted := named.flatMap (·.2)
+  -- A sub-router no listed router names is listed like one.
+  let alone := (returning `Lanes.Http.SubRouter).toList.filter (!mounted.contains ·)
+  if routers.isEmpty && alone.isEmpty then
+    out := out.push "- No `Http.Router` is reached from `main`."
+  for (c, subs, sub) in named.map (fun (c, subs) => (c, subs, false)) ++ alone.map (·, [], true) do
+    out := out.push s!"- `{c}` (`{fileOf c}`)"
+    match (← runMeta env (routesOf c sub)).join with
+    | some routes =>
+      if routes.isEmpty then out := out.push "  - It has no route."
+      for route in routes do out := out.push s!"  - {route.text}"
+    | none =>
+      out := out.push "  - Its routes were not read: its value does not reduce to a list of endpoints."
+    for d in c :: subs do
+      let some (.defnInfo def_) := env.find? d | continue
+      for scheme in ← authSchemes env def_.value do
+        out := out.push s!"  - Auth scheme in `{d}`: {scheme}"
+    match (← runMeta env (memoryOf c gated)).join with
+    | none => out := out.push "  - Its process memory was not read: its type did not reduce."
+    | some none => out := out.push "  - Process memory: none"
+    | some (some line) =>
+      let stores := if line.stores.isEmpty then ""
+        else ", its stores " ++ ", ".intercalate (line.stores.map fun n => s!"`{n}`")
+      let kept := if line.keptBy.isEmpty then
+          "**no gated theorem states a `Mem.Preserves` of a memory of these operations**"
+        else "gated theorems that state a `Mem.Preserves` of a memory of these operations: "
+          ++ ", ".intercalate (line.keptBy.map fun t => s!"`{t}`")
+      out := out.push s!"  - Process memory: `{← ppType env appModule line.ops}`{stores}, each \
+        instance's own and lost when it restarts; a server takes it only as a `Mem.Kept`, with the \
+        proof of what its steps keep within; {kept}"
+  return out
+
 /-- The receipt of a built application. `trusted` is the text of the library's `TRUST.md`. -/
 def render (trusted : Option String) (appName : String) (gated : List Name)
     (facts : Facts) (analysis : Analysis) : IO String := do
@@ -650,41 +738,7 @@ def render (trusted : Option String) (appName : String) (gated : List Name)
     out := out.push s!"- `{mig.definition}`: {opNames}; {kept}{raw}"
   out := out.push ""
 
-  out := out.push Routes.heading
-  let routers := returning `Lanes.Http.Router
-  let isSub := fun (c : Name) =>
-    !(`Lanes.Http.SubRouter).isPrefixOf c && (env.find? c).any (returnsHead env ·.type `Lanes.Http.SubRouter)
-  let named := routers.toList.map fun c => (c, subRoutersOf facts isSub c)
-  let mounted := named.flatMap (·.2)
-  -- A sub-router no listed router names is listed like one.
-  let alone := (returning `Lanes.Http.SubRouter).toList.filter (!mounted.contains ·)
-  if routers.isEmpty && alone.isEmpty then
-    out := out.push "- No `Http.Router` is reached from `main`."
-  for (c, subs, sub) in named.map (fun (c, subs) => (c, subs, false)) ++ alone.map (·, [], true) do
-    out := out.push s!"- `{c}` (`{fileOf c}`)"
-    match (← runMeta env (routesOf c sub)).join with
-    | some routes =>
-      if routes.isEmpty then out := out.push "  - It has no route."
-      for route in routes do out := out.push s!"  - {route.text}"
-    | none =>
-      out := out.push "  - Its routes were not read: its value does not reduce to a list of endpoints."
-    for d in c :: subs do
-      let some (.defnInfo def_) := env.find? d | continue
-      for scheme in ← authSchemes env def_.value do
-        out := out.push s!"  - Auth scheme in `{d}`: {scheme}"
-    match (← runMeta env (memoryOf c gated)).join with
-    | none => out := out.push "  - Its process memory was not read: its type did not reduce."
-    | some none => out := out.push "  - Process memory: none"
-    | some (some line) =>
-      let stores := if line.stores.isEmpty then ""
-        else ", its stores " ++ ", ".intercalate (line.stores.map fun n => s!"`{n}`")
-      let kept := if line.keptBy.isEmpty then
-          "**no gated theorem states a `Mem.Preserves` of a memory of these operations**"
-        else "gated theorems that state a `Mem.Preserves` of a memory of these operations: "
-          ++ ", ".intercalate (line.keptBy.map fun t => s!"`{t}`")
-      out := out.push s!"  - Process memory: `{← ppType env appModule line.ops}`{stores}, each \
-        instance's own and lost when it restarts; a server takes it only as a `Mem.Kept`, with the \
-        proof of what its steps keep within; {kept}"
+  out := out.push "## 3. Routes" ++ (← routeLines appName gated facts analysis)
   out := out.push ""
 
   out := out.push "## 4. Gated theorems (statements, without proofs)"

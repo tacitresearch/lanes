@@ -25,16 +25,17 @@ Commands (the top-level write transactions):
 - No reached definition changes or drops rows in a migration.
 
 ## 3. Routes
+Cache policies describe the mounted routes. Credentials or the response can restrict storage further.
 - `Shelf.Web.router` (`Shelf/Web.lean`)
-  - GET `/` (`home`): login optional
-  - GET `/files/:int64` (`upload`): login required
-  - POST `/files` (`begin`): login required, CSRF checked
-  - POST `/files/:int64/uploaded` (`uploaded`): login required, CSRF checked
-  - POST `/files/:int64/delete` (`delete`): login required, CSRF checked
-  - POST `/sign-out` (`signOut`): login required, CSRF checked
-  - GET `/style.css`, `/upload.js` (`assets`): anonymous
-  - GET `/sign-in/:any`: anonymous
-  - GET `/sign-in/:any/callback`: anonymous
+  - GET `/` (`home`): login optional, cache headers left to handler
+  - GET `/files/:int64` (`upload`): login required, cache headers left to handler
+  - POST `/files` (`begin`): login required, CSRF checked, cache headers left to handler
+  - POST `/files/:int64/uploaded` (`uploaded`): login required, CSRF checked, cache headers left to handler
+  - POST `/files/:int64/delete` (`delete`): login required, CSRF checked, cache headers left to handler
+  - POST `/sign-out` (`signOut`): login required, CSRF checked, cache headers left to handler
+  - GET `/style.css`, `/upload.js` (`assets`): anonymous, cache headers left to handler
+  - GET `/sign-in/:any`: anonymous, cache headers left to handler
+  - GET `/sign-in/:any/callback`: anonymous, cache headers left to handler
   - Auth scheme in `Lanes.OAuth.subRouter`: none (no request is logged in)
   - Auth scheme in `Shelf.Web.shelfSub`: `Shelf.Web.shelfAuth`
   - Process memory: none
@@ -701,6 +702,7 @@ Sections 4 and 5 print with the notation of Lean and Lanes only.
 - The typed store's driver
 - SQLite as a store
 - The S3 client's IO
+- Shared application configuration and public GET snapshots
 - The HTTP wire format
 - The template macro
 - SQL compilation

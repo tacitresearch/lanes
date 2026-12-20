@@ -4,12 +4,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import LanesCli.Args
 import LanesCli.Dev
-import LanesCli.Routes
 
 /-!
 The pure parts of `lanes dev` (`LanesCli/Dev.lean`): which files are watched, what changed between
-two looks, and its state machine run over a timeline, at and past each bound; and the section of a
-receipt `lanes routes` prints. That it builds and starts again at a change is run end to end by CI
+two looks, and its state machine run over a timeline, at and past each bound. That it builds and starts again at a change is run end to end by CI
 (`scripts/dev_restart.py`).
 -/
 
@@ -127,6 +125,16 @@ def tests : List (String × Bool) :=
         && changes (afterBuild before after) after == ["Main.lean"]
         && afterBuild [("lake-manifest.json", 1), ("x", 1)] [("x", 1)] == [("x", 1)]
         && afterBuild before before == before),
+    ("lanes dev: only the project .env is watched, including creation and removal",
+      watched ".env" && watched "./.env" && !watched "App/.env" && !watched ".env.local"
+        && !watched ".lake/.env" && changes [] [(".env", 2)] == [".env"]
+        && changes [(".env", 2)] [] == [".env"]),
+    ("lanes dev: the default store is in memory and configured storage requires an explicit flag",
+      (parseDev ["--", "8040"]).toOption.map DevArgs.childArgs == some ["--memory", "8040"]
+        && (parseDev ["--configured-store", "--exe", "app", "--", "8040"]).toOption.map
+          DevArgs.childArgs == some ["8040"]
+        && (parseDev ["--configured-store", "--", "--memory"]).toOption.isNone
+        && (parseDev ["--configured-store", "--configured-store"]).toOption.isNone),
     ("lanes cli: dev takes --exe, and the application's arguments after --",
       (parseArgs ["dev"]).toOption == some (.dev {})
         && (parseArgs ["dev", "--exe", "app", "--", "8081", "--exe"]).toOption
@@ -141,12 +149,7 @@ def tests : List (String × Bool) :=
           == some (.routes "examples/counter")
         && (parseArgs ["routes", "x"]).toOption == some (.routes "x")
         && (parseArgs ["routes", "--app"]).toOption.isNone
-        && (parseArgs ["routes", "--json"]).toOption.isNone),
-    ("lanes routes: prints the receipt's Routes section, without its heading or the next",
-      Routes.section? "# R\n\n## 2. M\n- m\n\n## 3. Routes\n- `R.router`\n  - GET `/`\n\n## 4. G\n- g\n"
-          == some ["- `R.router`", "  - GET `/`"]
-        && Routes.section? "## 3. Routes\n- r" == some ["- r"]
-        && Routes.section? "# R\n## 4. G\n" == none) ]
+        && (parseArgs ["routes", "--json"]).toOption.isNone) ]
 
 end LanesTests.Dev
 
@@ -160,6 +163,7 @@ def walkTests : IO (List (String × Bool)) := do
   let root := System.FilePath.mk (← IO.FS.createTempDir).toString
   try
     IO.FS.createDirAll (root / "App" / "Deep")
+    IO.FS.writeFile (root / ".env") ""
     IO.FS.writeFile (root / "Main.lean") ""
     IO.FS.writeFile (root / "App" / "Deep" / "A.lean") ""
     IO.FS.writeFile (root / "SPEC.md") ""
@@ -177,7 +181,7 @@ def walkTests : IO (List (String × Bool)) := do
     let few ← snapshot { filesMax := 3 } root
     let shallow ← snapshot { depthMax := 1 } root
     return [("lanes dev: a walk lists watched files, sorted, and follows no link to a directory",
-        linked && paths all == some ["App/Deep/A.lean", "Main.lean"]),
+        linked && paths all == some [".env", "App/Deep/A.lean", "Main.lean"]),
       ("lanes dev: a walk past its entries or its depth stops, saying which",
         (reason few).startsWith "more than 3 files"
           && (reason shallow).startsWith "directories nested more than 1 deep")]

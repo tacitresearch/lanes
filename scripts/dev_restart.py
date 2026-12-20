@@ -119,6 +119,10 @@ class Dev:
             os.killpg(self.proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        except PermissionError:
+            # Some hosts still see the process group while reaping its last zombie.
+            if self.proc.poll() is None:
+                raise
 
 
 def main():
@@ -139,6 +143,22 @@ def main():
     try:
         first = dev.serving(port, 900)
         dev.quiet(3)
+        # Exercise creation, editing and removal only in a fresh generated project.
+        env = os.path.join(app, ".env")
+        if not os.path.lexists(env):
+            try:
+                for content in ("# first\n", "# second\n", None):
+                    if content is None:
+                        os.remove(env)
+                    else:
+                        with open(env, "w") as f:
+                            f.write(content)
+                    dev.until(r"^lanes dev: \.env changed$", 10)
+                    first = dev.serving(port, 300)
+                    dev.quiet(1)
+            finally:
+                if os.path.isfile(env):
+                    os.remove(env)
         # A change of time alone: Lake has nothing to rebuild, and `lanes dev` starts it again.
         os.utime(main_lean)
         dev.until(r"^lanes dev: Main\.lean changed$", 10)
@@ -175,6 +195,8 @@ def main():
         dev.proc.send_signal(signal.SIGTERM)
         dev.until(r"^lanes dev: stopped$", 30)
         dev.ended(30)
+        # Reap the terminated Lake parent before checking for a leftover process group.
+        dev.proc.wait(timeout=10)
         if alive(served):
             fail(f"the application (pid {served}) still runs after `lake` was stopped", dev.lines)
     finally:

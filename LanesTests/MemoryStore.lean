@@ -460,7 +460,8 @@ def tests : List (String × Bool) :=
       Choice.of ["8080"] "sqlite:x.db" true naming matches .error _),
     ("store choice: sqlite: with no path, or with --memory, is refused",
       Choice.of [] "sqlite:" false naming matches .error _
-        && Choice.of ["--memory"] "sqlite:x.db" false naming matches .error _
+        && (Choice.of ["--memory"] "sqlite:secret.db" false naming matches
+          .error "both --memory and a sqlite: URL are given: give one")
         && Choice.of ["--memory"] "sqlite:x.db" true naming matches .error _),
     ("store choice: the arguments left are Choice.rest, whatever the store",
       Choice.rest ["--memory", "9000"] == ["9000"] && Choice.rest ["9000"] == ["9000"]

@@ -20,10 +20,11 @@ Commands (the top-level write transactions):
 - `Chat.migration0002`: `Lanes.Db.Migration.addColumn`; kept by `Chat.migration_0002_keeps`
 
 ## 3. Routes
+Cache policies describe the mounted routes. Credentials or the response can restrict storage further.
 - `Chat.Web.router` (`Chat/Web.lean`)
-  - GET `/` (`home`): anonymous
-  - POST `/say` (`say`): anonymous, CSRF checked
-  - GET `/style.css`, `/_lanes/htmx.js` (`assets`): anonymous
+  - GET `/` (`home`): anonymous, cache headers left to handler
+  - POST `/say` (`say`): anonymous, CSRF checked, cache headers left to handler
+  - GET `/style.css`, `/_lanes/htmx.js` (`assets`): anonymous, cache headers left to handler
   - Auth scheme in `Chat.Web.subRouter`: none (no request is logged in)
   - Process memory: none
 
@@ -230,6 +231,7 @@ Sections 4 and 5 print with the notation of Lean and Lanes only.
 - The PostgreSQL client's IO
 - The typed store's driver
 - SQLite as a store
+- Shared application configuration and public GET snapshots
 - The HTTP wire format
 - The template macro
 - SQL compilation

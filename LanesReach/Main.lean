@@ -27,6 +27,7 @@ structure Args where
   app : Option String := none
   /-- Print the receipt of `--app <dir>` (`LanesReach/Receipt.lean`). -/
   receipt : Bool := false
+  routes : Bool := false
   /-- With `receipt`: write it to `<dir>/SPEC.md`, printing nothing. -/
   write : Bool := false
   /-- With `receipt`: fail when `<dir>/SPEC.md` is not it, printing the first line that differs. -/
@@ -50,12 +51,14 @@ structure Args where
   subjects : List String := []
 
 def usage : String :=
-  "lanesReach --app <dir> [--receipt [--write | --check]] [--json] [--why <name>]... [--subjects <theorem>]...\n           | --library [--public-roots] [--only <path>] [--unused] [--why <name>]... [--subjects <theorem>]...\n           | --names\n           | --fixture\n"
+  "lanesReach --app <dir> [--routes | --receipt [--write | --check]] [--json] [--why <name>]... [--subjects <theorem>]...\n           | --library [--public-roots] [--only <path>] [--unused] [--why <name>]... [--subjects <theorem>]...\n           | --names\n           | --fixture\n"
 
 def parseArgs : List String → Args → Except String Args
   | [], a =>
     if a.fixture || a.names || a.app.isSome != a.library then
-      if a.receipt && a.app.isNone then
+      if a.routes && (a.app.isNone || a.receipt || a.write || a.check) then
+        .error "lanesReach: use `--routes` with `--app <dir>` alone"
+      else if a.receipt && a.app.isNone then
         .error "lanesReach: `--receipt` requires `--app <dir>`"
       else if (a.write || a.check) && !a.receipt then
         .error "lanesReach: `--write` and `--check` require `--receipt`"
@@ -64,6 +67,7 @@ def parseArgs : List String → Args → Except String Args
       else .ok a
     else .error "lanesReach: give one of `--app <dir>`, `--library`, `--names` and `--fixture`"
   | "--app" :: dir :: rest, a => parseArgs rest { a with app := some dir }
+  | "--routes" :: rest, a => parseArgs rest { a with routes := true }
   | "--receipt" :: rest, a => parseArgs rest { a with receipt := true }
   | "--write" :: rest, a => parseArgs rest { a with write := true }
   | "--check" :: rest, a => parseArgs rest { a with check := true }
@@ -644,21 +648,25 @@ def runFixture (root : System.FilePath) : IO UInt32 := do
           Receipt.docFirstParagraph "\n  The count stays\n  in bounds.\n\nMore.\n" == some "The count stays in bounds."
             && Receipt.docFirstParagraph "The count stays in bounds." == some "The count stays in bounds."
             && Receipt.docFirstParagraph " \n" == none),
+        ("routes output is read-only and requires an application",
+          (parseArgs ["--routes", "--app", "x"] {}).toOption.any (·.routes)
+            && (parseArgs ["--routes", "--app", "x", "--receipt", "--write"] {}).toOption.isNone
+            && (parseArgs ["--routes"] {}).toOption.isNone),
         ("receipt: a route's line has its method, paths under the mount, name, access (as its "
           ++ "definition wrote it) and, for a method that changes data, its CSRF check",
           Receipt.pathText [] == "/" && Receipt.pathText [] true == "/*"
             && Receipt.pathText [.lit "api", .lit "posts", .hole "int64"] == "/api/posts/:int64"
             && Receipt.pathText [.lit "files"] true == "/files/*"
             && ({ name := some "home", method := "GET", paths := ["/"], access := some .anon,
-                  csrf := some .checked } : Receipt.RouteLine).text == "GET `/` (`home`): anonymous"
+                  csrf := some .checked, cache := .handler } : Receipt.RouteLine).text == "GET `/` (`home`): anonymous, cache headers left to handler"
             && ({ name := some "hook", method := "POST", paths := ["/a", "/b"],
-                  access := some .required, csrf := some .off } : Receipt.RouteLine).text
-                == "POST `/a`, `/b` (`hook`): login required, CSRF check off"
+                  access := some .required, csrf := some .off, cache := .declared .noStore } : Receipt.RouteLine).text
+                == "POST `/a`, `/b` (`hook`): login required, CSRF check off, cache policy `no-store`"
             && ({ name := some "post", method := "DELETE", paths := ["/p/:int64"],
                   access := some .optional, csrf := some .checked } : Receipt.RouteLine).text
-                == "DELETE `/p/:int64` (`post`): login optional, CSRF checked"
+                == "DELETE `/p/:int64` (`post`): login optional, CSRF checked, cache policy not read"
             && ({ name := none, method := "?", paths := ["?"], access := none }
-                  : Receipt.RouteLine).text == "? `?`: access not read, CSRF not read"),
+                  : Receipt.RouteLine).text == "? `?`: access not read, CSRF not read, cache policy not read"),
         ("receipt: a statement is laid out with the application's name as wide as `Counter`, so "
           ++ "another name moves no line break and a new application's receipt is the template's",
           -- The application's identifiers, and the library's and bound names that hold its name
@@ -910,7 +918,11 @@ compared with it with `--check`, which fails when they differ or there is none. 
 def receipt (root : System.FilePath) (dir : String) (args : Args) : IO UInt32 := do
   let package ← application root dir
   let facts ← load package
-  let text ← receiptText package facts (analyse facts package.roots package.gated)
+  let analysis := analyse facts package.roots package.gated
+  if args.routes then
+    for line in ← Receipt.routeLines package.name package.gated facts analysis do IO.println line
+    return 0
+  let text ← receiptText package facts analysis
   let file := root / dir / receiptFile
   if args.write then
     IO.FS.writeFile file text
@@ -930,7 +942,7 @@ def run (args : Args) : IO UInt32 := do
   if args.names then return ← names root
   match args.app with
   | some dir =>
-    if args.receipt then receipt root dir args
+    if args.receipt || args.routes then receipt root dir args
     else gate root dir args
   | none => report (← library root) (← (← examples root).mapM (application root)) args
 

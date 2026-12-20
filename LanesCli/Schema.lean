@@ -20,6 +20,9 @@ def usage : String :=
   "lanes schema: inspect and validate database schemas and migrations
 
 Usage:
+  lanes schema initial <Module> <qualified.schema> [--ids]
+      Print a frozen Lean migration preview for a built schema in this trusted project.
+      Use --ids to include the default ID sequence. Review other non-table operations separately.
   lanes schema ddl [--dialect postgres|sqlite] [--builtin auth|jobs|once|announced|all] [--if-not-exists]
       Print canonical PostgreSQL or SQLite DDL for Lanes's built-in framework tables.
       Applications render their own `Db.Sql.Schema` via `Lanes.Db.Ddl.postgresSchemaDdl` / `sqliteSchemaDdl`.
@@ -85,7 +88,48 @@ def checkMigration (name text : String) : List String :=
     else []
   emptyErr ++ concErr
 
+private def columnLiteral (c : Sql.Column) : String :=
+  let ty := match c.ty with
+    | .int => ".int" | .text => ".text" | .bytes => ".bytes" | .bool => ".bool"
+  "{ name := " ++ reprStr c.name ++ ", ty := " ++ ty ++
+    (if c.nullable then ", nullable := true" else "") ++ " }"
+
+private def indexLiteral (i : Sql.Index) : String :=
+  "{ name := " ++ reprStr i.name ++ ", columns := " ++ reprStr i.columns ++
+    (if i.unique then ", unique := true" else "") ++ " }"
+
+private def tableLiteral (t : Table) : String :=
+  ".createTable\n    { name := " ++ reprStr t.name ++ ", key := " ++ toString t.key ++
+    "\n      columns := [" ++ ",\n                  ".intercalate (t.columns.map columnLiteral) ++ "]" ++
+    (if t.indexes.isEmpty then "" else
+      "\n      indexes := [" ++ ",\n                  ".intercalate (t.indexes.map indexLiteral) ++ "]") ++
+    (if t.live then "\n      live := true" else "") ++
+    (if t.unlogged then "\n      unlogged := true" else "") ++ " }"
+
+/-- A first migration contains literals only. The table schema cannot tell us whether
+the application uses a sequence, raw SQL or other non-table operations. -/
+def initial (schema : Schema) (ids : Bool) : String :=
+  let ops := schema.map tableLiteral ++ (if ids then [".createSequence"] else [])
+  "Lanes.Db.Migration.ofOps \"0001_initial\"\n  [" ++ ",\n   ".intercalate ops ++ "]\n"
+
+/-- Run the preview in the application's own Lake environment. Only the temporary module
+is written. Forward the generated source to stdout only after successful elaboration. -/
+private def preview (mod decl : String) (ids : Bool) : IO UInt32 := do
+  let dir ← IO.FS.createTempDir
+  try
+    let file := dir / "Preview.lean"
+    IO.FS.writeFile file s!"import LanesCli.Schema\nimport {mod}\n#eval IO.print (Lanes.Cli.Schema.initial {decl} {ids})\n"
+    let out ← IO.Process.output { cmd := "lake", args := #["env", "lean", "-DwarningAsError=true", file.toString] }
+    IO.eprint out.stderr
+    if out.exitCode != 0 then IO.eprint out.stdout
+    else
+      IO.eprintln "Preview only. Review sequences and any custom SQL before committing."
+      IO.print out.stdout
+    return out.exitCode
+  finally IO.FS.removeDirAll dir
+
 def run : SchemaCommand → IO UInt32
+  | .initial mod decl ids => preview mod decl ids
   | .help => do
     IO.print usage
     return 0

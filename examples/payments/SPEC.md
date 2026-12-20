@@ -22,10 +22,11 @@ Commands (the top-level write transactions):
 - No reached definition changes or drops rows in a migration.
 
 ## 3. Routes
+Cache policies describe the mounted routes. Credentials or the response can restrict storage further.
 - `Shop.Web.router` (`Shop/Web.lean`)
-  - POST `/orders` (`placeOrder`): anonymous, CSRF check off
-  - GET `/orders/:int64` (`orderStatus`): anonymous
-  - POST `/stripe/webhook` (`stripeWebhook`): anonymous, CSRF check off
+  - POST `/orders` (`placeOrder`): anonymous, CSRF check off, cache headers left to handler
+  - GET `/orders/:int64` (`orderStatus`): anonymous, cache headers left to handler
+  - POST `/stripe/webhook` (`stripeWebhook`): anonymous, CSRF check off, cache headers left to handler
   - Auth scheme in `Shop.Web.subRouter`: none (no request is logged in)
   - Process memory: none
 
@@ -587,6 +588,7 @@ Sections 4 and 5 print with the notation of Lean and Lanes only.
 - The PostgreSQL client's IO
 - The typed store's driver
 - SQLite as a store
+- Shared application configuration and public GET snapshots
 - The HTTP wire format
 - The template macro
 - SQL compilation

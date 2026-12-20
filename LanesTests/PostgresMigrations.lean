@@ -240,6 +240,11 @@ private def nonTransactionalAndCliTests : List (String × Bool) :=
       (.schema (.diff "a.sql" "b.sql"))
     && isParseOk ["schema", "check", "migrations"]
       (.schema (.check "migrations"))
+    && isParseOk ["schema", "initial", "Shop.Schema", "Shop.ShopDb.schema", "--ids"]
+      (.schema (.initial "Shop.Schema" "Shop.ShopDb.schema" true))
+    && (Lanes.Cli.parseArgs ["schema", "initial", "App\n#eval", "X.schema"]).toOption.isNone
+    && (Lanes.Cli.parseArgs ["schema", "initial", "App", "X..schema"]).toOption.isNone
+    && (Lanes.Cli.parseArgs ["schema", "initial", "App", "X.schema", "--write"]).toOption.isNone
   let diffSame := Lanes.Cli.Schema.diffTexts
     "-- comment\nCREATE TABLE a (id bigint);\n"
     "CREATE TABLE a (id bigint);\n"

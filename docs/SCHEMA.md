@@ -29,6 +29,22 @@ Add `live table ...` for tables whose commits announce changes to `/_lanes/live`
 | `<t>.encodeKey_eq` | `@[simp]` theorem | `(<t>).encodeKey k = [...]` |
 | `<t>.col.<field>.index_eq` | `@[simp]` theorem | `(<t>).col.<field>).index = ...` |
 
+## Preview a first migration
+
+Run this in a trusted application directory after building its schema module.
+
+```sh
+lake build Shop.Schema
+lake exe lanes schema initial Shop.Schema Shop.ShopDb.schema --ids
+```
+
+The command loads the built module and prints a Lean expression with literal tables, keys,
+columns, nullability, indexes, live flags and PostgreSQL persistence. Paste the reviewed expression
+into the initial migrations list. The optional `--ids` adds the default ID sequence. The table
+schema cannot supply custom sequences, backfills or SQL. Add those explicitly. The preview
+writes no migration files and reads no history. Once a migration has shipped, leave it alone
+and append the next migration instead. Check the result with `Testing.migrationsDeclare`.
+
 ## Database schemas
 
 ```lean

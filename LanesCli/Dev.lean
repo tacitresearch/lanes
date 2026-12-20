@@ -9,7 +9,7 @@ import Std.Async.Signal
 /-!
 # `lanes dev`
 
-Builds the application, starts it on `--memory`, and builds and starts it again when one of its
+Builds the application, starts it on `--memory` by default, and builds and starts it again when one of its
 files changes, until SIGINT or SIGTERM.
 
 What is decided is pure: which files are watched (`watched`), what changed between two looks at
@@ -65,7 +65,7 @@ structure Config where
 whose name starts with `.` (`.lake`, `.git`), and no Markdown, which nothing builds. -/
 def watched (path : String) : Bool :=
   let parts := (path.splitOn "/").filter (· != ".")
-  !parts.any (·.startsWith ".") && !path.endsWith ".md"
+  parts == [".env"] || (!parts.any (·.startsWith ".") && !path.endsWith ".md")
 
 /-- Each watched file with its modification time, in nanoseconds, sorted by path. -/
 abbrev Snapshot := List (String × Int)
@@ -203,7 +203,7 @@ def snapshot (cfg : Config) (root : System.FilePath) : IO (Except String Snapsho
     let some entries ← (liftM (some <$> dir.readDir) <|> pure none : IO (Option (Array IO.FS.DirEntry)))
       | return
     for entry in entries do
-      if entry.fileName.startsWith "." then continue
+      if entry.fileName.startsWith "." && !(rel.isEmpty && entry.fileName == ".env") then continue
       met.modify (· + 1)
       if cfg.filesMax < (← met.get) then
         throw s!"more than {cfg.filesMax} files and directories under {root}"
@@ -212,7 +212,7 @@ def snapshot (cfg : Config) (root : System.FilePath) : IO (Except String Snapsho
       let some link ← look entry.path.symlinkMetadata | continue
       let some info ← look entry.path.metadata | continue
       if info.type == .dir then
-        if link.type == .symlink then continue
+        if link.type == .symlink || entry.fileName.startsWith "." then continue
         match fuel with
         | 0 => throw s!"directories nested more than {cfg.depthMax} deep under {root}"
         | fuel + 1 => walk fuel entry.path path
@@ -291,8 +291,8 @@ def build (cfg : Config) (flag : IO.Ref Bool) (root : System.FilePath) (exe : St
 
 def start (root binary : System.FilePath) (exe : String) (args : List String) : IO Child := do
   let child ← IO.Process.spawn
-    { cmd := binary.toString, args := #["--memory"] ++ args.toArray, cwd := root }
-  say s!"lanes dev: started {" ".intercalate (exe :: "--memory" :: args)} (pid {child.pid})"
+    { cmd := binary.toString, args := args.toArray, cwd := root }
+  say s!"lanes dev: started {exe} (pid {child.pid})"
   return child
 
 /-- The loop of `run`, with the running application in `current`: its exit status. -/
@@ -390,7 +390,7 @@ def watchParent (cfg : Config) (flag : IO.Ref Bool) : ParentWatch → IO Unit
         try say (error := true) s!"lanes dev: `lake`, which ran it (pid {parent}), exited"
         catch _ => pure ()
 
-/-- `lanes dev` in `root`, serving the executable `exe` with `args` after `--memory`. Whatever ends
+/-- `lanes dev` in `root`, serving the executable `exe` with `args`. Whatever ends
 the loop, a signal, an error, or the exit of `lake` that ran it (`lakeEnv`: `LAKE` is set; see
 `parentWatch`), the application is stopped before `lanes dev` exits. -/
 def run (cfg : Config) (root : System.FilePath) (exe : String) (args : List String)
