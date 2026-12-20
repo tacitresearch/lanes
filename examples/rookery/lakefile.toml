@@ -34,6 +34,8 @@ globs = ["Tests.+"]
 [[lean_exe]]
 name = "check"
 root = "Tests.Main"
+# The live tests launch the application for SQLite restarts and startup checks.
+needs = ["@/rookery"]
 
 # The web application: `rookery [--memory] [port]`, its settings read from variables (`Rookery.setup`).
 [[lean_exe]]
