@@ -218,6 +218,8 @@ def runTests : List (String × Bool) :=
   let exactly := Check.search counting below { states_max := 4 }
   let missing := [Check.Property.sometimes "three" (· == (3 : Nat))]
   let short := Check.search counting missing { states_max := 3 }
+  let shallow := Check.search counting missing { depth_max := some 2 }
+  let absent := Check.search counting [.sometimes "four" (· == 4)]
   let zero := Check.search counting below { depth_max := some 0 }
   let fork : Check.Machine Nat Unit := { init := [0, 1], next := counting.next }
   let both := Check.search fork below { states_max := 1, depth_max := some 0 }
@@ -234,10 +236,13 @@ def runTests : List (String × Bool) :=
     ("liveness reports a missing trigger as incomplete when exploration stopped early",
       live.verdict.exitCode == 2 && live.cutoffs.states == some 3
         && (live.render toString (fun _ => "next")).contains "states_max=3"),
+    ("a missing witness at a state or depth bound leaves the search undecided",
+      [short, shallow].all fun r => r.passed && !r.ok && r.verdict == .bounded
+        && (r.failure matches some (.unreached ["three"])) && (Result.check "cut" r).status == .bounded),
     ("search with a missing witness fails on a complete graph",
-      (Check.search counting [.sometimes "four" (· == 4)]).verdict.exitCode == 1),
+      !absent.passed && !absent.ok && absent.verdict.exitCode == 1),
     ("a real deadlock after truncation still fails", violated.cutoffs.states == some 1
-      && violated.verdict.exitCode == 1),
+      && !violated.passed && violated.verdict.exitCode == 1),
     ("kit runner: a complete pass passes, a search cut by a bound is bounded, a violation fails",
       (Result.check "c" complete).status == .passed && (Result.check "b" bounded).status == .bounded
         && (Result.check "f" failed).status == .failed && complete.ok && !bounded.ok

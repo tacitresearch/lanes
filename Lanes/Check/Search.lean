@@ -133,9 +133,9 @@ def render (showState : S → String) (showLabel : L → String) (t : Trace S L)
 
 end Trace
 
-/-- Why a check failed: an `always` property violated, with a shortest trace to it; a state
-with no successors, when `Options.checkDeadlock` asks; or `sometimes` properties that no
-state satisfied. -/
+/-- A violation with a shortest trace, a deadlock when `Options.checkDeadlock` asks, or
+`sometimes` properties without a witness. Missing witnesses establish a failure only
+when the search completes. Use `Report.verdict` to distinguish a cutoff. -/
 inductive Failure (S L : Type) where
   | violated (property : String) (trace : Trace S L)
   | deadlock (trace : Trace S L)
@@ -207,9 +207,10 @@ def verdict (r : Report S L) : Verdict :=
 def ok (r : Report S L) : Bool :=
   r.verdict == .complete
 
-/-- No property failed in the part explored. A bounded search passes this way. -/
+/-- No failure was established. A bound can leave a `sometimes` witness undecided.
+Use `ok` when the check must also be complete. -/
 def passed (r : Report S L) : Bool :=
-  r.failure.isNone
+  r.verdict != .failed
 
 theorem ok_iff (r : Report S L) :
     r.ok = true ↔ r.failure = none ∧ r.complete = true := by
@@ -218,9 +219,13 @@ theorem ok_iff (r : Report S L) :
   | none => cases r.complete <;> simp
   | some f => cases f <;> cases r.complete <;> simp
 
-theorem passed_iff (r : Report S L) : r.passed = true ↔ r.failure = none := by
-  unfold passed
-  cases r.failure <;> simp
+theorem passed_iff (r : Report S L) :
+    r.passed = true ↔ r.failure = none ∨
+      (r.complete = false ∧ ∃ names, r.failure = some (.unreached names)) := by
+  unfold passed verdict
+  cases r.failure with
+  | none => cases r.complete <;> simp
+  | some f => cases f <;> cases r.complete <;> simp
 
 theorem exitCode_eq_zero_iff (r : Report S L) : r.verdict.exitCode = 0 ↔ r.ok = true := by
   unfold ok
