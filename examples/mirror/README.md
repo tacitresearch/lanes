@@ -58,7 +58,7 @@ prints. The mirror's own:
 | `MIRROR_BREAKER_FAILURES` | `3` | Calls in a row the bucket does not answer that open an instance's breaker (1 to 100) |
 | `MIRROR_BREAKER_OPEN_MS` | `10000` | How long the breaker stays open after the last call's deadline (1 to 600000) |
 | `MIRROR_CACHE_FILES` | `64` | Most files an instance's cache keeps (at most 4096; `0` keeps none) |
-| `MIRROR_CACHE_TTL_MS` | `30000` | How long the cache serves a file after it was read (at most 3600000) |
+| `MIRROR_CACHE_TTL_MS` | `30000` | Lifetime from arrival of the request that fetched the file (at most 3600000) |
 
 The last four configure each instance's memory (`MemConfig`; `memConfig` when none is set): `setup` reads them into `Setup.memory`, and `Serve.app` serves `Web.memory` of it.
 

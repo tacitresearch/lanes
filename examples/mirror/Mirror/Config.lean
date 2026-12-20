@@ -40,15 +40,11 @@ open Environment in
 store, so it reads no `DATABASE_URL` and no `LANES_LIVE_KEY` (`App.Uses.server`). -/
 def setup : Reader Setup := do
   let env ← App.envReader .server
+  let s3 ← S3.bucketReader "S3 bucket the files are read from."
   return {
     env
-    bucket := {
-      name := (← need "S3_BUCKET" (doc := "S3 bucket the files are read from."))
-      region := (← get "S3_REGION" "us-east-1" (doc := "S3 region for SigV4 signing."))
-      endpoint := { host := (← get "S3_HOST" "s3.us-east-1.amazonaws.com" (doc := "S3 endpoint host.")) } }
-    creds := {
-      accessKeyId := (← need "AWS_ACCESS_KEY_ID" (doc := "S3 access key ID."))
-      secretAccessKey := (← secret "AWS_SECRET_ACCESS_KEY" (doc := "S3 secret access key.")) }
+    bucket := s3.bucket
+    creds := s3.creds
     memory := {
       breaker := {
         failures := (← get "MIRROR_BREAKER_FAILURES" memConfig.breaker.failures

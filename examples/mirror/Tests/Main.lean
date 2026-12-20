@@ -36,34 +36,63 @@ def answering (down refusing : List Nat) (d : BucketState) (c : Rpc.Call MirrorC
 `down` unanswered and refusing the calls `refusing`. -/
 def mirror (down : List Nat := []) (refusing : List Nat := []) (cfg : MemConfig := memConfig) :
     Loopback Unit Empty Db.NoCmd MirrorCall MirrorReply MemOp :=
-  Loopback.ofUnit router (Mem.held ((bucket files).fake (answering down refusing))) (kept cfg)
+  let app := application cfg
+  Loopback.ofUnit (app.router "") (Mem.held ((bucket files).fake (answering down refusing))) app.memory
 
 /-- A name one byte longer than any key of S3. -/
 def longName : String := String.ofList (List.replicate 1025 'x')
 
 def cache? (r : Response) : Option String := r.header? "x-mirror-cache"
 
+private def get (name : String) (h : Segment.Clean name := by decide) : Request :=
+  Routes.file.request ⟨name, h⟩ ()
+
+open Http.Loopback (fetch peek) in
 /-- Each answer of the router in order, the bucket leaving calls 1, 2 and 3 unanswered. -/
-def loopback : List (String × Bool) :=
-  let lb := mirror [1, 2, 3]
-  let start_ms := lb.now_ms
-  let (lb, first) := lb.send (get "a")
-  let (lb, again) := lb.send (get "a")
-  let callsAfterHit := lb.nextCall
-  let (lb, lost₁) := lb.send (get "b")
-  let (lb, lost₂) := lb.send (get "b")
-  let (lb, lost₃) := lb.send (get "b")
-  let (lb, refused) := lb.send (get "b")
-  let callsWhileOpen := lb.nextCall
-  let (lb, cachedWhileOpen) := lb.send (get "a")
-  let opened_ms := start_ms + get_ms + memConfig.breaker.open_ms
-  let (lb, stillOpen) := (lb.atTime (opened_ms - 1)).send (get "b")
-  let callsStillOpen := lb.nextCall
-  let lb := lb.atTime opened_ms
-  let (lb, tried) := lb.send (get "b")
-  let (lb, closed) := lb.send (get "b")
-  let (_, fresh) := lb.restart.send (get "a")
+def timeline : List (String × Bool) :=
+  (mirror [1, 2, 3]).session do
+    let start_ms ← peek (·.now_ms)
+    let first ← fetch (get "a")
+    let again ← fetch (get "a")
+    let callsAfterHit ← peek (·.nextCall)
+    let lost ← (List.replicate 3 (get "b")).mapM fetch
+    let refused ← fetch (get "b")
+    let callsWhileOpen ← peek (·.nextCall)
+    let cachedWhileOpen ← fetch (get "a")
+    let opened_ms := start_ms + get_ms + memConfig.breaker.open_ms
+    Loopback.Session.atTime (opened_ms - 1)
+    let stillOpen ← fetch (get "b")
+    let callsStillOpen ← peek (·.nextCall)
+    Loopback.Session.atTime opened_ms
+    let tried ← fetch (get "b")
+    let closed ← fetch (get "b")
+    Loopback.Session.restart
+    let fresh ← fetch (get "a")
+    let now ← peek (·.now_ms)
+    let calls ← peek (·.nextCall)
+    return [ ("mirror: a file not in the cache is read from the bucket",
+        first.status == 200 && first.body == bytes "A" && cache? first == some "miss"),
+      ("mirror: a file asked for again is served from the cache, with no call",
+        again.status == 200 && again.body == bytes "A" && cache? again == some "hit"
+          && callsAfterHit == 1),
+      ("mirror: a call the bucket does not answer is 504",
+        lost.all (·.status == 504)),
+      ("mirror: after 3 calls in a row unanswered, a request is refused (503) with no call",
+        refused.status == 503 && callsWhileOpen == 4),
+      ("mirror: while the breaker is open, a file in the cache is still served",
+        cachedWhileOpen.status == 200 && cache? cachedWhileOpen == some "hit"),
+      ("mirror: the breaker stays open until open_ms after the deadline of the call that opened it",
+        stillOpen.status == 503 && callsStillOpen == 4),
+      ("mirror: then one call tries the bucket, and its answer closes the breaker",
+        tried.status == 404 && closed.status == 404),
+      ("mirror: a restart empties the cache", fresh.status == 200 && cache? fresh == some "miss"
+        && now == opened_ms && calls == 7) ]
+
+def loopback : List (String × Bool) := Id.run do
+  let some longSlug := Slug.ofString? longName
+    | return [("mirror: the oversized S3 key is still a valid route capture", false)]
   let warm := (mirror.send (get "a")).1
+  let before := (warm.atTime (warm.now_ms + memConfig.cache.ttl_ms - 1)).send (get "a")
   let expired := (warm.atTime (warm.now_ms + memConfig.cache.ttl_ms)).send (get "a")
   let atBound := (mirror.send (get "big")).1.send (get "big")
   let pastBound := (mirror.send (get "huge")).1.send (get "huge")
@@ -72,7 +101,7 @@ def loopback : List (String × Bool) :=
   let notKey :=
     let lb := ((mirror [0, 1, 2]).send (get "b")).1
     let lb := (lb.send (get "b")).1
-    let (lb, long) := lb.send (get longName)
+    let (lb, long) := lb.send (Routes.file.request longSlug ())
     let callsAfterLong := lb.nextCall
     let lb := (lb.send (get "b")).1
     let (lb, after) := lb.send (get "b")
@@ -83,22 +112,11 @@ def loopback : List (String × Bool) :=
     let lb := (lb.send (get "b")).1
     let (lb, fourth) := lb.send (get "b")
     (refused₂, fourth, lb.nextCall)
-  [ ("mirror: a file not in the cache is read from the bucket",
-      first.status == 200 && first.body == bytes "A" && cache? first == some "miss"),
-    ("mirror: a file asked for again is served from the cache, with no call",
-      again.status == 200 && again.body == bytes "A" && cache? again == some "hit"
-        && callsAfterHit == 1),
-    ("mirror: a call the bucket does not answer is 504",
-      [lost₁, lost₂, lost₃].all (·.status == 504)),
-    ("mirror: after 3 calls in a row unanswered, a request is refused (503) with no call",
-      refused.status == 503 && callsWhileOpen == 4),
-    ("mirror: while the breaker is open, a file in the cache is still served",
-      cachedWhileOpen.status == 200 && cache? cachedWhileOpen == some "hit"),
-    ("mirror: the breaker stays open until open_ms after the deadline of the call that opened it",
-      stillOpen.status == 503 && callsStillOpen == 4),
-    ("mirror: then one call tries the bucket, and its answer closes the breaker",
-      tried.status == 404 && closed.status == 404),
-    ("mirror: a restart empties the cache", fresh.status == 200 && cache? fresh == some "miss"),
+  return timeline ++ [
+    ("mirror: the cached file is fresh a millisecond before expiry",
+      cache? before.2 == some "hit" && before.1.nextCall == 1),
+    ("mirror: header names are case insensitive",
+      (Answered.of { status := 200, headers := [("X-Mirror-Cache", "hit")] }).cache == some "hit"),
     ("mirror: a file is read from the bucket again once ttl_ms has passed",
       expired.2.status == 200 && cache? expired.2 == some "miss" && expired.1.nextCall == 2),
     ("mirror: a file of cacheable_bytes is kept in the cache",
@@ -167,20 +185,23 @@ def live : IO (List (String × Bool)) := do
     Db.Store.withEmpty fun store => do
       let some setup := (Environment.read setup (vars [])).toOption
         | return [("mirror served: the environment is read", false)]
-      let server ← App.start App.Writes.unit router store { port := 0 }
-        (opts := { call := Serve.performCall s3.bucket creds }) (memory := kept setup.memory)
+      let app := application setup.memory
+      let server ← App.start app.writes (app.router "") store { port := 0 }
+        (opts := { call := Serve.performCall s3.bucket creds }) (memory := app.memory)
       try
-        let fetch (name : String) := Client.fetch server.port (get name)
+        let fetch (name : String) (h : Segment.Clean name := by decide) := Client.fetch server.port (get name h)
         let first ← fetch "a"
         let again ← fetch "a"
-        let noKey ← fetch longName
+        let some longSlug := Slug.ofString? longName
+          | return [("mirror: the oversized S3 key is still a valid route capture", false)]
+        let noKey ← Client.fetch server.port (Routes.file.request longSlug ())
         let noObject ← fetch "b"
         let some largeKey := S3.Key.of? "large" | return [("mirror served: `large` is a key", false)]
         let some fullKey := S3.Key.of? "full" | return [("mirror served: `full` is a key", false)]
         let _ ← (S3.exchange s3.bucket creds (.put largeKey (sized (file_max_bytes + 1)) none)).block
         let _ ← (S3.exchange s3.bucket creds (.put fullKey (sized file_max_bytes) none)).block
         -- Fetched with room for a larger object, so that a mirror serving one fails the test.
-        let fetchLarge (name : String) := Client.fetch server.port (get name)
+        let fetchLarge (name : String) (h : Segment.Clean name := by decide) := Client.fetch server.port (get name h)
           { maxResponseBytes := 2 * file_max_bytes + Serve.response_headers_max }
         let large ← [fetchLarge "large", fetchLarge "large", fetchLarge "large"].mapM id
         let full ← fetchLarge "full"
@@ -216,10 +237,12 @@ def live : IO (List (String × Bool)) := do
 
 /-! ## The model check: requests through `Web.router` on instances that each keep their memory -/
 
-local instance : Hashable Empty := ⟨fun e => nomatch e⟩
-instance : DecidableEq State := Check.Service.instDecidableEqState
-instance : BEq State := instBEqOfDecidableEq
+private def taskName : Service.AppTask writes → String
+  | .request _ => "get file"
+  | .worker .. => "worker"
+  | .prune .. => "prune"
 
+local instance : Hashable Empty := ⟨fun e => nomatch e⟩
 /-- Four requests for `a`, an empty object, on one instance, at most three at a time, with three
 calls the bucket does not answer: enough for the breaker to open and refuse the last. -/
 def breakerChecked := service [("a", .empty)] (List.replicate 4 (get "a")) 1 { callUnknowns := 3 }
@@ -258,7 +281,7 @@ serve), and the cache keeps `a` again, until a later time. -/
 def refetched (expired : State) : List (Check.Property State) :=
   let old := (heldBy expired).cache.filterMap fun e => if e.key == "a" then some e.until_ms else none
   let fetched (s : State) := ((answeredFor s).filter fun (name, a) =>
-    name == "a" && a.status == 200 && a.cache == some "miss").length
+    name == some "a" && a.status == 200 && a.cache == some "miss").length
   safety 3 ++
     [ .sometimes "with no restart since, the expired file is fetched from the bucket anew and \
           cached again" fun s =>
@@ -309,7 +332,13 @@ def clockCheck : IO Testing.Result := do
     refused; in one run, a file expires from the cache and is fetched anew, and in another the \
     breaker lets one call try the bucket and refuses a request meanwhile, with a call unanswered \
     and a restart"
-    shown (shown.render (fun s => reprStr (answered s)) Service.Label.kind)
+    shown (shown.render Service.State.summary (Service.Label.describe taskName))
+
+def clockDst : IO Testing.Result := do
+  let report := Check.dstWithRole (Service.model clockChecked) (safety 3) Service.Label.role
+    { firstSeed := 1353, runs := 128, maxSteps := 64 }
+  return .dst "mirror under clock changes, restarts and unanswered calls" report
+    (report.render Service.State.summary (Service.Label.describe taskName))
 
 def breakerCheck : IO Testing.Result := do
   let report := Check.search (Service.model breakerChecked)
@@ -320,7 +349,7 @@ def breakerCheck : IO Testing.Result := do
   return .check "mirror in the service model, one instance: every file served is one the bucket \
     was sent, and a file from the cache and a request the breaker refuses make no call, with \
     requests three at a time and three calls unanswered"
-    report (report.render (fun s => reprStr (answered s)) Service.Label.kind)
+    report (report.render Service.State.summary (Service.Label.describe taskName))
 
 def instancesCheck : IO Testing.Result := do
   let report := Check.search (Service.model instancesChecked)
@@ -332,7 +361,7 @@ def instancesCheck : IO Testing.Result := do
     { states_max := 200_000 } Service.Label.kind
   return .check "mirror in the service model, two instances: every file served is one the bucket \
     was sent, and a file from the cache makes no call, with a restart"
-    report (report.render (fun s => reprStr (answered s)) Service.Label.kind)
+    report (report.render Service.State.summary (Service.Label.describe taskName))
 
 end Mirror.Tests
 
@@ -342,4 +371,4 @@ def main (args : List String) : IO UInt32 :=
   Lanes.Testing.run args
     [ .build "the proofs and their axiom gate" ["Proofs.Axioms"],
       .tests [pure loopback, pure configured, live],
-      .checks [breakerCheck, instancesCheck, clockCheck] ]
+      .checks [breakerCheck, instancesCheck, clockCheck, clockDst] ]

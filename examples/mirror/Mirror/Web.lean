@@ -94,13 +94,15 @@ when it is small enough. The breaker is told, with the ticket it gave, whether t
 answered. A route reads no clock after its call, so it tells the breaker the call ended at its
 deadline, `get_ms` after the request arrived: the breaker stays open `open_ms` after that. -/
 def file (name : String) (now_ms : Nat) :
-    Http.HandlerM.Of Unit Empty Db.NoCmd MirrorCall MirrorReply MemOp Http.Response := do
+    Http.ReadHandlerM.Of Unit Empty MirrorCall MirrorReply MemOp Http.Response := do
   let some key := S3.Key.of? name | return noFile
   if let some body ← Http.HandlerM.mem (.cache (.get now_ms name)) then
     return served body "hit"
   let some ticket ← Http.HandlerM.mem (.breaker (.allow now_ms)) | return shut
   let reply ← Http.HandlerM.call (.get key) get_ms
   let outcome : Mem.Breaker.Outcome := match reply with | .answer _ => .answered | .unknown => .unanswered
+  -- The request supplies one clock reading. The breaker uses the deadline conservatively,
+  -- while cache freshness starts at arrival so a slow call never extends the TTL.
   Http.HandlerM.mem (.breaker (.report ticket (now_ms + get_ms) outcome))
   match reply with
   | .answer (.object body) =>
@@ -114,7 +116,8 @@ def file (name : String) (now_ms : Nat) :
 abbrev Router := Http.Router Unit Empty Db.NoCmd MirrorCall MirrorReply MemOp
 
 /-- The mirror's one route. -/
-def subRouter : Http.SubRouter Unit Empty Db.NoCmd Unit Unit MirrorCall MirrorReply Unit MemOp where
+def subRouter : Http.SubRouter Unit Empty Db.NoCmd
+    (C := MirrorCall) (A := MirrorReply) (L := MemOp) where
   name := "mirror"
   endpoints := [
     .read "file" Routes.file .anon fun r => file r.captures.text r.arrived_ms ]
@@ -144,5 +147,9 @@ theorem memory_preserves (cfg : MemConfig) : (memory cfg).Preserves (Bounded cfg
 /-- The memory an instance keeps under `cfg`, with the proof of what it keeps within: what `main`
 serves and the tests run (`Mem.keep`). -/
 def kept (cfg : MemConfig) : Mem.Kept MemOp := Mem.keep (memory cfg) (memory_preserves cfg)
+
+/-- The router, writes and proof-carrying memory supplied to each runner. -/
+def application (cfg : MemConfig) : App.Definition Unit Empty Db.NoCmd MirrorCall MirrorReply MemOp :=
+  { writes := App.Writes.unit, router := fun _ => Web.router, memory := kept cfg }
 
 end Mirror
