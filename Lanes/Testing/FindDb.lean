@@ -138,6 +138,12 @@ where
           if acc.contains k then []
           else go rest (acc.upsert k v) rem'
 
+/-- Enumerate candidate tables using each row's declared primary key. Use `tableMaps`
+directly when testing inconsistent keys. Candidate order and the row bound are unchanged. -/
+def rows {S K V : Type} [DbState S] [DecidableEq K] (ref : TableRef S K V)
+    (candidates : List V) (rows_max : Nat) : List (TableMap K V) :=
+  tableMaps (candidates.map fun v => (ref.codec.keyOf v, v)) rows_max
+
 /-- Sample `Moment` values covering both `now_ms` and `seed`. -/
 def sampleMoments (now_ms : List Nat := [0, 1]) (seeds : List UInt64 := [0, 1]) : List Moment :=
   let n := max now_ms.length seeds.length

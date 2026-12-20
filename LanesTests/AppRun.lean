@@ -106,6 +106,9 @@ def runReady (cfg : App.Config ItemDb String ItemCmd) (args : List String) : IO 
 
 def live : IO (List (String × Bool)) := do
   let memory ← runReady app ["--memory", "0"]
+  let thrown : Except String Unit ← Testing.withApp app ["--memory", "0"] fun _ => do
+    throw (IO.userError "client stopped")
+  let refused ← Testing.withApp app ["--memory", "99999"] fun _ => pure ()
   let noStore ← App.run app []
   let badPort ← App.run app ["--memory", "99999"]
   let extra ← App.run app ["--memory", "0", "extra"]
@@ -117,6 +120,8 @@ def live : IO (List (String × Bool)) := do
     finally
       IO.FS.removeDirAll dir
   return [
+    ("app: the live test harness reports early refusal and a client exception",
+      (refused matches .error _) && (match thrown with | .error why => why.contains "client stopped" | _ => false)),
     ("app: App.run serves --memory and sqlite:, a command committing on the store, and ends with 0 when stopped",
       memory == (0, true) && sqlite == (0, true)),
     ("app: App.run ends with 1 with no store, and with 2 on a bad port or an argument after the port, before choosing a store",
