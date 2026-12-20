@@ -436,6 +436,8 @@ jobs:
       - name: Its theorems are about what its main serves, and its SPEC.md is current
         working-directory: ${{ github.workspace }}
         run: lake exe lanesReach --app examples/rookery
+      - name: Round-trip Rookery's initial migration preview
+        run: python3 ../../scripts/schema_initial.py .
       - name: PostgreSQL (the distribution's version)
         run: |
           if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
