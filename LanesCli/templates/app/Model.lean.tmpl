@@ -11,13 +11,13 @@ open Lanes Lanes.Db Lanes.Check
 /-- The router's commands as the store runs them. -/
 def routes (config : Config) :
     Service.Routes {{Name}}Db {{Name}}Error Cmd Unit Unit where
-  cmd c := (cmdHandler config).run c
+  cmd c := (Web.application config).writes.commands.run c
 
 /-- A request as a task: what `Web.router` decides for it, answered as `observe` reads the
 response. -/
 def route {R : Type} (config : Config) (origin : String) (observe : Http.Response → R)
     (request : Http.Request) : Workflow {{Name}}Db {{Name}}Error Unit Unit R :=
-  (routes config).decide (Web.router origin) observe request
+  (routes config).decide ((Web.application config).router origin) observe request
 
 /-- `{{name}}` as `Check.Service.model` runs it: each of `requests` a task (`route`) from the empty
 database, answered with the response's status, under `faults`. -/

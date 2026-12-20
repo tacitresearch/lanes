@@ -105,4 +105,8 @@ def subRouter (origin : String) : Http.SubRouter CounterDb CounterError Cmd wher
 def router (origin : String) : Router :=
   Http.Router.of [(subRouter origin).mount]
 
+/-- The same pure writes and router run in the server and in the model. -/
+def application (config : Config) : App.Definition CounterDb CounterError Cmd :=
+  { writes := writes config, router }
+
 end Counter.Web

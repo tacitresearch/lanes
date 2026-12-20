@@ -12,7 +12,7 @@ public import Lanes.Db.Workflow
 public import Lanes.Model.Mem
 public import Lanes.Model.Rpc
 public import Lanes.Web.LiveState
-public import Lanes.Web.Http.Router
+public import Lanes.Web.Application
 
 /-! A service as a transition system: tasks of transactions and outside calls take their steps in any order, crash, and meet a store that fails (`Check.Service.ofApp`). -/
 
@@ -379,6 +379,21 @@ def Label.kind {X A OE : Type} : Label X A OE → String
   | .late .. => "late"
   | .event .. => "event"
   | .tick _ => "tick"
+
+/-- A compact trace label. Supply a safe task name, such as a route name. No reply,
+random bytes, event payload or request is printed by the renderer. -/
+def Label.describe {X A OE : Type} (name : X → String) (l : Label X A OE) : String :=
+  match l with
+  | .start x _ inst => s!"start {name x} on instance {inst}"
+  | .step id x _ | .crash id x | .late id x => s!"{l.kind} {name x}#{id}"
+  | .restart inst => s!"restart instance {inst}"
+  | .event _ xs inst => s!"event on instance {inst}, starts {xs.length}"
+  | .tick ms => s!"tick {ms} ms"
+  | .dbCrash => l.kind
+
+/-- A state summary for reports, without request, response, memory or database contents. -/
+def State.summary {X S A R D M : Type} (s : State X S A R D M) : String :=
+  s!"{s.now_ms} ms, {s.tasks.length} running, {s.lost.length} unresolved, {s.commits} commits"
 
 section Model
 
@@ -756,6 +771,24 @@ def Routes.decide {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ 
     arrived_ms := if request.arrived_ms == 0 then rt.now_ms else request.arrived_ms }
   let request := Router.prepareRequest baseReq
   rt.task observe (router.decide request)
+
+/-- Use one request for both live token minting and the router decision. With no keys
+this reduces to the ordinary task. -/
+def Routes.decideLive {S E : Type} [DbState S] {Cmd : Type → Type v} {OQ OA C A R : Type}
+    (rt : Routes S E Cmd OQ OA C A) (router : Router S E Cmd C A) (observe : Response → R)
+    (request : Request) (keys : Option Auth.Keys) (now_s : Nat) : Workflow S E OQ OA R :=
+  let active := match keys with
+    | none => rt
+    | some k => rt.serving (router.liveOptions {}) k now_s request
+  active.decide router observe request
+
+@[simp] theorem Routes.decideLive_eq {S E : Type} [DbState S] {Cmd : Type → Type v} {OQ OA C A R : Type}
+    (rt : Routes S E Cmd OQ OA C A) (router : Router S E Cmd C A) (observe : Response → R)
+    (request : Request) (keys : Option Auth.Keys) (now_s : Nat) :
+    rt.decideLive router observe request keys now_s =
+      (match keys with
+      | none => rt
+      | some k => rt.serving (router.liveOptions {}) k now_s request).decide router observe request := rfl
 
 /-- Fold a `Handler` into a `Program S E OQ OA R L`, leaving `OffloadOp.randomBytes n` as a
 `LocalOp.bytes n` step so `Service.model` can stream or nondeterministically branch over draws,

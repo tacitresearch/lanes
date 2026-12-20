@@ -110,6 +110,7 @@ def extensionModules : List String := [
   "Lanes/Db/Idempotency.lean",
   "Lanes/Db/Prune.lean",
   "Lanes/Db/IO/Prune.lean",
+  "Lanes/Web/Application.lean",
   "Lanes/Web/IO/App.lean",
   "Lanes/Web/Auth/Rows.lean",
   "Lanes/Web/Auth/OAuth.lean",

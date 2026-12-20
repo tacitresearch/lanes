@@ -10,14 +10,13 @@ open Lanes Lanes.Db Lanes.Check
 
 /-- The room's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
 def routes (config : Config) : Service.Routes ChatDb ChatError Cmd Unit Unit where
-  cmd c := (cmdHandler config).run c
+  cmd c := (Web.application config).writes.commands.run c
 
 /-- A request to the room as a task: the router's own decision. With keys, its live queries are
 given the token a server with those keys mints. -/
 def route {R : Type} (config : Config) (origin : String) (observe : Http.Response → R) (request : Http.Request)
     (keys : Option Auth.Keys := none) : Workflow ChatDb ChatError Unit Unit R :=
-  let router := Web.router origin
-  ((keys.map fun keys => (routes config).serving (router.liveOptions {}) keys 0 request).getD (routes config)).decide router observe request
+  (routes config).decideLive ((Web.application config).router origin) observe request keys 0
 
 /-- What a window asks of the room over HTTP. -/
 inductive Ask where
@@ -38,12 +37,9 @@ def service (config : Config) (origin : String) (request : Ask → Http.Request)
 /-- A state of the room in the model. -/
 abbrev State := Service.State Ask ChatDb Unit Nat Unit
 
-instance : DecidableEq State := Service.instDecidableEqState
-instance : BEq State := instBEqOfDecidableEq
-
 /-- The lines stored. -/
 def stored {R : Type} (s : Service.State Ask ChatDb Unit R Unit) : List ChatLine :=
-  s.db.lines.entries.map (·.2)
+  s.db.lines.rows
 
 /-- Whether a line with the text `text` is stored. -/
 def holds {R : Type} (s : Service.State Ask ChatDb Unit R Unit) (text : String) : Bool :=
@@ -124,9 +120,6 @@ def room (config : Config) (origin : String) (request : Ask → Http.Request) (a
 
 /-- A state of the room served live. -/
 abbrev Room := Service.Live.State Ask ChatDb Unit Http.Response Unit
-
-instance : DecidableEq Room := Service.Live.instDecidableEqState
-instance : BEq Room := instBEqOfDecidableEq
 
 /-- The window `w`. -/
 def window (s : Room) (w : Nat) : Service.Live.Client Http.Response := s.clients.getD w {}

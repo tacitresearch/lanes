@@ -12,7 +12,7 @@ open Lanes
 
 /-- `{{name}}` as `App.run` serves it under `s`, with no database driver: `Main` adds them. -/
 def app (s : Setup) : App.Config {{Name}}Db {{Name}}Error Cmd :=
-  { name := "{{name}}", migrations, writes := writes s.config, router := Web.router
+  { name := "{{name}}", migrations, toDefinition := Web.application s.config
     env := some s.env }
 
 end {{Name}}.Serve

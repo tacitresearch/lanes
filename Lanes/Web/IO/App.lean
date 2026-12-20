@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.AppWrites
+public import Lanes.Web.Application
 public import Lanes.Db.IO.Prune
 public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Router.Serve
@@ -146,7 +146,7 @@ def listening (server : ServerConfig) (env : EnvConfig) (args : List String) : E
 
 /-- The public origin of a binary started with `args` under `env`, whose `App.Config.server` is
 `server`: the environment's (`LANES_ORIGIN`), else `http://` at the host and port it listens on
-(`listening`), written by `hostText`, a wildcard address as `localhost`. This is the origin `App.run` gives `App.Config.router` and `App.Config.options` and
+(`listening`), written by `hostText`, a wildcard address as `localhost`. This is the origin `App.run` gives `App.Definition.router` and `App.Config.options` and
 checks requests against, so a `main` that needs it before `App.run` (for OAuth redirect URLs, or a
 cookie's `Secure`) calls this with the same three values. Port `0` requires the environment's
 origin, because the bound port is unknown before listening. -/
@@ -296,20 +296,14 @@ structure StoreHandle (S E : Type) [Db.DbState S] (Cmd : Type → Type) where
 
 /-- Everything `App.run` and `App.withStore` configure a binary with. -/
 structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKind Cmd]
-    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None) where
+    (C : Type := Empty) (A : Type := Empty) (L : Type → Type := Mem.None)
+    extends Definition S E Cmd C A L where
   name : String
   schema : Db.Sql.Schema := Db.DbState.schema S
   migrations : List Db.Migration := []
-  writes : Writes S E Cmd
   /-- Paired `(worker, call)` bindings for `writes.workers` (automatic when `writes.workers = []`). -/
   workers : List (BoundWorker S E) := []
   workers_eq : workers.map (·.worker) = writes.workers := by rfl
-  /-- The router for the public origin (defaults to the router of no sub-router, for worker-only binaries). -/
-  router : String → Http.Router S E Cmd C A L := fun _ => Http.Router.of []
-  /-- The process memory each instance keeps, made from the configuration the binary reads at its
-  start, with the proof of what it keeps within (`Mem.keep m h`): none (`Mem.Kept.none`) by
-  default, for a router that keeps none. -/
-  memory : Mem.Kept L := by exact Mem.Kept.none
   /-- Single-attempt adapter for modelled outside `.call request deadline_ms` steps. -/
   call : C → (deadline_ms : Nat) → IO (Lanes.Rpc.Reply A) := by intro c _; exact Empty.elim c
   /-- The databases the binary links; the store in memory is always there. -/

@@ -12,7 +12,7 @@ open Lanes
 
 /-- `chat` as `App.run` serves it under `s`, with no database driver: `Main` adds them. -/
 def app (s : Setup) : App.Config ChatDb ChatError Cmd :=
-  { name := "chat", migrations, writes := writes s.config, router := Web.router
+  { name := "chat", migrations, toDefinition := Web.application s.config
     env := some s.env }
 
 end Chat.Serve
