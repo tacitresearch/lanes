@@ -365,7 +365,16 @@ def modelTests : List (String × Bool) :=
         && !run [answered 0 (.stored none)]) ]
 
 def tests : List (String × Bool) :=
-  xmlTests ++ callTests ++ interpretTests ++ modelTests
+  let vars := [("S3_BUCKET", "files"), ("AWS_ACCESS_KEY_ID", "test"), ("AWS_SECRET_ACCESS_KEY", "secret")]
+  let read := fun extra => (Environment.read (S3.bucketReader "Files.") (extra ++ vars)).toOption.map (·.bucket)
+  let region := [("S3_REGION", "eu-west-1")]
+  [ ("S3 configuration keeps signing region independent of the endpoint",
+      (read []).any (fun b => b.endpoint == .aws "us-east-1" && b.region == "us-east-1") &&
+      (read region).any (fun b => b.endpoint == .aws "us-east-1" && b.region == "eu-west-1") &&
+      (read (("S3_HOST", "custom.example") :: region)).any (·.endpoint.host == "custom.example")),
+    ("S3 configuration requires a bucket and both explicit keys",
+      vars.all fun v => (Environment.read (S3.bucketReader "Files.") (vars.erase v)).toOption.isNone) ]
+    ++ xmlTests ++ callTests ++ interpretTests ++ modelTests
 
 /-! ## Against the fake S3 of the test kit (`Lanes/Services/S3/Testing.lean`) -/
 

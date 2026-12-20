@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.SigV4
+public import Lanes.Lib.Environment
 public import Lanes.Lib.Encoding.Base64
 public import Lanes.Services.S3.Xml
 public import Lanes.Web.Http.Client
@@ -50,6 +51,24 @@ structure Bucket where
   region : String
   endpoint : Endpoint
   deriving DecidableEq, Repr
+
+/-- One bucket and the explicit signing keys used to access it. -/
+structure BucketConfig where
+  bucket : Bucket
+  creds : SigV4.Credentials
+
+open Environment in
+/-- Read the five variables of a fixed S3 endpoint. The signing region and endpoint
+are independent. This reader never consults the ambient credential chain. -/
+def bucketReader (bucketDoc : String := "S3 bucket name.") : Reader BucketConfig := do
+  return {
+    bucket := {
+      name := (← need "S3_BUCKET" (doc := bucketDoc))
+      region := (← get "S3_REGION" "us-east-1" (doc := "S3 region for SigV4 signing."))
+      endpoint := { host := (← get "S3_HOST" "s3.us-east-1.amazonaws.com" (doc := "S3 endpoint host.")) } }
+    creds := {
+      accessKeyId := (← need "AWS_ACCESS_KEY_ID" (doc := "S3 access key ID."))
+      secretAccessKey := (← secret "AWS_SECRET_ACCESS_KEY" (doc := "S3 secret access key.")) } }
 
 /-- A key S3 accepts: one to 1024 bytes of UTF-8. A `/` in it is kept as it is. -/
 abbrev Key := {k : String // 0 < k.utf8ByteSize ∧ k.utf8ByteSize ≤ 1024}
