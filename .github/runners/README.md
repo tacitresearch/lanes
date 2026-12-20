@@ -101,6 +101,9 @@ On the machine (`.github/runners/ec2-runner.sh`):
   refreshes the warm build from `main`. The runners do not share Lake's artifact cache: each job
   starts an empty one in its work directory (`.github/actions/lean`), because Lake does not
   replay the warnings of a module it takes from the cache, and `--wfail` must see them.
+  Each mutation builds into a temporary artifact cache on the same filesystem as the checkout.
+  When the source is restored the cache is discarded, so sixteen runners need space for the
+  current binaries without accumulating a separate executable for every mutation.
 - **What the jobs need installed.** Jobs run as `runner`, which has no `sudo`, so set up installs
   what a workflow needs: PostgreSQL's and Redis's binaries for `.github/workflows/mutants.yml`. A
   machine set up before `.github/runners/ec2-runner.sh` gained a package does not have it, and

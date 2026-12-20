@@ -523,6 +523,11 @@ def deadlines : Async (List (String × Bool)) := do
     ("s3 client: a client's timeout shorter than the call's deadline holds",
       byTimeout == some .unknown && tookTimeout < 800) ]
 
+/-- A failed transfer may leave no file. Make that a failed assertion on the transfer. -/
+def downloaded? (path : System.FilePath) : IO (Option ByteArray) := do
+  if ← path.pathExists then return some (← IO.FS.readBinFile path)
+  return none
+
 /-- S3 client end-to-end over real HTTPS/TLS (`put`, `get`, `head`, `delete`, parallel multipart
 `upload`, streamed `uploadFile` + `downloadToFile`, and untrusted CA refusal). Skipped when
 `openssl` is absent. -/
@@ -572,7 +577,7 @@ def tlsTests : Async (List (String × Bool)) := do
         tlsCfg (backoff_ms := 0) (concurrency := ⟨2, by decide⟩)
       let streamCfg : Client.Config := { tlsCfg with maxResponseBytes := 65536 }
       let dlOutcome ← S3.downloadToFile b creds kStream dstPath none streamCfg
-      let dstBody ← IO.FS.readBinFile dstPath
+      let dstBody ← downloaded? dstPath
       return [
         ("s3 tls: put, get, head, and delete succeed over HTTPS with SigV4",
           b.endpoint.scheme == .https
@@ -588,7 +593,7 @@ def tlsTests : Async (List (String × Bool)) := do
         ("s3 tls: uploadFile and downloadToFile stream a multi-part object over HTTPS",
           (upFilePhase matches .done (some _))
             && (match dlOutcome with | .answered (.found info) => info.size == mpBody.size | _ => false)
-            && dstBody == mpBody) ]
+            && dstBody == some mpBody) ]
     finally
       store.stop
   finally

@@ -27,7 +27,7 @@ Bounded and large uploads: the browser's `POST` under a policy, and multipart up
 namespace LanesTests.S3Upload
 
 open Lanes Lanes.S3 Lanes.Http Std Std.Async
-open LanesTests.S3 (bytes creds key docTime config)
+open LanesTests.S3 (bytes creds key docTime config downloaded?)
 open Lanes.Testing (status)
 open Lanes.Testing.S3 (Fake follow postForm code etag)
 
@@ -619,10 +619,10 @@ def parallelAndStreamTests : Async (List (String × Bool)) := do
     -- Download with maxResponseBytes = 64 KiB (< 5 MiB) to prove body is streamed, not buffered.
     let smallCfg : Client.Config := { config with maxResponseBytes := 65536 }
     let dlOutcome ← S3.downloadToFile b creds kFile dstPath none smallCfg
-    let dstBody ← IO.FS.readBinFile dstPath
+    let dstBody ← downloaded? dstPath
     let rangeOutcome ← S3.downloadToFile b creds kFile rangePath
       (some (.span 0 15 (by decide))) smallCfg
-    let rangeBody ← IO.FS.readBinFile rangePath
+    let rangeBody ← downloaded? rangePath
     -- Streamed chunks via downloadStream.
     let chunksRef ← IO.mkRef 0
     let bytesRef ← IO.mkRef 0
@@ -635,8 +635,7 @@ def parallelAndStreamTests : Async (List (String × Bool)) := do
     let kEmpty := key "stream/empty.bin"
     let _ ← ex (.put kEmpty .empty)
     let emptyOutcome ← S3.downloadToFile b creds kEmpty emptyPath none smallCfg
-    let emptyExists ← emptyPath.pathExists
-    let emptySize ← if emptyExists then do pure (← IO.FS.readBinFile emptyPath).size else pure 999
+    let emptyBody ← downloaded? emptyPath
     let missingOutcome ← S3.downloadToFile b creds (key "stream/does-not-exist") missingPath none smallCfg
     let missingExists ← missingPath.pathExists
     let missingFileUpload ← S3.uploadFile b creds (key "stream/nope") (dir / "nonexistent.bin") none config
@@ -823,12 +822,12 @@ def parallelAndStreamTests : Async (List (String × Bool)) := do
       ("s3 stream: uploadFile streams a multi-part file from disk and downloadToFile streams it back past maxResponseBytes",
         (upPhase matches .done (some _))
           && (match dlOutcome with | .answered (.found info) => info.size == srcBody.size | _ => false)
-          && dstBody == srcBody),
+          && dstBody == some srcBody),
       ("s3 stream: downloadToFile supports byte ranges, 0-byte objects, and leaves no file on 404",
         (match rangeOutcome with | .answered (.found info) => info.size == 16 | _ => false)
-          && rangeBody == srcBody.extract 0 16
+          && rangeBody == some (srcBody.extract 0 16)
           && (match emptyOutcome with | .answered (.found info) => info.size == 0 | _ => false)
-          && emptyExists && emptySize == 0
+          && emptyBody == some .empty
           && missingOutcome == .answered .missing && !missingExists),
       ("s3 stream: downloadToFile preserves an existing destination file and cleans up its temp file on mid-transfer failure",
         cutOutcome == .unanswered .incomplete && preserved == sentinel && !leftoverTmp),

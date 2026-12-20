@@ -70,6 +70,9 @@ def Provider.source (p : Provider) : SigV4.Source := ⟨p.current⟩
 /-- Why the last fetch failed, if it did. -/
 def Provider.failure (p : Provider) : IO (Option String) := p.lastError.get
 
+/-- Whether the refresh worker is currently waiting for its next tick. -/
+def Provider.waiting (p : Provider) : BaseIO Bool := p.wake.hasWaiter
+
 /-- Signal the background refresh loop to exit immediately. -/
 def Provider.stop (p : Provider) : IO Unit := do
   p.stopped.set true

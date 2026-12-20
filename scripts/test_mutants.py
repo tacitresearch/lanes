@@ -183,6 +183,23 @@ class Mutants(unittest.TestCase):
 
 
 class Restore(unittest.TestCase):
+    def test_nested_mutations_release_their_caches_even_on_failure(self):
+        with directory({"A.lean": "a", "B.lean": "b"}):
+            original = os.environ.get("LAKE_CACHE_DIR")
+            with mutants.mutated(pathlib.Path("A.lean"), "x"):
+                outer = pathlib.Path(os.environ["LAKE_CACHE_DIR"])
+                self.assertTrue(outer.is_absolute())
+                with self.assertRaisesRegex(RuntimeError, "failed"):
+                    with mutants.mutated(pathlib.Path("B.lean"), "y"):
+                        inner = pathlib.Path(os.environ["LAKE_CACHE_DIR"])
+                        (inner / "lanesTest").write_text("binary")
+                        raise RuntimeError("failed")
+                self.assertFalse(inner.exists())
+                self.assertTrue(outer.is_dir())
+                self.assertEqual(os.environ["LAKE_CACHE_DIR"], str(outer))
+            self.assertFalse(outer.exists())
+            self.assertEqual(os.environ.get("LAKE_CACHE_DIR"), original)
+
     def test_sigterm_writes_the_file_back(self):
         with directory({"A.lean": "original\n"}) as root:
             child = subprocess.Popen([sys.executable, "-c", textwrap.dedent(f"""\
