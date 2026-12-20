@@ -82,6 +82,10 @@ optional `Query` argument for typed query parameters (`Query.optInt64 "after"`, 
 `Query.map`). `Route.under segs r` moves a route under a sub-router's prefix and keeps its links
 (`Http.Route.under_link`). `Route.catchAllGet p` captures every remaining segment.
 
+A mounted CORS preflight needs `OPTIONS`, `Origin` and `Access-Control-Request-Method`.
+Other requests skip the preflight path scan. The compiled shortcut gives the same answer as
+checking the mounted endpoints in order (`Http.Router.subPreflight?_eq_fast`).
+
 ## Caching a response
 
 A route says what a cache may keep of its answers with `RoutePolicy.cache`, a `Freshness`:
