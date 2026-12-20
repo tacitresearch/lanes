@@ -44,16 +44,25 @@ def listsNot {ρ : Type} [Body ρ] (r : ρ) (file : FileId) : Bool :=
 /-- What the upload page `r` posts the file to: the upload form's action and hidden fields. -/
 def uploadOf {ρ : Type} [Body ρ] (r : ρ) : Option (String × List (String × String)) := do
   let f ← (← parse (text r)).byId uploadId
-  let fields := (Node.elementsAll f.children).filterMap fun i => do
-    guard (i.tag == "input" && i.attr? "type" == some "hidden")
-    return (← i.attr? "name", (i.attr? "value").getD "")
-  return ((f.attr? "action").getD "", fields)
+  let controls := (Node.elementsAll f.children).filter fun i =>
+    (i.attr? "name").isSome && (i.attr? "disabled").isNone && i.attr? "type" != some "file"
+  guard (controls.all fun i => i.tag == "input" && i.attr? "type" == some "hidden")
+  return ((f.attr? "action").getD "", f.formData)
 
 /-- Whether `r` sets the session's cookie to nothing that lasts: empty, and `Max-Age=0`. -/
 def clearsSession (r : Response) : Bool :=
   Testing.setCookie (some r) settings.session.cookieName == some ""
     && r.headers.any fun (n, v) => n == "set-cookie" && v.startsWith (settings.session.cookieName ++ "=")
       && (Browser.Cookie.parse "shelf.test" false 0 v).any (·.2)
+
+/-- Worker-only startup needs neither an origin nor an OAuth client. -/
+def workerOnly : IO (List (String × Bool)) := do
+  let cfg := Serve.workerApp { testSetup with env := { testSetup.env with origin := none } }
+  let result ← Testing.withApp cfg ["--worker-only", "--memory", "0"] fun port =>
+    Http.Client.fetch port (Routes.home.request () ())
+  match result with
+  | .ok r => return [("shelf: the worker-only replica has no public page", r.status == 404)]
+  | .error why => return [(why, false)]
 
 open Http.Loopback (fetch peek) in
 /-- Every route's answers in `Loopback`, with sealed session cookies and the store's answers
@@ -128,12 +137,12 @@ def loopback : IO (List (String × Bool)) :=
         css.status == 200 && Testing.page signedOut fun p =>
           (p.elements "link").any (·.attr? "href" == some stylesheet.url)),
       ("shelf: every page loads the upload script, deferred, which is served",
-        js.status == 200 && shows (text js) "dataset.then" && Testing.page signedOut fun p =>
+        js.status == 200 && shows js "dataset.then" && Testing.page signedOut fun p =>
           (p.elements "script").any fun e => e.attr? "src" == some uploadScript.url && (e.attr? "defer").isSome),
       ("shelf: a write signed out is sent home (303)",
         anonBegin.status == 303 && anonBegin.header? "location" == some (Routes.home.link ())),
       ("shelf: a write with a forged token is refused (403), with a page that says so",
-        forged.status == 403 && shows (text forged) "Refused"),
+        forged.status == 403 && shows forged "Refused"),
       ("shelf: a write from another site is refused (403)", crossSite.status == 403),
       ("shelf: POST /files sends the member to the upload's page (303)",
         began.status == 303 && began.header? "location" == some (Routes.upload.link file1)),
@@ -147,16 +156,16 @@ def loopback : IO (List (String × Bool)) :=
           (p.byId uploadedId).any fun f => f.submits == some (.post, Routes.uploaded.link file1)),
       ("shelf: another member's upload has no page for them (404)", notBobsUpload.status == 404),
       ("shelf: an upload whose form has expired has no form, and says to begin again (410)",
-        expired.status == 410 && shows (text expired) "begin the upload again"
+        expired.status == 410 && shows expired "begin the upload again"
           && (uploadOf expired).isNone),
       ("shelf: an upload begun is on its member's page, not yet uploaded",
-        shows (text pendingPage) "not uploaded yet"),
+        shows pendingPage "not uploaded yet"),
       ("shelf: an upload begun has its Delete button on its member's page",
         hasForm pendingPage Routes.delete file1),
       ("shelf: an upload begun is on no other member's page", listsNot pendingToBob file1),
       ("shelf: a full shelf takes no upload (409)", full.status == 409),
       ("shelf: when the store gives no answer, whether it holds the file is not known (504)",
-        unknown.status == 504 && shows (text unknown) "Not known"),
+        unknown.status == 504 && shows unknown "Not known"),
       ("shelf: a file the store does not hold is not listed (409)", missing.status == 409),
       ("shelf: an upload another member began is not theirs to list (409), with no call",
         notBegun.status == 409),
@@ -164,7 +173,7 @@ def loopback : IO (List (String × Bool)) :=
       ("shelf: calling uploaded on an already-stored file is refused (409), with no call",
         listedAgain.status == 409),
       ("shelf: every member sees a listed file, with its size",
-        lists bobPage file1 && shows (text bobPage) "12 bytes"),
+        lists bobPage file1 && shows bobPage "12 bytes"),
       ("shelf: a listed file has no upload page (404)", storedUpload.status == 404),
       ("shelf: its uploader's page has the file's Delete button", hasForm alicePage Routes.delete file1),
       ("shelf: another member's page has no Delete button for it", noForm bobPage Routes.delete file1),
@@ -214,7 +223,7 @@ def pendingCap : IO (List (String × Bool)) := do
       ("shelf pendingMax: member can begin up to pendingMax pending uploads (303)",
         a1.status == 303 && a2.status == 303),
       ("shelf pendingMax: one past pendingMax is refused (429)",
-        aOver.status == 429 && shows (text aOver) "Too many pending uploads"),
+        aOver.status == 429 && shows aOver "Too many pending uploads"),
       ("shelf pendingMax: another member can still begin when the first is at pendingMax (303)",
         bobOk.status == 303),
       ("shelf pendingMax: completing via seen frees a pending slot (303)",
@@ -500,6 +509,6 @@ open Lanes.Testing Shelf.Tests in
 def main (args : List String) : IO UInt32 :=
   Lanes.Testing.run args
     [ .build "the proofs and their axiom gate" ["Proofs.Axioms", "Proofs.Checked"],
-      .tests [loopback, pendingCap, setupTests, live],
+      .tests [loopback, pendingCap, setupTests, workerOnly, live],
       .checks [modelCheck, bucketDeleteCheck, signOutCheck],
       .tests [seededCaught] ]

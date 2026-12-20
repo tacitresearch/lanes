@@ -65,6 +65,12 @@ workers. -/
 def Serve.workers (s : Setup) : List (App.BoundWorker ShelfDb ShelfError) :=
   [{ worker := deleteWorker s.config, call := deletePerform s }]
 
+/-- A worker-only replica has no HTTP calls, provider, or served origin. It runs
+the same proved writes and deletion worker as the application. -/
+def Serve.workerApp (s : Setup) : App.Config ShelfDb ShelfError ShelfCmd :=
+  { name := "shelf", migrations, writes := writes s.config, workers := Serve.workers s
+    server := Serve.server, env := some s.env }
+
 /-- The shelf as `App.run` serves it on `Serve.server`, its sign-in started (`signIn`), with no
 database driver (`Main` adds them): one `Config`, the setup's, for its writes, its delete worker
 and its router. -/

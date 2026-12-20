@@ -570,7 +570,7 @@ def guard {S E : Type} [DbState S] {Cmd : Type → Type v} {U Cred Env C A : Typ
 where
   finalize (e : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
       RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) :=
-    e.mapResponse (finalizeResponse scheme policy ctx)
+    e.mapResponse (fun _ => finalizeResponse scheme policy ctx)
   afterDbCheck (raw : AuthenticatedAs Cred) : Db.Outcome E (Option U) →
       RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)
     | .ok (some verifiedUser) =>
@@ -930,7 +930,7 @@ theorem CommandsHold.map.{w'} {S E : Type} [DbState S] {Cmd : Type → Type v} {
   | .offload _ _, h => fun b => CommandsHold.map f (h b)
 
 theorem CommandsHold.mapResponse {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
-    {Allowed : ∀ {β : Type}, Cmd β → Prop} (f : Response → Response)
+    {Allowed : ∀ {β : Type}, Cmd β → Prop} (f : Cache.Part → Response → Response)
     {p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
     (h : CommandsHold Allowed p) : CommandsHold Allowed (p.mapResponse f) :=
   CommandsHold.map (RouteResult.mapResponse f) h
@@ -968,7 +968,7 @@ theorem ResultCommandsHold.toCommandsHold {S E : Type} [DbState S] {Cmd : Type �
   | .offload _ _, h => fun b => ResultCommandsHold.toCommandsHold (h b)
 
 theorem ResultCommandsHold.mapResponse {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
-    {Allowed : ∀ {β : Type}, Cmd β → Prop} (f : Response → Response) :
+    {Allowed : ∀ {β : Type}, Cmd β → Prop} (f : Cache.Part → Response → Response) :
     ∀ {p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)},
       ResultCommandsHold Allowed p → ResultCommandsHold Allowed (p.mapResponse f)
   | .done r, h => by

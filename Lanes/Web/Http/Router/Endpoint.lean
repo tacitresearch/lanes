@@ -737,8 +737,8 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
   let effPolicy : RoutePolicy := (ep.policy.or sub.defaultPolicy).getD {}
   -- The cache is told last, so no middleware sets a cookie on an answer it was told it may keep;
   -- whether it is a stream's head is read from the handler's answer, before any middleware.
-  let post (req : Request) (resp : Response) : Response :=
-    Cache.respond ep.auth effPolicy.cache req (.of resp)
+  let post (req : Request) (part : Cache.Part) (resp : Response) : Response :=
+    Cache.respond ep.auth effPolicy.cache req part
       (Cors.applyOpt sub.cors req (sub.middleware req resp))
   { name := ep.name
     subRouter := sub.name
@@ -748,7 +748,7 @@ auth, CSRF, AuthZ, and URL pattern invariants once. -/
     policy := effPolicy
     cors := sub.cors
     rateLimit := sub.rateLimit
-    postProcess := post
+    postProcess := fun req => post req .whole
     pathPattern := ep.pathPattern.prepend sub.prefixSegs
     matchPath := fun segs =>
       match Http.Endpoint.stripPrefix sub.prefixSegs segs with
@@ -1166,7 +1166,7 @@ def route {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Typ
         { endpoint := hit.map (·.1)
           program := match router.cors with
             | none => prog
-            | some cfg => prog.mapResponse (cfg.apply req) }
+            | some cfg => prog.mapResponse (fun _ => cfg.apply req) }
 
 /-- The `Handler` for `req`. -/
 def decide {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}

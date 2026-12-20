@@ -15,8 +15,8 @@ head of the endpoint to `Cache.respond`, after the sub-router's middleware and `
   a cookie or authorization.
 - `Cache.answer`: `Cache-Control` from it, and for a whole answer a cache keeps, on `GET` or
   `HEAD`, the strong ETag of its body and `304` with no body on a matching `If-None-Match`
-  (`Cache.revalidate`). A stream's head (`Cache.Part.head`, told by the handler's answer having
-  no body before middleware) gets `Cache-Control` and no ETag (`Cache.answer_head`).
+  (`Cache.revalidate`). A stream's head (`Cache.Part.head`, from the stream constructor
+  before middleware) gets `Cache-Control` and no ETag (`Cache.answer_head`).
 
 Theorems: `Cache.effective_isPublic` (what a public answer must be), `Cache.answer_safe` and
 `Cache.mapResponse_safe` (every answer's `Cache-Control` is one freshness, public only from an
@@ -48,19 +48,6 @@ def effective (auth : AuthMode) (declared : Freshness) (req : Request) (r : Resp
     | .publicFor maxAge_s shared_s =>
       if auth == .anon && !credentialed req then .publicFor maxAge_s shared_s
       else .privateFor maxAge_s
-
-/-- What an answer the cache is told of is: a whole answer, or the head of a stream, whose body is not
-known when it is sent, so it has no ETag. -/
-inductive Part where
-  | whole
-  | head
-  deriving DecidableEq, Repr
-
-/-- The part the handler's own answer `handled` is, before any middleware: a stream's head reaches
-the cache with no body (`RouteResult.mapResponse`), so an answer with no body is taken for one, and
-a body middleware gives it later is never validated. -/
-def Part.of (handled : Response) : Part :=
-  if handled.body.isEmpty then .head else .whole
 
 /-- Whether `answer` gives an answer an ETag: a cache keeps it as `f`, `req` reads (`GET` or
 `HEAD`), and it is a whole answer. -/
@@ -162,7 +149,7 @@ def Ends (P : RouteResult S E Cmd C A L → Prop) :
   | .call _ _ k => ∀ r, Ends P (k r)
   | .offload _ k => ∀ b, Ends P (k b)
 
-theorem Ends.mapResponse {P : RouteResult S E Cmd C A L → Prop} (f : Response → Response)
+theorem Ends.mapResponse {P : RouteResult S E Cmd C A L → Prop} (f : Part → Response → Response)
     (hf : ∀ res : RouteResult S E Cmd C A L, P (res.mapResponse f)) :
     ∀ (p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)), Ends P (p.mapResponse f)
   | .done _ => hf _
@@ -197,9 +184,9 @@ theorem answer_safe (auth : AuthMode) (declared : Freshness) (req : Request) (pa
 its middleware (`g`) answer, an answer or a stream's head, whatever part each is taken for (`part`),
 past every answer its steps are given. -/
 theorem mapResponse_safe (auth : AuthMode) (declared : Freshness) (req : Request)
-    (part : Response → Part) (g : Response → Response)
+    (g : Response → Response)
     (p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
-    Ends (SafeResult auth req) (p.mapResponse fun r => answer auth declared req (part r) (g r)) :=
+    Ends (SafeResult auth req) (p.mapResponse fun part r => answer auth declared req part (g r)) :=
   Ends.mapResponse _ (fun res => by
     cases res with
     | response r => exact answer_safe auth declared req _ (g r)

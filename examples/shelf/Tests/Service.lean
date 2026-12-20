@@ -108,8 +108,14 @@ def shelf (head : Option Head) : Loopback ShelfDb ShelfError ShelfCmd ShelfCall 
 
 /-! ## The model check: requests through `Web.router` composed with `Outside.ObjectStore.server` -/
 
-instance : DecidableEq State := Check.Service.instDecidableEqState
-instance : BEq State := instBEqOfDecidableEq
+private def taskName : Task → String
+  | .request r => reprStr r.method
+  | .prune _ => "prune"
+  | .pruneSessions _ => "prune sessions"
+  | .signIn .. => "sign in"
+  | .upload .. => "upload"
+  | .put .. => "put"
+  | .deleteObject _ => "delete object"
 
 /-- Bob's delete of alice's file, which must never take it off. -/
 def bobDeletes : Request := post Routes.delete file1 () bob
@@ -174,21 +180,6 @@ def withBucketDelete :
          .deleteObject file1]
       else [] }
 
-/-- Run a `Task` observing `(status, location)` on HTTP responses so model checks can distinguish
-a redirect home (`Location: /`) from a redirect to an upload page (`Location: /files/<id>`). -/
-def Task.runWithLocation (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config) :
-    Task → Workflow ShelfDb ShelfError StoreCall StoreAnswer (Nat × Option String)
-  | .request r => route config s signIn (fun resp => (resp.status, resp.header? "location")) r
-  | .prune cutoff_ms => .txn (prunePending cutoff_ms) fun o => .done (pruned o, none)
-  | .pruneSessions cutoff_ms =>
-    .txn (Auth.Rows.Sessions.pruneBefore ShelfDb.sessionsRef (cutoff_ms / 1000)) fun o =>
-      .done (pruned o, none)
-  | .signIn who at_s => .txn (openSession who at_s) fun o =>
-      .done (match o with | .ok _ => 0 | _ => 503, none)
-  | .upload file bytes => .call (some (.granted (objectKey file) bytes)) 0 fun _ => .done (0, none)
-  | .put file bytes => .call (some (.put (objectKey file) bytes)) 0 fun _ => .done (0, none)
-  | .deleteObject file => .call (some (.delete (objectKey file))) 0 fun _ => .done (0, none)
-
 /-- A focused sign-in + upload + sign-out scenario from the empty database: alice opens a session
 (`Task.signIn`, drawing session id `1`), begins and uploads a file (id `2`), signs out
 (`POST /sign-out`, deleting session `1`), and tries to begin another upload with the revoked
@@ -200,7 +191,8 @@ def withSignOut :
   let beginReq := post Routes.begin () () alice (sid := sid1)
   let signOutReq := post Routes.signOut () () alice (sid := sid1)
   let afterSignOutBegin := { beginReq with headers := ("x-after-signout", "1") :: beginReq.headers }
-  { task := Task.runWithLocation config settings noSignIn
+  { task := Task.run config settings noSignIn
+      (fun r => (r.status, r.header? "location")) (fun n => (n, none))
     db := ShelfDb.empty
     todo := [.signIn alice 0]
     outside := objectStore
@@ -232,7 +224,7 @@ def modelCheck : IO Testing.Result := do
   return .check "shelf in the service model: an id is one member's, the shelf holds at most maxFiles \
     uploads, every listed upload was answered present by a head, and no request of another member's \
     deletes a file, with a browser upload, a prune, a crash and a call not answered"
-    report (report.render (fun _ => "") reprStr)
+    report (report.render Service.State.summary (Service.Label.describe taskName))
 
 /-- The model check of `withBucketDelete`: `storedHeldSent` holds across crashes, store faults,
 call unknowns, and an outside bucket delete, while a listed file can remain listed even when the
@@ -251,7 +243,7 @@ def bucketDeleteCheck : IO Testing.Result := do
     { states_max := 250000 } Check.Service.Label.kind
   return .check "shelf with Outside.ObjectStore: listed uploads were answered present by a head \
     across crashes, store/call faults and an outside delete"
-    report (report.render (fun _ => "") reprStr)
+    report (report.render Service.State.summary (Service.Label.describe taskName))
 
 /-- The model check of `withSignOut`: exercises sign-in (`openSession`), upload, `POST /sign-out`,
 and rejecting a revoked session cookie (asserting `303` to `/` and no new upload created) under
@@ -286,7 +278,7 @@ def signOutCheck : IO Testing.Result := do
     { states_max := 250000 } Check.Service.Label.kind
   return .check "shelf sign-in + upload + sign-out in the service model: sign-out deletes the \
     session row and rejects subsequent requests with that cookie (303 to /, no new upload)"
-    report (report.render (fun _ => "") reprStr)
+    report (report.render Service.State.summary (Service.Label.describe taskName))
 
 /-- The model check catches seeded bugs: (1) a delete that takes off whoever asks, and (2) an
 `uploaded` handler that lists a file without asking the object store (`head`). -/
@@ -308,7 +300,7 @@ def seededCaught : IO (List (String × Bool)) := do
           if r == post Routes.uploaded file1 () alice then
             .txn (seen alice file1 (.stored ⟨12, by decide⟩)) fun _ => .done 303
           else route config settings noSignIn (·.status) r
-        | t => Task.run config settings noSignIn t }
+        | t => Task.run config settings noSignIn (·.status) id t }
   let noHeadReport := Check.search (Service.model noHeadApp)
     [.always "every listed upload was answered present by a head, so a put was sent under its key"
       storedHeldSent]

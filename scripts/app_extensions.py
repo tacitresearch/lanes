@@ -143,9 +143,9 @@ EXTENSIONS = [
      '        let _ ← Http.HandlerM.cmd ShelfCmd.lanesExtension\n'
      '        return Http.Response.text "" 200\n    ]'),
     ("shelf sub-router sign-in", "examples/shelf/Shelf/Web.lean",
-     "    Http.SubRouter ShelfDb ShelfError ShelfCmd Unit Unit ShelfCall ShelfReply :=\n"
+     "    Http.SubRouter ShelfDb ShelfError ShelfCmd (C := ShelfCall) (A := ShelfReply) :=\n"
      "  (OAuth.subRouter signIn Routes.signInAt",
-     "    Http.SubRouter ShelfDb ShelfError ShelfCmd Unit Unit ShelfCall ShelfReply :=\n"
+     "    Http.SubRouter ShelfDb ShelfError ShelfCmd (C := ShelfCall) (A := ShelfReply) :=\n"
      "  let sub := (OAuth.subRouter signIn Routes.signInAt"),
     ("shelf sub-router sign-in's endpoint", "examples/shelf/Shelf/Web.lean",
      "      | .answer (.head _) | .unknown => .unknown\n\n/-- The shelf's router",

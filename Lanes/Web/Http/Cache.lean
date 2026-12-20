@@ -89,12 +89,6 @@ def stamp (f : Freshness) (r : Response) : Response :=
   { r with headers := r.headers.filter (!stamped ·) ++ [("cache-control", f.render)] ++
       (if f.stores then [credentialVary] else []) }
 
-/-- The `If-None-Match` of `req`, its lines joined into one list (RFC 9110 §5.3), if it has one. -/
-def ifNoneMatch? (req : Request) : Option String :=
-  match req.headerValues "if-none-match" with
-  | [] => none
-  | values => some (", ".intercalate values)
-
 /-- The answer to `req` of an answer `r` a cache may keep: with the strong ETag of its body
 (`Static.etagOf`), and `304` with no body when `If-None-Match` names it (`Static.matchesEtag`), its
 headers kept, so a cache refreshes what it holds. -/

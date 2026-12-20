@@ -1022,7 +1022,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
   let router : Router Db.Sql.Schema String (Db.TxnM Db.Sql.Schema String) :=
     Router.of [rlSub.mount, dbSub.mount]
   let server ← Http.serve (Site.serve router (mem.store Db.Sql.Schema String) id
-    (opts := { publicSnapshots := [{ endpoint := "sample", path := ["sample"], windowMs := 500 }] }))
+    (opts := { publicSnapshots := [{ endpoint := "sample", windowMs := 500 }] }))
     { port := 0, cores := 1, offload_max := 0 }
   let port := server.port
   stopOnThrow server do

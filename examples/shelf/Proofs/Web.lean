@@ -24,7 +24,7 @@ private theorem sessionUserQuery_ok (config : Config) (c : SessionCred) {m : Mom
     (h : (sessionUserQuery config c).runQuery m db = .ok (some u)) :
     u = c.user ∧ ∃ r, db.sessions.get c.user.session.val = some r ∧ r.user = c.user.member.key ∧
       Auth.Rows.Sessions.SessionRow.live config.sessions r (max c.at_s r.used_s) = true := by
-  unfold sessionUserQuery at h
+  simp only [sessionUserQuery, Auth.Rows.Sessions.Bound.holder, Config.sessionTable] at h
   rw [DbM.runQuery_map, Auth.Rows.Sessions.holder_runQuery] at h
   cases hr : db.sessions.get c.user.session.val with
   | none => simp [hr, Except.map] at h

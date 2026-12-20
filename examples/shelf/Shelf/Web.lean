@@ -249,7 +249,7 @@ no one in. -/
 def sessionUserQuery (config : Config) (c : SessionCred) :
     QueryM ShelfDb Empty (Option SessionUser) :=
   (fun holder => if holder == some c.user.member.key then some c.user else none) <$>
-    Auth.Rows.Sessions.holder config.sessions ShelfDb.sessionsRef c.user.session.val c.at_s
+    config.sessionTable.holder c.user.session.val c.at_s
 
 /-- The member and session of a request (`Settings.session`, resolved against `ShelfDb.sessions`
 via `sessionUserQuery`). A request without an open, live session is signed out: a write is sent
@@ -340,12 +340,15 @@ def faultPage (req : Http.Request) (status : Nat) (msg : String) : Http.Response
   | 504 => page (Message "Not known" msg) status
   | _ => Http.formatError req status msg
 
+/-- These pages can query and call the store, but cannot issue a write command. -/
+abbrev ReadHandler := Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Mem.None
+
 /-- The shelf's page for `me` at `at_s`: signed in, every file the store holds and the member's
 own pending (`listed`), kept by no cache, since its forms carry the session's token and its links
 are signed; signed out, the sign-in's links. -/
 def home (config : Config) (s : Settings) (names : Http.CsrfNames)
     (me : Option (AuthenticatedAs SessionUser)) (at_s : Nat) :
-    Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Mem.None Http.Response :=
+    ReadHandler Http.Response :=
   match me with
   | some who =>
     return (page (ShelfPage config s names who (← Http.HandlerM.total (listed who.user.member)) at_s)).noStore
@@ -356,7 +359,7 @@ when the upload was begun. Once that form has expired (`Config.upload_s`) it is 
 begin again; any other id, a stored upload's or another member's included, is `404`. -/
 def uploadPage (config : Config) (s : Settings) (names : Http.CsrfNames)
     (me : AuthenticatedAs SessionUser) (file : FileId) (at_s : Nat) :
-    Http.ReadHandlerM.Of ShelfDb ShelfError ShelfCall ShelfReply Mem.None Http.Response := do
+    ReadHandler Http.Response := do
   match ← Http.HandlerM.total (ShelfDb.uploadsRef.get (me.user.member, file)) with
   | some { state := .pending, begun_ms, .. } =>
     let begun_s := begun_ms.toNatClampNeg / 1000
@@ -395,7 +398,8 @@ def signOut (s : Settings) (req : Http.Request) (me : AuthenticatedAs SessionUse
 
 /-- The shelf's own routes: its page, its uploads, signing out and its assets. -/
 def shelfSub (config : Config) (s : Settings) :
-    Http.SubRouter ShelfDb ShelfError ShelfCmd SessionUser Unit ShelfCall ShelfReply SessionCred := {
+    Http.SubRouter ShelfDb ShelfError ShelfCmd SessionUser
+      (C := ShelfCall) (A := ShelfReply) (Cred := SessionCred) := {
     name := "shelf"
     auth := shelfAuth config s
     formatError := faultPage
@@ -424,7 +428,7 @@ def shelfSub (config : Config) (s : Settings) :
 /-- The sign-in, mounted at `Routes.signInAt`: it answers `signedIn`, and its refusals and aborts
 as pages. -/
 def signInSub (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config) :
-    Http.SubRouter ShelfDb ShelfError ShelfCmd Unit Unit ShelfCall ShelfReply :=
+    Http.SubRouter ShelfDb ShelfError ShelfCmd (C := ShelfCall) (A := ShelfReply) :=
   (OAuth.subRouter signIn Routes.signInAt
     (claimState := ShelfCmd.claimOAuthState)
     (formatError := faultPage)

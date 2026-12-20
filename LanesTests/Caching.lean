@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Testing
+import Lanes.Check
 
 /-! What a route declaring a `Freshness` (`RoutePolicy.cache`) answers, in `Http.Loopback` and on a
 live server through the typed HTTP client: `Cache-Control` rendered from it, the ETag of a `200`
@@ -21,10 +22,13 @@ def publicly : Freshness := .publicFor 60 (some 600)
 def cached (f : Freshness) : Option RoutePolicy :=
   some { RoutePolicy.api with cache := some f }
 
+def asset := Static.Asset.ofText ["style.css"] "body {}"
+
 /-- The routes: one for each rule. -/
 def sub : SubRouter Unit Empty Db.NoCmd where
   name := "cache"
   endpoints := [
+    .static "style" [asset],
     -- Public, from an anonymous endpoint.
     .read "page" (.get (.seg "page")) .anon (fun _ => return Response.text "a page\n") (cached publicly),
     -- Public, from an endpoint that reads a credential when there is one.
@@ -98,6 +102,14 @@ def checks (label : String) (send : Request → IO Response) : IO (List (String 
   let cookieTag ← send (get "cookie" [("if-none-match", Static.etagOf "a cookie\n".toUTF8)])
   let gone ← send (get "gone")
   let empty ← send (get "empty")
+  let emptyTag := Static.etagOf .empty
+  let conditional := get "empty" [("if-none-match", emptyTag)]
+  let empty304 ← send conditional
+  let emptyHead ← send { conditional with method := .head }
+  let css := get "style.css" [("if-none-match", "\"stale\""), ("if-none-match", "W/" ++ asset.etag)]
+  let css304 ← send css
+  let cssHead ← send { css with method := .head }
+  let cssOther ← send (get "style.css" [("if-none-match", "\"a\""), ("if-none-match", "\"b\"")])
   let priv ← send (get "private")
   let priv304 ← send (get "private" [("if-none-match", Static.etagOf "private\n".toUTF8)])
   let never ← send (get "never")
@@ -136,8 +148,13 @@ def checks (label : String) (send : Request → IO Response) : IO (List (String 
         && cookie.header? "set-cookie" == some "seen=1; Path=/" && said cookieTag == said cookie),
     (s!"{label}: a 404 of a route declared public is no-store",
       said gone == (404, some "no-store", none, none, "gone\n".toUTF8)),
-    (s!"{label}: a 200 with no body is public, with no ETag",
-      empty.status == 200 && empty.header? "cache-control" == publicCC && (empty.header? "etag").isNone),
+    (s!"{label}: a complete empty answer has the validator of the empty representation",
+      said empty == (200, publicCC, some emptyTag, vary, .empty) &&
+      said empty304 == (304, publicCC, some emptyTag, vary, .empty) &&
+      emptyHead.status == 304 && emptyHead.header? "etag" == some emptyTag),
+    (s!"{label}: a static asset revalidates a weak tag on the second header line on GET and HEAD",
+      css304.status == 304 && css304.body.isEmpty && css304.header? "etag" == some asset.etag &&
+      cssHead.status == 304 && cssHead.body.isEmpty && cssOther.status == 200 && cssOther.body == asset.body),
     (s!"{label}: a private freshness replaces the handler's Cache-Control and ETag",
       said priv == (200, some "private, max-age=30", some (Static.etagOf "private\n".toUTF8), vary,
         "private\n".toUTF8)
@@ -157,9 +174,100 @@ def checks (label : String) (send : Request → IO Response) : IO (List (String 
     (s!"{label}: a POST declared public gets its Cache-Control and no ETag, and no 304",
       post.status == 200 && post.header? "cache-control" == publicCC && (post.header? "etag").isNone) ]
 
+private def policyChecks : List (String × Bool) :=
+  let base : RoutePolicy := { body_max := some 2, flash := false, cache := some .noStore }
+  let fresh : RoutePolicy := { base with cache := some publicly }
+  let group : SubRouter Unit Empty Db.NoCmd := {
+    name := "group"
+    prefixSegs := ["v1"]
+    auth := { origin := some "https://test.example" }
+    defaultPolicy := some base
+    endpoints := [
+      .read "default" (.get (.seg "default")) .anon (fun _ => return Response.text "ok"),
+      .read "public" (.get (.seg "public")) .anon (fun _ => return Response.text "ok") fresh,
+      .write "change" (.post (.seg "change")) .anon (fun _ => return Response.text "ok") fresh,
+      .write "replace" (.post (.seg "replace")) .anon (fun _ => return Response.text "ok") RoutePolicy.api,
+      .read "capture" (.get ("user" /> .slug)) .anon (fun _ => return Response.text "ok") fresh ] }
+  let mounted := Router.of [group.mount]
+  let submit := fun path origin body =>
+    let req : Request := { method := .post, path := ["v1", path],
+                           headers := [("origin", origin)], body := String.toUTF8 body }
+    ((Loopback.ofUnit mounted).send req).2.status
+  let valid := fun (names : List String) => (PublicSnapshot.validate mounted
+    (names.map fun name => { endpoint := name })).isOk
+  let snap : PublicSnapshot := { endpoint := "public", metadata := ["x-cursor"] }
+  let maxBody : Response := { Response.text "" with body := ⟨Array.replicate 1048576 0⟩ }
+  [ ("mounted cache override preserves CSRF, body limit, security headers and flash",
+      mounted.endpoints.map (·.policy) == [base, fresh, fresh, RoutePolicy.api, fresh]
+        && submit "change" "https://test.example" "ab" == 200
+        && submit "change" "https://test.example" "abc" == 413
+        && submit "change" "https://other.example" "ab" == 403
+        && submit "replace" "https://other.example" "abc" == 200),
+    ("only unambiguous fixed public GETs can opt in, including a mounted prefix",
+      valid ["public"] && !valid ["public", "public"] && !valid ["renamed"]
+        && !valid ["default"] && !valid ["change"] && !valid ["capture"]
+        && (PublicSnapshot.validate router [{ endpoint := "mine" }]).isOk == false),
+    ("snapshot metadata and size bounds exclude cookies, extra headers and one byte over",
+      snap.shareable (maxBody.withHeader "x-cursor" "1")
+        && !snap.shareable (maxBody.withHeader "x-extra" "2")
+        && !snap.shareable (maxBody.withHeader "set-cookie" "a=b")
+        && !snap.shareable { maxBody with body := maxBody.body.push 0 }) ]
+
+namespace Snapshots
+
+/-- A short history is also a replayable model state. The same cache transitions run under
+the mutex on the server. Include stale successes and failures independent of the current leader. -/
+inductive Event where
+  | request | expire | answer (generation : Nat) | fail (generation : Nat)
+  deriving DecidableEq, Hashable
+
+def events : List Event := [.request, .expire, .answer 0, .answer 1, .fail 0, .fail 1]
+
+def machine : Check.Machine (List Event) Event where
+  init := [[]]
+  next history := if history.length < 5 then events.map (fun e => (e, e :: history)) else []
+
+def safe (history : List Event) : Bool := Id.run do
+  let key : PublicSnapshot.Key := ("public", ["v1", "public"])
+  let mut cache : PublicSnapshot.Cache := {}
+  let mut now := 0
+  for event in history.reverse do
+    match event with
+    | .request =>
+      let (reply, next) := cache.acquire key now 1
+      match reply with
+      | .refresh n => if n != cache.next then return false
+      | .wait n => unless cache.poll key n now matches .pending do return false
+      | .hit r => unless (cache.entries[key]?).any (fun e =>
+          now < e.expires && r.body == (toString e.generation).toUTF8) do return false
+      cache := next
+    | .expire => now := now + 1
+    | .answer n => cache := cache.complete key n (some (.text (toString n)))
+    | .fail n => cache := cache.complete key n none
+    for n in List.range cache.next do
+      let expected := (cache.entries[key]?).filter (fun e => e.generation == n && now < e.expires)
+      match cache.poll key n now with
+      | .lost => if expected.isSome then return false
+      | .pending => unless expected.any (·.response.isNone) do return false
+      | .ready r => if expected.isNone || r.body != (toString n).toUTF8 then return false
+  return cache.entries.size ≤ 1
+
+def tests : List (String × Bool) :=
+  let props := [Check.Property.always "waiters see only their own unexpired generation" safe]
+  let search := Check.search machine (props ++ [
+    .sometimes "late completion" (· == [.answer 0, .request, .fail 0, .request, .request]) ])
+  let dst := Check.dstWithRole machine props (fun
+    | .request => .input | .expire => .clock | .answer _ => .progress | .fail _ => .fault)
+    { firstSeed := 1324, runs := 128, maxSteps := 5 }
+  [("public snapshots: bounded schedules include stale completions after failure", search.ok),
+   ("public snapshots: deterministic schedules with expiry and failed leaders", dst.ok)]
+
+end Snapshots
+
 /-- The checks in `Http.Loopback`. -/
-def tests : IO (List (String × Bool)) :=
-  checks "cache loopback" fun req => return ((Loopback.ofUnit router).send req).2
+def tests : IO (List (String × Bool)) := do
+  let checked ← checks "cache loopback" fun req => return ((Loopback.ofUnit router).send req).2
+  return policyChecks ++ Snapshots.tests ++ checked
 
 /-- The checks on a live server, through the typed HTTP client. -/
 def live : IO (List (String × Bool)) :=

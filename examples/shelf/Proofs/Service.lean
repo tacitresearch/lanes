@@ -198,6 +198,26 @@ private abbrev ShelfRouteM :=
   RouteM.Of ShelfDb ShelfError ShelfCmd Web.ShelfCall Web.ShelfReply Mem.None
     (RouteResult ShelfDb ShelfError ShelfCmd Web.ShelfCall Web.ShelfReply)
 
+/-- A handler with no process memory has just these three kinds of local work. -/
+@[elab_as_elim] private theorem casesOffload
+    {motive : ∀ {β}, OffloadOp Mem.None β → Prop}
+    {β} (op : OffloadOp Mem.None β)
+    (liveToken : ∀ route version spans, motive (.liveToken route version spans))
+    (randomBytes : ∀ n, motive (.randomBytes n))
+    (compute : ∀ {α} (f : Unit → α), motive (.compute f)) : motive op := by
+  cases op with
+  | liveToken r v s => exact liveToken r v s
+  | randomBytes n => exact randomBytes n
+  | compute f => exact compute f
+  | mem op => exact nomatch op
+
+/-- Only a stored HEAD for this file adds evidence a later command can use. -/
+private def afterReply (held : List S3.Key) (req : Web.ShelfCall)
+    (reply : Model.Rpc.Reply Web.ShelfReply) : List S3.Key :=
+  match req, reply with
+  | .head file, .answer (.head (.stored _)) => ObjectStore.insertNew (Web.objectKey file) held
+  | _, _ => held
+
 /-- Route-level counterpart of `StoredHeld`: every `ShelfCmd.seen _ file (.stored _)` is preceded
 by a `ShelfCall.head file` answered `.head (.stored _)`, and the route returns a plain response or
 chunked stream (not a pull stream or WebSocket). -/
@@ -210,37 +230,24 @@ private def RouteStoredHeld (held : List S3.Key) : ShelfRouteM → Prop
   | .watch _ k => ∀ o, RouteStoredHeld held (k o)
   | .txn c k => c.AllowedWith held ∧ ∀ o, RouteStoredHeld held (k o)
   | .call req _ k =>
-      ∀ reply : Model.Rpc.Reply Web.ShelfReply,
-        match req, reply with
-        | .head file, .answer (.head (.stored _)) =>
-            RouteStoredHeld (ObjectStore.insertNew (Web.objectKey file) held) (k reply)
-        | _, _ => RouteStoredHeld held (k reply)
+      ∀ reply, RouteStoredHeld (afterReply held req reply) (k reply)
   | .offload (.liveToken ..) k => ∀ tok, RouteStoredHeld held (k tok)
   | .offload (.randomBytes _) k => ∀ b, RouteStoredHeld held (k b)
   | .offload (.compute f) k => RouteStoredHeld held (k (f ()))
 
-private theorem RouteStoredHeld.mapResponse {held : List S3.Key} (f : Response → Response)
+private theorem RouteStoredHeld.mapResponse {held : List S3.Key} (f : Http.Cache.Part → Response → Response)
     {p : ShelfRouteM} (h : RouteStoredHeld held p) : RouteStoredHeld held (p.mapResponse f) := by
   induction p generalizing held with
   | done res => cases res <;> exact h
   | query _ _ ih => exact fun o => ih o (h o)
   | watch _ _ ih => exact fun o => ih o (h o)
   | txn _ _ ih => exact ⟨h.1, fun o => ih o (h.2 o)⟩
-  | call req _ _ ih =>
-    intro reply
-    have hr := h reply
-    cases req <;> cases reply with
-    | unknown => exact ih .unknown hr
-    | answer a =>
-      cases a with
-      | head hd => cases hd <;> exact ih _ hr
-      | oauth _ => exact ih _ hr
+  | call _ _ _ ih => exact fun reply => ih reply (h reply)
   | offload op _ ih =>
-    cases op with
+    cases op using casesOffload with
     | liveToken _ _ _ => exact fun tok => ih tok (h tok)
     | randomBytes _ => exact fun b => ih b (h b)
     | compute _ => exact ih _ h
-    | mem op => exact nomatch op
 
 private theorem RouteStoredHeld.toWorkflow {R : Type} (config : Config) (observe : Response → R) :
     ∀ {held : List S3.Key} (p : ShelfRouteM) (ds : List ByteArray),
@@ -261,32 +268,14 @@ private theorem RouteStoredHeld.toWorkflow {R : Type} (config : Config) (observe
           | _ => trivial),
        fun o => RouteStoredHeld.toWorkflow config observe (k o) ds (hk o)⟩
   | held, .call req _ k, ds, h => fun reply => by
-      cases req with
-      | head file =>
-        cases reply with
-        | unknown => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-        | answer a =>
-          cases a with
-          | head hd =>
-            cases hd with
-            | stored bytes =>
-              exact RouteStoredHeld.toWorkflow config observe (k (.answer (.head (.stored bytes)))) ds
-                (h (.answer (.head (.stored bytes))))
-            | missing =>
-              exact RouteStoredHeld.toWorkflow config observe (k (.answer (.head .missing))) ds
-                (h (.answer (.head .missing)))
-          | stored => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-          | deleted => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-          | refused => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-      | oauth c =>
-        cases reply with
-        | unknown => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-        | answer a =>
-          cases a with
-          | head hd => exact RouteStoredHeld.toWorkflow config observe (k (.answer (.head hd))) ds (h (.answer (.head hd)))
-          | stored => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-          | deleted => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-          | refused => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
+      have next := RouteStoredHeld.toWorkflow config observe (k ((routes config).projectReply reply))
+        ds (h ((routes config).projectReply reply))
+      cases req <;> cases reply with
+      | unknown => exact next
+      | answer answer =>
+        cases answer with
+        | head hd => cases hd <;> exact next
+        | stored | deleted | refused => exact next
   | _, .offload (.liveToken _ _ _) k, ds, h => RouteStoredHeld.toWorkflow config observe (k _) ds (h _)
   | _, .offload (.randomBytes n) k, ds, h =>
       RouteStoredHeld.toWorkflow config observe (k (Service.Routes.drawNext n ds).1)
@@ -312,20 +301,12 @@ private theorem RouteStoredHeld.of_read {held : List S3.Key}
   | query _ _ ih => exact fun o => ih o e held
   | watch _ _ ih => exact fun o => ih o e held
   | txn c _ => exact nomatch c
-  | call req' _ _ ih =>
-    intro reply
-    cases req' <;> cases reply with
-    | unknown => exact ih .unknown _ held
-    | answer a =>
-      cases a with
-      | head hd => cases hd <;> exact ih _ _ _
-      | oauth _ => exact ih _ _ held
+  | call _ _ _ ih => exact fun reply => ih reply _ _
   | offload op _ ih =>
-    cases op with
+    cases op using casesOffload with
     | liveToken _ _ _ => exact fun tok => ih tok e held
     | randomBytes _ => exact fun b => ih b e held
     | compute _ => exact ih _ e held
-    | mem op => exact nomatch op
 
 /-- Every endpoint of `shelfSub` satisfies `RouteStoredHeld []`. -/
 private theorem shelfSub_storedHeld (config : Config) (s : Web.Settings) :
@@ -432,11 +413,10 @@ private theorem signInSub_storedHeld (config : Config) (s : Web.Settings)
       | unknown => exact hk .unknown
       | answer a => cases a <;> exact hk _)
     (fun op _ hk => by
-      cases op with
+      cases op using casesOffload with
       | liveToken _ _ _ => exact fun tok => hk tok
       | randomBytes _ => exact fun b => hk b
-      | compute _ => exact hk _
-      | mem op => exact nomatch op)
+      | compute _ => exact hk _)
     e₀ he₀ r fn₀ ctx auth hm₀
   · trivial
   · unfold Web.signedIn

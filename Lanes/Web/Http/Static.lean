@@ -20,6 +20,16 @@ Static asset serving as pure data: content-hashed strong ETags, `If-None-Match` 
 
 @[expose] public section
 
+namespace Lanes.Http.Cache
+
+/-- The `If-None-Match` of `req`, its lines joined into one list (RFC 9110 §5.3), if it has one. -/
+def ifNoneMatch? (req : Request) : Option String :=
+  match req.headerValues "if-none-match" with
+  | [] => none
+  | values => some (", ".intercalate values)
+
+end Lanes.Http.Cache
+
 namespace Lanes.Http.Static
 
 /-- A static file served at `path` (decoded segments, e.g. `["static", "app.css"]`). -/
@@ -248,7 +258,7 @@ private def selectRepresentation (asset : Asset) (request : Request) : Option St
     ("cache-control", asset.cacheControl),
     ("x-content-type-options", "nosniff")
   ] ++ lmHeader ++ varyHeader
-  match request.header? "if-none-match" with
+  match Cache.ifNoneMatch? request with
   | some inm =>
     if matchesEtag inm asset.etag then { status := 304, headers := base }
     else fullOrRange base
@@ -298,14 +308,14 @@ theorem serve_non_get (assets : List Asset) (request : Request) (h : request.met
 
 /-- A request with a matching `If-None-Match` ETag receives `304` with an empty body. -/
 theorem respond_not_modified (asset : Asset) (request : Request)
-    (h : request.header? "if-none-match" = some asset.etag) :
+    (h : Cache.ifNoneMatch? request = some asset.etag) :
     (respond asset request).status = 304 ∧ (respond asset request).body = .empty := by
   simp [respond, h, matchesEtag]
 
 /-- A request with `If-Modified-Since` at or after `lastModified_s` (and no `If-None-Match`)
 receives `304` with an empty body. -/
 theorem respond_not_modified_since (asset : Asset) (request : Request) {lm : Int} {ims : String}
-    (hinm : request.header? "if-none-match" = none)
+    (hinm : Cache.ifNoneMatch? request = none)
     (hlm : asset.lastModified_s = some lm)
     (hims : request.header? "if-modified-since" = some ims)
     (hnotMod : notModifiedSince lm ims = true) :
@@ -315,7 +325,7 @@ theorem respond_not_modified_since (asset : Asset) (request : Request) {lm : Int
 /-- A request without conditional headers or `Range` on an asset without precompressed encodings
 receives `200` with the asset's body. -/
 theorem respond_ok (asset : Asset) (request : Request)
-    (h : request.header? "if-none-match" = none)
+    (h : Cache.ifNoneMatch? request = none)
     (hims : request.header? "if-modified-since" = none)
     (hrange : request.header? "range" = none)
     (henc : asset.encodings = []) :
@@ -327,7 +337,7 @@ theorem respond_ok (asset : Asset) (request : Request)
 and matching `Content-Range` header. -/
 theorem respond_partial_content (asset : Asset) (request : Request) {rangeHdr : String}
     {start stop : Nat}
-    (hinm : request.header? "if-none-match" = none)
+    (hinm : Cache.ifNoneMatch? request = none)
     (hims : request.header? "if-modified-since" = none)
     (henc : asset.encodings = [])
     (hif : request.header? "if-range" = none)
@@ -344,7 +354,7 @@ theorem respond_partial_content (asset : Asset) (request : Request) {rangeHdr : 
 /-- A `Range` under an `If-Range` that names another version than the asset's is ignored: the
 whole body is answered, `200`, so a client never joins bytes of two versions. -/
 theorem respond_stale_range (asset : Asset) (request : Request) {given : String}
-    (hinm : request.header? "if-none-match" = none)
+    (hinm : Cache.ifNoneMatch? request = none)
     (hims : request.header? "if-modified-since" = none)
     (henc : asset.encodings = [])
     (hlm : asset.lastModified_s = none)
@@ -356,7 +366,7 @@ theorem respond_stale_range (asset : Asset) (request : Request) {given : String}
 /-- An unsatisfiable `Range` request receives `416 Range Not Satisfiable` with an empty body and
 `Content-Range: bytes */<size>`. -/
 theorem respond_range_not_satisfiable (asset : Asset) (request : Request) {rangeHdr : String}
-    (hinm : request.header? "if-none-match" = none)
+    (hinm : Cache.ifNoneMatch? request = none)
     (hims : request.header? "if-modified-since" = none)
     (henc : asset.encodings = [])
     (hif : request.header? "if-range" = none)
@@ -413,7 +423,7 @@ precompressed encodings) returns `200`, the original body, the asset's ETag, and
 theorem Asset.fingerprinted_serves_url (a : Asset) (request : Request)
     (hget : request.method = .get)
     (hpath : request.path = a.fingerprinted.path)
-    (hinm : request.header? "if-none-match" = none)
+    (hinm : Cache.ifNoneMatch? request = none)
     (hims : request.header? "if-modified-since" = none)
     (hrange : request.header? "range" = none)
     (henc : a.encodings = []) :
@@ -434,7 +444,7 @@ theorem Asset.fingerprinted_serves_url (a : Asset) (request : Request)
 theorem Asset.fingerprinted_not_modified (a : Asset) (request : Request)
     (hget : request.method = .get)
     (hpath : request.path = a.fingerprinted.path)
-    (hinm : request.header? "if-none-match" = some a.etag) :
+    (hinm : Cache.ifNoneMatch? request = some a.etag) :
     ∃ resp, serve [a.fingerprinted] request = some resp ∧
       resp.status = 304 ∧
       resp.body = .empty ∧

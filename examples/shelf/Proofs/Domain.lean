@@ -656,7 +656,7 @@ theorem writes_prunes_sessions (config : Config) :
       p.retention_ms = config.session_s.val * 1000 ∧
         ∀ cutoff_ms, p.run cutoff_ms =
           Auth.Rows.Sessions.pruneBefore ShelfDb.sessionsRef (cutoff_ms / 1000) :=
-  ⟨Auth.Rows.Sessions.pruneTask config.sessions ShelfDb.sessionsRef, by simp [writes], rfl,
+  ⟨config.sessionTable.pruneTask, by simp [writes], rfl,
     fun _ => rfl⟩
 
 /-- **Every web command only grows `ShelfDb.deletesQueue`.** No command of the shelf's router
