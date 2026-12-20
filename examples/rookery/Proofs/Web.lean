@@ -783,11 +783,8 @@ once, without a query or a transaction. -/
 theorem router_405_on_wrong_method (s : Web.Settings) (req : Request)
     (hserved : (router s).allowedMethods req.path ≠ [])
     (hnot : req.method ∉ (router s).allowedMethods req.path) :
-    ∃ resp, (router s).decide req = .done (.response resp) ∧ resp.status = 405 := by
-  refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
-    (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
-    (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router]
+    ∃ resp, (router s).decide req = .done (.response resp) ∧ resp.status = 405 :=
+  Router.default_405 (router s) req hserved hnot
 
 /-- **A member's home page shows their timeline, live**: run in `Loopback` on any database, the
 home page of a request a session let in, when `watchTimelineQuery` answers that session's

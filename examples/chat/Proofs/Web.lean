@@ -33,11 +33,8 @@ once, without a query or a transaction. -/
 theorem router_405_on_wrong_method (origin : String) (req : Request)
     (hserved : (router origin).allowedMethods req.path ≠ [])
     (hnot : req.method ∉ (router origin).allowedMethods req.path) :
-    ∃ resp, (router origin).decide req = .done (.response resp) ∧ resp.status = 405 := by
-  refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
-    (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
-    (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router]
+    ∃ resp, (router origin).decide req = .done (.response resp) ∧ resp.status = 405 :=
+  Router.default_405 (router origin) req hserved hnot
 
 /-- **The page shows what is stored, in a region live on the page itself**: run in `Loopback` on
 any database, the page's handler for any request ends in a response, not a store fault, and its

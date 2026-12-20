@@ -19,11 +19,8 @@ once, without a query or a transaction. -/
 theorem router_405_on_wrong_method (config : Config) (req : Request)
     (hserved : (router config).allowedMethods req.path ≠ [])
     (hnot : req.method ∉ (router config).allowedMethods req.path) :
-    ∃ resp, (router config).decide req = .done (.response resp) ∧ resp.status = 405 := by
-  refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
-    (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
-    (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router]
+    ∃ resp, (router config).decide req = .done (.response resp) ∧ resp.status = 405 :=
+  Router.default_405 (router config) req hserved hnot
 
 /-- Whether Stripe signed `req`: it has a `Stripe-Signature`, which names a time within
 `tolerance_s` of when the request arrived, and one of its `v1` signatures is the HMAC of that

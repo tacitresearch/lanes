@@ -37,11 +37,8 @@ once, without running a handler. -/
 theorem router_405_on_wrong_method (s : Settings) (req : Request)
     (hserved : (router s).allowedMethods req.path ≠ [])
     (hnot : req.method ∉ (router s).allowedMethods req.path) :
-    ∃ resp, (router s).decide req = .done (.response resp) ∧ resp.status = 405 := by
-  refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
-    (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
-    (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router]
+    ∃ resp, (router s).decide req = .done (.response resp) ∧ resp.status = 405 :=
+  Router.default_405 (router s) req hserved hnot
 
 /-- A request carrying the cookie the site sealed for `prefs`, not yet expired, is read as
 `prefs`. -/

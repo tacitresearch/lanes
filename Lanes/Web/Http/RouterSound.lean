@@ -1077,6 +1077,21 @@ theorem subPreflight?_eq_none (router : Router S E Cmd C A L) (req : Request)
   | none => simp
   | some _ => simp [hc] at hnone
 
+/-- A strict router with the default method error and no CORS preflights
+answers a served path under a disallowed method immediately. -/
+theorem default_405 (router : Router S E Cmd C A L) (req : Request)
+    (served : router.allowedMethods req.path ≠ [])
+    (wrong : req.method ∉ router.allowedMethods req.path)
+    (strict : router.trailingSlash = .strict := by rfl)
+    (cors : router.cors = none := by rfl)
+    (subs : router.endpoints.all (·.cors.isNone) = true := by rfl)
+    (standard : router.onMethodNotAllowed = defaultMethodNotAllowed := by rfl) :
+    ∃ resp, router.decide req = .done (.response resp) ∧ resp.status = 405 := by
+  refine ⟨_, methodNotAllowed_405 router req wrong (by simpa using served)
+    (by rw [cors]; rfl) (by rw [strict]; exact TrailingSlashPolicy.redirectTarget?_strict req)
+    (subPreflight?_eq_none router req subs), ?_⟩
+  simp [cors, standard, Cors.applyOpt]
+
 private theorem findSome?_of_unique (cfg : TrustedProxyConfig) (req : Request) :
     ∀ (eps : List (MountedEndpoint S E Cmd C A L))
       {ep : MountedEndpoint S E Cmd C A L} {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)},

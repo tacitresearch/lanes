@@ -171,11 +171,8 @@ some route answers it and none with the request's method. -/
 theorem router_405_on_wrong_method (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config)
     (req : Request) (hallowed : (router config s signIn).allowedMethods req.path ≠ [])
     (hne : req.method ∉ (router config s signIn).allowedMethods req.path) :
-    ∃ resp, (router config s signIn).decide req = .done (.response resp) ∧ resp.status = 405 := by
-  refine ⟨_, Router.methodNotAllowed_405 _ req hne (by simpa using hallowed)
-    (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
-    (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router]
+    ∃ resp, (router config s signIn).decide req = .done (.response resp) ∧ resp.status = 405 :=
+  Router.default_405 (router config s signIn) req hallowed hne
 
 /-- **Every state-changing request needs a session cookie**: whatever its path, a request of a
 mutating method whose session cookie seals no claim at its arrival (`Settings.session`) is
