@@ -104,9 +104,57 @@ def runReady (cfg : App.Config ItemDb String ItemCmd) (args : List String) : IO 
     args
   return (code, ← ready.get)
 
+/-- A second observation would select a different store. Reject before opening, or
+open exactly the driver that the initialization step saw, even on a failed open. -/
+private def startupTests : IO (List (String × Bool)) := do
+  let log ← IO.mkRef ([] : List String)
+  let driver : App.LinkedStore ItemDb String := {
+    serves := .postgres
+    named := fun _ => do
+      let first := (← log.get).isEmpty
+      log.modify (· ++ ["observe"])
+      return first
+    withOpened := fun _ _ _ _ _ _ _ => do
+      log.modify (· ++ ["open postgres"])
+      return .error ["scripted refusal"] }
+  let cfg := { app with stores := [driver] }
+  let run (args : List String) (refuse : Bool) := do
+    log.set []
+    let code ← App.run { cfg with prepare := some fun ctx => {
+      Resource := Unit
+      acquire := do
+        let store := if ctx.choice == .postgres then "postgres" else "other"
+        log.modify (· ++ [store, ctx.origin.getD "worker"])
+        if refuse then return .error ["scripted initialization failure"]
+        return .ok ()
+      handlers := fun _ => cfg.handlers ctx
+      release := fun _ => log.modify (· ++ ["release"]) } } args
+    return (code, ← log.get)
+  let serve ← run ["0"] false
+  let worker ← run ["--worker-only", "0"] false
+  let refused ← run ["0"] true
+  let invalid ← run ["65536"] false
+  let cli ← run ["cli"] false
+  return [
+    ("startup: observe once, prepare for that choice, then open it",
+      serve == (1, ["observe", "postgres", origin, "open postgres", "release"])),
+    ("startup: workers see their store and no origin",
+      worker == (1, ["observe", "postgres", "worker", "open postgres", "release"])),
+    ("startup: failed initialization opens nothing",
+      refused == (1, ["observe", "postgres", origin])),
+    ("startup: invalid ports and unsupported CLI skip observation and initialization",
+      invalid == (2, []) && cli == (2, [])) ]
+
 def live : IO (List (String × Bool)) := do
   let memory ← runReady app ["--memory", "0"]
-  let thrown : Except String Unit ← Testing.withApp app ["--memory", "0"] fun _ => do
+  let events ← IO.mkRef ([] : List String)
+  let prepared := { app with prepare := some fun ctx => {
+    Resource := Unit
+    acquire := do events.modify (· ++ ["acquire"]); return .ok ()
+    handlers := fun _ => app.handlers ctx
+    release := fun _ => events.modify (· ++ ["release"]) } }
+  let thrown : Except String Unit ← Testing.withApp prepared ["--memory", "0"] fun _ => do
+    events.modify (· ++ ["client"])
     throw (IO.userError "client stopped")
   let refused ← Testing.withApp app ["--memory", "99999"] fun _ => pure ()
   let noStore ← App.run app []
@@ -119,7 +167,9 @@ def live : IO (List (String × Bool)) := do
       runReady { app with stores := [Sqlite.App.store], env := some (env (some ⟨s!"sqlite:{path}"⟩)) } ["0"]
     finally
       IO.FS.removeDirAll dir
-  return [
+  return (← startupTests) ++ [
+    ("app: client exceptions release initialization resources exactly once",
+      (← events.get) == ["acquire", "client", "release"]),
     ("app: the live test harness reports early refusal and a client exception",
       (refused matches .error _) && (match thrown with | .error why => why.contains "client stopped" | _ => false)),
     ("app: App.run serves --memory and sqlite:, a command committing on the store, and ends with 0 when stopped",

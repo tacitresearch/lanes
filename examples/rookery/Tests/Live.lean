@@ -212,7 +212,7 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
   let some pepper := s.pepper | return [("live (memory): the test's pepper is read", false)]
   let settings := Serve.settings s ⟨key, pepper⟩ origin
   let srv ← App.start (writes s.config) (Web.router settings)
-    (mem.store RookeryDb RookeryError (Serve.app s ⟨key, pepper⟩).liveTables)
+    (mem.store RookeryDb RookeryError (Serve.app s).liveTables)
     { host := "127.0.0.1", port := 0, cores := 1, poll_ms := 20 }
     (Serve.routerOptions settings
       { announcements := some { listen := mem.listen }, metrics := counts.metrics })

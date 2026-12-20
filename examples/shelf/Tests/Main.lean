@@ -57,7 +57,7 @@ def clearsSession (r : Response) : Bool :=
 
 /-- Worker-only startup needs neither an origin nor an OAuth client. -/
 def workerOnly : IO (List (String × Bool)) := do
-  let cfg := Serve.workerApp { testSetup with env := { testSetup.env with origin := none } }
+  let cfg := Serve.app { testSetup with env := { testSetup.env with origin := none } }
   let result ← Testing.withApp cfg ["--worker-only", "--memory", "0"] fun port =>
     Http.Client.fetch port (Routes.home.request () ())
   match result with
