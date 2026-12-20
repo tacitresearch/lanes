@@ -37,7 +37,7 @@ structure Count where
   deriving Repr
 
 /-- What a search has done. -/
-structure Tally (C : Type) where
+structure Tally (C : Type u) where
   found : Option C := none
   stopped : Bool := false
   work : Nat := 0
@@ -47,7 +47,7 @@ structure Tally (C : Type) where
 
 namespace Tally
 
-variable {C : Type}
+variable {C : Type u}
 
 def over (t : Tally C) : Bool := t.found.isSome || t.stopped
 
@@ -82,7 +82,7 @@ def dedup {α : Type} [BEq α] [Hashable α] (xs : List α) : List α :=
 
 /-- A fold over a tally that ends neither found nor stopped began so, and each of its items was
 taken from a tally that was neither. -/
-theorem foldl_over {α β : Type} {f : Tally β → α → Tally β}
+theorem foldl_over {α : Type u} {β : Type v} {f : Tally β → α → Tally β}
     (hf : ∀ t a, (f t a).over = false → t.over = false) {as : List α} {t : Tally β}
     (h : (as.foldl f t).over = false) :
     t.over = false ∧ ∀ a ∈ as, ∃ t', (f t' a).over = false := by
@@ -131,7 +131,7 @@ structure Report where
   kinds : List Count
   bounds : List (String × String)
 
-def Tally.report {C : Type} (t : Tally C) (shown : C → Shown) (bounds : List (String × String)) :
+def Tally.report {C : Type u} (t : Tally C) (shown : C → Shown) (bounds : List (String × String)) :
     Report :=
   { t with found := t.found.map shown, status := t.status, idle := t.idle, bounds }
 

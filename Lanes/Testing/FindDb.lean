@@ -110,7 +110,7 @@ def idStream (ids : List Int64) : Nat → Int64 :=
 
 /-- A concrete typed database satisfying `cs` on which a `DbM .write` handler commits a post-state
 violating `cs`. -/
-structure Counterexample {S E Q A : Type} [Lanes.Db.DbState S] (h : Moment → Q → DbM .write S E A)
+structure Counterexample {S E A : Type} {Q : Type u} [Lanes.Db.DbState S] (h : Moment → Q → DbM .write S E A)
     (cs : List (Lanes.Db.Invariant S)) where
   before : S
   moment : Moment
@@ -144,14 +144,29 @@ def rows {S K V : Type} [DbState S] [DecidableEq K] (ref : TableRef S K V)
     (candidates : List V) (rows_max : Nat) : List (TableMap K V) :=
   tableMaps (candidates.map fun v => (ref.codec.keyOf v, v)) rows_max
 
+namespace Product
+
+/-- Ordered Cartesian products of bounded lists. Opt in with `open scoped Find.Db.Product`
+only around the enumeration. The last table varies fastest. -/
+scoped instance : Monad List where
+  pure x := [x]
+  bind xs f := xs.flatMap f
+
+theorem bind_eq {α β : Type} (xs : List α) (f : α → List β) :
+    (xs >>= f) = xs.flatMap f := rfl
+
+end Product
+
 /-- Sample `Moment` values covering both `now_ms` and `seed`. -/
 def sampleMoments (now_ms : List Nat := [0, 1]) (seeds : List UInt64 := [0, 1]) : List Moment :=
   let n := max now_ms.length seeds.length
   (List.range n).map fun i =>
     { now_ms := now_ms[i]?.getD (now_ms.headD 0), seed := seeds[i]?.getD (seeds.headD 0) }
 
-/-- A counterexample search for a typed `DbM .write` handler over concrete `TableMap`-based state `S`. -/
-structure Problem (S Q A : Type) [Lanes.Db.DbState S] (E : Type := String) where
+/-- A counterexample search for a typed `DbM .write` handler over concrete `TableMap`-based state `S`.
+A request can package an indexed command with its result type. The witness retains
+that very request and the equation for its run, even when the handler discards the answer. -/
+structure Problem (S : Type) (Q : Type u) (A : Type) [Lanes.Db.DbState S] (E : Type := String) where
   handler : Moment → Q → DbM .write S E A
   invariants : List (Lanes.Db.Invariant S)
   dbs : List S
@@ -166,7 +181,7 @@ structure Problem (S Q A : Type) [Lanes.Db.DbState S] (E : Type := String) where
 
 namespace Problem
 
-variable {S Q A E : Type} [Lanes.Db.DbState S] (p : Problem S Q A E)
+variable {S A E : Type} {Q : Type u} [Lanes.Db.DbState S] (p : Problem S Q A E)
 
 abbrev Found := Tally (Counterexample p.handler p.invariants)
 

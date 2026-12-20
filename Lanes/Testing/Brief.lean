@@ -41,7 +41,7 @@ def shortNames (s : String) : String := Id.run do
       if c == '"' then inString := true
   return String.ofList (flush out word).reverse
 
-def brief {α : Type} [Repr α] (a : α) : String :=
+def brief {α : Type u} [Repr α] (a : α) : String :=
   shortNames (toString (repr a))
 
 end Lanes

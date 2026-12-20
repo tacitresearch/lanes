@@ -197,6 +197,12 @@ In `searches`, replace the `problem` definition. `Repr` lets the search print th
   }
 ```
 
+For several tables, `open scoped Find.Db.Product in` lets you draw one table at a time
+from `Find.Db.rows` in a `List` do block. The last table varies fastest. Rookery's
+`Tests/Service.lean` also shows how to package a result type with its command, run it
+through the real handler and discard just the answer. Declare the expected kinds
+independently so an omitted request still fails coverage.
+
 The model observes status codes. Check the actual page and the stored row in `Tests/Main.lean`
 with an ordered Loopback test. Add this before `main`.
 

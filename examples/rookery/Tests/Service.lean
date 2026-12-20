@@ -158,15 +158,14 @@ def findConfig : Config :=
 /-- A named command whose result is discarded after running it. The search checks its post-state. -/
 structure CommandCase where
   shown : String
-  kind : String
-  run : TxnM RookeryDb RookeryError Unit
+  Result : Type
+  cmd : Cmd Result
 
 instance : Repr CommandCase := ⟨fun q _ => q.shown⟩
 
 def asks : List CommandCase :=
   let ask {β : Type} (shown : String) (name : Name) (op : Op β) :=
-    let c : Cmd β := ⟨name, op⟩
-    { shown, kind := CmdKind.cmdKind c, run := discard ((cmdHandler findConfig).run c) : CommandCase }
+    { shown, Result := β, cmd := ⟨name, op⟩ : CommandCase }
   [ ask "ann signs up" ann (.signUp stored .person), ask "bob signs up, a bot" bob (.signUp stored .bot),
     ask "ann logs in" ann (.logIn 0 (.name ann) (.right stored none)),
     ask "ann logs in, wrong" ann (.logIn 0 (.name ann) (.wrong (some stored))),
@@ -181,50 +180,46 @@ def asks : List CommandCase :=
     ask "bob follows ann, seq 2" bob (.api 0 ⟨1⟩ (seqOf 2) (.follow ann)),
     ask "bob unfollows ann, seq 2" bob (.api 0 ⟨1⟩ (seqOf 2) (.unfollow ann)) ]
 
-/-- A transaction lives in `Type 1`. Use a finite index in the search, where requests
-live in `Type`, and display the original named command when a witness is found. -/
-abbrev Asked := Fin asks.length
-
-instance : Repr Asked := ⟨fun i _ => asks[i].shown⟩
-
+open scoped Find.Db.Product in
 /-- The search: from every database of a few rows each, every command of `asks`. -/
-def findProblem : Find.Db.Problem RookeryDb Asked Unit RookeryError :=
+def findProblem : Find.Db.Problem RookeryDb CommandCase Unit RookeryError :=
   let cfg := findConfig
-  let dbs : List RookeryDb :=
-    (Find.Db.rows RookeryDb.membersRef [
+  -- Bind enumerates each bounded table in order, with the last varying fastest.
+  let dbs : List RookeryDb := do
+    let members ← Find.Db.rows RookeryDb.membersRef [
       { name := ann, hash := stored, kind := .person, token := none, lastSeq := seqOf 0 },
-      { name := bob, hash := stored, kind := .bot, token := some ⟨1⟩, lastSeq := seqOf 1 }] 2).flatMap fun members =>
-    (Find.Db.rows RookeryDb.postsRef [
-      { author := ann, id := 1, body := hi, posted_s := 0 }] 1).flatMap fun posts =>
-    (Find.Db.rows RookeryDb.followsRef [
-      { follower := bob, followee := ann }, { follower := ann, followee := bob }] 1).flatMap fun follows =>
-    (Find.Db.rows RookeryDb.windowsRef [
-      { name := ann, start_s := 0, count := 1 }] 1).flatMap fun windows =>
-    (Find.Db.rows RookeryDb.failuresRef [
+      { name := bob, hash := stored, kind := .bot, token := some ⟨1⟩, lastSeq := seqOf 1 }] 2
+    let posts ← Find.Db.rows RookeryDb.postsRef [
+      { author := ann, id := 1, body := hi, posted_s := 0 }] 1
+    let follows ← Find.Db.rows RookeryDb.followsRef [
+      { follower := bob, followee := ann }, { follower := ann, followee := bob }] 1
+    let windows ← Find.Db.rows RookeryDb.windowsRef [
+      { name := ann, start_s := 0, count := 1 }] 1
+    let failures ← Find.Db.rows RookeryDb.failuresRef [
       { visitor := "@ann", start_s := 0, count := 0 },
       { visitor := "@ann", start_s := 0, count := 1 },
-      { visitor := "@bob", start_s := 0, count := 1 }] 1).flatMap fun failures =>
-    (Find.Db.rows RookeryDb.sessionsRef [
+      { visitor := "@bob", start_s := 0, count := 1 }] 1
+    let sessions ← Find.Db.rows RookeryDb.sessionsRef [
       { id := 1, user := "ann", started_s := 0, used_s := 0 },
-      { id := 2, user := "bob", started_s := 0, used_s := 0 }] 2).flatMap fun sessions =>
-    (Find.Db.rows RookeryDb.apiKeysKeys.ref [
+      { id := 2, user := "bob", started_s := 0, used_s := 0 }] 2
+    let apiKeys ← Find.Db.rows RookeryDb.apiKeysKeys.ref [
       { key := keyOf bob (seqOf 1), requestHash := (Action.post hi).text,
-        answer := RookeryDb.apiKeysKeys.payload.encode (.posted 1), created_at_ms := 0 }] 1).map fun apiKeys =>
-      { members, posts, follows, windows, apiKeys, failures, sessions }
+        answer := RookeryDb.apiKeysKeys.payload.encode (.posted 1), created_at_ms := 0 }] 1
+    return { members, posts, follows, windows, apiKeys, failures, sessions }
   -- Each kind `CmdKind Cmd` names: the account's own commands, listed by hand since `Op` is an
   -- indexed family with no `Sample`, then each action from the browser and from the API, its
   -- names derived from `Action`'s constructors.
   let actions := Sample.kinds Action
   let allKinds : List String :=
     ["signUp", "logIn", "logOut", "newToken"] ++ actions.map ("web." ++ ·) ++ actions.map ("api." ++ ·)
-  { handler := fun _ i => asks[i].run
+  { handler := fun _ q => discard ((cmdHandler cfg).run q.cmd)
     invariants := invariants cfg
     dbs
-    requests := List.finRange asks.length
+    requests := asks
     moments := [{ now_ms := 0, seed := 0 }]
     idStreams := [[2, 3]]
     kinds := allKinds
-    kind := fun i => asks[i].kind
+    kind := fun q => CmdKind.cmdKind q.cmd
     isQuery := fun _ => false
     work_max := 200000 }
 
