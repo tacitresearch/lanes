@@ -911,13 +911,31 @@ def stop_on_signals():
 
 
 @contextlib.contextmanager
+def mutation_cache():
+    """Keep the baseline cache, but drop each mutant's unique artifacts (including linked
+    executables) when its check ends. Lake also links the current outputs into .lake/build.
+    Stay on the checkout's filesystem so Lake can use hard links."""
+    previous = os.environ.get("LAKE_CACHE_DIR")
+    with tempfile.TemporaryDirectory(dir=pathlib.Path.cwd(), prefix=".lanes-mutant-") as cache:
+        try:
+            os.environ["LAKE_CACHE_DIR"] = cache
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop("LAKE_CACHE_DIR", None)
+            else:
+                os.environ["LAKE_CACHE_DIR"] = previous
+
+
+@contextlib.contextmanager
 def mutated(file, text):
     """`file` holds `text` inside the block, and its own text again after it, however the
     block ends; a signal that arrives while the text is written back waits for it."""
     source = file.read_text()
     try:
         file.write_text(text)
-        yield
+        with mutation_cache():
+            yield
     finally:
         stopping = {signal.SIGTERM, signal.SIGHUP, signal.SIGINT}
         signal.pthread_sigmask(signal.SIG_BLOCK, stopping)

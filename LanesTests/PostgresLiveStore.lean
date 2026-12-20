@@ -138,15 +138,17 @@ def live : IO (List (String × Bool)) := do
                  announcements := some dbPrune.announcements }))
     { port := 0, cores := 1 }
   let prunePort := pruneSrv.port
+  let mut wrote := true
   for k in [0:2 * Live.pruneEvery 5 + 5] do
-    discard <| Http.Client.fetch prunePort { method := .get, path := ["write", toString (100 + k)] }
-  -- A write that finds a prune in flight begins none, so write on until one has pruned.
-  let written ← IO.mkRef (0 : Nat)
+    let reply ← Http.Client.fetch prunePort { method := .get, path := ["write", toString (100 + k)] }
+    wrote := wrote && reply.status == 200
+  -- A write during a prune starts none. Let the burst drain, then trigger one more prune
+  -- (pruneEvery 5 = 1) and observe it without adding a new row on every poll.
+  let idle ← within 5000 do return (← dbPrune.pool.pruner.get) matches .idle _
+  let last ← Http.Client.fetch prunePort { method := .get, path := ["write", "200"] }
   let pruned ← within 5000 do
-    let k ← written.modifyGet fun k => (k, k + 1)
-    discard <| Http.Client.fetch prunePort { method := .get, path := ["write", toString (200 + k)] }
     match ← (dbPrune.exec { sql := s!"SELECT count(*)::text FROM {Live.table}" }).block with
-    | some [[some txt]] => return txt.toNat?.any (· ≤ 5)
+    | some [[some txt]] => return txt == "5"
     | _ => return false
   pruneSrv.stop.block
   db.close.block
@@ -181,7 +183,7 @@ def live : IO (List (String × Bool)) := do
         | some (.commit _ cs) => cs == [Change.ofRow notes.table [.int 7, .text "loop"], Change.ofKey notes.table [.int 7]]
         | _ => false),
     ("postgres live store: the per-core loop driver periodically prunes lanes_announced to announced_max",
-      pruned)]
+      wrote && idle && last.status == 200 && pruned)]
 
 /-- The reader on a real PostgreSQL, with bounds small enough to reach: a read past `rows_max`
 rows hears `lost`, one within it each commit's changes, and rows a snapshot `keep_ms` old saw go. -/

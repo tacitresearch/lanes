@@ -337,18 +337,23 @@ more, and hands out none once they are past their expiry less the skew. -/
 def stopped : Async (List (String × Bool)) := do
   let m ← Metadata.new 3 (rotate := false)
   let (server, port) ← Fake.serve m.handle
-  let p ← Credentials.start (instanceAt port) quick
+  let p ← Credentials.start (instanceAt port) { quick with margin_ms := 0, jitter_ms := 0 }
   let got ← Fake.waitFor 2000 do return (← keyOf p).isSome
-  p.stop
-  Async.sleep 1100
+  -- The first fetch is synchronous. Stop the waiting worker with a refresh due so that
+  -- skipping the stop check after wake would issue another call, even on a fast machine.
+  let waiting ← Fake.waitFor 2000 do p.waiting
   let asked ← m.issued.get
+  let calls ← p.state.modifyGet fun s => (s.nextCall, { s with phase := .waiting 0 })
+  p.close
+  let after ← p.state.get
   let expiredSoon ← Fake.waitFor 30000 do return (← keyOf p).isNone
   let later ← m.issued.get
   let expired ← keyOf p
   let signing ← p.current
   server.close
   return [
-    ("imds provider: once stopped, it fetches nothing more", got && later == asked),
+    ("imds provider: once stopped, it fetches nothing more",
+      got && waiting && asked == 1 && later == asked && after.nextCall == calls),
     ("imds provider: credentials past their expiry less the skew are not handed out",
       got && expiredSoon && expired.isNone && signing.isNone) ]
 
