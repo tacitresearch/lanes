@@ -64,7 +64,7 @@ def webTests : IO (List (String × Bool)) := pure <|
     let _ ← fetch (place "k4" 2 700)
     let before ← fetch (statusRequest 1)
     let missing ← fetch (statusRequest 3)
-    let negMissing ← fetch (statusRequest (-1))
+    let negMissing ← fetch negativeStatus
     let forged ← fetch (hook (payment 1 500 .succeeded) (secret := ⟨"whsec_other"⟩))
     let late ← fetch (hook (payment 1 500 .succeeded) 1301)
     let future ← fetch (hook (payment 1 500 .succeeded) 699)
@@ -108,7 +108,7 @@ def webTests : IO (List (String × Bool)) := pure <|
       ("payments web: an order not placed is not found", says missing (Web.Said.order none) 404),
       ("payments web: a negative id matches no route: the router's 404 for an unknown path",
         negMissing.status == 404
-          && negMissing.body == (Http.formatError (statusRequest (-1)) 404 "not found").body),
+          && negMissing.body == (Http.formatError negativeStatus 404 "not found").body),
       ("payments web: a webhook signed with another secret is refused", says forged Web.Said.unsigned 400),
       ("payments web: a webhook signed more than five minutes before it arrived is refused",
         says late Web.Said.unsigned 400),

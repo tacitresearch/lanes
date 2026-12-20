@@ -96,7 +96,7 @@ lets no one in. -/
 def sessionUserQuery (config : Config) (c : SessionCred) :
     QueryM RookeryDb Empty (Option BrowserUser) :=
   (fun holder => if holder == some c.user.name.val then some c.user else none) <$>
-    Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef c.user.session.val c.at_s
+    config.sessionTable.holder c.user.session.val c.at_s
 
 /-- Whether the session a live stream was opened under (its key, `SessionClaim.key`) still lets
 its member in now, as `sessionUserQuery` decides. The router asks it of each stream's session

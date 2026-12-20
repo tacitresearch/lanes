@@ -79,7 +79,7 @@ def sessionTxn (at_s : Int64) (n : Name) (sid : SessionId) : TxnM RookeryDb Rook
   | some r =>
     -- Checked before `accepts`, which would write another account's row.
     if r.user = n.val then
-      return (← Auth.Rows.Sessions.accepts config.sessions RookeryDb.sessionsRef sid.val at_s).isSome
+      return (← config.sessionTable.accepts sid.val at_s).isSome
     else
       return false
   | none => return false

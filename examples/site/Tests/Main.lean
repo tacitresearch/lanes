@@ -122,10 +122,10 @@ def loopbackTests : IO (List (String × Bool)) :=
       ("site loopback: GET /about answers the about page",
         about.status == 200 && page about (·.elements "h1" |>.any (·.text == "About"))),
       ("site loopback: GET /posts/<slug> answers the post's paragraphs",
-        post.status == 200 && shows (text post) "Duis aute irure"),
+        post.status == 200 && shows post "Duis aute irure"),
       ("site loopback: GET /posts/<slug> of a slug no post has answers 404", noPost.status == 404),
       ("site loopback: GET /style.css answers the stylesheet",
-        css200.status == 200 && shows (text css200) "data-theme=\"dark\""),
+        css200.status == 200 && shows css200 "data-theme=\"dark\""),
       ("site loopback: GET /style.css with its ETag in If-None-Match answers 304 with no body",
         css304.status == 304 && css304.body.isEmpty),
       ("site loopback: POST /theme from another origin is refused with 403", crossPost.status == 403),
@@ -158,49 +158,40 @@ def liveTests : IO (List (String × Bool)) := do
     { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000
       database := none, liveKey := none, uses := .server }
   let app := Serve.app { env, cookieKey := some testKey } (← Hmac.Key.fresh)
-  let checks ← IO.mkRef []
   let ready : Http.Request :=
     { method := .get, path := (app.server.ops.readinessPath.map Testing.segments).getD [] }
-  -- An error escaping a fetch ends the run as a failed check, not the whole `lake test`.
-  let exit ← try
-      App.run
-        { app with
-          server := { app.server with port := 0, cores := 1, poll_ms := 20 }
-          waitForStop := some fun srv => do
-            try
-              let home0 ← Http.Client.fetch srv.port (pageRequest .home)
-              let themed ← Http.Client.fetch srv.port (postTheme testOrigin)
-              let home1 ← Http.Client.fetch srv.port (Web.Routes.home.request () () (sendBack themed))
-              let css ← Http.Client.fetch srv.port Web.stylesheet.request
-              let tag := (home0.header? "etag").getD ""
-              let home304 ← Http.Client.fetch srv.port
-                (Web.Routes.home.request () () [("if-none-match", tag)])
-              let readyz ← Http.Client.fetch srv.port ready
-              checks.set [
-                ("site live: GET / is in the light theme", home0.status == 200 && inTheme home0 .light),
-                ("site live: POST /theme answers 303", themed.status == 303),
-                ("site live: its cookie is sealed under SITE_COOKIE_KEY",
-                  ((prefsToken themed).bind (settings.prefs.box.unbox? (.of testKey) 0)) ==
-                    some { theme := .dark }),
-                ("site live: GET / with that cookie is in the dark theme",
-                  home1.status == 200 && inTheme home1 .dark),
-                ("site live: GET / is public, with the ETag of its body",
-                  home0.header? "cache-control" == some Web.pageFreshness.render
-                    && tag == Http.Static.etagOf home0.body),
-                ("site live: GET / with its ETag answers 304 with no body",
-                  home304.status == 304 && home304.body.isEmpty && home304.header? "etag" == some tag),
-                ("site live: GET / with the theme cookie is private",
-                  home1.header? "cache-control" == some "private, max-age=60"),
-                ("site live: POST /theme is never stored", themed.header? "cache-control" == some "no-store"),
-                ("site live: GET /style.css answers 200", css.status == 200),
-                ("site live: its readiness path answers 200", readyz.status == 200) ]
-            finally Lanes.block srv.stop } []
-    catch e => do
-      IO.eprintln s!"site live: {e}"
-      pure 1
-  let checks ← checks.get
-  return ("site live: App.run starts on Db.Choice.none with no arguments, and stops with 0",
-      exit == 0 && !checks.isEmpty) :: checks
+  let cfg := { app with server := { app.server with port := 0, cores := 1, poll_ms := 20 } }
+  let result ← Testing.withApp cfg [] fun port => do
+    let home0 ← Http.Client.fetch port (pageRequest .home)
+    let themed ← Http.Client.fetch port (postTheme testOrigin)
+    let home1 ← Http.Client.fetch port (Web.Routes.home.request () () (sendBack themed))
+    let css ← Http.Client.fetch port Web.stylesheet.request
+    let tag := (home0.header? "etag").getD ""
+    let home304 ← Http.Client.fetch port
+      (Web.Routes.home.request () () [("if-none-match", tag)])
+    let readyz ← Http.Client.fetch port ready
+    return [
+      ("site live: GET / is in the light theme", home0.status == 200 && inTheme home0 .light),
+      ("site live: POST /theme answers 303", themed.status == 303),
+      ("site live: its cookie is sealed under SITE_COOKIE_KEY",
+        ((prefsToken themed).bind (settings.prefs.box.unbox? (.of testKey) 0)) ==
+          some { theme := .dark }),
+      ("site live: GET / with that cookie is in the dark theme",
+        home1.status == 200 && inTheme home1 .dark),
+      ("site live: GET / is public, with the ETag of its body",
+        home0.header? "cache-control" == some Web.pageFreshness.render
+          && tag == Http.Static.etagOf home0.body),
+      ("site live: GET / with its ETag answers 304 with no body",
+        home304.status == 304 && home304.body.isEmpty && home304.header? "etag" == some tag),
+      ("site live: GET / with the theme cookie is private",
+        home1.header? "cache-control" == some "private, max-age=60"),
+      ("site live: POST /theme is never stored", themed.header? "cache-control" == some "no-store"),
+      ("site live: GET /style.css answers 200", css.status == 200),
+      ("site live: its readiness path answers 200", readyz.status == 200) ]
+  match result with
+  | .error why => return [(why, false)]
+  | .ok checks => return ("site live: App.run starts on Db.Choice.none with no arguments, and stops with 0",
+      !checks.isEmpty) :: checks
 
 /-- `--export` writes each file of `Web.exportTargets` into a new directory, with the bytes
 `exportRouter` serves at its path, each page the server's without its theme form, and refuses a

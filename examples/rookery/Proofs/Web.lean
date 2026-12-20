@@ -215,7 +215,7 @@ whose token carries the store's commit count, and is covered by `home_confidenti
 private theorem sessionUserQuery_runQuery_congr (config : Config) (c : Web.SessionCred) (m : Moment)
     {db₁ db₂ : RookeryDb} (h : db₁.sessions.get c.user.session.val = db₂.sessions.get c.user.session.val) :
     (Web.sessionUserQuery config c).runQuery m db₁ = (Web.sessionUserQuery config c).runQuery m db₂ := by
-  unfold Web.sessionUserQuery
+  simp only [Web.sessionUserQuery, Auth.Rows.Sessions.Bound.holder, Config.sessionTable]
   rw [DbM.runQuery_map, DbM.runQuery_map,
     Auth.Rows.Sessions.holder_runQuery_congr _ RookeryDb.sessionsRef _ _ m (by simpa using h)]
 
@@ -226,7 +226,7 @@ private theorem sessionUserQuery_ok (config : Config) (c : Web.SessionCred) {m :
     (h : (Web.sessionUserQuery config c).runQuery m db = .ok (some u)) :
     u = c.user ∧ ∃ r, db.sessions.get c.user.session.val = some r ∧ r.user = c.user.name.val ∧
       Auth.Rows.Sessions.SessionRow.live config.sessions r (max c.at_s r.used_s) = true := by
-  unfold Web.sessionUserQuery at h
+  simp only [Web.sessionUserQuery, Auth.Rows.Sessions.Bound.holder, Config.sessionTable] at h
   rw [DbM.runQuery_map, Auth.Rows.Sessions.holder_runQuery] at h
   cases hr : db.sessions.get c.user.session.val with
   | none => simp [hr, Except.map] at h

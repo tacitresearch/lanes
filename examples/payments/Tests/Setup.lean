@@ -30,10 +30,13 @@ def place (key : String) (order amount : Int64) (horder : 0 ≤ order := by deci
     (hamount : 0 < amount := by decide) : Request :=
   placeRequest key (orderBody order amount horder hamount)
 
-/-- `GET /orders/<order>` (`Web.Routes.orderStatus`). The id is not checked, so a test can name
-one the route refuses: `Path.int64` prints it as the route's capture reads it. -/
-def statusRequest (order : Int64) : Request :=
-  { method := Web.Routes.orderStatus.method, path := ("orders" /> Path.int64).print order }
+/-- A request for a valid id, using the same capture as the handler. -/
+def statusRequest (order : Int64) (h : 0 ≤ order := by decide) : Request :=
+  Web.Routes.orderStatus.request ⟨order, h⟩ ()
+
+/-- This deliberately invalid capture cannot be built from an `OrderId`. -/
+def negativeStatus : Request :=
+  { method := Web.Routes.orderStatus.method, path := ("orders" /> Path.int64).print (-1) }
 
 /-- Stripe's webhook about `i`, signed with `secret` at `t` (seconds), arriving at `arrived_s`. -/
 def hook (i : Intent) (arrived_s : Nat := 1000) (t : Nat := 1000)

@@ -30,9 +30,9 @@ def service {F R : Type} (config : Config)
     (tasks_max : Nat := todo.length + workers * (config.jobs.batch_max + 1)) :
     Service.Setup (F ⊕ Lease.Of Charge) ShopDb ShopError (Lease.Call Charge) Stripe.Answer
       (R ⊕ Lease.Result Charge) Held Event :=
-  Lease.beside (chargeWorker config).queue front workers (chargeWorker config).lease
-    (chargeWorker config).onEnd ShopDb.empty (stripe maxDeliveries) answers todo events faults
-    idleRounds tasks_max (chargeWorker config).onAnswer
+  let worker := chargeWorker config
+  Lease.beside worker.queue front workers worker.lease worker.onEnd ShopDb.empty
+    (stripe maxDeliveries) answers todo events faults idleRounds tasks_max worker.onAnswer
 
 /-- The shop's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
 def routes :
@@ -53,7 +53,7 @@ namespace State
 variable {F R : Type}
 
 /-- The orders stored. -/
-def orders (s : State F R) : List Order := s.db.orders.entries.map (·.2)
+def orders (s : State F R) : List Order := s.db.orders.rows
 
 /-- The jobs of the outbox of charges. -/
 def jobs (s : State F R) : List (Jobs.Job Charge) := Lease.jobs ShopDb.chargesQueue s.db

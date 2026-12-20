@@ -57,7 +57,7 @@ def newestFirst (rows : List Post) (want : List Nat) : List Nat :=
     (·.id.toInt.toNat)
 
 /-- A response's body as text. -/
-def body (r : Http.Response) : String := text (some r)
+def body (r : Http.Response) : String := text r
 
 /-- A browser of the site at `origin`, served on `port`, that follows redirects. -/
 def browser (port : UInt16) : IO Browser := do
