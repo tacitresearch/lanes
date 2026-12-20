@@ -61,7 +61,9 @@ its directory, as `examples/counter` does, has no Lanes in the build context.
   `App.Config.prepare`. It receives the actual store choice and the resolved origin
   (none on a worker). Its `App.Preparation` selects the acquisition, builds the
   router and call adapter from the result, and releases the resource after closing
-  the store, including on exceptions. See `examples/shelf` and `examples/rookery`.
+  the store. Before closing that store, `App.run` stops the server and its workers
+  even if the startup announcement or `App.Config.waitForStop` callback throws.
+  See `examples/shelf` and `examples/rookery`.
   CLI commands skip HTTP preparation. Pure bearer-token APIs (`defaultPolicy := some .api`), store-less read-only sites, and
   `--worker-only` containers do not use browser CSRF checks.
 

@@ -351,7 +351,8 @@ structure Config (S E : Type) [Db.DbState S] (Cmd : Type → Type) [Lanes.CmdKin
   static defaults. CLI commands always use the sealed handle and skip this step. -/
   prepare : Option (OptionsContext → Preparation S E Cmd L) := none
   kind : {R : Type} → Cmd R → String := Lanes.CmdKind.cmdKind
-  /-- Run once listening, in place of waiting for a signal to stop. -/
+  /-- Run once listening, in place of waiting for a signal. `App.run` stops the server
+  when the callback returns or throws, unless the callback already stopped it. -/
   waitForStop : Option (Running → IO Unit) := none
   /-- The binary's one-shot commands: `App.run` runs `cli` on a sealed store handle
   (`App.withStore`) when the first argument is `cli`, with the arguments after it, and exits with
@@ -460,14 +461,20 @@ def run {S E : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd] {C
     let serve (router : Http.Router S E Cmd handlers.C handlers.A L)
         (opts : RouterOptions handlers.C handlers.A L) (store : Db.Store S E) :
         IO UInt32 := do
-      let running ← start cfg.writes router store server opts cfg.kind cfg.workers cfg.workers_eq
+      let stopped ← IO.mkRef false
+      let server ← start cfg.writes router store server opts cfg.kind cfg.workers cfg.workers_eq
         cfg.memory
-      IO.println s!"{cfg.name} listening on http://{hostText env.host}:{running.port}"
-      (← IO.getStdout).flush
-      match cfg.waitForStop with
-      | some f => f running
-      | none => Lanes.block (running.stopOnSignal env.drain_ms)
-      return 0
+      -- Both an explicit stop and graceful signal shutdown already join the server and workers.
+      let running := server.alsoStop (stopped.set true)
+      try
+        IO.println s!"{cfg.name} listening on http://{hostText env.host}:{running.port}"
+        (← IO.getStdout).flush
+        match cfg.waitForStop with
+        | some f => f running
+        | none => Lanes.block (running.stopOnSignal env.drain_ms)
+        return 0
+      finally
+        unless ← stopped.get do Lanes.block running.stop
     openStore cfg.name cfg.schema cfg.migrations choice conninfo cfg.stores cfg.liveTables cores
         fun store ann counts => do
       match origin with

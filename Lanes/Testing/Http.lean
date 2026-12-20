@@ -40,8 +40,7 @@ def withApp {S E α : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind 
   let result ← IO.mkRef (none : Option α)
   try
     let code ← App.run { cfg with waitForStop := some fun running => do
-      try result.set (some (← test running.port))
-      finally Lanes.block running.stop } args
+      result.set (some (← test running.port)) } args
     if code != 0 then return .error s!"{cfg.name} exited with code {code}"
     let some value ← result.get | return .error s!"{cfg.name} exited before listening"
     return .ok value

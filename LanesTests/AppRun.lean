@@ -169,13 +169,27 @@ private def startupTests : IO (List (String × Bool)) := do
 def live : IO (List (String × Bool)) := do
   let memory ← runReady app ["--memory", "0"]
   let events ← IO.mkRef ([] : List String)
+  let listener ← IO.mkRef (none : Option Http.Running)
+  let ready (srv : Http.Running) := Http.Client.fetch srv.port { method := .get, path := ["readyz"] }
   let prepared := { app with prepare := some fun ctx => {
     Resource := Unit
     acquire := do events.modify (· ++ ["acquire"]); return .ok ()
     handlers := fun _ => app.handlers ctx
-    release := fun _ => events.modify (· ++ ["release"]) } }
-  let thrown : Except String Unit ← Testing.withApp prepared ["--memory", "0"] fun _ => do
-    events.modify (· ++ ["client"])
+    release := fun _ => do
+      if let some srv ← listener.get then
+        if (← (ready srv).toBaseIO).toBool then
+          events.modify (· ++ ["still serving"])
+          Lanes.block srv.stop  -- Clean up even on a regression.
+      events.modify (· ++ ["release"]) } }
+  let stopped ← try
+    discard <| App.run { prepared with waitForStop := some fun srv => do
+      listener.set (some srv)
+      if (← ready srv).status == 200 then events.modify (· ++ ["client"])
+      throw (IO.userError "hook failed") } ["--memory", "0"]
+    pure false
+  catch e => pure (toString e |>.contains "hook failed")
+  let trace ← events.get
+  let thrown : Except String Unit ← Testing.withApp app ["--memory", "0"] fun _ =>
     throw (IO.userError "client stopped")
   let refused ← Testing.withApp app ["--memory", "99999"] fun _ => pure ()
   let noStore ← App.run app []
@@ -189,8 +203,8 @@ def live : IO (List (String × Bool)) := do
     finally
       IO.FS.removeDirAll dir
   return (← startupTests) ++ [
-    ("app: client exceptions release initialization resources exactly once",
-      (← events.get) == ["acquire", "client", "release"]),
+    ("app: a client exception stops the listener before releasing initialization resources once",
+      stopped && trace == ["acquire", "client", "release"]),
     ("app: the live test harness reports early refusal and a client exception",
       (refused matches .error _) && (match thrown with | .error why => why.contains "client stopped" | _ => false)),
     ("app: App.run serves --memory and sqlite:, a command committing on the store, and ends with 0 when stopped",
