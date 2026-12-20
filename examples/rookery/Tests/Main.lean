@@ -26,6 +26,7 @@ def livePostgres : IO (List (String × Bool)) :=
 /-- `lake test`: the proofs built, then the tests, then the model checks and the search (D7), each
 when its turn comes; or `lake exe check find` for the search alone. -/
 def main (args : List String) : IO UInt32 := do
+  if let ["--startup-probe", mode] := args then return ← Rookery.Live.probe mode
   if let some find := Find.command args searches then return ← find
   Testing.run args
     [ .build "the proofs and their axiom gate" ["Proofs.Axioms"],
