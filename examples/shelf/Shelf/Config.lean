@@ -154,16 +154,12 @@ def setup : Environment.Reader Setup := do
   let oauthKey ← key "SHELF_OAUTH_KEY"
     (doc := "Signing key for OAuth callback state cookies: at least 32 bytes of text.")
   distinct [("SHELF_SESSION_KEY", some sessionKey.bytes), ("SHELF_OAUTH_KEY", some oauthKey.bytes)]
+  let s3 ← S3.bucketReader "S3 bucket name for uploaded files."
   return {
     env, sessionKey, oauthKey
     config := { maxFiles, pendingMax, members }
-    bucket := {
-      name := (← need "S3_BUCKET" (doc := "S3 bucket name for uploaded files."))
-      region := (← get "S3_REGION" "us-east-1" (doc := "S3 region for SigV4 signing."))
-      endpoint := { host := (← get "S3_HOST" "s3.us-east-1.amazonaws.com" (doc := "S3 endpoint host.")) } }
-    creds := {
-      accessKeyId := (← need "AWS_ACCESS_KEY_ID" (doc := "S3 access key ID."))
-      secretAccessKey := (← secret "AWS_SECRET_ACCESS_KEY" (doc := "S3 secret access key.")) }
+    bucket := s3.bucket
+    creds := s3.creds
     providers := [
       ← provider? Oidc.Google.provider "Google" ⟨Oidc.Google.provider.name, by decide⟩ "GOOGLE",
       ← provider? Oidc.GitHub.provider "GitHub" ⟨Oidc.GitHub.provider.name, by decide⟩ "GITHUB"

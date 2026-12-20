@@ -14,8 +14,8 @@ lanes_gate [Lanes.Mem.Breaker.preserves_bounded]
 
 -- Lanes.Data.Mem.BreakerSound
 lanes_gate [
-  Lanes.Mem.Breaker.allow_shut,
-  Lanes.Mem.Breaker.allow_open,
+  Lanes.Mem.Breaker.allow_blocked,
+  Lanes.Mem.Breaker.allow_ready,
   Lanes.Mem.Breaker.allow_trying,
   Lanes.Mem.Breaker.report_opens,
   Lanes.Mem.Breaker.report_counts,

@@ -29,14 +29,16 @@ def front (ask : Ask) : Workflow ShopDb ShopError (Lease.Call Charge) Stripe.Ans
 abbrev Start := Ask ⊕ Lease.Of Charge
 abbrev Result := Nat ⊕ Lease.Result Charge
 
+private def taskName : Start → String
+  | .inl (.place ..) => "place"
+  | .inl (.hook _) => "webhook"
+  | .inr _ => "charge worker"
+
 instance : DecidableEq Start := inferInstance
 instance : DecidableEq Result := inferInstance
 instance : DecidableEq Held := inferInstance
 
 abbrev St := Shop.State Ask Nat
-
-instance : DecidableEq St := Service.instDecidableEqState
-instance : BEq St := instBEqOfDecidableEq
 
 /-- A check's scenario: what the outside may say, the orders placed, and the faults. -/
 structure Scenario where
@@ -52,13 +54,14 @@ def fresh (d : Held) : Stripe.IntentId := s!"pi_{d.inner.inner.resources.length 
 
 /-- The shop with two charge workers in scenario `f`. -/
 def app (f : Scenario) :=
-  service config front 2 (fun d _ => .made (fresh d) .processing :: f.refusals) f.places
-    (fun d =>
+  service config front {
+    workers := 2, todo := f.places, faults := f.service, tasks_max := some 8
+    answers := fun d _ => .made (fresh d) .processing :: f.refusals
+    events := fun d =>
       (d.inner.inner.resources.flatMap fun t =>
         f.statuses.map fun st => (⟨t.id, st, t.params⟩, [.hook ⟨t.id, st, t.params⟩]))
       ++ d.inner.inner.unseen.map fun (_, p) =>
-        (⟨fresh d, .succeeded, p⟩, [.hook ⟨fresh d, .succeeded, p⟩]))
-    f.service (tasks_max := 8)
+        (⟨fresh d, .succeeded, p⟩, [.hook ⟨fresh d, .succeeded, p⟩]) }
 
 /-- What some run reaches, in scenario `f`. -/
 def witnesses (f : Scenario) : List (Check.Property St) :=
@@ -126,7 +129,7 @@ def results (fs : List Scenario := small) : IO (List Lanes.Testing.Result) :=
   fs.mapM fun f => do
     let report := check f
     return .check s!"payments in the service model: no order is charged twice by two charge workers, {f.name}"
-      report (report.render (fun _ => "") reprStr)
+      report (report.render Service.State.summary (Service.Label.describe taskName))
 
 /-- Simulated runs of two orders with every fault at once. -/
 def dst (runs : Nat) : IO Lanes.Testing.Result := do
@@ -138,6 +141,6 @@ def dst (runs : Nat) : IO Lanes.Testing.Result := do
       places := [.place "k" ⟨0, by decide⟩ ⟨5, by decide⟩, .place "l" ⟨1, by decide⟩ ⟨7, by decide⟩] }
   let report := Check.dstWithRole (Service.model (app f)) (properties ++ [.sometimes "an order is paid" (State.paid ·)])
     Service.Label.role { runs, maxSteps := 120, firstSeed := 0, swarm := true }
-  return .dst s!"payments (simulated): {f.name}" report (report.render (fun _ => "") reprStr)
+  return .dst s!"payments (simulated): {f.name}" report (report.render Service.State.summary (Service.Label.describe taskName))
 
 end Shop.ServiceTests

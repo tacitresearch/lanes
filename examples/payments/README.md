@@ -167,6 +167,10 @@ proof, or a test it lists, stops it.
   (`Shop.webhookTxn_declines`), and a payment made is saved on its order
   (`Shop.onChargeAnswered_saves`), except by a finish whose lease is stale
   (`Shop.onChargeAnswered_fenced`).
+- The shop uses `RoutePolicy.api` for its JSON endpoints. The proof
+  `Shop.Web.api_anonymous` checks that the group is mounted, extracts no credentials and
+  serves only anonymous endpoints under this policy. Put cookie-authenticated pages in
+  their own group with CSRF checks enabled.
 - Proved: a webhook command is issued only for a request Stripe signed, its signature the HMAC of
   the body with the endpoint's secret at a time within five minutes of its arrival
   (`Shop.Web.router_webhook_signed`); no two routes answer one request

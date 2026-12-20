@@ -399,7 +399,20 @@ def rowTests : List (String × Bool) :=
     let (a, db1) ← runAuth (Rows.Sessions.accepts cfg ref 7 now_s) db0
     return (a, decide (db1 = db0))
   let last : Int64 := Int64.ofNat (2 ^ 63 - 1)
-  [ ("auth rows: a session refused as over, and one closed, are refused at every time after transactions on other rows; opened again, the id is let in",
+  let bound : Rows.Sessions.Bound AuthTestDb := { limits := scfg, ref := sref }
+  let task : Db.PruneTask AuthTestDb String := bound.pruneTask 2500
+  let scheduled : Except String Bool := do
+    let (_, db) ← runAuth (Rows.Sessions.create sref 7 "ada" 0) start
+    let some cut := task.cutoff? 100000 | return false
+    let (removed, same) ← runAuth (task.run cut) db
+    let some later := task.cutoff? 101000 | return false
+    let (removedLater, empty) ← runAuth (task.run later) same
+    let (after, _) ← runAuth (bound.holder (eff := .read) 7 0) empty
+    return removed == 0 && same == db && removedLater == 1 && after.isNone
+  [ ("auth rows: scheduled cleanup uses the absolute lifetime and a strict start-time cutoff",
+      task.interval_ms == 2500 && task.cutoff? 99999 == none && task.cutoff? 100001 == some 1
+        && (scheduled matches .ok true)),
+    ("auth rows: a session refused as over, and one closed, are refused at every time after transactions on other rows; opened again, the id is let in",
       framed matches .ok ([none, none, none, none], [none, none, none, none], some "eve")),
     ("auth rows: failures of other accounts and writes of sessions between an account's two failures do not keep it from locking, or unlock it",
       lockFramed matches .ok ((false, true, true, false), _)),

@@ -48,7 +48,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/libpq` | libpq, the copy psycopg-binary's wheel ships, loaded with ctypes; the program refuses another major | 18, in psycopg-binary 3.3.9 | `oracles/libpq/requirements.txt` | PostgreSQL's connection strings, URIs and service file |
 | `oracles/postgres` | PostgreSQL | 16.16, 17.12 and 18.7, and the distribution's 16, in CI; recorded on 18.7 | `oracles/postgres/build.sh` | the typed store's answers ("The typed store against PostgreSQL") |
 | `oracles/hiredis` | hiredis's C library, the copy the hiredis wheel ships, loaded with ctypes; the program refuses another wheel | hiredis 1.3.0, in the wheel 3.3.0 | `oracles/hiredis/requirements.txt` | RESP: what Redis's reader reads, and a command's bytes |
-| `oracles/redis` | Redis, and Valkey | the distribution's: recorded on Redis 7.0.15, also run on Valkey 7.2.14 | `oracles/redis/run.sh` (`LANES_REDIS_SERVER`) | the Redis model, the cache model's gets, sets and deletes, and the pub/sub model (`LanesTests/Redis/Oracle.lean`) |
+| `oracles/redis` | Redis, and Valkey | the distribution's: recorded on Redis 7.0.15, also run on Valkey 7.2.14 | `oracles/redis/run.sh` (`LANES_REDIS_SERVER`) | the Redis and pub/sub models (`LanesTests/Redis/Oracle.lean`) |
 | `oracles/sqlite` | SQLite, the one Lanes links | 3.52.0 | `TRUST.md`, "SQLite" | the typed store on SQLite (`LanesTests/Oracle/Service/Sqlite.lean`), its runs checked against the store model |
 
 ## Protocol modules
@@ -101,6 +101,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Time/Civil.lean` | `oracles/go/time` | Through the formats, whose dates it computes |
 | `Lanes/Lib/Time/Format.lean` | `oracles/go/time` | |
 | `Lanes/Lib/TimerQueue.lean` | | Data structure, not a format: binary min-heap proved to preserve heap order, multiset of entries, and sorted due draining (`TimerQueue.WellFormed.push`, `TimerQueue.WellFormed.pop?`, `TimerQueue.popDue_spec`) |
+| `Lanes/Web/Application.lean` | | Pure application configuration shared with the service model. Counter, Chat and Mirror check the same definitions at runtime and in search. |
 | `Lanes/Web/Auth/Callback.lean` | | Not a format: the order of a callback's decisions, proved (`OAuth.Callback.accepted_of_validate`) and model-checked (`LanesTests/OAuth.lean`) |
 | `Lanes/Web/Auth/IdToken.lean` | | The claims of an ID token, decided and proved (`OAuth.IdToken.verify_accepted`); its JWS is `Jose`'s |
 | `Lanes/Web/Auth/Jose.lean` | `oracles/jwcrypto` | |
@@ -132,6 +133,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Router/Endpoint.lean` | | Mounted sub-routers with per-mount auth/DB revocation/AuthZ/CORS/rate-limiting and the unified `Router`, not a format: proved (`Lanes/Web/Http/RouterSound.lean`) and tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/Router/WebSocket.lean` | | Stateless actor-free `Endpoint.ws` types and upgrade guard (`guardWs`), not a wire format (wire codec is oracle-tested via `WebSocket.lean`): proved (`Lanes/Web/Http/Router/WebSocketSound.lean`) and tested (`LanesTests/WebSocket.lean`) |
 | `Lanes/Web/Http/Router/Loopback.lean` | | Deterministic loopback interpreter of routes, not a format: tested (`LanesTests/Router.lean`) |
+| `Lanes/Web/Http/Router/Snapshot.lean` | | Process-local coordination of readers. Generation, expiry and failure schedules run in `LanesTests/Caching.lean` and on a live server in `LanesTests/CoresLive.lean`. |
 | `Lanes/Web/Http/Router/Serving.lean` | | What one core decides for its requests, programs and streams (`Serving.step`), not a format: proved (`Lanes/Web/Http/Router/ServingSound.lean`) and tested (`LanesTests/CoresStream.lean`, `LanesTests/CoresOffload.lean`, `LanesTests/CoresLive.lean`) |
 | `Lanes/Web/Http/Flash.lean` | | Encrypted-cookie flash messages, a `SealedCookie`, not a wire protocol of its own; tested (`LanesTests/Router.lean`) |
 | `Lanes/Web/Http/SealedCookie.lean` | | A cookie carrying a value sealed with `Auth.Box`, built on `Http.Cookie`'s RFC 6265 header, not a wire protocol of its own; proved (`SealedCookie.read_make`, `SealedCookie.read_make_expired`, `SealedCookie.make_attributes`) and tested (`LanesTests/Auth.lean`) |

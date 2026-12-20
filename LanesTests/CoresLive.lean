@@ -952,6 +952,58 @@ private def snapshotGenerations : IO Bool := do
   let .refresh _ ← acquire cache key (pure 1042) | return false
   return first != second && hit.body == "new".toUTF8
 
+/-- Hold the actual query until requests have entered both cores. Exactly the
+leader reaches the store. The other clients receive the sampled response. -/
+private def snapshotAcrossCores : IO Bool := do
+  let total := 8
+  let entered ← Std.Mutex.new (#[] : Array Nat)
+  let queries ← Std.Mutex.new 0
+  let release : IO.Promise Unit ← IO.Promise.new
+  let db : Cores.Backend Unit String Db.NoCmd := {
+    State := IO.Ref (Option (BaseIO Unit))
+    openCore := fun _ => IO.mkRef none
+    driver := fun pending => {
+      query := fun _ _ m q done => do
+        queries.atomically (modify (· + 1))
+        if (← pending.get).isSome then done (.failed .unavailable)
+        else pending.set (some (match q.runQuery m () with
+          | .ok a => done (.ok a)
+          | .error e => done (.aborted e)))
+      txn := fun _ _ c _ => nomatch c
+      tick := do
+        if ← release.isResolved then
+          if let some finish ← pending.swap none then finish } }
+  let routes : Router Unit String Db.NoCmd := Router.of [SubRouter.mount (U := Unit) {
+    name := "group", prefixSegs := ["v1"]
+    endpoints := [.read "sample" (.get (.seg "sample")) .anon
+      (policy := some { cache := some (.publicFor 1) }) fun _ => do
+        let text ← HandlerM.total (pure "shared" : Db.QueryM Unit Empty String)
+        return Response.text text] }]
+  let site := Site.serveBackend routes db
+    { publicSnapshots := [{ endpoint := "sample", windowMs := 5000 }] }
+  let counted : Site := { start := fun cfg wake => do
+    let app ← site.start cfg wake
+    return { app with core := fun place => do
+      let core ← app.core place
+      return { core with enter := fun id req => do
+        core.enter id req
+        let received ← entered.atomically (modifyGet fun xs => (xs.size + 1, xs.push place.index))
+        if received == total then release.resolve () } } }
+  let server ← Http.serve counted
+    { port := 0, cores := 2, reusePort := false, gate := { requestTimeout_ms := 8000 } }
+  try
+    let clients ← (List.range total).mapM fun _ => IO.asTask (prio := .dedicated)
+      (Client.fetch server.port { method := .get, path := ["v1", "sample"] })
+    let replies := clients.filterMap fun task => task.get.toOption
+    let cores ← entered.atomically (getThe (Array Nat))
+    let calls ← queries.atomically (getThe Nat)
+    return calls == 1 && cores.contains 0 && cores.contains 1 && replies.length == total &&
+      replies.all (fun r => r.status == 200 && r.body == "shared".toUTF8) &&
+      (replies.filter fun r => r.header? "cache-control" == some "no-store").length == total - 1
+  finally
+    unless ← release.isResolved do release.resolve ()
+    server.stop.block
+
 /-- Live regressions for Track F2:
 1. `Request.peerAddr` is populated on real TCP (`127.0.0.1`) and IP `RateLimit` fires on `.pure`
    routes mounted under a `SubRouter`.
@@ -1022,7 +1074,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
   let router : Router Db.Sql.Schema String (Db.TxnM Db.Sql.Schema String) :=
     Router.of [rlSub.mount, dbSub.mount]
   let server ← Http.serve (Site.serve router (mem.store Db.Sql.Schema String) id
-    (opts := { publicSnapshots := [{ endpoint := "sample", path := ["sample"], windowMs := 500 }] }))
+    (opts := { publicSnapshots := [{ endpoint := "sample", windowMs := 500 }] }))
     { port := 0, cores := 1, offload_max := 0 }
   let port := server.port
   stopOnThrow server do
@@ -1042,6 +1094,7 @@ def f2LiveRegressions : IO (List (String × Bool)) := do
     let expired ← get port "sample"
     server.stop.block
     return [
+      ("Site.serve: eight simultaneous requests on two cores share one query", ← snapshotAcrossCores),
       ("Site.serve: snapshot windows bound both hits and waiters from query start",
         ← [(0, 1), (1, 1), (2500, 2500), (5000, 5000), (5001, 5000)].allM
           fun (windowMs, expected) => snapshotWindow windowMs expected),

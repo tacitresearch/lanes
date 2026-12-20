@@ -8,6 +8,11 @@ namespace Rookery
 
 open Lanes Lanes.Db Lanes.Db.DbM
 
+/-- The session table and the expiry rules shared by requests and cleanup. -/
+def Config.sessionTable (config : Config) : Auth.Rows.Sessions.Bound RookeryDb where
+  limits := config.sessions
+  ref := RookeryDb.sessionsRef
+
 /-- The idempotency key of `n`'s API change numbered `seq`. -/
 def keyOf (n : Name) (seq : Seq) : String :=
   n.val ++ "/" ++ toString seq.val.toInt
@@ -65,25 +70,16 @@ address as the router resolves it behind its trusted proxies (`Http.Ctx.client`)
 address, or an IPv6 one by its `/64`, the least a host is given, so that a client cannot dodge
 the count by the addresses of its own network. With no address known, the name logged in as is
 counted, so that such visitors do not share one count and lock each other out. -/
-inductive Visitor where
-  | v4 (addr : Fin (2 ^ 32))
-  | v6 (net : Fin (2 ^ 64))
-  | name (n : Name)
+structure Visitor where
+  private mk ::
+  key : String
   deriving DecidableEq, Repr
 
-/-- The visitor at `addr`, as `Ip.Addr.clientKey` counts a client: an IPv4-mapped IPv6 address
-(`::ffff:a.b.c.d`) is its IPv4 address, and any other IPv6 address its `/64`. -/
-def Visitor.ofAddr (addr : Ip.Addr) : Visitor :=
-  match addr.clientKey with
-  | .v4 a => .v4 a
-  | .v6 net => .v6 ⟨net.val / 2 ^ 64, Nat.div_lt_of_lt_mul (by simp)⟩
+/-- Use the same client grouping as the router and live connections. -/
+def Visitor.ofAddr (addr : Ip.Addr) : Visitor := ⟨addr.clientKeyText⟩
 
-/-- The visitor's row in the failures table: its address (`/64` after a network), or `@` and the
-name, which no address prints as. -/
-def Visitor.key : Visitor → String
-  | .v4 a => Ip.print (.v4 a)
-  | .v6 net => Ip.print (.v6 ⟨net.val * 2 ^ 64, by have := net.isLt; omega⟩) ++ "/64"
-  | .name n => "@" ++ n.val
+/-- With no known address count by name. No IP key starts with `@`. -/
+def Visitor.name (n : Name) : Visitor := ⟨"@" ++ n.val⟩
 
 /-- Why a log-in opened no session. -/
 inductive LogInRefusal where

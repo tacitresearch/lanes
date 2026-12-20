@@ -67,7 +67,8 @@ so the binary links none of it.
 headline theorem with `lanes_gate [...]`. Predicates that several proof files state
 and no code needs go in `Proofs/Invariants.lean`; ones the tests check too stay in `Domain`.
 
-`Tests/` imports no proof, so `lake test` builds none and runs while a proof is broken. What
+`Tests/` imports no proof. The test runner builds the proof target explicitly and records a
+failed proof build alongside the other results, so tests can still run during proof repair. What
 both need, the model and its properties, is in `Model`. A proof that a model check's runs are the
 theorem's (an `example` that applies it to the test's setup) is in `Proofs/Checked.lean`, which
 imports the tests.
@@ -78,7 +79,8 @@ imports the tests.
 | --- | --- | --- | --- |
 | `counter` | `Counter/{Config,Schema,Migrations,Domain,Web,Model,Serve}.lean` | `Domain`, `Web`, `Checked`, `Axioms` | `Main`, `Service` |
 | `chat` | `Chat/{Config,Schema,Migrations,Domain,Web,Serve,Model}.lean` | `Domain`, `Web`, `Service`, `Checked`, `Axioms` | `Main`, `Service` |
-| `shelf` | `Shelf/{Config,Schema,Migrations,Domain,Web,Model,Serve}.lean` | `Invariants`, `Domain`, `Web`, `Checked`, `Axioms` | `Main`, `Service` |
+| `mirror` | `Mirror/{Config,Web,Model,Serve}.lean` | `Web`, `Axioms` | `Main` |
+| `shelf` | `Shelf/{Config,Schema,Migrations,Domain,Web,Model,Serve}.lean` | `Invariants`, `Domain`, `Web`, `Service`, `Checked`, `Axioms` | `Main`, `Service` |
 | `site` | `Site/{Config,Web,Serve}.lean`: no store, so no `Schema`, `Migrations` or `Domain` | `Web`, `Axioms` | `Main` |
 | `payments` | `Shop/{Config,Schema,Migrations,Domain,Jobs,Web,Serve}.lean`, `Shop/Services/Stripe.lean`, `Shop/Model/{Stripe,Expiry,Service}.lean` | `Invariants`, `Stripe`, `Charged`, `Service`, `Leases`, `Writes`, `Expiry`, `Domain`, `Web`, `Checked`, `Axioms` | `Main`, `Setup`, `Service`, `Expiry`, `Fakes/Stripe` |
 | `rookery` | `Rookery/{Config,Schema,Migrations,Domain,Web,Model,Serve}.lean`, `Rookery/Domain/{Types,Queries,Txns,Commands,Invariants}.lean`, `Rookery/Web/{Routes,Auth,Views,Router}.lean` | `Invariants`, `Steps`, `Domain`, `Commits`, `Fresh`, `Web`, `Service`, `Checked`, `Axioms` | `Main`, `Fixtures`, `Web`, `Service`, `Live` |

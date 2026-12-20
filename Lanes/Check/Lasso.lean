@@ -96,13 +96,17 @@ structure LiveReport (S L : Type) where
   states : Nat
   transitions : Nat
   complete : Bool
+  cutoffs : Cutoffs := {}
 
 namespace LiveReport
 
 variable {S L : Type}
 
 def verdict (r : LiveReport S L) : Verdict :=
-  if r.failure.isSome then .failed else if r.complete then .complete else .bounded
+  match r.failure with
+  | some (.unreached _) => if r.complete then .failed else .bounded
+  | some _ => .failed
+  | none => if r.complete then .complete else .bounded
 
 def ok (r : LiveReport S L) : Bool :=
   r.verdict == .complete
@@ -118,7 +122,7 @@ def render (showState : S → String) (showLabel : L → String) (r : LiveReport
   let verdict := match r.failure with
     | none =>
       if r.complete then ["PASS (complete): no fair run of the instance waits forever"]
-      else ["PASS (bounded): the search hit a bound, so only part of the state space is covered"]
+      else [r.cutoffs.render]
     | some (.starved p x) =>
       let stem := x.stem.steps.zipIdx.map fun ((l, _), k) =>
         s!"  {k + 1}. {showLabel l}{if k + 1 == x.trigger then "   <- waits from here" else ""}"
@@ -131,8 +135,11 @@ def render (showState : S → String) (showLabel : L → String) (r : LiveReport
     | some (.unchecked p) =>
       [s!"FAIL: the search built a lasso for \"{p}\" that `Lasso.check` refuses: a bug in the search"]
     | some (.unreached ps) =>
-      [s!"FAIL: never reached: {", ".intercalate (ps.map fun p => s!"\"{p}\"")}",
-       "  A leads-to whose `p` holds in no state is vacuous, or the instance is too small."]
+      let missing := ", ".intercalate (ps.map fun p => s!"\"{p}\"")
+      if r.complete then
+        [s!"FAIL: never reached: {missing}",
+         "  The trigger never holds in this instance, so the leads-to check is vacuous."]
+      else [r.cutoffs.render, s!"  No trigger yet for {missing}"]
   "\n".intercalate (verdict ++ [s!"states: {r.states}, transitions: {r.transitions}"])
 
 end LiveReport
@@ -143,6 +150,7 @@ structure Graph (S L : Type) where
   parent : Array (Option (Nat × L)) := #[]
   depth : Array Nat := #[]
   complete : Bool := true
+  cutoffs : Cutoffs := {}
   transitions : Nat := 0
 
 namespace Graph
@@ -156,7 +164,7 @@ def store [BEq S] [Hashable S] (index : Std.HashMap (Hashed S) Nat) (states_max 
   match index.get? h with
   | some k => (some k, index, g)
   | none =>
-    if g.states.size ≥ states_max then (none, index, { g with complete := false })
+    if g.states.size ≥ states_max then (none, index, { g with complete := false, cutoffs.states := some states_max })
     else
       let k := g.states.size
       (some k, index.insert h k,
@@ -197,7 +205,7 @@ def exploreRaw [BEq S] [Hashable S] (m : Machine S L) (opts : Options S) :
     match g.states[k]?, g.depth[k]? with
     | some s, some d =>
       if opts.depth_max.any (d ≥ ·) then
-        g := { g with complete := false }
+        g := { g with complete := false, cutoffs.depth := opts.depth_max }
       else
         let mut out : List (L × Nat) := []
         for (l, s') in m.next s do
@@ -465,6 +473,7 @@ def live (m : Machine S L) (f : Fairness S L O) (props : List (LivenessProp S)) 
     | some (prop, none) => some (.unchecked prop.name)
     | none => if vacuous.isEmpty then none else some (.unreached (vacuous.map (·.name)))
   { failure, states := g.states.size, transitions := g.transitions
+    cutoffs := g.cutoffs
     complete := g.complete && found.all (·.2.2) }
 
 end Lanes.Check

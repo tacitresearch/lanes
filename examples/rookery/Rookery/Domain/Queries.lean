@@ -56,7 +56,7 @@ session with `holder`, which leaves its row as it was, so the live page that ask
 nothing, and a page open when its session is logged out shows the timeline no more. -/
 def watchTimelineQuery (at_s : Int64) (n : Name) (sid : SessionId)
     (cursor? : Option TimelineCursor := none) : QueryM RookeryDb Empty (Under (List Post)) := do
-  if (← Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef sid.val at_s) == some n.val then
+  if (← config.sessionTable.holder sid.val at_s) == some n.val then
     return .open (← timelineQuery config n cursor?)
   else
     return .noSession

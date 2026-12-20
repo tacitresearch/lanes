@@ -40,17 +40,29 @@ inductive SchemaBuiltin where
 
 inductive SchemaCommand where
   | help
+  | initial (moduleName schemaName : String) (ids : Bool)
   | ddl (dialect : SchemaDialect) (builtin : SchemaBuiltin) (ifAbsent : Bool)
   | diff (beforePath afterPath : String)
   | check (dirPath : String)
   deriving DecidableEq, Repr
 
-/-- `lanes dev [--exe <name>] [-- <args>...]`: the executable to serve, when not the package's
-name, and what to pass it after `--memory`. -/
+/-- A persistent database requires a deliberate choice on each invocation. -/
+inductive DevStore where
+  | memory
+  | configured
+  deriving DecidableEq, Repr
+
+/-- The executable to serve and what to pass it. -/
 structure DevArgs where
   exe : Option String := none
   appArgs : List String := []
+  store : DevStore := .memory
   deriving DecidableEq, Repr
+
+def DevArgs.childArgs (cfg : DevArgs) : List String :=
+  match cfg.store with
+  | .memory => "--memory" :: cfg.appArgs
+  | .configured => cfg.appArgs
 
 inductive Command where
   | help
@@ -158,8 +170,21 @@ private def parseSchemaDdlFlags :
     if arg.startsWith "-" then throw s!"lanes schema ddl: unknown flag '{arg}'"
     else throw s!"lanes schema ddl: unexpected argument '{arg}'"
 
+/-- The preview imports a built module and reads a declaration. Accept only ordinary
+qualified identifiers in the two positions that become Lean syntax. -/
+private def qualified (name : String) : Bool :=
+  0 < name.length && name.length ≤ 256 && (name.splitOn ".").all fun part =>
+    match part.toList with
+    | [] => false
+    | c :: rest => c.isAlpha && rest.all (fun x => x.isAlphanum || x == '_')
+
 def parseSchema : List String → Except String SchemaCommand
   | [] | ["help"] | ["--help"] | ["-h"] => .ok .help
+  | "initial" :: mod :: decl :: rest =>
+    if qualified mod && qualified decl && (rest.isEmpty || rest == ["--ids"]) then
+      .ok (.initial mod decl (!rest.isEmpty))
+    else .error "lanes schema initial: expected <Module> <qualified.schema> [--ids]"
+  | "initial" :: _ => .error "lanes schema initial: expected <Module> <qualified.schema> [--ids]"
   | "ddl" :: rest => parseSchemaDdlFlags rest .postgres .all false
   | "diff" :: [a, b] => .ok (.diff a b)
   | "diff" :: _ => throw "lanes schema diff: expected <before.sql> <after.sql>"
@@ -185,7 +210,13 @@ def parseAppDir (command : String) : List String → Except String String
 
 private def parseDevFlags : List String → DevArgs → Except String DevArgs
   | [], a => .ok a
-  | "--" :: rest, a => .ok { a with appArgs := rest }
+  | "--" :: rest, a =>
+    if a.store == .configured && rest.contains "--memory" then
+      throw "lanes dev: --configured-store conflicts with --memory"
+    else .ok { a with appArgs := rest }
+  | "--configured-store" :: rest, a =>
+    if a.store == .configured then throw "lanes dev: duplicate flag '--configured-store'"
+    else parseDevFlags rest { a with store := .configured }
   | ["--exe"], _ => throw "lanes dev: --exe requires the name of an executable"
   | "--exe" :: v :: rest, a => do
     if v.startsWith "-" then throw s!"lanes dev: --exe requires a name, got flag '{v}'"

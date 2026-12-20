@@ -13,17 +13,24 @@ what a server checks before it starts, proved, so a route or a sub-router copied
 already there does not build. -/
 theorem router_routesDisjoint (config : Config) : (router config).routesDisjoint = true := rfl
 
+/-- **The shop's API has no ambient credentials.** No request yields credentials
+from the group and every mounted endpoint is anonymous with the API policy.
+A cookie-authenticated route needs its own group with CSRF protection. -/
+theorem api_anonymous (config : Config) (req : Request) :
+    (subRouter config).mount ∈ (router config).subs ∧
+    (subRouter config).auth.extract req = none ∧
+    (subRouter config).mount.endpoints.all
+      (fun e => e.auth == .anon && e.policy == RoutePolicy.api none) = true :=
+  ⟨List.mem_singleton_self _, rfl, rfl⟩
+
 /-- **A method a path does not allow is answered `405 Method Not Allowed`**: whatever its path, a
 request whose path some route serves, but by none of the request's method, is answered `405` at
 once, without a query or a transaction. -/
 theorem router_405_on_wrong_method (config : Config) (req : Request)
     (hserved : (router config).allowedMethods req.path ≠ [])
     (hnot : req.method ∉ (router config).allowedMethods req.path) :
-    ∃ resp, (router config).decide req = .done (.response resp) ∧ resp.status = 405 := by
-  refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
-    (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
-    (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router]
+    ∃ resp, (router config).decide req = .done (.response resp) ∧ resp.status = 405 :=
+  Router.default_405 (router config) req hserved hnot
 
 /-- Whether Stripe signed `req`: it has a `Stripe-Signature`, which names a time within
 `tolerance_s` of when the request arrived, and one of its `v1` signatures is the HMAC of that
@@ -113,20 +120,18 @@ endpoint whose handler is `orderStatus` of the route's capture, and that handler
 `Loopback` on any database, ends in a response, not a store fault, and answers the status of the
 order stored under its id (`StatusBody`), or `404` when there is none. -/
 theorem orderStatus_shows (config : Config) (db : ShopDb) (order : OrderId) :
-    (subRouter config).mountEndpoint (.read "orderStatus" Routes.orderStatus .anon
-        (policy := RoutePolicy.api) fun r => orderStatus r.captures) ∈
-      (router config).endpoints ∧
+    (subRouter config).mountEndpoint orderStatusEndpoint ∈ (router config).endpoints ∧
+    orderStatusEndpoint = (.read "orderStatus" Routes.orderStatus .anon fun r => orderStatus r.captures) ∧
     let lb := Loopback.ofSchema (Http.Router.of [] : Http.Router ShopDb ShopError Db.NoCmd)
       (fun c => nomatch c) db
     (lb.runProgram (HandlerM.run (orderStatus order))).2 =
       .ok (match db.orders.get order with
         | some o => (Said.read o.status).response
         | none => (Said.refused 404 "no such order").response) := by
-  refine ⟨?_, ?_⟩
+  refine ⟨?_, rfl, ?_⟩
   · unfold router
     refine SubRouter.mountEndpoint_mem_of _ (List.mem_singleton_self _) ?_
-    simp only [subRouter]
-    exact List.mem_cons_of_mem _ (List.mem_cons_self ..)
+    simp [subRouter]
   intro lb
   have hq : ∀ m, (statusQuery order).runQuery m db = .ok ((db.orders.get order).map (·.status)) :=
     fun m => by simp [statusQuery, Db.DbM.runQuery_bind, Db.DbM.pure_eq]

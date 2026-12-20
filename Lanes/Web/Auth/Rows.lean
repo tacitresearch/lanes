@@ -269,6 +269,35 @@ def pruneTask {S E : Type} [DbState S] (cfg : Config) (ref : TableRef S Int64 Se
     (pruneTask (E := E) cfg ref name interval_ms hget hset hvalid).run cutoff_ms =
       pruneBefore ref (cutoff_ms / 1000) hget hset hvalid := rfl
 
+/-- Bind the table and lifetime once. Reads, transactional touches, and scheduled cleanup
+all use this configuration. A changed retention is a different task and does not satisfy
+the registration theorem by construction. -/
+structure Bound (S : Type) [DbState S] where
+  limits : Config
+  ref : TableRef S Int64 SessionRow
+  hget : ∀ s, (ref.codec.toRow s).getD 2 .null = .int s.started_s := by intro s; rfl
+  hset : ∀ s v, (ref.codec.toRow s).set 2 (.int v) =
+    ref.codec.toRow { s with started_s := v } := by intro s v; rfl
+  hvalid : 2 < ref.table.columns.length := by decide
+
+namespace Bound
+
+variable {S E : Type} [DbState S]
+
+/-- Read-only lookup. The existing `holder` proof rules apply by reduction. -/
+abbrev holder {eff : Effect} (b : Bound S) (id now_s : Int64) : DbM eff S E (Option String) :=
+  Sessions.holder b.limits b.ref id now_s
+
+/-- Check and touch the session in the same transaction as the protected write. -/
+abbrev accepts (b : Bound S) (id now_s : Int64) : TxnM S E (Option String) :=
+  Sessions.accepts b.limits b.ref id now_s
+
+/-- Choose how often to run, leaving the retention fixed by the absolute lifetime. -/
+abbrev pruneTask (b : Bound S) (interval_ms : Nat := 60_000) : PruneTask S E :=
+  Sessions.pruneTask b.limits b.ref "prune.sessions" interval_ms b.hget b.hset b.hvalid
+
+end Bound
+
 end Sessions
 
 namespace Failures

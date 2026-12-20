@@ -361,11 +361,16 @@ theorem delivers_same (before : Service.State X S A R D) (l : Service.Label X A 
       lv.fetched before l = some (c, some r) ∧ s.clients[c]? = some k ∧
       Db.Live.accepts Live.footprint (k.shown.map (·.1)) g.version = true ∧
       (lv.delivers before l s).shown[c]? = some (some (g.version, r)) := by
+  have hcut : ∀ k : Client R, k.cutFetch.shown = k.shown := fun k => by
+    unfold Client.cutFetch; split <;> rfl
   unfold Served.delivers
   split
   · refine ⟨rfl, rfl, fun c => .inl ?_⟩
-    have hcut : ∀ k : Client R, k.cutFetch.shown = k.shown := fun k => by
-      unfold Client.cutFetch; split <;> rfl
+    simp only [State.shown, List.getElem?_map, List.getElem?_mapIdx]
+    cases s.clients[c]? with
+    | none => rfl
+    | some k => simp only [Option.map_some]; split <;> simp [hcut]
+  · refine ⟨rfl, rfl, fun c => .inl ?_⟩
     simp only [State.shown, List.getElem?_map]
     cases s.clients[c]? <;> simp [hcut]
   · split

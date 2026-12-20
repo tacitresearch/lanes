@@ -24,22 +24,20 @@ def checked : Service.Closed Http.Request CounterDb CounterError Nat :=
     ++ Web.Routes.home.requests [()] [()]
   service config testOrigin requests { crashes := 1, storeFails := 1, storeUnknowns := 1 }
 
-instance : DecidableEq State := Service.instDecidableEqState
-instance : BEq State := instBEqOfDecidableEq
-
 /-- The model check of `checked` against `properties`. -/
 def modelCheck : IO Testing.Result := do
   let report := Check.search (Service.model checked) (properties config) { states_max := 500000 }
     Service.Label.kind
   return .check "counter in the service model: no request takes the count past the limit, with a crash \
-    and calls to the store failed and not answered" report (report.render (fun _ => "") reprStr)
+    and calls to the store failed and not answered" report (report.render Service.State.summary
+      (Service.Label.describe fun req => if req.method == .get then "home" else "increment"))
 
 /-- Databases of up to two counts, under `mainKey` and another name, each from below zero to
 past the limit. -/
 def candidateDbs : List CounterDb :=
-  let rows := [mainKey, "other"].flatMap fun n =>
-    ([-1, 0, 1, 2, 3] : List Int64).map fun v => (n, ({ name := n, value := v } : Count))
-  (Find.Db.tableMaps rows 2).map fun m => { counts := m }
+  let rows : List Count := [mainKey, "other"].flatMap fun n =>
+    ([-1, 0, 1, 2, 3] : List Int64).map fun v => { name := n, value := v }
+  (Find.Db.rows CounterDb.countsRef rows 2).map fun m => { counts := m }
 
 /-- The counterexample search: from each candidate database `within` holds of, no increment
 leaves one it does not (`lake exe check find` runs it alone). -/

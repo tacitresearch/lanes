@@ -51,7 +51,7 @@ def Config.sessions (config : Config) : Auth.Rows.Sessions.Config :=
 /-- What `rookery` reads from its environment at start: the library's variables
 (`App.envReader`: origin, port, database), each secret as given, the cost of a password hash and
 the limits. Whether a secret it lacks may be made at start depends on the store chosen
-(`Serve.secrets`). -/
+(`Serve.prepare`). -/
 structure Setup where
   /-- The library's variables: origin, listen address, database and live key. -/
   env : App.EnvConfig

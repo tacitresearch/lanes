@@ -71,7 +71,7 @@ theorem commands_isolated (config : Config) {R : Type} (cmd : ShelfCmd R) (m : M
     case closeSession sid =>
       unfold cmdHandler closeSession
       db_wp
-    case claimOAuthState state expires_ms =>
+    all_goals
       unfold cmdHandler
       db_wp
   exact DbM.wp_sound _ _ _ _ hwp ids i a db' i' h
@@ -564,7 +564,7 @@ theorem cmd_preserves (config : Config) :
     unfold cmdHandler closeSession
     db_wp
     exact ⟨hone, hbound, hpend⟩
-  case claimOAuthState state expires_ms =>
+  all_goals
     unfold cmdHandler
     db_wp
     exact ⟨hone, hbound, hpend⟩
@@ -656,7 +656,7 @@ theorem writes_prunes_sessions (config : Config) :
       p.retention_ms = config.session_s.val * 1000 ∧
         ∀ cutoff_ms, p.run cutoff_ms =
           Auth.Rows.Sessions.pruneBefore ShelfDb.sessionsRef (cutoff_ms / 1000) :=
-  ⟨Auth.Rows.Sessions.pruneTask config.sessions ShelfDb.sessionsRef, by simp [writes], rfl,
+  ⟨config.sessionTable.pruneTask, by simp [writes], rfl,
     fun _ => rfl⟩
 
 /-- **Every web command only grows `ShelfDb.deletesQueue`.** No command of the shelf's router
@@ -708,7 +708,7 @@ theorem cmd_deletes_grew (config : Config) {R : Type} (cmd : ShelfCmd R) (m : Mo
     unfold cmdHandler closeSession
     db_wp
     exact hrefl rfl
-  case claimOAuthState state expires_ms =>
+  all_goals
     unfold cmdHandler
     db_wp
     exact hrefl rfl

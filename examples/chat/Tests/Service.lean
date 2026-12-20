@@ -9,6 +9,10 @@ namespace Chat.ServiceTests
 
 open Lanes Lanes.Db Lanes.Check Chat
 
+private def taskName : Ask → String
+  | .say _ => "say"
+  | .watch w => s!"watch {w}"
+
 /-- A room that keeps two lines, so the checks reach a full room. -/
 def config : Config := { kept := ⟨2, by decide⟩ }
 
@@ -34,7 +38,7 @@ def modelCheck : IO Lanes.Testing.Result := do
   let report := Check.search (Service.model checked) (properties config) { states_max := 250000 }
     Service.Label.kind
   return .check "chat in the service model: every stored line is valid, with a crash and calls to the store failed and not answered"
-    report (report.render (fun _ => "") reprStr)
+    report (report.render Service.State.summary (Service.Label.describe taskName))
 
 /-- The model check of refusals, and of a full room: a line said, two refused, and two more said
 past the two the room keeps, without faults to multiply their steps. -/
@@ -44,7 +48,7 @@ def refused : IO Lanes.Testing.Result := do
       [.say "hi", .say twoLines, .say tooLong, .say "yo", .say "hey"]))
     (refusals config) { states_max := 250000 } Service.Label.kind
   return .check "chat in the service model: a line that is not valid is refused with the form's errors, and a full room deletes its oldest"
-    report (report.render (fun _ => "") reprStr)
+    report (report.render Service.State.summary (Service.Label.describe taskName))
 
 /-- Rooms of up to three lines, valid or not, each under its own id or another. -/
 def candidateDbs : List ChatDb :=
@@ -92,6 +96,34 @@ def crowded :=
   { room config testOrigin Ask.request [.say "hi"] 2 1 {} {} with
     machine := { watches_per_session_max := 1 }, client := fun _ => .session "one" }
 
+/-- The fetch and its live stream can be on different hosts. Include both restart
+orders, a listener restart and a database crash in the same finite model. -/
+private def restartRoom :=
+  let lv := room config testOrigin Ask.request [] 2 2 { restarts := 1, dbCrashes := 1 } { restarts := 1 }
+  { lv with app := { lv.app with instances := 2 } }
+
+private def fetches : Check.Property Room :=
+  .always "each fetching window has exactly one running request" fun s =>
+    [0, 1].all fun w =>
+      (s.base.tasks.filter (·.start == .watch w)).length == (if (window s w).fetching then 1 else 0)
+
+/-- A restart cuts the request on its host only, even when the streams are crossed.
+The survivor completes the original read and cannot start a second one. -/
+private def restartTrace (i j : Nat) : Bool := Id.run do
+  let m := Service.Live.model restartRoom
+  let start := fun w host => Service.Live.Label.base (A := Unit) (OE := Empty)
+    (.start (Ask.watch w) .recur host)
+  let some both := Check.replayLabels m restartRoom.init [start 0 i, start 1 j] | return false
+  let some cut := Check.replayLabels m both.last [.base (.restart i)] | return false
+  let some db := Check.replayLabels m both.last [.base .dbCrash] | return false
+  let some listener := Check.replayLabels m both.last [.restart i] | return false
+  let ran := Service.Live.Label.base (A := Unit) (OE := Empty) (.step 0 (Ask.watch 1) .ran)
+  let some done := Check.replayLabels m cut.last [ran, ran] | return false
+  return (window cut.last 0).due && !(window cut.last 0).fetching &&
+    (window cut.last 1).fetching && !(window cut.last 1).due &&
+    (Check.replayLabels m cut.last [start 1 i]).isNone && (window done.last 1).shown.isSome &&
+    db.last.clients.all (fun c => c.due && !c.fetching) && listener.last.clients.all (·.fetching)
+
 /-- The model checks of the windows' live lines (`twoSays`, `told`, `across`, `crowded`), with
 the states each must reach, and the liveness checks: a window behind a commit is shown it in
 every fair run, and an announcement dropped with no re-check starves it. -/
@@ -99,7 +131,10 @@ def liveResults : IO (List Lanes.Testing.Result) := do
   let search lv extra :=
     let report := Check.search (Service.Live.model lv) (promised config lv ++ extra)
       { states_max := 250000 } Service.Live.Label.kind
-    (report, report.render (fun _ => "") reprStr)
+    (report, report.render (fun s => s.base.summary) (Service.Live.Label.describe taskName))
+  let (restarts, detail) := search restartRoom [fetches]
+  let dst := Check.dstWithRole (Service.Live.model restartRoom) [fetches] Service.Live.Label.role
+    { runs := 128, maxSteps := 32, firstSeed := 1351 }
   let (r₁, d₁) := search twoSays
     [ .sometimes "a window shows both lines, at the version of the second" fun s =>
         showsAt s 0 "hi" 2 && showsAt s 0 "yo" 2,
@@ -144,7 +179,11 @@ def liveResults : IO (List Lanes.Testing.Result) := do
   let silent := room config testOrigin Ask.request [.say "hi"] 1 1 {} { drops := 1 }
   let starved := Check.live (Service.Live.model silent) (Service.Live.fairness silent)
     [Service.Live.catchesUp silent 0]
-  return [ .check "chat's live lines in the service model: a window shows the room at the version shown, with a crash and store calls failed and not answered"
+  return [ .ofBool .check "a restart cuts only fetches running on that host"
+      (restartTrace 0 1 && restartTrace 1 0),
+    .check "fetches on two hosts through restarts" restarts detail,
+    .dst "fetches through restarts" dst (dst.render (fun s => s.base.summary) (Service.Live.Label.describe taskName)),
+    .check "chat's live lines in the service model: a window shows the room at the version shown, with a crash and store calls failed and not answered"
       r₁ d₁,
     .check "chat's live lines in the service model: with a stream cut, an instance started again, an announcement lost and one dropped"
       r₂ d₂,
@@ -152,7 +191,7 @@ def liveResults : IO (List Lanes.Testing.Result) := do
     .check "chat's live lines in the service model: two windows of one client, at its share of watches and one past it"
       r₄ d₄,
     .live "chat's live lines: a window behind a commit is in time shown it, in every fair run" live
-      (live.render (fun _ => "") reprStr),
+      (live.render (fun s => s.base.summary) (Service.Live.Label.describe taskName)),
     .ofBool .check "chat's live lines: an announcement dropped with no re-check starves the window"
       !starved.ok ]
 

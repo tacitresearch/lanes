@@ -64,6 +64,7 @@ def exitOf (args : List String) : UInt32 := Testing.exitCode (outcome args searc
 def says (args : List String) (text : String) : Bool :=
   (outcome args searches).any fun r => (r.detail.splitOn text).length > 1
 
+open scoped Find.Db.Product in
 def tests : List (String × Bool) := [
   ("find command: every search at its own bounds, or those named at the bounds given",
     chosen [] == some [("kept", none, 20000), ("twice", none, 20000)]
@@ -97,6 +98,24 @@ def tests : List (String × Bool) := [
   ("find: a bound on work hit is bounded, not a pass",
     let r := (problem {} [Linked, Counted] (work_max := 100)).run
     r.stopped && r.status == .bounded && r.verdict == "bound hit"),
+  ("find: bounded row products keep the traversal order of explicit keys",
+    let dbs : List ForumDb := do
+      let stories ← Find.Db.rows ForumDb.storiesRef (candidateStories.map Prod.snd) 2
+      let votes ← Find.Db.rows ForumDb.votesRef (candidateVotes.map Prod.snd) 2
+      return { stories, votes }
+    dbs == forumDbs 2 2),
+  ("find: a declared kind with no sample still fails coverage",
+    let p := problem {} [Linked, Counted]
+    let r := { p with requests := sampleRequests.dropLast }.run
+    r.status == .failed && r.idle == ["front"]),
+  ("find: the first failing request replays with the same stream, post-state and next id",
+    let p := { problem { seedBug := true } [Linked, Counted] with idStreams := [[73, 74], [75]] }
+    p.search.found.any fun e =>
+      e.request == .submit && e.ids == ([73, 74] : List Int64) && e.nextId == 1 &&
+      e.after.stories.get 73 == some { id := 73, score := -1 } &&
+      match (p.handler e.moment e.request).run e.moment (Find.Db.idStream e.ids) 0 e.before with
+      | .ok (answer, after, next) => answer == e.answer && after == e.after && next == e.nextId
+      | .error _ => false),
   ("find: no request, no pass",
     ({ problem {} [Linked, Counted] with requests := [] }).run.status == .failed),
   ("find: no database satisfying the invariant, no pass",

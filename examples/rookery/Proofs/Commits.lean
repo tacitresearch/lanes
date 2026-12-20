@@ -39,6 +39,7 @@ private theorem sessionTxn_open (at_s : Int64) (n : Name) (sid : SessionId) (m :
       { db with sessions := (db.sessions.update sid.val fun _ => { r with used_s := max at_s r.used_s }).2 }))
       m db := by
   unfold sessionTxn
+  simp only [Auth.Rows.Sessions.Bound.accepts, Config.sessionTable]
   db_wp [hget, huser]
   refine ⟨Auth.Rows.Sessions.wpTotal_accepts _ _ _ _ _ _ _ (by simp [hget])
     (fun r' hr' _ => ?_) (fun r' hr' hl => ?_), nofun⟩ <;>

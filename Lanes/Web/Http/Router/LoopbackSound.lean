@@ -900,11 +900,11 @@ section ReadConfidential
 
 variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
 
-private theorem mapResponse_mapCmd_response {γ : Type} (g : Response → Response)
+private theorem mapResponse_mapCmd_response {γ : Type} (g : Cache.Part → Response → Response)
     (t : γ → Response) (f : ∀ {β}, Db.NoCmd β → Cmd β) :
     ∀ p : ReadRouteM.Of S E C A L γ,
       RouteM.mapResponse g ((p.map fun x => RouteResult.response (t x)).mapCmd f) =
-      (p.map fun x => RouteResult.response (g (t x))).mapCmd f
+      (p.map fun x => RouteResult.response (g .whole (t x))).mapCmd f
   | .done _ => rfl
   | .query q k => by
     unfold RouteM.mapResponse
@@ -981,13 +981,13 @@ private theorem guard_read_shape {U Cred Env : Type}
     (∃ resp, guard scheme authMode policy authz formatErr ctx extracted run = .done (.response resp)) ∨
     (∃ auth, (∀ u, auth = some u → scheme.resolvePure extracted = some u) ∧
       guard scheme authMode policy authz formatErr ctx extracted run =
-        RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth)) ∨
+        RouteM.mapResponse (fun _ => finalizeResponse scheme policy ctx) (run auth)) ∨
     (∃ q raw k, scheme.resolve = .db q ∧ authMode ≠ .anon ∧ extracted = some raw ∧
       guard scheme authMode policy authz formatErr ctx extracted run =
         .query (q raw.user raw.source) k ∧
       ∀ o, (∃ resp, k o = .done (.response resp)) ∨
         (∃ auth, (∀ u, auth = some u → raw.resolved o = some u) ∧
-          k o = RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth))) := by
+          k o = RouteM.mapResponse (fun _ => finalizeResponse scheme policy ctx) (run auth))) := by
   cases hr : scheme.resolve with
   | db q =>
     rcases guard_db_admits scheme authMode policy authz formatErr ctx extracted run hr with
@@ -1000,7 +1000,7 @@ private theorem guard_read_shape {U Cred Env : Type}
           .done (.response resp)) ∨
         (∃ auth, (∀ u, auth = some u → scheme.resolvePure extracted = some u) ∧
           guard.checkAuth scheme authMode policy authz formatErr ctx extracted run =
-            RouteM.mapResponse (finalizeResponse scheme policy ctx) (run auth)) := by
+            RouteM.mapResponse (fun _ => finalizeResponse scheme policy ctx) (run auth)) := by
       unfold guard.checkAuth AuthScheme.resolvePure
       simp only [hget, Bool.and_false, hr]
       split
@@ -1020,7 +1020,7 @@ private theorem guard_read_shape {U Cred Env : Type}
     · exact hcheck.imp_right Or.inl
 
 private theorem RouteM.mapResponse_query {β : Type} (q : Db.QueryM S E β)
-    (k : Db.Outcome E β → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) (f : Response → Response) :
+    (k : Db.Outcome E β → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) (f : Cache.Part → Response → Response) :
     RouteM.mapResponse f (Db.Workflow.Of.query q k) =
       Db.Workflow.Of.query q fun o => RouteM.mapResponse f (k o) := rfl
 

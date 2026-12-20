@@ -263,11 +263,9 @@ def NoticePage (viewer : Option Viewer) (text : String) : Html :=
     <Sidebar viewer={viewer}/>,
     <main>{Notice (some text)}</main>]
 
-/-- A page as a response, which no cache keeps: a page shows what one browser may see (a member's
-name, a form token, a notice to it), or posts and accounts that change as members post, delete
-and sign up, which a page kept would show after they changed. The router's policy adds the other
-security headers. -/
+/-- Render the page. The browser group applies `no-store` to every dynamic
+answer, including redirects and failures. Static assets have their own policy. -/
 def page (html : Html) (status : Nat := 200) : Http.Response :=
-  (Http.Response.html html.document status).noStore
+  Http.Response.html html.document status
 
 end Rookery.Web

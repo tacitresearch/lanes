@@ -25,18 +25,18 @@ variable {cfg : Config}
 @[simp] theorem breaker_step {β : Type} (s : State) (op : Op β) :
     (breaker cfg).step s op = step cfg s op := rfl
 
-/-- **No call goes while the breaker is open**: asked at a time it is shut, it gives no ticket
+/-- **No call goes while the breaker is open**: while blocked, it gives no ticket
 and stays as it was. -/
-theorem allow_shut {s : State} {now_ms : Nat} (h : s.Shut now_ms) :
+theorem allow_blocked {s : State} {now_ms : Nat} (h : s.Blocked now_ms) :
     step cfg s (.allow now_ms) = (Option.none, s) := by
-  rcases s with ⟨r, _ | u | u⟩ <;> simp_all [State.Shut, step]
+  rcases s with ⟨r, _ | u | u⟩ <;> simp_all [State.Blocked, step]
 
 /-- **A call goes when the breaker is not open**, with the ticket of the breaker as it leaves it. -/
-theorem allow_open {s : State} {now_ms : Nat} (h : ¬ s.Shut now_ms) :
+theorem allow_ready {s : State} {now_ms : Nat} (h : ¬ s.Blocked now_ms) :
     (step cfg s (.allow now_ms)).1 = some (step cfg s (.allow now_ms)).2.ticket := by
   rcases s with ⟨r, _ | u | u⟩
   · rfl
-  all_goals simp only [State.Shut] at h; simp [step, h, State.ticket]
+  all_goals simp only [State.Blocked] at h; simp [step, h, State.ticket]
 
 /-- A closed breaker lets a call go with its ticket and stays as it was. -/
 theorem allow_closed {s : State} {n now_ms : Nat} (hs : s.phase = .closed n) :
@@ -44,19 +44,19 @@ theorem allow_closed {s : State} {n now_ms : Nat} (hs : s.phase = .closed n) :
   rcases s with ⟨r, p⟩; subst hs; rfl
 
 /-- A call that goes after the breaker was open tries the service, in a round of its own, and
-holds it shut for `open_ms`: no other call goes before then. -/
-theorem allow_trying {s : State} {now_ms : Nat} (hs : ∀ n, s.phase ≠ .closed n) (h : ¬ s.Shut now_ms) :
+blocks other calls for `open_ms`: no other call goes before then. -/
+theorem allow_trying {s : State} {now_ms : Nat} (hs : ∀ n, s.phase ≠ .closed n) (h : ¬ s.Blocked now_ms) :
     (step cfg s (.allow now_ms)).2 = ⟨s.round + 1, .trying (now_ms + cfg.open_ms)⟩ := by
   rcases s with ⟨r, n | u | u⟩
   · exact absurd rfl (hs n)
-  all_goals simp only [State.Shut] at h; simp [step, h]
+  all_goals simp only [State.Blocked] at h; simp [step, h]
 
 /-- A breaker that let a call go is not open. -/
-theorem allow_open_phase {s : State} {now_ms : Nat} (h : ¬ s.Shut now_ms) (u : Nat) :
+theorem allow_ready_phase {s : State} {now_ms : Nat} (h : ¬ s.Blocked now_ms) (u : Nat) :
     (step cfg s (.allow now_ms)).2.phase ≠ .opened u := by
   rcases s with ⟨r, _ | v | v⟩
   · simp [step]
-  all_goals simp only [State.Shut] at h; simp [step, h]
+  all_goals simp only [State.Blocked] at h; simp [step, h]
 
 /-- **A report of an earlier round changes nothing**: a call that went before the breaker last
 opened or last tried the service neither closes it nor counts against it. -/

@@ -31,6 +31,27 @@ lanes_data inductive ItemCmd : Type → Type where
   | add : ItemCmd Item
   deriving CmdKind
 
+section HandlerTypes
+
+private abbrev ReadHandler :=
+  Http.ReadHandlerM.Of ItemDb String Nat Bool Mem.Breaker.Op
+private abbrev Handler :=
+  Http.HandlerM.Of ItemDb String ItemCmd Nat Bool Mem.Breaker.Op
+
+-- The same operations elaborate at the right capability. A read cannot issue a
+-- command, swap in a cache, or assume a different answer from the outside.
+example : Handler (Except String Item) := Http.HandlerM.cmd ItemCmd.add
+example : ReadHandler (Rpc.Reply Bool) := Http.HandlerM.call 0 100
+example : ReadHandler (Option Mem.Breaker.Ticket) := Http.HandlerM.mem (.allow 0)
+example : True := by
+  fail_if_success (have : ReadHandler (Except String Item) := Http.HandlerM.cmd ItemCmd.add)
+  fail_if_success (have : ReadHandler (Rpc.Reply Nat) := Http.HandlerM.call 0 100)
+  let op : Mem.Cache.Op String ByteArray (Option ByteArray) := .get 0 "key"
+  fail_if_success (have : ReadHandler (Option ByteArray) := Http.HandlerM.mem op)
+  trivial
+
+end HandlerTypes
+
 def runCmd : ∀ {R : Type}, ItemCmd R → TxnM ItemDb String R
   | _, .add => do
     let item : Item := { id := ← DbM.freshId }
@@ -104,8 +125,73 @@ def runReady (cfg : App.Config ItemDb String ItemCmd) (args : List String) : IO 
     args
   return (code, ← ready.get)
 
+/-- A second observation would select a different store. Reject before opening, or
+open exactly the driver that the initialization step saw, even on a failed open. -/
+private def startupTests : IO (List (String × Bool)) := do
+  let log ← IO.mkRef ([] : List String)
+  let driver : App.LinkedStore ItemDb String := {
+    serves := .postgres
+    named := fun _ => do
+      let first := (← log.get).isEmpty
+      log.modify (· ++ ["observe"])
+      return first
+    withOpened := fun _ _ _ _ _ _ _ => do
+      log.modify (· ++ ["open postgres"])
+      return .error ["scripted refusal"] }
+  let cfg := { app with stores := [driver] }
+  let run (args : List String) (refuse : Bool) := do
+    log.set []
+    let code ← App.run { cfg with prepare := some fun ctx => {
+      Resource := Unit
+      acquire := do
+        let store := if ctx.choice == .postgres then "postgres" else "other"
+        log.modify (· ++ [store, ctx.origin.getD "worker"])
+        if refuse then return .error ["scripted initialization failure"]
+        return .ok ()
+      handlers := fun _ => cfg.handlers ctx
+      release := fun _ => log.modify (· ++ ["release"]) } } args
+    return (code, ← log.get)
+  let serve ← run ["0"] false
+  let worker ← run ["--worker-only", "0"] false
+  let refused ← run ["0"] true
+  let invalid ← run ["65536"] false
+  let cli ← run ["cli"] false
+  return [
+    ("startup: observe once, prepare for that choice, then open it",
+      serve == (1, ["observe", "postgres", origin, "open postgres", "release"])),
+    ("startup: workers see their store and no origin",
+      worker == (1, ["observe", "postgres", "worker", "open postgres", "release"])),
+    ("startup: failed initialization opens nothing",
+      refused == (1, ["observe", "postgres", origin])),
+    ("startup: invalid ports and unsupported CLI skip observation and initialization",
+      invalid == (2, []) && cli == (2, [])) ]
+
 def live : IO (List (String × Bool)) := do
   let memory ← runReady app ["--memory", "0"]
+  let events ← IO.mkRef ([] : List String)
+  let listener ← IO.mkRef (none : Option Http.Running)
+  let ready (srv : Http.Running) := Http.Client.fetch srv.port { method := .get, path := ["readyz"] }
+  let prepared := { app with prepare := some fun ctx => {
+    Resource := Unit
+    acquire := do events.modify (· ++ ["acquire"]); return .ok ()
+    handlers := fun _ => app.handlers ctx
+    release := fun _ => do
+      if let some srv ← listener.get then
+        if (← (ready srv).toBaseIO).toBool then
+          events.modify (· ++ ["still serving"])
+          Lanes.block srv.stop  -- Clean up even on a regression.
+      events.modify (· ++ ["release"]) } }
+  let stopped ← try
+    discard <| App.run { prepared with waitForStop := some fun srv => do
+      listener.set (some srv)
+      if (← ready srv).status == 200 then events.modify (· ++ ["client"])
+      throw (IO.userError "hook failed") } ["--memory", "0"]
+    pure false
+  catch e => pure (toString e |>.contains "hook failed")
+  let trace ← events.get
+  let thrown : Except String Unit ← Testing.withApp app ["--memory", "0"] fun _ =>
+    throw (IO.userError "client stopped")
+  let refused ← Testing.withApp app ["--memory", "99999"] fun _ => pure ()
   let noStore ← App.run app []
   let badPort ← App.run app ["--memory", "99999"]
   let extra ← App.run app ["--memory", "0", "extra"]
@@ -116,7 +202,11 @@ def live : IO (List (String × Bool)) := do
       runReady { app with stores := [Sqlite.App.store], env := some (env (some ⟨s!"sqlite:{path}"⟩)) } ["0"]
     finally
       IO.FS.removeDirAll dir
-  return [
+  return (← startupTests) ++ [
+    ("app: a client exception stops the listener before releasing initialization resources once",
+      stopped && trace == ["acquire", "client", "release"]),
+    ("app: the live test harness reports early refusal and a client exception",
+      (refused matches .error _) && (match thrown with | .error why => why.contains "client stopped" | _ => false)),
     ("app: App.run serves --memory and sqlite:, a command committing on the store, and ends with 0 when stopped",
       memory == (0, true) && sqlite == (0, true)),
     ("app: App.run ends with 1 with no store, and with 2 on a bad port or an argument after the port, before choosing a store",

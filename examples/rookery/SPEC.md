@@ -26,25 +26,26 @@ Commands (the top-level write transactions):
 - No reached definition changes or drops rows in a migration.
 
 ## 3. Routes
+Cache policies describe the mounted routes. Credentials or the response can restrict storage further.
 - `Rookery.Web.router` (`Rookery/Web/Router.lean`)
-  - GET `/style.css` (`assets`): anonymous
-  - GET `/` (`home`): login optional
-  - GET `/login` (`login-page`): login optional
-  - POST `/signup` (`signup`): login optional, CSRF checked
-  - POST `/login` (`login`): login optional, CSRF checked
-  - POST `/logout` (`logout`): login required, CSRF checked
-  - POST `/token` (`token`): login required, CSRF checked
-  - POST `/post` (`post`): login required, CSRF checked
-  - POST `/delete` (`delete`): login required, CSRF checked
-  - POST `/follow` (`follow`): login required, CSRF checked
-  - POST `/unfollow` (`unfollow`): login required, CSRF checked
-  - GET `/u/:any` (`profile`): login optional
-  - GET `/api/timeline` (`api-timeline`): login required
-  - POST `/api/post` (`api-post`): login required, CSRF check off
-  - POST `/api/delete` (`api-delete`): login required, CSRF check off
-  - POST `/api/follow` (`api-follow`): login required, CSRF check off
-  - POST `/api/unfollow` (`api-unfollow`): login required, CSRF check off
-  - GET `/api/u/:any` (`api-profile`): anonymous
+  - GET `/style.css` (`assets`): anonymous, cache headers left to handler
+  - GET `/` (`home`): login optional, cache policy `no-store`
+  - GET `/login` (`login-page`): login optional, cache policy `no-store`
+  - POST `/signup` (`signup`): login optional, CSRF checked, cache policy `no-store`
+  - POST `/login` (`login`): login optional, CSRF checked, cache policy `no-store`
+  - POST `/logout` (`logout`): login required, CSRF checked, cache policy `no-store`
+  - POST `/token` (`token`): login required, CSRF checked, cache policy `no-store`
+  - POST `/post` (`post`): login required, CSRF checked, cache policy `no-store`
+  - POST `/delete` (`delete`): login required, CSRF checked, cache policy `no-store`
+  - POST `/follow` (`follow`): login required, CSRF checked, cache policy `no-store`
+  - POST `/unfollow` (`unfollow`): login required, CSRF checked, cache policy `no-store`
+  - GET `/u/:any` (`profile`): login optional, cache policy `no-store`
+  - GET `/api/timeline` (`api-timeline`): login required, cache headers left to handler
+  - POST `/api/post` (`api-post`): login required, CSRF check off, cache headers left to handler
+  - POST `/api/delete` (`api-delete`): login required, CSRF check off, cache headers left to handler
+  - POST `/api/follow` (`api-follow`): login required, CSRF check off, cache headers left to handler
+  - POST `/api/unfollow` (`api-unfollow`): login required, CSRF check off, cache headers left to handler
+  - GET `/api/u/:any` (`api-profile`): anonymous, cache headers left to handler
   - Auth scheme in `Rookery.Web.apiSubRouter`: `Rookery.Web.apiAuth`
   - Auth scheme in `Rookery.Web.browserSubRouter`: `Rookery.Web.browserAuth`
   - Process memory: none
@@ -1021,6 +1022,7 @@ Sections 4 and 5 print with the notation of Lean and Lanes only.
 - The PostgreSQL client's IO
 - The typed store's driver
 - SQLite as a store
+- Shared application configuration and public GET snapshots
 - The HTTP wire format
 - The template macro
 - SQL compilation

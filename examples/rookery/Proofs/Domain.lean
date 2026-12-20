@@ -153,7 +153,7 @@ theorem writes_prunes_sessions :
     ∃ p ∈ (writes config).prunes, p.retention_ms = config.session_s * 1000 ∧
       ∀ cutoff_ms, p.run cutoff_ms =
         Auth.Rows.Sessions.pruneBefore RookeryDb.sessionsRef (cutoff_ms / 1000) :=
-  ⟨Auth.Rows.Sessions.pruneTask config.sessions RookeryDb.sessionsRef, by simp [writes], rfl,
+  ⟨config.sessionTable.pruneTask, by simp [writes], rfl,
     fun _ => rfl⟩
 
 /-- Everything rookery writes with keeps `Valid`: its commands and its prunes. -/

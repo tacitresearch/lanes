@@ -89,10 +89,8 @@ section Workers
 
 variable {F R : Type} [BEq (F ⊕ Lease.Of Charge)] [LawfulBEq (F ⊕ Lease.Of Charge)]
   (config : Config) (front : F → Workflow ShopDb ShopError (Lease.Call Charge) Stripe.Answer R)
-  (hfront : ∀ f, Service.NoCalls (fun {_} t => IsRequest t) (front f)) (workers : Nat)
-  (answers : Held → Nat → List Stripe.Answer) (todo : List F)
-  (events : Held → List (Event × List F)) (faults : Service.Faults) (maxDeliveries : Nat)
-  (idleRounds : Bool) (tasks_max : Nat)
+  (hfront : ∀ f, Service.NoCalls (fun {_} t => IsRequest t) (front f))
+  (scenario : ChargeScenario F) (maxDeliveries : Nat)
 
 include hfront in
 /-- **No two attempts in flight are of one charge under one lease.** In every state
@@ -101,8 +99,7 @@ what a request issues (an order placed, a webhook), by runs whose leases stay wi
 `Lease.lease_max`: at most one attempt in flight holds the lease its charge's pending row has,
 whatever crashes, fails, is not answered or commits late. -/
 theorem charges_oneLease :
-    ((Service.model (service config front workers answers todo events faults maxDeliveries
-      idleRounds tasks_max)).constrainedSpec fun s => Lease.fits ShopDb.chargesQueue s.db).Invariant fun s =>
+    ((Service.model (service config front scenario maxDeliveries)).constrainedSpec fun s => Lease.fits ShopDb.chargesQueue s.db).Invariant fun s =>
       Lease.OneLease (Lease.World.view ShopDb.chargesQueue s) = true ∧
         Lease.LeasesApart (Lease.World.view ShopDb.chargesQueue s) = true :=
   Lease.oneLease (q := ShopDb.chargesQueue) (Queue.KeyIndexed.clash_same ShopDb.chargesQueue charges_keyIndexed)
@@ -120,8 +117,7 @@ include hfront in
 what a request issues, and the payment service's model: the service answered a call under the
 run of every charge done, also when the finish was not answered and commits late. -/
 theorem charges_doneAnswered :
-    (Service.model (service config front workers answers todo events faults maxDeliveries
-      idleRounds tasks_max)).toSpec.Invariant fun s =>
+    (Service.model (service config front scenario maxDeliveries)).toSpec.Invariant fun s =>
       Lease.DoneAnswered (Lease.World.view ShopDb.chargesQueue s) = true :=
   Lease.doneAnswered (q := ShopDb.chargesQueue) (fun id raw h => by rw [charges_empty] at h; cases h)
     (fun j ⟨id, raw, h, _⟩ => by rw [charges_empty] at h; cases h)

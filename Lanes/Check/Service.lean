@@ -12,7 +12,7 @@ public import Lanes.Db.Workflow
 public import Lanes.Model.Mem
 public import Lanes.Model.Rpc
 public import Lanes.Web.LiveState
-public import Lanes.Web.Http.Router
+public import Lanes.Web.Application
 
 /-! A service as a transition system: tasks of transactions and outside calls take their steps in any order, crash, and meet a store that fails (`Check.Service.ofApp`). -/
 
@@ -379,6 +379,21 @@ def Label.kind {X A OE : Type} : Label X A OE → String
   | .late .. => "late"
   | .event .. => "event"
   | .tick _ => "tick"
+
+/-- A compact trace label. Supply a safe task name, such as a route name. No reply,
+random bytes, event payload or request is printed by the renderer. -/
+def Label.describe {X A OE : Type} (name : X → String) (l : Label X A OE) : String :=
+  match l with
+  | .start x _ inst => s!"start {name x} on instance {inst}"
+  | .step id x _ | .crash id x | .late id x => s!"{l.kind} {name x}#{id}"
+  | .restart inst => s!"restart instance {inst}"
+  | .event _ xs inst => s!"event on instance {inst}, starts {xs.length}"
+  | .tick ms => s!"tick {ms} ms"
+  | .dbCrash => l.kind
+
+/-- A state summary for reports, without request, response, memory or database contents. -/
+def State.summary {X S A R D M : Type} (s : State X S A R D M) : String :=
+  s!"{s.now_ms} ms, {s.tasks.length} running, {s.lost.length} unresolved, {s.commits} commits"
 
 section Model
 
@@ -757,6 +772,24 @@ def Routes.decide {S : Type} [DbState S] {E : Type} {Cmd : Type → Type v} {OQ 
   let request := Router.prepareRequest baseReq
   rt.task observe (router.decide request)
 
+/-- Use one request for both live token minting and the router decision. With no keys
+this reduces to the ordinary task. -/
+def Routes.decideLive {S E : Type} [DbState S] {Cmd : Type → Type v} {OQ OA C A R : Type}
+    (rt : Routes S E Cmd OQ OA C A) (router : Router S E Cmd C A) (observe : Response → R)
+    (request : Request) (keys : Option Auth.Keys) (now_s : Nat) : Workflow S E OQ OA R :=
+  let active := match keys with
+    | none => rt
+    | some k => rt.serving (router.liveOptions {}) k now_s request
+  active.decide router observe request
+
+@[simp] theorem Routes.decideLive_eq {S E : Type} [DbState S] {Cmd : Type → Type v} {OQ OA C A R : Type}
+    (rt : Routes S E Cmd OQ OA C A) (router : Router S E Cmd C A) (observe : Response → R)
+    (request : Request) (keys : Option Auth.Keys) (now_s : Nat) :
+    rt.decideLive router observe request keys now_s =
+      (match keys with
+      | none => rt
+      | some k => rt.serving (router.liveOptions {}) k now_s request).decide router observe request := rfl
+
 /-- Fold a `Handler` into a `Program S E OQ OA R L`, leaving `OffloadOp.randomBytes n` as a
 `LocalOp.bytes n` step so `Service.model` can stream or nondeterministically branch over draws,
 and `OffloadOp.mem op` as a `LocalOp.mem op` step on the memory of the task's instance. -/
@@ -942,6 +975,50 @@ instance {S E : Type} [DbState S] {Cmd : Type → Type} {writes : App.Writes S E
   hash
     | .route a => mixHash 1 (hash a)
     | .worker i a => mixHash 2 (mixHash (hash i.val) (hash a))
+
+/-- An outside service and the answers explored for its pending calls. -/
+structure OutsideCalls (D Q A OE : Type) where
+  server : Model.Rpc.Server D Q A OE
+  answers : D → Nat → List A
+
+section RouteOnly
+variable {S E : Type} [DbState S] {Cmd : Type → Type} {D C A OE : Type}
+    (writes : App.Writes S E Cmd) (server : Model.Rpc.Server D C A OE)
+    (answers : D → Nat → List A) (empty : writes.workers = [])
+
+/-- A worker-free app can use the same server as Loopback. Keep every offered
+answer, including unsolicited replies, and preserve external events. -/
+def routeOnly (h : writes.workers = [] := by rfl) :
+    OutsideCalls D (AppCall writes C) (AppReply writes A) OE where
+  server := {
+    init := server.init
+    receive d call := match call.request with
+      | .route q => server.receive d ⟨call.id, call.deadline_ms, q⟩
+      | .worker i _ => False.elim (by have := i.isLt; simp [h] at this)
+    answer d id
+      | .route a => server.answer d id a
+      | .worker i _ => False.elim (by have := i.isLt; simp [h] at this)
+    event := server.event }
+  answers d id := (answers d id).map .route
+
+@[simp] theorem routeOnly_init :
+    (routeOnly writes server answers empty).server.init = server.init := rfl
+
+@[simp] theorem routeOnly_receive (d : D) (id deadline : Nat) (q : C) :
+    (routeOnly writes server answers empty).server.receive d ⟨id, deadline, .route q⟩ =
+      server.receive d ⟨id, deadline, q⟩ := rfl
+
+@[simp] theorem routeOnly_answer (d : D) (id : Nat) (a : A) :
+    (routeOnly writes server answers empty).server.answer d id (.route a) =
+      server.answer d id a := rfl
+
+@[simp] theorem routeOnly_event (d : D) (e : OE) :
+    (routeOnly writes server answers empty).server.event d e = server.event d e := rfl
+
+@[simp] theorem routeOnly_answers (d : D) (id : Nat) :
+    (routeOnly writes server answers empty).answers d id = (answers d id).map .route := rfl
+
+end RouteOnly
 
 def workerDue {S : Type} [DbState S] {W : Type} (q : Jobs.Queue S W) (db : S) (now_ms : Nat) : Bool :=
   ((q.ref.getMap db).rows.filterMap q.decodeJobRow).any fun j =>

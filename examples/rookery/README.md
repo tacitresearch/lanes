@@ -98,7 +98,7 @@ older than the last acted on.
   outcome to what rookery says of it (`Said`), which `Said.browse` answers to a browser and
   `Said.json` to a bot. Passwords are salted, hashed, and checked off the loop
   (`HandlerM.randomBytes`, `HandlerM.compute`).
-- `Rookery/Serve.lean` and `Main.lean`: the secrets the store chosen needs (`Serve.secrets`) and
+- `Rookery/Serve.lean` and `Main.lean`: the secrets the store chosen needs (`Serve.prepare`) and
   the `App.Config` (`Serve.app`) that `Main` runs on per-core event loops (`App.run`) over
   PostgreSQL, SQLite, or memory, each running `writes`, whose commands are `cmdHandler`'s.
 - `Rookery/Model.lean`: rookery as `Check.Service.model` runs it, each task a request through

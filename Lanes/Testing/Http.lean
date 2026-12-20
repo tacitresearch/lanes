@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.IO.Client
+public import Lanes.Web.IO.App
 public import Std.Async
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.Http.Sse
@@ -29,6 +30,22 @@ hand, a `set-cookie` header split on `;`, or a port written into a test.
 @[expose] public section
 
 namespace Lanes.Testing
+
+/-- Start the real application and run `test` with its bound port once listening. The
+server is stopped even if the client throws. A refusal, a nonzero exit or a missing
+callback fails the test. Environment and driver selection remain explicit in `cfg`. -/
+def withApp {S E α : Type} [Db.DbState S] {Cmd : Type → Type} [Lanes.CmdKind Cmd]
+    {C A : Type} {L : Type → Type} (cfg : App.Config S E Cmd C A L) (args : List String)
+    (test : UInt16 → IO α) : IO (Except String α) := do
+  let result ← IO.mkRef (none : Option α)
+  try
+    let code ← App.run { cfg with waitForStop := some fun running => do
+      result.set (some (← test running.port)) } args
+    if code != 0 then return .error s!"{cfg.name} exited with code {code}"
+    let some value ← result.get | return .error s!"{cfg.name} exited before listening"
+    return .ok value
+  catch e => return .error s!"{cfg.name} test failed: {e}"
+
 
 open Lanes.Http Std Std.Async
 
@@ -240,6 +257,23 @@ def _root_.Lanes.Http.Loopback.session {S E : Type} [Db.DbState S] {Cmd : Type �
 
 section
 variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type} {α β : Type}
+
+/-- Advance a session's clock to at least `now_ms`, without sleeping. -/
+def _root_.Lanes.Http.Loopback.Session.atTime (now_ms : Nat) : Loopback.Session S E Cmd C A L Unit :=
+  fun lb => ((), lb.atTime now_ms)
+
+/-- Restart the process, keeping the database, outside world and clock. -/
+def _root_.Lanes.Http.Loopback.Session.restart : Loopback.Session S E Cmd C A L Unit :=
+  fun lb => ((), lb.restart)
+
+@[simp] theorem _root_.Lanes.Http.Loopback.session_atTime_bind (lb : Loopback S E Cmd C A L)
+    (now_ms : Nat) (rest : Unit → Loopback.Session S E Cmd C A L α) :
+    lb.session (Loopback.Session.atTime now_ms >>= rest) =
+      (lb.atTime now_ms).session (rest ()) := rfl
+
+@[simp] theorem _root_.Lanes.Http.Loopback.session_restart_bind (lb : Loopback S E Cmd C A L)
+    (rest : Unit → Loopback.Session S E Cmd C A L α) :
+    lb.session (Loopback.Session.restart >>= rest) = lb.restart.session (rest ()) := rfl
 
 /-- A session that answers `a` at once answers `a`. -/
 @[simp] theorem _root_.Lanes.Http.Loopback.session_pure (lb : Loopback S E Cmd C A L) (a : α) :

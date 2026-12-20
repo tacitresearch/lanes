@@ -26,7 +26,7 @@ what a breaker is for: an instance that keeps calling a service that does not an
 request for each call's whole deadline, and the breaker answers at once instead.
 
 Proved (`Lanes/Data/Mem/BreakerSound.lean`): no call goes while it is open
-(`Breaker.allow_shut`); a call goes when it is not (`Breaker.allow_open`); the count of failures
+(`Breaker.allow_blocked`); a call goes when it is not (`Breaker.allow_ready`); the count of failures
 stays below `failures` (`Breaker.preserves_bounded`); that many failures in a row open it
 (`Breaker.report_opens`); and a report of an earlier round changes nothing
 (`Breaker.report_stale`).
@@ -87,13 +87,13 @@ inductive Op : Type → Type where
   | report (ticket : Ticket) (now_ms : Nat) (outcome : Outcome) : Op Unit
 
 /-- Whether `s` lets no call go at `now_ms`. -/
-def State.Shut (s : State) (now_ms : Nat) : Prop :=
+def State.Blocked (s : State) (now_ms : Nat) : Prop :=
   match s.phase with
   | .closed _ => False
   | .opened until_ms | .trying until_ms => now_ms < until_ms
 
-instance (s : State) (now_ms : Nat) : Decidable (s.Shut now_ms) := by
-  unfold State.Shut; split <;> infer_instance
+instance (s : State) (now_ms : Nat) : Decidable (s.Blocked now_ms) := by
+  unfold State.Blocked; split <;> infer_instance
 
 /-- The failures in a row that open a breaker of `cfg`. -/
 def Config.threshold (cfg : Config) : Nat := max cfg.failures 1

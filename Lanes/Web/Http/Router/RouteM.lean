@@ -476,17 +476,24 @@ instance {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type
     | .streamPull s hs src => .streamPull s hs src
     | .ws prog => .ws (prog.mapCmd fun c => nomatch c)
 
+/-- What an answer the cache is told of is: a whole answer, or the head of a stream, whose body is not
+known when it is sent, so it has no ETag. -/
+inductive Cache.Part where
+  | whole
+  | head
+  deriving DecidableEq, Repr
+
 /-- Apply response post-processing `f` (security headers, flash clearing, middleware, CORS)
-uniformly across `.response`, `.stream`, and `.streamPull` (leaving `.ws` upgrades intact). -/
+to the whole response or just the stream head, leaving `.ws` upgrades intact. -/
 def RouteResult.mapResponse {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
-    (f : Response → Response) :
+    (f : Cache.Part → Response → Response) :
     RouteResult S E Cmd C A L → RouteResult S E Cmd C A L
-  | .response r => .response (f r)
+  | .response r => .response (f .whole r)
   | .stream s hs cs =>
-    let r := f { status := s, headers := hs, body := ByteArray.empty }
+    let r := f .head { status := s, headers := hs, body := ByteArray.empty }
     .stream r.status r.headers cs
   | .streamPull s hs src =>
-    let r := f { status := s, headers := hs, body := ByteArray.empty }
+    let r := f .head { status := s, headers := hs, body := ByteArray.empty }
     .streamPull r.status r.headers src
   | .ws prog => .ws prog
 
@@ -560,11 +567,11 @@ namespace RouteM
 variable {S E : Type} [DbState S] {Cmd : Type → Type v} {C A : Type} {L : Type → Type}
 
 /-- Apply response post-processing `f` to every terminal `RouteResult` the program produces. -/
-def mapResponse (f : Response → Response) (p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
+def mapResponse (f : Cache.Part → Response → Response) (p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
     RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) :=
   p.map (·.mapResponse f)
 
-abbrev Of.mapResponse (f : Response → Response) (p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
+abbrev Of.mapResponse (f : Cache.Part → Response → Response) (p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
     RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) :=
   RouteM.mapResponse f p
 

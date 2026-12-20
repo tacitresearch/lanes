@@ -71,7 +71,11 @@ def posting : IO (List (String × Bool)) := pure <|
         home.status == 200 && home.header? "cache-control" == some "no-store"
           && home.header? "x-content-type-options" == some "nosniff"
           && page home fun p => ((p.byId timelineId).bind (·.attr? "data-lanes-live")) == some "/"),
-      ("loopback: the stylesheet is served with an ETag", css.status == 200 && (css.header? "etag").isSome),
+      ("loopback: pages, redirects with flash and validation errors each forbid storage once",
+        [home, posted, noticed, long].all fun r =>
+          headerValues r.headers "cache-control" == ["no-store"] && (r.header? "etag").isNone),
+      ("loopback: the stylesheet keeps its ETag and its own cache policy",
+        css.status == 200 && (css.header? "etag").isSome && css.header? "cache-control" != some "no-store"),
       ("loopback: a post goes on to home (303) with its notice",
         posted.status == 303 && posted.header? "location" == some "/"
           && page noticed fun p => (noticeOf p).any (·.startsWith "Posted #")),
@@ -172,7 +176,7 @@ def signUpToApi : IO (List (String × Bool)) := pure <|
         p1.status == 201 && (jsonOf p1 : Option ActReply).any (· matches .posted _)),
       ("loopback: a change retried with its seq is answered as recorded", retry.status == 201 && retry.body == p1.body),
       ("loopback: a seq used for another change is refused (422), and nothing is stored",
-        reused.status == 422 && db₁.posts.entries.length == 1),
+        reused.status == 422 && db₁.posts.size == 1),
       ("loopback: a later seq posts (201), and an earlier one is stale (409)",
         p2.status == 201 && stale.status == 409),
       ("loopback: the API's timeline pages by its cursor",
@@ -423,7 +427,10 @@ def visitorCap : IO (List (String × Bool)) := pure <|
 IPv4 address. -/
 def visitors : IO (List (String × Bool)) := pure <|
   let v6 (n : Nat) (h : n < 2 ^ 128 := by decide) := Visitor.ofAddr (.v6 ⟨n, h⟩)
-  [ ("visitor: two addresses of one IPv6 /64 are one visitor, and of two are two",
+  [ ("visitor: no known address keeps the username key", (Visitor.name ann).key == "@ann"),
+    ("visitor: the adjacent IPv6 network has its own key",
+      (v6 0x20010db8000000010000000000000001).key == "2001:db8:0:1::/64"),
+    ("visitor: two addresses of one IPv6 /64 are one visitor, and of two are two",
       (v6 (0x20010db8000000000000000000000001)).key == (v6 0x20010db800000000ffffffffffffffff).key
         && (v6 0x20010db8000000000000000000000001).key != (v6 0x20010db8000000010000000000000001).key
         && (v6 0x20010db8000000000000000000000001).key == "2001:db8::/64"),

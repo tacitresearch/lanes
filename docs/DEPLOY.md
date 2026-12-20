@@ -56,11 +56,15 @@ its directory, as `examples/counter` does, has no Lanes in the build context.
   `App.run` defaults its same-origin CSRF check to `http://<LANES_HOST>:<port>`
   (`http://127.0.0.1:8080` unless set; a wildcard host is read as `localhost`) and rejects browser
   `POST`s from any other origin, the public one or `http://localhost:8080` on a `127.0.0.1` host,
-  with `403`. The origin is
-  `App.publicOrigin server env args`, a pure function of the server's bounds, the environment and
-  the arguments: a `main` that needs it before `App.run` (OAuth redirect URLs, a cookie's `Secure`)
-  calls it with the same three values, as `examples/shelf` does when it starts its sign-in, with
-  the one `ServerConfig` its `App.Config` names. Pure bearer-token APIs (`defaultPolicy := some .api`), store-less read-only sites, and
+  with `403`. The runner resolves the listener, public origin and store before opening it.
+  An application that needs those inputs for OAuth redirects or signing keys can set
+  `App.Config.prepare`. It receives the actual store choice and the resolved origin
+  (none on a worker). Its `App.Preparation` selects the acquisition, builds the
+  router and call adapter from the result, and releases the resource after closing
+  the store. Before closing that store, `App.run` stops the server and its workers
+  even if the startup announcement or `App.Config.waitForStop` callback throws.
+  See `examples/shelf` and `examples/rookery`.
+  CLI commands skip HTTP preparation. Pure bearer-token APIs (`defaultPolicy := some .api`), store-less read-only sites, and
   `--worker-only` containers do not use browser CSRF checks.
 
 ## Configuration, from the environment

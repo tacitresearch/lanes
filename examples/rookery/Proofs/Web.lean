@@ -215,7 +215,7 @@ whose token carries the store's commit count, and is covered by `home_confidenti
 private theorem sessionUserQuery_runQuery_congr (config : Config) (c : Web.SessionCred) (m : Moment)
     {db₁ db₂ : RookeryDb} (h : db₁.sessions.get c.user.session.val = db₂.sessions.get c.user.session.val) :
     (Web.sessionUserQuery config c).runQuery m db₁ = (Web.sessionUserQuery config c).runQuery m db₂ := by
-  unfold Web.sessionUserQuery
+  simp only [Web.sessionUserQuery, Auth.Rows.Sessions.Bound.holder, Config.sessionTable]
   rw [DbM.runQuery_map, DbM.runQuery_map,
     Auth.Rows.Sessions.holder_runQuery_congr _ RookeryDb.sessionsRef _ _ m (by simpa using h)]
 
@@ -226,7 +226,7 @@ private theorem sessionUserQuery_ok (config : Config) (c : Web.SessionCred) {m :
     (h : (Web.sessionUserQuery config c).runQuery m db = .ok (some u)) :
     u = c.user ∧ ∃ r, db.sessions.get c.user.session.val = some r ∧ r.user = c.user.name.val ∧
       Auth.Rows.Sessions.SessionRow.live config.sessions r (max c.at_s r.used_s) = true := by
-  unfold Web.sessionUserQuery at h
+  simp only [Web.sessionUserQuery, Auth.Rows.Sessions.Bound.holder, Config.sessionTable] at h
   rw [DbM.runQuery_map, Auth.Rows.Sessions.holder_runQuery] at h
   cases hr : db.sessions.get c.user.session.val with
   | none => simp [hr, Except.map] at h
@@ -463,7 +463,13 @@ theorem browser_commands_as_session_member (s : Web.Settings) (req : Http.Reques
                | exact logOut_commandsHold { toCtx := ctx, captures := _, params := _, me := cap }
                    fun _ => ⟨raw, hex, by simp [hu], by simp [Op.session?, hu]⟩
                | exact newToken_commandsHold { toCtx := ctx, captures := _, params := _, me := cap }
-                   fun _ => ⟨raw, hex, by simp [hu], by simp [Op.session?, hu]⟩)
+                   fun _ => ⟨raw, hex, by simp [hu], by simp [Op.session?, hu]⟩
+               -- A new write may issue a command directly as the authenticated session.
+               | repeat (first
+                   | exact HandlerM.commandsHold_pure _
+                   | exact HandlerM.commandsHold_cmd ⟨raw, hex, by simp [hu], by simp [Op.session?, hu]⟩
+                   | apply HandlerM.commandsHold_bind
+                   | intro _))
     rcases hrun with hd | ⟨_, hg⟩
     · exact hstep req (.inl rfl) hd
     · exact hstep { req with method := .get } (.inr rfl) hg
@@ -777,11 +783,8 @@ once, without a query or a transaction. -/
 theorem router_405_on_wrong_method (s : Web.Settings) (req : Request)
     (hserved : (router s).allowedMethods req.path ≠ [])
     (hnot : req.method ∉ (router s).allowedMethods req.path) :
-    ∃ resp, (router s).decide req = .done (.response resp) ∧ resp.status = 405 := by
-  refine ⟨_, Router.methodNotAllowed_405 _ req hnot (by simpa using hserved)
-    (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
-    (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router]
+    ∃ resp, (router s).decide req = .done (.response resp) ∧ resp.status = 405 :=
+  Router.default_405 (router s) req hserved hnot
 
 /-- **A member's home page shows their timeline, live**: run in `Loopback` on any database, the
 home page of a request a session let in, when `watchTimelineQuery` answers that session's

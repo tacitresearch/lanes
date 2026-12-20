@@ -9,7 +9,7 @@ Lanes' API docs, <https://tacitresearch.github.io/lanes/Lanes.html>, document ea
 this application uses: search them before writing a helper.
 
 ```bash
-# The proofs, the router, the server on each store, and the model check:
+# The proofs, the router, the server in memory, and the model check
 lake test
 # Serve http://127.0.0.1:8080 in memory: the count ends with the process.
 lake exe {{name}} --memory 8080
@@ -20,6 +20,8 @@ DATABASE_URL=sqlite:{{name}}.db lake exe {{name}} 8080
 Open it at `http://127.0.0.1:8080`, the origin it prints: it refuses a write from any other origin,
 `http://localhost:8080` among them, unless `LANES_ORIGIN` names that one.
 `lake exe lanes dev` serves it in memory and builds and serves it again when a file changes.
+Use `lake exe lanes dev --configured-store` to use the configured database. Keep SQLite files
+outside the watched tree. Changes to the root `.env` restart the server.
 `AGENTS.md` lists the rest of the commands, PostgreSQL among them.
 
 ## Settings

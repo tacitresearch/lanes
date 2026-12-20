@@ -42,6 +42,11 @@ store (`--memory`), and automatically rebuilds and restarts whenever you save a 
 lake exe lanes dev
 ```
 
+`--memory` chooses a temporary database. Process memory (`Lanes.Mem`) is independent of that choice.
+If you set `DATABASE_URL`, run `lake exe lanes dev --configured-store` to use that database.
+For SQLite, keep the file outside the watched tree, for example `sqlite:../my-app.db`.
+Creating, editing or removing the project's `.env` restarts the server. Other hidden files are ignored.
+
 Open the printed URL (by default `http://127.0.0.1:8080`) in your browser and click **Add one**.
 Open a second tab to the same URL: the counter updates live via `/_lanes/live` Server-Sent Events.
 
@@ -78,7 +83,8 @@ Notice the boundary:
 - `MyApp/Schema.lean`, `MyApp/Domain.lean`, and `MyApp/Web.lean` are pure Lean with zero IO.
 - `Main.lean` is the thin imperative shell that reads environment variables and hands database
   drivers to `App.run`.
-- `Tests/` does not import `Proofs/`, so `lake test` stays fast even while you are mid-proof.
+- `Tests/` does not import `Proofs/`. The runner explicitly builds the proof target and
+  reports failures alongside the tests, which can still run while you repair a proof.
 
 ## 4. Evolve the app: add a `reset` command and route
 
@@ -98,7 +104,7 @@ def reset : TxnM MyAppDb MyAppError Count := do
 lanes_data inductive Cmd : Type → Type where
   | increment : Cmd Count
   | reset : Cmd Count
-  deriving CmdKind
+  deriving CmdKind, Repr
 
 def cmdHandler (config : Config) : CmdHandler MyAppDb MyAppError Cmd where
   run
@@ -138,45 +144,109 @@ In `subRouter`:
   ]
 ```
 
-And in `CounterView`, add a `<Form>` targeting `Routes.reset` with `csrf={.originOnly}` (every
-state-changing endpoint checks CSRF unless explicitly opted out).
+Add a second form after the increment form in `MyAppView`.
 
-### Step C: Register `reset` in `Tests/Service.lean` and run `lake test`
-
-Before touching any proof, add `reset` to the model check and counterexample search in
-`Tests/Service.lean`:
-
-- In `checked`, append a `Web.Routes.reset.requests [()] [()] [[("origin", testOrigin)]]` entry so
-  `Check.Service` interleaves `POST /reset` alongside `increment` and `home` under crashes and
-  store faults.
-- In `searches`, widen `Find.Db.Problem` to run both `.increment` and `.reset` through
-  `(cmdHandler config).run` (for example, over `[true, false]` or a small request sum type with
-  `kinds := ["increment", "reset"]`).
-
-Then run `lake test`:
-
-```bash
-lake test
+```lean
+    <Form route={Routes.reset} csrf={.originOnly}>
+      <button type="submit">"Reset"</button>
+    </Form>
 ```
 
-If you accidentally wrote `value := -1` in `reset`, `Find.Db` refutes the `Within` invariant in
-milliseconds and prints a minimal counterexample trace — long before you spend time on a proof.
+### Step C. Test Reset with the existing fault budgets
 
-Add a route test in `Tests/Main.lean` using `Http.Loopback.session` and `Http.Route.formRequest` to
-verify that posting to `POST /reset` resets the count to `0` and rejects cross-origin requests.
+Keep `checked` and its original checks. Appending Reset to every existing request multiplies
+the interleavings. In `Tests/Service.lean`, add two smaller scenarios after `modelCheck`.
+The first substitutes Reset for the page read. The second interleaves an increment, a Reset
+and a read. Both reuse the same crash, failed store and unknown store budgets.
+
+```lean
+def resetChecks : IO (List Testing.Result) := do
+  let inc := Web.Routes.increment.request () () [("origin", testOrigin)]
+  let resetReq := Web.Routes.reset.request () () [("origin", testOrigin)]
+  let home := Web.Routes.home.request () ()
+  let name := fun r => if r == resetReq then "reset" else if r == home then "home" else "increment"
+  let label := Service.Label.describe (A := Unit) (OE := Empty) name
+  let withReset := { checked with todo := checked.todo.map fun r => if r == home then resetReq else r }
+  let substituted := Check.search (Service.model withReset) (properties config)
+    { states_max := 500000 } Service.Label.kind
+  let mixed := Service.model { checked with todo := [inc, resetReq, home] }
+  let safe := (within config.limit).always (fun (s : State) => s.db)
+  let seen := Check.Property.sometimes "both writes commit and the page is read" fun (s : State) =>
+    s.results == [(inc, 303), (resetReq, 303), (home, 200)] && s.commits == 2 &&
+      (s.db.counts.get mainKey).any (·.value == 0)
+  let report := Check.search mixed [safe, seen] { states_max := 500000 } Service.Label.kind
+  let dst := Check.dstWithRole mixed [safe] Service.Label.role { runs := 128, firstSeed := 42 }
+  return [
+    .check "reset in place of GET" substituted (substituted.render Service.State.summary label),
+    .check "increment, reset and read" report (report.render Service.State.summary label),
+    .dst "reset under faults" dst (dst.render Service.State.summary label) ]
+```
+
+In `searches`, replace the `problem` definition. `Repr` lets the search print the offending command. Both commands return a `Count`, so
+`Cmd Count` is the request type. Keep the final `[problem.toSearch ...]` line.
+
+```lean
+  let problem : Find.Db.Problem MyAppDb (Cmd Count) Count MyAppError := {
+    handler := fun _ c => (cmdHandler config).run c
+    invariants := [within config.limit]
+    dbs := candidateDbs
+    requests := [.increment, .reset]
+    kinds := ["increment", "reset"]
+    kind := CmdKind.cmdKind
+    showState := fun db => db.counts.entries.map fun (k, c) => s!"{k} = {c.value}"
+  }
+```
+
+For several tables, `open scoped Find.Db.Product in` lets you draw one table at a time
+from `Find.Db.rows` in a `List` do block. The last table varies fastest. Rookery's
+`Tests/Service.lean` also shows how to package a result type with its command, run it
+through the real handler and discard just the answer. Declare the expected kinds
+independently so an omitted request still fails coverage.
+
+The model observes status codes. Check the actual page and the stored row in `Tests/Main.lean`
+with an ordered Loopback test. Add this before `main`.
+
+```lean
+open Http.Loopback (fetch peek) in
+def resetTest : IO (List (String × Bool)) := do
+  let lb := Http.Loopback.ofSchema (Web.router testOrigin) (cmdHandler config).run MyAppDb.empty
+  return lb.session do
+    let post := fun origin => Web.Routes.reset.formRequest () () [] [("origin", origin)]
+    let _ ← fetch postIncrement
+    let refused ← fetch (post "https://evil.example")
+    let before ← fetch getHome
+    let ok ← fetch (post testOrigin)
+    let stored ← peek fun state => state.db.counts.get mainKey
+    let after ← fetch getHome
+    return [("cross-origin Reset leaves one", refused.status == 403 && shows before "Count: 1"),
+      ("Reset stores and shows zero", ok.status == 303 && stored.any (·.value == 0)
+        && after.status == 200 && shows after "Count: 0")]
+```
+
+Add `resetTest` to `.tests` and insert `.results resetChecks,` after `.checks [modelCheck],`.
+Run `lake exe check find` to catch an invalid count such as `-1`, then `lake test`. The
+preservation proof still needs its Reset case. An incomplete check does not verify the scenario.
 
 ## 5. Prove the invariant and commit witness
 
 Every command in `App.Writes` needs two things in `Proofs/Domain.lean`:
 
-1. **Preservation:** update `cmd_preserves` so it covers the new `.reset` branch (using `db_wp` and
-   `TableMap.every_upsert`). Because `within_always` and `within_served` lift `cmd_preserves`,
-   both headline theorems update automatically.
+1. **Preservation.** In `cmd_preserves`, replace the `all_goals try` line and its comment with this case.
+   The increment proof remains unchanged.
+
+```lean
+  case reset =>
+    unfold reset
+    db_wp
+    exact TableMap.every_upsert hinv ⟨Int64.le_refl _, config.limit.property⟩
+```
+
 2. **Positive commit witness:** an invariant alone only says what never happens (an always-aborting
    command preserves every invariant). Prove a `DbM.wpTotal` theorem showing `reset` actually
    commits and stores `0`:
 
 ```lean
+/-- Reset commits zero under the main key and leaves all other rows unchanged. -/
 theorem reset_sets_zero (m : Moment) (db : MyAppDb) :
     reset.wpTotal (fun r db' =>
       r = { name := mainKey, value := 0 } ∧
@@ -234,4 +304,7 @@ Re-run `lake exe lanesReach --app .` to confirm it exits 0.
   WebSockets.
 - `docs/DEPLOY.md` — running against PostgreSQL or SQLite, Docker builds, and production config.
 - `examples/` — complete verified apps (`examples/counter`, `examples/chat`, `examples/payments`,
-  `examples/rookery`, `examples/shelf`, `examples/site`).
+  `examples/rookery`, `examples/shelf`, `examples/site`, `examples/mirror`).
+  [Mirror](../examples/mirror/README.md) models process memory and time. [Site](../examples/site/Site/Web.lean)
+  inherits HTTP cache policy from its sub-router. [The live server tests](../LanesTests/CoresLive.lean)
+  exercise public snapshots across multiple loops.

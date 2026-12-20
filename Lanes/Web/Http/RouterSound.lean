@@ -29,7 +29,7 @@ variable {S E : Type} [Db.DbState S] {Cmd : Type → Type v} {C A : Type} {L : T
 
 namespace RouteM
 
-theorem mapResponse_isDone (f : Response → Response)
+theorem mapResponse_isDone (f : Cache.Part → Response → Response)
     (e : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)) :
     (e.mapResponse f).isDone = e.isDone := by
   cases e <;> rfl
@@ -164,7 +164,7 @@ theorem decide_of_findEndpoint (router : Router S E Cmd C A L) (req : Request)
     router.decide req =
       match router.cors with
       | none => prog
-      | some cfg => prog.mapResponse (cfg.apply req) := by
+      | some cfg => prog.mapResponse (fun _ => cfg.apply req) := by
   simp only [Router.decide, Router.route, hnotPre, hnotRedir, hnotSubPre, hf]
   cases router.cors <;> rfl
 
@@ -280,7 +280,7 @@ theorem forall_routes (router : Router S E Cmd C A L) (req : Request)
             exact hroutes ep hmem eff hrun
         cases hcors : router.cors with
         | none => exact hbody
-        | some cfg => exact hmap (cfg.apply req) _ hbody
+        | some cfg => exact hmap (fun _ => cfg.apply req) _ hbody
 
 /-- **Auth-guard theorem across all mounted sub-routers**: when a non-preflight, non-redirect
 request directly matches a mounted endpoint with `auth = .required` and `verifyOk = false`
@@ -433,7 +433,7 @@ theorem decide_enforces_authz_checkDb (router : Router S E Cmd C A L) (req : Req
   cases hrun
   refine ⟨β, q, fun o => match router.cors with
       | none => k₀ o
-      | some cfg => (k₀ o).mapResponse (cfg.apply req),
+      | some cfg => (k₀ o).mapResponse (fun _ => cfg.apply req),
     ?_, ?_, ?_, ?_, ?_⟩
   · simp only [Router.decide, Router.route, hnotPre, hnotRedir, hnotSubPre, hf]
     cases router.cors <;> rfl
@@ -1077,6 +1077,21 @@ theorem subPreflight?_eq_none (router : Router S E Cmd C A L) (req : Request)
   | none => simp
   | some _ => simp [hc] at hnone
 
+/-- A strict router with the default method error and no CORS preflights
+answers a served path under a disallowed method immediately. -/
+theorem default_405 (router : Router S E Cmd C A L) (req : Request)
+    (served : router.allowedMethods req.path ≠ [])
+    (wrong : req.method ∉ router.allowedMethods req.path)
+    (strict : router.trailingSlash = .strict := by rfl)
+    (cors : router.cors = none := by rfl)
+    (subs : router.endpoints.all (·.cors.isNone) = true := by rfl)
+    (standard : router.onMethodNotAllowed = defaultMethodNotAllowed := by rfl) :
+    ∃ resp, router.decide req = .done (.response resp) ∧ resp.status = 405 := by
+  refine ⟨_, methodNotAllowed_405 router req wrong (by simpa using served)
+    (by rw [cors]; rfl) (by rw [strict]; exact TrailingSlashPolicy.redirectTarget?_strict req)
+    (subPreflight?_eq_none router req subs), ?_⟩
+  simp [cors, standard, Cors.applyOpt]
+
 private theorem findSome?_of_unique (cfg : TrustedProxyConfig) (req : Request) :
     ∀ (eps : List (MountedEndpoint S E Cmd C A L))
       {ep : MountedEndpoint S E Cmd C A L} {eff : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)},
@@ -1129,7 +1144,7 @@ theorem _root_.Lanes.Http.SubRouter.mountEndpoint_run_eq {U Env Cred : Type}
       some ((guard sub.auth e.auth ((e.policy.or sub.defaultPolicy).getD {}) e.authz
         sub.formatError (sub.auth.context cfg req sub.env) (sub.auth.extract req)
         (fn sub.formatError (sub.auth.context cfg req sub.env))).mapResponse
-        (fun resp => Cache.respond e.auth ((e.policy.or sub.defaultPolicy).getD {}).cache req (.of resp)
+        (fun part resp => Cache.respond e.auth ((e.policy.or sub.defaultPolicy).getD {}).cache req part
           (Cors.applyOpt sub.cors req (sub.middleware req resp)))) := by
   simp [SubRouter.mountEndpoint, hstrip, hmatch, hnotWs]
 
@@ -1161,11 +1176,11 @@ theorem decide_eq_of_unique {U Env Cred : Type}
       let prog :=
         (guard sub.auth e.auth effPolicy e.authz sub.formatError ctx (sub.auth.extract normReq)
           (fn sub.formatError ctx)).mapResponse
-          (fun resp => Cache.respond e.auth effPolicy.cache normReq (.of resp)
+          (fun part resp => Cache.respond e.auth effPolicy.cache normReq part
             (Cors.applyOpt sub.cors normReq (sub.middleware normReq resp)))
       match router.cors with
       | none => prog
-      | some cfg => prog.mapResponse (cfg.apply req) := by
+      | some cfg => prog.mapResponse (fun _ => cfg.apply req) := by
   have hrun := sub.mountEndpoint_run_eq e router.proxy (router.normalizeReq req) hstrip hmatch hnotWs
   have hfind := router.findEndpoint_of_unique req hmem hrun huniq
   exact router.decide_of_findEndpoint req hfind hnotPre hnotRedir hnotSubPre
@@ -1193,11 +1208,11 @@ theorem decide_link {U Env Cred α β : Type}
       let prog :=
         (guard sub.auth ep.auth effPolicy ep.authz sub.formatError ctx (sub.auth.extract req)
           (fn sub.formatError ctx)).mapResponse
-          (fun resp => Cache.respond ep.auth effPolicy.cache req (.of resp)
+          (fun part resp => Cache.respond ep.auth effPolicy.cache req part
             (Cors.applyOpt sub.cors req (sub.middleware req resp)))
       match router.cors with
       | none => prog
-      | some cfg => prog.mapResponse (cfg.apply req) := by
+      | some cfg => prog.mapResponse (fun _ => cfg.apply req) := by
   have hprint : (sub.under route).path.print a = sub.prefixSegs ++ route.path.print a := by
     simp [SubRouter.under, Route.under, RoutePath.prefixList_print]
   have hclean : ∀ s ∈ req.path, Segment.Clean s := by
@@ -1254,11 +1269,11 @@ theorem decide_read_link {U Env Cred α β : Type} {R : Type r_u} [RouteEnd S E 
                 (fun c => nomatch c)
             | .ok _, .error msg => .done (.response (sub.formatError ctx.request 400 msg))
             | .error (st, msg), _ => .done (.response (sub.formatError ctx.request st msg))).mapResponse
-          (fun resp => Cache.respond access.readMode effPolicy.cache req (.of resp)
+          (fun part resp => Cache.respond access.readMode effPolicy.cache req part
             (Cors.applyOpt sub.cors req (sub.middleware req resp)))
       match router.cors with
       | none => prog
-      | some cfg => prog.mapResponse (cfg.apply req) := by
+      | some cfg => prog.mapResponse (fun _ => cfg.apply req) := by
   have hnotOpt : route.method ≠ .options := by
     rcases hmethodOk with h | h <;> rw [h] <;> decide
   have hrm : route.match? { req with path := route.path.print a } =

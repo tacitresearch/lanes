@@ -253,7 +253,15 @@ def tests (_ : Unit) : List (String × Bool) :=
     [ .always "a transaction that writes nothing is not counted" fun s => s.commits == 0,
       .sometimes "two of them are in flight" fun s => s.tasks.length == 2 ] {}
     Service.Label.kind
-  [ ("Service.model: a commit is counted when its run writes, and not when it only reads or aborts",
+  let describe := Service.Label.describe (A := String) (OE := String) (fun (_ : String) => "read")
+  [ ("service trace labels distinguish task identity and host without printing payloads",
+      describe (.step 0 "cookie" (.replied (.answer "token"))) == "answered read#0"
+        && describe (.step 1 "cookie" .ran) == "ran read#1"
+        && describe (.late 1 "cookie") == "late read#1"
+        && describe (.restart 2) == "restart instance 2"
+        && describe (.tick 123) == "tick 123 ms"
+        && describe (.event "secret" ["cookie"] 3) == "event on instance 3, starts 1"),
+    ("Service.model: a commit is counted when its run writes, and not when it only reads or aborts",
       ((app []).commit add s).commits == 1 && ((app []).commit (write 0) s).commits == 1
         && ((app []).commit (DbM.liftQuery read) s).commits == 0
         && ((app []).commit (DbM.liftQuery read) s).db == s.db

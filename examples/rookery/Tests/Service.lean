@@ -40,7 +40,7 @@ def answered (s : St) (status : Nat) : Nat := (s.results.filter (·.2 == status)
 def idle (s : St) : Bool := s.todo.isEmpty && s.tasks.isEmpty && s.lost.isEmpty
 
 /-- How many sessions are open. -/
-def sessions (s : St) : Nat := s.db.sessions.entries.length
+def sessions (s : St) : Nat := s.db.sessions.size
 
 /-- Ann's stored hash. -/
 def hash (s : St) : Option PasswordHash := (s.db.members.get ann).map (·.hash)
@@ -62,7 +62,7 @@ def logIns (faults : Service.Faults) : Service.Closed Http.Request RookeryDb Roo
 def checked (name : String) (setup : Service.Closed Http.Request RookeryDb RookeryError Nat)
     (properties : List (Check.Property St)) : IO Testing.Result := do
   let r := Check.search (Service.model setup) properties { states_max := 500000 } Service.Label.kind
-  return .check name r (r.render (fun _ => "") reprStr)
+  return .check name r (r.render Service.State.summary (Service.Label.describe fun req => reprStr req.method))
 
 /-- The model check of `logIns`, against `claims` and `extra`, as the result `name`. -/
 def check (name : String) (faults : Service.Faults := {}) (extra : List (Check.Property St) := []) :
@@ -117,7 +117,7 @@ def posts : IO Testing.Result :=
   checked "rookery's post route, three at once at a window of two, with faults: Valid"
     (fromSeeded threePosts) (valid ++ [
       .sometimes "the window is full, and a third post was refused" fun s =>
-        idle s && answered s 303 == 2 && answered s 429 == 1 && s.db.posts.entries.length == 2
+        idle s && answered s 303 == 2 && answered s 429 == 1 && s.db.posts.size == 2
           && (s.db.windows.get ann).map (·.count) == some 2 ])
 
 /-- Bob's sign-up beside ann's follow of him. -/
@@ -155,11 +155,17 @@ def modelChecks : List (IO Testing.Result) := [interleaved, faulty, posts, follo
 def findConfig : Config :=
   { config with maxPerWindow := 1, maxFailures := 1, maxVisitors := 1 }
 
-/-- The commands the search asks: how each is shown, its kind, and its transaction. -/
-def asks : List (String × String × TxnM RookeryDb RookeryError Unit) :=
+/-- A named command whose result is discarded after running it. The search checks its post-state. -/
+structure CommandCase where
+  shown : String
+  Result : Type
+  cmd : Cmd Result
+
+instance : Repr CommandCase := ⟨fun q _ => q.shown⟩
+
+def asks : List CommandCase :=
   let ask {β : Type} (shown : String) (name : Name) (op : Op β) :=
-    let c : Cmd β := ⟨name, op⟩
-    (shown, CmdKind.cmdKind c, discard ((cmdHandler findConfig).run c))
+    { shown, Result := β, cmd := ⟨name, op⟩ : CommandCase }
   [ ask "ann signs up" ann (.signUp stored .person), ask "bob signs up, a bot" bob (.signUp stored .bot),
     ask "ann logs in" ann (.logIn 0 (.name ann) (.right stored none)),
     ask "ann logs in, wrong" ann (.logIn 0 (.name ann) (.wrong (some stored))),
@@ -174,58 +180,46 @@ def asks : List (String × String × TxnM RookeryDb RookeryError Unit) :=
     ask "bob follows ann, seq 2" bob (.api 0 ⟨1⟩ (seqOf 2) (.follow ann)),
     ask "bob unfollows ann, seq 2" bob (.api 0 ⟨1⟩ (seqOf 2) (.unfollow ann)) ]
 
-/-- A command the search asks, by its place in `asks`. -/
-abbrev Asked := Fin asks.length
-
-instance : Repr Asked := ⟨fun i _ => asks[i].1⟩
-
+open scoped Find.Db.Product in
 /-- The search: from every database of a few rows each, every command of `asks`. -/
-def findProblem : Find.Db.Problem RookeryDb Asked Unit RookeryError :=
+def findProblem : Find.Db.Problem RookeryDb CommandCase Unit RookeryError :=
   let cfg := findConfig
-  let memberRows : List (Name × Member) :=
-    [ (ann, { name := ann, hash := stored, kind := .person, token := none, lastSeq := seqOf 0 }),
-      (bob, { name := bob, hash := stored, kind := .bot, token := some ⟨1⟩, lastSeq := seqOf 1 }) ]
-  let postRows : List ((Name × Int64) × Post) :=
-    [ ((ann, 1), { author := ann, id := 1, body := hi, posted_s := 0 }) ]
-  let followRows : List ((Name × Name) × Follow) :=
-    [ ((bob, ann), { follower := bob, followee := ann }),
-      ((ann, bob), { follower := ann, followee := bob }) ]
-  let winRows : List (Name × Window) :=
-    [ (ann, { name := ann, start_s := 0, count := 1 }) ]
-  let failRows : List (String × FailedLogIns) :=
-    [ ("@ann", { visitor := "@ann", start_s := 0, count := 0 }),
-      ("@ann", { visitor := "@ann", start_s := 0, count := 1 }),
-      ("@bob", { visitor := "@bob", start_s := 0, count := 1 }) ]
-  let sessRows : List (Int64 × Auth.Rows.SessionRow) :=
-    [ (1, { id := 1, user := "ann", started_s := 0, used_s := 0 }),
-      (2, { id := 2, user := "bob", started_s := 0, used_s := 0 }) ]
-  let keyRows : List (String × IdempotencyKeys.Entry) :=
-    [ (keyOf bob (seqOf 1),
-        { key := keyOf bob (seqOf 1), requestHash := (Action.post hi).text,
-          answer := RookeryDb.apiKeysKeys.payload.encode (.posted 1), created_at_ms := 0 }) ]
-  let dbs : List RookeryDb :=
-    (Find.Db.tableMaps memberRows 2).flatMap fun members =>
-    (Find.Db.tableMaps postRows 1).flatMap fun posts =>
-    (Find.Db.tableMaps followRows 1).flatMap fun follows =>
-    (Find.Db.tableMaps winRows 1).flatMap fun windows =>
-    (Find.Db.tableMaps failRows 1).flatMap fun failures =>
-    (Find.Db.tableMaps sessRows 2).flatMap fun sessions =>
-    (Find.Db.tableMaps keyRows 1).map fun apiKeys =>
-      { members, posts, follows, windows, apiKeys, failures, sessions }
+  -- Bind enumerates each bounded table in order, with the last varying fastest.
+  let dbs : List RookeryDb := do
+    let members ← Find.Db.rows RookeryDb.membersRef [
+      { name := ann, hash := stored, kind := .person, token := none, lastSeq := seqOf 0 },
+      { name := bob, hash := stored, kind := .bot, token := some ⟨1⟩, lastSeq := seqOf 1 }] 2
+    let posts ← Find.Db.rows RookeryDb.postsRef [
+      { author := ann, id := 1, body := hi, posted_s := 0 }] 1
+    let follows ← Find.Db.rows RookeryDb.followsRef [
+      { follower := bob, followee := ann }, { follower := ann, followee := bob }] 1
+    let windows ← Find.Db.rows RookeryDb.windowsRef [
+      { name := ann, start_s := 0, count := 1 }] 1
+    let failures ← Find.Db.rows RookeryDb.failuresRef [
+      { visitor := "@ann", start_s := 0, count := 0 },
+      { visitor := "@ann", start_s := 0, count := 1 },
+      { visitor := "@bob", start_s := 0, count := 1 }] 1
+    let sessions ← Find.Db.rows RookeryDb.sessionsRef [
+      { id := 1, user := "ann", started_s := 0, used_s := 0 },
+      { id := 2, user := "bob", started_s := 0, used_s := 0 }] 2
+    let apiKeys ← Find.Db.rows RookeryDb.apiKeysKeys.ref [
+      { key := keyOf bob (seqOf 1), requestHash := (Action.post hi).text,
+        answer := RookeryDb.apiKeysKeys.payload.encode (.posted 1), created_at_ms := 0 }] 1
+    return { members, posts, follows, windows, apiKeys, failures, sessions }
   -- Each kind `CmdKind Cmd` names: the account's own commands, listed by hand since `Op` is an
   -- indexed family with no `Sample`, then each action from the browser and from the API, its
   -- names derived from `Action`'s constructors.
   let actions := Sample.kinds Action
   let allKinds : List String :=
     ["signUp", "logIn", "logOut", "newToken"] ++ actions.map ("web." ++ ·) ++ actions.map ("api." ++ ·)
-  { handler := fun _ i => asks[i].2.2
+  { handler := fun _ q => discard ((cmdHandler cfg).run q.cmd)
     invariants := invariants cfg
     dbs
-    requests := List.finRange asks.length
+    requests := asks
     moments := [{ now_ms := 0, seed := 0 }]
     idStreams := [[2, 3]]
     kinds := allKinds
-    kind := fun i => asks[i].2.1
+    kind := fun q => CmdKind.cmdKind q.cmd
     isQuery := fun _ => false
     work_max := 200000 }
 

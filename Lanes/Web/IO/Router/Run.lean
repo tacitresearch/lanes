@@ -7,7 +7,7 @@ module
 public import Lanes.Data.Declare
 public import Lanes.Lib.Crypto.Random
 public import Lanes.Lib.Environment
-public import Lanes.Web.Http.Router
+public import Lanes.Web.Http.Router.Snapshot
 public import Lanes.Web.IO.Live
 public import Lanes.Db.IO.Counts
 public import Lanes.Db.IO.Backend
@@ -20,16 +20,6 @@ public section
 namespace Lanes.Http
 
 open Lanes.Db Std.Async
-
-/-- One literal, public GET representation whose body and headers do not depend on
-request data, of an anonymous endpoint whose policy declares a public freshness
-(`RoutePolicy.cache`). Extra response headers are opt-in (for example a snapshot cursor). -/
-structure PublicSnapshot where
-  endpoint : String
-  path : List String
-  metadata : List String := []
-  /-- Server reuse window from query start, clamped to 1–5000 ms. -/
-  windowMs : Nat := 1000
 
 /-- Runtime options for serving a `Router S E Cmd C A L` on per-core event loops.
 DB `.query`, `.watch`, and `.txn` run directly on each core's `Cores.Driver` (zero offload hop);

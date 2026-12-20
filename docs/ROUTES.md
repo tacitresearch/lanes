@@ -103,21 +103,41 @@ in pure code that `Http.Loopback` and the server both run, after the sub-router'
 
 - A `200` that a cache keeps gets the strong ETag of its body, on `GET` and `HEAD`; a request whose
   `If-None-Match` names it (as `W/` or not, in a list of quoted tags across one or more lines, or the whole value `*`) is answered `304` with the same
-  headers and no body. A stream's head, an answer whose handler gave no body, gets `Cache-Control`
+  headers and no body. A complete empty `200` gets the ETag of the empty body. A stream's head gets `Cache-Control`
   and no ETag, whatever body middleware gives it.
 - A public answer is sent as private (`private, max-age` of the same age) from an endpoint that is
   not `.anon`, or to a request with a `Cookie` or `Authorization` header. An answer a cache keeps carries `Vary: Cookie, Authorization`, so a shared cache gives a public
   one only to a request with neither, and a browser does not reuse a private one after a log-out.
 - An answer that sets a cookie, or is not a `200`, is sent `no-store`.
 
+An endpoint policy replaces the group policy as a whole. To override freshness alone, name the
+base policy, use `defaultPolicy := some base` on the group and
+`(policy := some { base with cache := some .noStore })` on the endpoint. This retains the
+body limit, CSRF check, flash settings and security headers. The route listing and receipt show
+the mounted declaration. A value depending on runtime input can appear as “cache policy not read”.
+
 A route that declares nothing (`cache := none`, the default) keeps the handler's own headers.
+Shelf uses this distinction on its optional-auth home page. Only a signed-in page
+includes personalized links and sets `no-store`. Its upload endpoint always declares
+`no-store`, including missing and expired forms. Rookery declares `no-store` on
+the browser group so that redirects, flash responses and errors inherit it. Static
+assets retain their own policy and ETag.
+
+Payments applies `RoutePolicy.api` to its anonymous JSON group. Its proof checks
+that the group extracts no credentials and every mounted endpoint is anonymous
+with that policy. Keep cookie-authenticated routes in a separate group with CSRF
+checks enabled.
 `Cache.mapResponse_safe` and `SubRouter.mountEndpoint_cacheSafe` prove the safety rules,
 `Cache.answer_notModified` and `Cache.answer_full` the `304` and the full answer.
 
 ## Sharing a public read
 
 For a fixed anonymous GET whose entire handler is one query and a request-independent
-response, list its endpoint name and literal path in `Http.RouterOptions.publicSnapshots`.
+response, list its endpoint name in `Http.RouterOptions.publicSnapshots`, for example
+`[{ endpoint := "sample", windowMs := 500 }]`. The mounted route supplies its literal path,
+including the prefix. Worker-only replicas ignore these settings because they serve no application routes.
+Web server startup rejects unknown or repeated names, captures, wildcard paths,
+non-public policies, login-aware routes and CORS. A rename requires updating the opt-in.
 Each site shares a successful response for one second from query start by default.
 Set `Http.PublicSnapshot.windowMs` per endpoint to change this server reuse window.
 Values are clamped to 1–5000 ms. Opt into longer windows only if the endpoint can

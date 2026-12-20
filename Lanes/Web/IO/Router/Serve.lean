@@ -94,74 +94,27 @@ private def CoreChanges.pushTopic (cap : Nat) (hub : WsTopic.ChangeHub) (key : W
 
 namespace PublicSnapshot
 
-abbrev Key := String × List String
-
-structure Entry where
-  generation : Nat
-  expires : Nat
-  response : Option Response := none
-
-structure Cache where
-  next : Nat := 0
-  entries : Std.HashMap Key Entry := {}
-
-inductive Lookup where
-  | refresh (generation : Nat)
-  | wait (generation : Nat)
-  | hit (response : Response)
-
-/-- Allocate a generation even when a failed refresh is replaced in the same millisecond.
-Read the clock under the lock so time spent acquiring it cannot extend eligibility. -/
+/-- Sample time and apply the pure transition under the same lock. -/
 def acquire (cache : Std.Mutex Cache) (key : Key) (clock : BaseIO Nat)
     (windowMs : Nat := 1000) : BaseIO Lookup :=
   cache.atomically do
-    let state ← get
     let now ← clock
-    if let some entry := state.entries[key]? then
-      if now < entry.expires then
-        return match entry.response with
-          | none => .wait entry.generation
-          | some r => .hit r
-    let generation := state.next
-    let expires := now + min 5000 (max 1 windowMs)
-    set ({ next := generation + 1, entries := state.entries.insert key { generation, expires } } : Cache)
-    return .refresh generation
+    let (answer, state) := (← get).acquire key now windowMs
+    set state
+    return answer
 
 def complete (cache : Std.Mutex Cache) (key : Key) (generation : Nat)
     (result : Option Response) : BaseIO Unit :=
   cache.atomically do
-    let state ← get
-    if let some entry := state.entries[key]? then
-      if entry.generation == generation && entry.response.isNone then
-        let entries := match result with
-          | some r => state.entries.insert key { entry with response := some r }
-          | none => state.entries.erase key
-        set { state with entries }
-
-inductive Poll where
-  | pending
-  | lost
-  | ready (response : Response)
+    modify (·.complete key generation result)
 
 def poll (cache : Std.Mutex Cache) (key : Key) (generation : Nat) (clock : BaseIO Nat) :
     BaseIO Poll :=
   cache.atomically do
-    let some entry := (← get).entries[key]? | return .lost
     let now ← clock
-    if entry.generation != generation || now ≥ entry.expires then return .lost
-    return match entry.response with
-      | some r => .ready r
-      | none => .pending
+    return (← get).poll key generation now
 
 end PublicSnapshot
-
-/-- Whether the answer of an endpoint that declares a public freshness (checked where the snapshot
-is looked up) may be shared: a `200` of at most 1 MiB whose headers are only those `Cache.answer`
-writes and the listed metadata, so it sets no cookie. -/
-private def shareable (spec : PublicSnapshot) (r : Response) : Bool :=
-  r.status == 200 && r.body.size ≤ 1048576 &&
-    r.headers.all (fun (k, _) => k == "content-type" || k == "cache-control" || k == "etag" ||
-      k == "vary" || (k.startsWith "x-" && spec.metadata.contains k))
 
 /-- What a core of a router server holds in IO beside `Serving.State`: its store driver, shared
 cross-core sharded rate limiters, the work it sent off the core by request, the sources of the
@@ -826,15 +779,7 @@ private partial def Shell.ask (sh : Shell S E Cmd C A L) (id : ReqId) (request :
     -- Serving has already routed and checked policy and limits. Never intercept
     -- commands, authentication queries, or reads for callers sending credentials.
     let key := (kind, request.path)
-    let spec? := sh.opts.publicSnapshots.find? fun spec => spec.endpoint == kind && spec.path == request.path
-    let some spec := spec?.filter (fun _ => request.method == .get && request.query.isEmpty && request.body.isEmpty &&
-      -- A conditional request is answered by its own run, which `Cache.answer` revalidates: a
-      -- snapshot would give it a full `200`, and a `304` it led would not be shareable.
-      !request.headers.any (fun (name, _) =>
-        ["cookie", "authorization", "cache-control", "if-none-match"].contains name) &&
-      ((sh.cfg.router.route request).endpoint.any fun ep =>
-        ep.name == kind && ep.auth == .anon && ep.allowHead && ep.cors.isNone &&
-          ep.policy.cache.any (·.isPublic))) | do
+    let some spec := PublicSnapshot.select? sh.cfg.router sh.opts.publicSnapshots kind request | do
       sh.driver.query id kind (← sh.moment) q fun o => discard <| sh.feed (.resumed id (k o))
       return
     match ← PublicSnapshot.acquire sh.samples key IO.monoMsNow spec.windowMs with
@@ -844,11 +789,7 @@ private partial def Shell.ask (sh : Shell S E Cmd C A L) (id : ReqId) (request :
       sh.driver.query id kind (← sh.moment) q fun o => do
         let next := k o
         let result := match next with
-          | .done (.response r) =>
-            if shareable spec r then
-              some { r with headers := r.headers.map fun (name,v) =>
-                (name, if name == "cache-control" then "no-store" else v) }
-            else none
+          | .done (.response r) => spec.sample? r
           | .done (.stream ..) | .done (.streamPull ..) | .done (.ws ..)
           | .query .. | .txn .. | .call .. | .watch .. | .offload .. => none
         PublicSnapshot.complete sh.samples key generation result
@@ -979,6 +920,8 @@ def Site.serveBackend (router : Router S E Cmd C A L)
     let dups := router.duplicateNames
     unless dups.isEmpty do
       throw (IO.userError s!"duplicate endpoint names in router: {", ".intercalate dups}")
+    if let .error reason := PublicSnapshot.validate router opts.publicSnapshots then
+      throw (IO.userError reason)
     let checkSession : Option (String → IO Bool) ← match router.liveCheckSession, runLiveQuery with
       | some checkQ, some runQ =>
         pure <| some fun sess => do

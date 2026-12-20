@@ -275,6 +275,10 @@ jobs:
         run: |
           lake exe lanes new routine-app --dir "$RUNNER_TEMP/routine-app" --lanes-path "$GITHUB_WORKSPACE"
           python3 scripts/routine_change.py "$RUNNER_TEMP/routine-app"
+      - name: Compile and run cookbook recipes
+        run: python3 scripts/cookbook.py
+      - name: The Reset tutorial builds, runs and produces a current receipt
+        run: python3 scripts/tutorial_reset.py
       - name: lanes dev serves, restarts at a change, and stops at SIGTERM
         run: |
           python3 scripts/dev_restart.py "$GITHUB_WORKSPACE/.lake/build/bin/lanes" \
@@ -346,6 +350,7 @@ jobs:
         run: |
           for package in $PACKAGES; do
             lake exe lanesReach --app "$package"
+            python3 scripts/schema_initial.py "$package"
           done
       - name: Build the bench
         if: matrix.group == 'core'
@@ -431,6 +436,8 @@ jobs:
       - name: Its theorems are about what its main serves, and its SPEC.md is current
         working-directory: ${{ github.workspace }}
         run: lake exe lanesReach --app examples/rookery
+      - name: Round-trip Rookery's initial migration preview
+        run: python3 ../../scripts/schema_initial.py .
       - name: PostgreSQL (the distribution's version)
         run: |
           if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then

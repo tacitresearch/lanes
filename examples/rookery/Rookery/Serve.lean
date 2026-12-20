@@ -1,7 +1,7 @@
 import Rookery.Migrations
 import Rookery.Web
 
-/-! # Serving rookery: the secrets it starts with for the store chosen (`secrets`), and the
+/-! # Serving rookery: the secrets it starts with for the store chosen (`prepare`), and the
 `App.Config` that `Main` runs (`app`), built from `Setup` by pure functions the tests call too.
 `Main.lean` adds the database drivers and runs it. -/
 
@@ -48,38 +48,27 @@ def routerOptions (ws : Web.Settings) (base : Http.RouterOptions := {}) : Http.R
       { base.live with
         keys := if base.live.keys.isEmpty then ws.keys.current :: ws.keys.previous else base.live.keys } }
 
-/-- Rookery with no router and no database driver: what `secrets` asks which store is chosen. -/
-def base (s : Setup) : App.Config RookeryDb RookeryError Cmd :=
-  { name := "rookery", schema := RookeryDb.schema, migrations, writes := writes s.config
-    env := some s.env }
+/-- Use the choice that will actually be opened. Persistent stores require both
+secrets before any migration. Only a served origin needs fresh signing material. -/
+def prepare (s : Setup) (ctx : App.OptionsContext) : App.Preparation RookeryDb RookeryError Cmd :=
+  match needs s ctx.choice, ctx.origin with
+  | .error problems, _ => .refuse (problems.map (·.render))
+  | .ok _, none => .ready {}
+  | .ok required, some origin =>
+    { Resource := Secrets
+      acquire := match required with
+        | .kept secrets => pure (.ok secrets)
+        | .lost key pepper => do
+          let key ← App.keyOrFresh "rookery" "ROOKERY_KEY" key
+          let pepper ← pepper.getDM Secret.Bytes.fresh
+          return .ok ⟨key, pepper⟩
+      handlers := fun secrets =>
+        let ws := settings s secrets origin
+        { router := Web.router ws, options := fun base => routerOptions ws base } }
 
-/-- Rookery as `App.run` serves it under `s` and `secrets`, with no database driver: `Main` adds
-them. -/
-def app (s : Setup) (secrets : Secrets) : App.Config RookeryDb RookeryError Cmd :=
-  { base s with
-    router := fun origin => Web.router (settings s secrets origin)
-    -- Its options are the live updates' alone, which a worker-only replica (no origin) has not.
-    options := fun ctx base => match ctx.origin with
-      | some origin => routerOptions (settings s secrets origin) base
-      | none => base }
-
-/-- The secrets for the store `args` choose among `stores`: those given, and for the store in
-memory one made at this start for each not given, said on stderr. With none, why is said on
-stderr, and `rookery` does not start. -/
-def secrets (s : Setup) (stores : List (App.LinkedStore RookeryDb RookeryError))
-    (args : List String) : IO (Option Secrets) := do
-  let refuse (problems : List String) : IO (Option Secrets) := do
-    for p in problems do IO.eprintln s!"rookery: not started: {p}"
-    return none
-  match ← { base s with stores }.choice s.env args with
-  | .error why => refuse [why]
-  | .ok choice =>
-    match needs s choice with
-    | .error problems => refuse (problems.map (·.render))
-    | .ok (.kept secrets) => return some secrets
-    | .ok (.lost key pepper) =>
-      let key ← App.keyOrFresh "rookery" "ROOKERY_KEY" key
-      let pepper ← pepper.getDM Secret.Bytes.fresh
-      return some ⟨key, pepper⟩
+/-- The runner selects the store once, before it asks for secrets. -/
+def app (s : Setup) : App.Config RookeryDb RookeryError Cmd :=
+  { name := "rookery", migrations, writes := writes s.config
+    env := some s.env, prepare := some (prepare s) }
 
 end Rookery.Serve

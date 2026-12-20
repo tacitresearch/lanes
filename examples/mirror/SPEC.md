@@ -20,8 +20,9 @@ Commands (the top-level write transactions):
 - No reached definition changes or drops rows in a migration.
 
 ## 3. Routes
+Cache policies describe the mounted routes. Credentials or the response can restrict storage further.
 - `Mirror.Web.router` (`Mirror/Web.lean`)
-  - GET `/f/:any` (`file`): anonymous
+  - GET `/f/:any` (`file`): anonymous, cache headers left to handler
   - Auth scheme in `Mirror.Web.subRouter`: none (no request is logged in)
   - Process memory: `Mirror.Web.MemOp`, its stores `breaker`, `cache`, each instance's own and lost when it restarts; a server takes it only as a `Mem.Kept`, with the proof of what its steps keep within; gated theorems that state a `Mem.Preserves` of a memory of these operations: `Mirror.memory_preserves`
 
@@ -69,7 +70,7 @@ Commands (the top-level write transactions):
     Mirror.Web.Holds cfg lb breaker cache →
       Lanes.S3.Key.of? name = some key →
         List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
-          breaker.Shut now_ms →
+          breaker.Blocked now_ms →
             have run := lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms));
             run.snd = Except.ok Mirror.Web.shut ∧
               run.fst.nextCall = lb.nextCall ∧ run.fst.outside = lb.outside
@@ -86,7 +87,7 @@ Commands (the top-level write transactions):
     Mirror.Web.Holds cfg lb breaker cache →
       Lanes.S3.Key.of? name = some key →
         List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
-          ¬breaker.Shut now_ms →
+          ¬breaker.Blocked now_ms →
             (lb.runProgram (Lanes.Http.HandlerM.run (Mirror.Web.file name now_ms))).fst.nextCall =
               lb.nextCall + 1
   ```
@@ -102,7 +103,7 @@ Commands (the top-level write transactions):
     Mirror.Web.Holds cfg lb breaker cache →
       Lanes.S3.Key.of? name = some key →
         List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
-          ¬breaker.Shut now_ms →
+          ¬breaker.Blocked now_ms →
             (lb.outside.step
                     (Lanes.Rpc.Calls.call
                       { id := lb.nextCall, deadline_ms := Mirror.Web.get_ms,
@@ -132,7 +133,7 @@ Commands (the top-level write transactions):
     Mirror.Web.Holds cfg lb breaker cache →
       Lanes.S3.Key.of? name = some key →
         List.find? (fun x ↦ x.key == name) (Lanes.Mem.Cache.live now_ms cache) = none →
-          ¬breaker.Shut now_ms →
+          ¬breaker.Blocked now_ms →
             (lb.outside.step
                     (Lanes.Rpc.Calls.call
                       { id := lb.nextCall, deadline_ms := Mirror.Web.get_ms,
@@ -223,5 +224,6 @@ Sections 4 and 5 print with the notation of Lean and Lanes only.
 - Reading the environment
 - Signature Version 4's IO
 - The S3 client's IO
+- Shared application configuration and public GET snapshots
 - The HTTP wire format
 - The template macro

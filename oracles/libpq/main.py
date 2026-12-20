@@ -43,8 +43,14 @@ def bundled():
     spec = importlib.util.find_spec("psycopg_binary")
     if spec is None or spec.origin is None:
         raise SystemExit("psycopg-binary is not installed: pip install -r requirements.txt")
-    libs = os.path.join(os.path.dirname(os.path.dirname(spec.origin)), "psycopg_binary.libs")
-    found = sorted(glob.glob(os.path.join(libs, "libpq-*.so.5*")))
+    package = os.path.dirname(spec.origin)
+    if sys.platform == "darwin":
+        libs = os.path.join(package, ".dylibs")
+        pattern = "libpq.5.dylib"
+    else:
+        libs = os.path.join(os.path.dirname(package), "psycopg_binary.libs")
+        pattern = "libpq-*.so.5*"
+    found = sorted(glob.glob(os.path.join(libs, pattern)))
     if not found:
         raise SystemExit("no libpq in " + libs)
     return found[0]

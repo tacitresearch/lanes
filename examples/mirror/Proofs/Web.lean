@@ -45,11 +45,11 @@ theorem file_refused_while_open (lb : Loopback Unit Empty Db.NoCmd MirrorCall Mi
     {cfg : MemConfig} {breaker : Mem.Breaker.State} {cache : List (Mem.Cache.Entry String ByteArray)} {name : String}
     {key : S3.Key} {now_ms : Nat} (hmem : Holds cfg lb breaker cache) (hkey : S3.Key.of? name = some key)
     (hmiss : (Mem.Cache.live now_ms cache).find? (·.key == name) = none)
-    (hshut : breaker.Shut now_ms) :
+    (hblocked : breaker.Blocked now_ms) :
     let run := lb.runProgram (HandlerM.run (file name now_ms))
     run.2 = .ok shut ∧ run.1.nextCall = lb.nextCall ∧ run.1.outside = lb.outside := by
   cases lb; dsimp only [Holds] at hmem; subst hmem
-  simp [file, memory, hkey, hmiss, Mem.Breaker.allow_shut hshut]
+  simp [file, memory, hkey, hmiss, Mem.Breaker.allow_blocked hblocked]
 
 /-- **While the breaker is not open, a file not in the cache is read from the bucket**: run in
 `Loopback` on an instance whose breaker is not shut at `now_ms` and whose cache holds nothing for
@@ -58,10 +58,10 @@ theorem file_calls_when_allowed (lb : Loopback Unit Empty Db.NoCmd MirrorCall Mi
     {cfg : MemConfig} {breaker : Mem.Breaker.State} {cache : List (Mem.Cache.Entry String ByteArray)} {name : String}
     {key : S3.Key} {now_ms : Nat} (hmem : Holds cfg lb breaker cache) (hkey : S3.Key.of? name = some key)
     (hmiss : (Mem.Cache.live now_ms cache).find? (·.key == name) = none)
-    (hopen : ¬ breaker.Shut now_ms) :
+    (hready : ¬ breaker.Blocked now_ms) :
     (lb.runProgram (HandlerM.run (file name now_ms))).1.nextCall = lb.nextCall + 1 := by
   cases lb; dsimp only [Holds] at hmem; subst hmem
-  simp [file, memory, hkey, hmiss, Mem.Breaker.allow_open hopen]
+  simp [file, memory, hkey, hmiss, Mem.Breaker.allow_ready hready]
   repeat' split
   all_goals simp
 
@@ -75,7 +75,7 @@ theorem file_answered (lb : Loopback Unit Empty Db.NoCmd MirrorCall MirrorReply 
     {key : S3.Key} {now_ms : Nat} {body : ByteArray} (hmem : Holds cfg lb breaker cache)
     (hkey : S3.Key.of? name = some key)
     (hmiss : (Mem.Cache.live now_ms cache).find? (·.key == name) = none)
-    (hopen : ¬ breaker.Shut now_ms)
+    (hready : ¬ breaker.Blocked now_ms)
     (hfound : (lb.outside.step (.call ⟨lb.nextCall, get_ms, .get key⟩)).1 = .answer (.object body)) :
     let run := lb.runProgram (HandlerM.run (file name now_ms))
     run.2 = .ok (served body "miss") ∧
@@ -87,8 +87,8 @@ theorem file_answered (lb : Loopback Unit Empty Db.NoCmd MirrorCall MirrorReply 
   cases lb; dsimp only [Holds] at hmem; subst hmem
   simp only at hfound
   by_cases hsize : body.size ≤ cacheable_bytes <;>
-    simp [file, memory, hkey, hmiss, Mem.Breaker.allow_open hopen, hfound, hsize, Holds,
-      Mem.Breaker.report_answered (Mem.Breaker.allow_open_phase hopen)]
+    simp [file, memory, hkey, hmiss, Mem.Breaker.allow_ready hready, hfound, hsize, Holds,
+      Mem.Breaker.report_answered (Mem.Breaker.allow_ready_phase hready)]
 
 /-- **The bucket's refusal is an answer**: run as in `file_answered`, when the bucket answers
 `refused`, the handler answers `refused`, and the breaker the call left is closed with no failure
@@ -97,7 +97,7 @@ theorem file_refused_by_bucket (lb : Loopback Unit Empty Db.NoCmd MirrorCall Mir
     {cfg : MemConfig} {breaker : Mem.Breaker.State} {cache : List (Mem.Cache.Entry String ByteArray)} {name : String}
     {key : S3.Key} {now_ms : Nat} (hmem : Holds cfg lb breaker cache) (hkey : S3.Key.of? name = some key)
     (hmiss : (Mem.Cache.live now_ms cache).find? (·.key == name) = none)
-    (hopen : ¬ breaker.Shut now_ms)
+    (hready : ¬ breaker.Blocked now_ms)
     (hrefused : (lb.outside.step (.call ⟨lb.nextCall, get_ms, .get key⟩)).1 = .answer .refused) :
     let run := lb.runProgram (HandlerM.run (file name now_ms))
     run.2 = .ok refused ∧
@@ -106,8 +106,8 @@ theorem file_refused_by_bucket (lb : Loopback Unit Empty Db.NoCmd MirrorCall Mir
         (Mem.Cache.live now_ms cache) := by
   cases lb; dsimp only [Holds] at hmem; subst hmem
   simp only at hrefused
-  simp [file, memory, hkey, hmiss, Mem.Breaker.allow_open hopen, hrefused, Holds,
-    Mem.Breaker.report_answered (Mem.Breaker.allow_open_phase hopen)]
+  simp [file, memory, hkey, hmiss, Mem.Breaker.allow_ready hready, hrefused, Holds,
+    Mem.Breaker.report_answered (Mem.Breaker.allow_ready_phase hready)]
 
 /-- **The calls in a row the bucket does not answer open the breaker**: run in `Loopback` on an
 instance whose breaker has counted one failure fewer than its threshold (`failures`, at least one)
@@ -126,10 +126,10 @@ theorem file_unanswered_opens (lb : Loopback Unit Empty Db.NoCmd MirrorCall Mirr
         (Mem.Cache.live now_ms cache) := by
   cases lb; dsimp only [Holds] at hmem; subst hmem
   simp only at hlost
-  have hopens : cfg.breaker.threshold ≤ cfg.breaker.threshold - 1 + 1 := by
+  have hreadys : cfg.breaker.threshold ≤ cfg.breaker.threshold - 1 + 1 := by
     have := Mem.Breaker.threshold_pos cfg.breaker; omega
   simp [file, memory, hkey, hmiss, hlost, Holds, Mem.Breaker.allow_closed hclosed,
-    Mem.Breaker.report_opens hclosed hopens]
+    Mem.Breaker.report_opens hclosed hreadys]
 
 end Mirror.Web
 

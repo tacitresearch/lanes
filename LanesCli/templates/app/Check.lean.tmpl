@@ -19,7 +19,8 @@ def server : Http.ServerConfig :=
 /-- `Web.router` served from `store` on `server`; ready once it returns. -/
 def serve (store : Db.Store {{Name}}Db {{Name}}Error) (opts : Http.RouterOptions := {}) :
     IO Http.Running :=
-  App.start (writes config) (Web.router testOrigin) store server (opts := opts)
+  let app := Web.application config
+  App.start app.writes (app.router testOrigin) store server (opts := opts)
 
 /-- `GET /`, the page, its count in its live region. -/
 def getHome : Http.Request := Web.Routes.home.request () ()
@@ -75,20 +76,20 @@ def loopback : IO (List (String × Bool)) := do
             && p.missingTargets.isEmpty)),
       ("{{name}}: the page loads the htmx the router serves",
         page home (·.elements "script" |>.any (·.attr? "src" == some Hx.script.url))
-          && htmx.status == 200 && shows (text htmx) "htmx:configRequest"),
+          && htmx.status == 200 && shows htmx "htmx:configRequest"),
       ("{{name}}: POST /increment by htmx answers the fragment with Count: 1",
-        r1.status == 200 && shows (text r1) "Count: 1" && page r1 (·.elements "html" |>.isEmpty)),
+        r1.status == 200 && shows r1 "Count: 1" && page r1 (·.elements "html" |>.isEmpty)),
       ("{{name}}: POST /increment by a form is sent back to the page with 303",
         r2.status == 303 && r2.header? "location" == some "/" && r2.header? "vary" == some "HX-Request"),
-      ("{{name}}: the page after the form post shows Count: 2", shows (text afterForm) "Count: 2"),
+      ("{{name}}: the page after the form post shows Count: 2", shows afterForm "Count: 2"),
       ("{{name}}: the third increment is refused with 422 and the page saying why",
         r3.status == 422
           && page r3 (fun p => (p.elements "html").length == 1 && p.missingTargets.isEmpty
             && (p.byId Web.countId).any (shows ·.text "at its limit (2)"))),
       ("{{name}}: the third increment by htmx is refused with 422 and the fragment saying why",
-        htmxAtLimit.status == 422 && shows (text htmxAtLimit) "at its limit (2)"
+        htmxAtLimit.status == 422 && shows htmxAtLimit "at its limit (2)"
           && page htmxAtLimit (·.elements "html" |>.isEmpty)),
-      ("{{name}}: the page stays at Count: 2 after the refusal", after.status == 200 && shows (text after) "Count: 2"),
+      ("{{name}}: the page stays at Count: 2 after the refusal", after.status == 200 && shows after "Count: 2"),
       ("{{name}}: the live region keeps the page's query string",
         page after (·.byId Web.countId |>.any
           (·.attr? "data-lanes-live" == some s!"{Web.Routes.home.link ()}?tab=2"))),
@@ -127,11 +128,11 @@ def inMemory : IO (List (String × Bool)) := do
   finally mem.close
   return [
     ("{{name}}: memory server answers an htmx increment with Count: 1",
-      (r1.map fun r => r.status == 200 && shows (text r) "Count: 1") == some true),
+      (r1.map fun r => r.status == 200 && shows r "Count: 1") == some true),
     ("{{name}}: an increment on one tab pushes changed to a second", told),
     ("{{name}}: memory server sends a form increment back to the page with 303", r2.status == 303),
     ("{{name}}: memory server refuses the third increment with 422", r3.status == 422),
-    ("{{name}}: memory server's page shows Count: 2", shows (text counted) "Count: 2") ]
+    ("{{name}}: memory server's page shows Count: 2", shows counted "Count: 2") ]
 
 /-- `App.run` of `Serve.app`, the configuration `main` runs, in memory: it starts with no store
 but memory and answers an increment. -/
@@ -139,16 +140,12 @@ def served : IO (List (String × Bool)) := do
   let env : App.EnvConfig :=
     { host := "127.0.0.1", origin := some testOrigin, idle_ms := 10000, drain_ms := 1000,
       database := none, liveKey := none, uses := .live }
-  let answer ← IO.mkRef none
-  let exit ← App.run
-    { Serve.app { env, config } with
-      waitForStop := some fun srv => do
-        try answer.set (some (← Http.Client.fetch srv.port postIncrement.fromHtmx))
-        finally Lanes.block srv.stop }
-    ["--memory", "0"]
-  let counted := (← answer.get).map fun r => r.status == 200 && shows (text r) "Count: 1"
-  return [("{{name}}: Serve.app, as main runs it, serves --memory and counts an increment",
-    exit == 0 && counted == some true)]
+  let result ← Testing.withApp (Serve.app { env, config }) ["--memory", "0"] fun port =>
+    Http.Client.fetch port postIncrement.fromHtmx
+  match result with
+  | .error why => return [(why, false)]
+  | .ok r => return [("{{name}}: Serve.app, as main runs it, serves --memory and counts an increment",
+      r.status == 200 && shows r "Count: 1")]
 
 /-- The proofs built, then the tests, then the model check and the searches, each when its turn
 comes. -/

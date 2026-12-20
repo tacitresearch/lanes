@@ -19,15 +19,16 @@ def usage : String :=
 Usage:
   lanes new <name> [--dir <path>] [--lanes-path <path>] [--rev <rev>]
       Create a new application.
-  lanes dev [--exe <name>] [-- <args>...]
+  lanes dev [--exe <name>] [--configured-store] [-- <args>...]
       Build the application, serve it on `--memory` (with <args> after it), and build and serve
       it again when a file changes, until Ctrl-C. A failed build is printed, and nothing is
       served until the next change builds. <name> is the executable, the package's name if not
-      given.
+      given. Use --configured-store to omit --memory and use the application's configured
+      database. Changes to the root .env also trigger a restart.
   lanes routes [--app <dir>]
       Print each route of the built application: method, paths with their captures, name,
       access (anonymous, login optional, login required) and, for a method that changes data,
-      its CSRF check. It is the Routes section of the receipt.
+      its CSRF check, and its cache policy. It is the Routes section of the receipt.
   lanes lint [--fix] [--json] [<path>]
       Check a project against the rules of Lanes (AGENTS.md), and the files derived from others.
       --fix rewrites the derived files: the line counts of TRUST.md.
@@ -46,7 +47,7 @@ Usage:
       Print the application's receipt, which its SPEC.md holds: commands, migrations, routes,
       gated theorem statements without proofs, and the TRUST.md sections reached
       (`lake exe lanesReach --app <dir> --receipt --write` writes SPEC.md, `--check` compares).
-  lanes schema <ddl|diff|check|help> [args...]
+  lanes schema <initial|ddl|diff|check|help> [args...]
       Generate canonical DDL for built-in framework tables, diff SQL files, or validate
       migrations (including `-- lanes: no-transaction` directives for CONCURRENTLY).
 "
@@ -110,7 +111,7 @@ def main (args : List String) : IO UInt32 := do
           {", ".intercalate (exes.map (s!"`{·}`"))}); give one with --exe"
         return 1
     -- `lake exe` sets `LAKE` in the environment of what it runs (as does `lake env`).
-    Dev.run {} "." exe cfg.appArgs (lakeEnv := (← IO.getEnv "LAKE").isSome)
+    Dev.run {} "." exe cfg.childArgs (lakeEnv := (← IO.getEnv "LAKE").isSome)
   | .ok (.check false) =>
     let child ← IO.Process.spawn { cmd := "lake", args := #["test"] }
     return (← child.wait)

@@ -24,7 +24,7 @@ private theorem sessionUserQuery_ok (config : Config) (c : SessionCred) {m : Mom
     (h : (sessionUserQuery config c).runQuery m db = .ok (some u)) :
     u = c.user ∧ ∃ r, db.sessions.get c.user.session.val = some r ∧ r.user = c.user.member.key ∧
       Auth.Rows.Sessions.SessionRow.live config.sessions r (max c.at_s r.used_s) = true := by
-  unfold sessionUserQuery at h
+  simp only [sessionUserQuery, Auth.Rows.Sessions.Bound.holder, Config.sessionTable] at h
   rw [DbM.runQuery_map, Auth.Rows.Sessions.holder_runQuery] at h
   cases hr : db.sessions.get c.user.session.val with
   | none => simp [hr, Except.map] at h
@@ -171,11 +171,8 @@ some route answers it and none with the request's method. -/
 theorem router_405_on_wrong_method (config : Config) (s : Settings) (signIn : OAuth.SignIn.Config)
     (req : Request) (hallowed : (router config s signIn).allowedMethods req.path ≠ [])
     (hne : req.method ∉ (router config s signIn).allowedMethods req.path) :
-    ∃ resp, (router config s signIn).decide req = .done (.response resp) ∧ resp.status = 405 := by
-  refine ⟨_, Router.methodNotAllowed_405 _ req hne (by simpa using hallowed)
-    (hnotRedir := TrailingSlashPolicy.redirectTarget?_strict req)
-    (hnotSubPre := Router.subPreflight?_eq_none _ req rfl), ?_⟩
-  simp [router]
+    ∃ resp, (router config s signIn).decide req = .done (.response resp) ∧ resp.status = 405 :=
+  Router.default_405 (router config s signIn) req hallowed hne
 
 /-- **Every state-changing request needs a session cookie**: whatever its path, a request of a
 mutating method whose session cookie seals no claim at its arrival (`Settings.session`) is

@@ -200,7 +200,10 @@ MUTANTS = [
      "  | .missing => return .notSeen", "  | .missing => return .listed"),
     ("shelf delete: a member takes another's upload off", "examples/shelf/Shelf/Domain.lean",
      "  match ← ShelfDb.uploadsRef.deleteReturning (who, file) with\n  | some u =>",
-     "  match ← (do let n ← ShelfDb.uploadsRef.deleteWhereCount (uploads.col.id.eq file); pure (if n > 0 then some { owner := who, id := file, state := .pending, begun_ms := 0 } else none)) with\n  | some u =>"),
+     "  let n ← ShelfDb.uploadsRef.deleteWhereCount (uploads.col.id.eq file)\n"
+     "  let removed : Option Upload := if n > 0 then\n"
+     "    some { owner := who, id := file, state := .pending, begun_ms := 0 } else none\n"
+     "  match removed with\n  | some u =>"),
     ("shelf delete: the upload stays on the shelf", "examples/shelf/Shelf/Domain.lean",
      "  match ← ShelfDb.uploadsRef.deleteReturning (who, file) with",
      "  match ← ShelfDb.uploadsRef.get (who, file) with"),
@@ -238,13 +241,17 @@ MUTANTS = [
      "examples/shelf/Shelf/Domain.lean",
      "  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,\n"
      "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending },\n"
-     "    Auth.Rows.Sessions.pruneTask config.sessions ShelfDb.sessionsRef]",
+     "    config.sessionTable.pruneTask]",
      "  prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,\n"
-     "    Auth.Rows.Sessions.pruneTask config.sessions ShelfDb.sessionsRef]"),
+     "    config.sessionTable.pruneTask]"),
+    ("shelf writes: cleanup discards sessions before the configured lifetime",
+     "examples/shelf/Shelf/Domain.lean",
+     "    config.sessionTable.pruneTask]",
+     "    { config.sessionTable.pruneTask with retention_ms := 0 }]"),
     ("shelf writes: expired sessions are never pruned",
      "examples/shelf/Shelf/Domain.lean",
      "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending },\n"
-     "    Auth.Rows.Sessions.pruneTask config.sessions ShelfDb.sessionsRef]",
+     "    config.sessionTable.pruneTask]",
      "    { name := \"prune.uploads\", retention_ms := pendingRetention_ms config, run := prunePending }]"),
     ("shelf writes: a pending upload is pruned as soon as it is begun",
      "examples/shelf/Shelf/Domain.lean",
@@ -316,6 +323,10 @@ MUTANTS = [
      "def memberOf (who : OAuth.Identity) : Member := ⟨\"\", who.subject⟩"),
     ("shelf sign-in: an identity that is no member gets a session", "examples/shelf/Shelf/Web.lean",
      "  if admits config.members who then", "  if true then"),
+    ("shelf route uploaded: a missing HEAD is recorded as a stored file",
+     "examples/shelf/Shelf/Web.lean",
+     "(.seen r.me.user.member r.captures head)",
+     "(.seen r.me.user.member r.captures (match head with | .missing => .stored 0 | h => h))"),
     ("shelf route uploaded: the store is asked about an id the member has no upload under",
      "examples/shelf/Shelf/Web.lean",
      "        let some { state := .pending, .. } ← Http.HandlerM.total (ShelfDb.uploadsRef.get (r.me.user.member, r.captures))\n"
@@ -511,7 +522,16 @@ MUTANTS = [
      "  | none => .refused 404 \"no such order\"", "  | none => .read .placed"),
     ("payments router: the status route reads another order than its capture",
      "examples/payments/Shop/Web.lean",
-     "      orderStatus r.captures,", "      orderStatus ⟨0, by decide⟩,"),
+     "fun r => orderStatus r.captures", "fun _ => orderStatus ⟨0, by decide⟩"),
+    ("payments router: the no-CSRF group accepts a cookie credential",
+     "examples/payments/Shop/Web.lean",
+     "  defaultPolicy := some (RoutePolicy.api none)",
+     '  auth := { verify := fun _ _ => some ⟨(), .cookie "session"⟩ }\n'
+     "  defaultPolicy := some (RoutePolicy.api none)"),
+    ("payments router: an endpoint in the no-CSRF group requests authentication",
+     "examples/payments/Shop/Web.lean",
+     '    .write "placeOrder" Routes.placeOrder .anon fun r => do',
+     '    .write "placeOrder" Routes.placeOrder .required fun r => do'),
     ("payments answers: an order's status read is not the one stored",
      "examples/payments/Shop/Domain.lean",
      "  return (← ShopDb.ordersRef.get order).map (·.status)",
@@ -563,11 +583,11 @@ MUTANTS = [
      "  RookeryDb.failuresRef.deleteWhereCount (failures.col.start_s.lt cutoff_ms)"),
     ("rookery writes: ended sessions are never pruned", "examples/rookery/Rookery/Domain/Commands.lean",
      "  prunes := [{ name := \"prune.failures\", retention_ms := config.lockout_s * 1000, run := pruneFailures },\n"
-     "    Auth.Rows.Sessions.pruneTask config.sessions RookeryDb.sessionsRef]",
+     "    config.sessionTable.pruneTask]",
      "  prunes := [{ name := \"prune.failures\", retention_ms := config.lockout_s * 1000, run := pruneFailures }]"),
     ("rookery visitor: an IPv4-mapped address is another visitor than its IPv4 address",
      "examples/rookery/Rookery/Domain/Types.lean",
-     "  match addr.clientKey with", "  match addr with"),
+     "⟨addr.clientKeyText⟩", "⟨Ip.print addr⟩"),
     ("rookery visitor: with no address, every visitor is one", "examples/rookery/Rookery/Web/Router.lean",
      "  | none => .name name", "  | none => .name ⟨\"x\", rfl⟩"),
     ("rookery logIn: a wrong password opens a session", "examples/rookery/Rookery/Domain/Txns.lean",
@@ -657,13 +677,14 @@ MUTANTS = [
      "    (.db fun c _ => sessionUserQuery s.config c)\n"
      "    (flash := some s.flash)\n"
      "    (onUnauthenticated := fun req => sessionGone req s)",
-     "  { Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "  { (Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
      "      (fun now_s c =>\n"
      "        let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }\n"
      "        { user, at_s := Int64.ofNat now_s })\n"
      "      (.db fun c _ => sessionUserQuery s.config c)\n"
      "      (flash := some s.flash)\n"
-     "      (onUnauthenticated := fun req => sessionGone req s)\n"
+     "      (onUnauthenticated := fun req => sessionGone req s) :\n"
+     "      AuthScheme RookeryDb BrowserUser RookeryError SessionCred)\n"
      "    with verify := fun _ _ => none }"),
     ("rookery browser: a session logged out still lets its cookie in",
      "examples/rookery/Rookery/Web/Auth.lean",
@@ -703,17 +724,18 @@ MUTANTS = [
      "    (.db fun c _ => sessionUserQuery s.config c)\n"
      "    (flash := some s.flash)\n"
      "    (onUnauthenticated := fun req => sessionGone req s)",
-     "  { Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
+     "  { (Auth.cookieScheme s.session s.keys s.origin SessionClaim.key\n"
      "      (fun now_s c =>\n"
      "        let user : BrowserUser := { name := c.name, session := c.session, kind := c.kind }\n"
      "        { user, at_s := Int64.ofNat now_s })\n"
      "      (.db fun c _ => sessionUserQuery s.config c)\n"
      "      (flash := some s.flash)\n"
-     "      (onUnauthenticated := fun req => sessionGone req s)\n"
+     "      (onUnauthenticated := fun req => sessionGone req s) :\n"
+     "      AuthScheme RookeryDb BrowserUser RookeryError SessionCred)\n"
      "    with customCheckCsrf := some fun _ _ => true }"),
     ("rookery csrf: the browser's forms are not checked", "examples/rookery/Rookery/Web/Router.lean",
-     "    defaultPolicy := some { body_max := some s.config.maxBody_bytes }",
-     "    defaultPolicy := some { body_max := some s.config.maxBody_bytes, csrf := false }"),
+     "    defaultPolicy := some { body_max := some s.config.maxBody_bytes, cache := some .noStore }",
+     "    defaultPolicy := some { body_max := some s.config.maxBody_bytes, cache := some .noStore, csrf := false }"),
     ("rookery api: a change is made as another account than the bot's",
      "examples/rookery/Rookery/Web/Router.lean",
      "HandlerM.cmd ⟨r.me.user.name, .api r.now_s r.me.user.generation seq act⟩",
@@ -767,8 +789,8 @@ MUTANTS = [
      "        return page (HomePage (viewer r.csrf me) posts none r.flash older)"),
     ("rookery home: the live timeline is read whether or not its session is open",
      "examples/rookery/Rookery/Domain/Queries.lean",
-     "  if (← Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef sid.val at_s) == some n.val then",
-     "  if (fun _ => true) (← Auth.Rows.Sessions.holder config.sessions RookeryDb.sessionsRef sid.val at_s) then"),
+     "  if (← config.sessionTable.holder sid.val at_s) == some n.val then",
+     "  if (fun _ => true) (← config.sessionTable.holder sid.val at_s) then"),
     ("rookery home: a member reads another account's timeline",
      "examples/rookery/Rookery/Web/Router.lean",
      "      (watchTimelineQuery r.env.config r.now_s me.user.name me.user.session r.params) fun",
@@ -846,10 +868,6 @@ TESTED = {
     "rookery logIn: the form checks the rule for new passwords":
         "what a form reads is not stated by a theorem: the test logs a member in after the rule "
         "for new passwords is raised past their password",
-    "rookery browser: no session cookie lets anyone in":
-        "the session theorems are of safety, whom a cookie may let in, which letting no one in "
-        "keeps: that a live session's cookie opens until its expiry is a run, which the expiry "
-        "test makes",
     "rookery visitor: an IPv4-mapped address is another visitor than its IPv4 address":
         "which address a visitor is, is text the key prints; no theorem is about `Ip.print`, so "
         "the test compares the keys of a mapped address and its IPv4 address",
@@ -931,7 +949,10 @@ def build_verdict(code, out, limit_s, read=lambda path: []):
             and declaration(read(q), k).split(" ", 1)[0] in ("theorem", "lemma"))
     for p, n in places:
         if not p.startswith("Tests/") and not proof(p, n):
-            return "invalid", f"{p}:{n} does not build: it is no mutant"
+            match = next(m for m in LEAN_ERROR.finditer(out)
+                         if m[1] == p and int(m[2]) == n)
+            detail = out[match.end():].split("\nerror:", 1)[0]
+            return "invalid", f"{p}:{n} does not build: {' '.join(detail.split())[:400]}"
     proofs = [(q, k) for q, k in places if proof(q, k)]
     if not proofs:
         p, n = places[0]

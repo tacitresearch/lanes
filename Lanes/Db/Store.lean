@@ -75,7 +75,9 @@ def Choice.of (args : List String) (url : String) (databaseNamed : Bool) (databa
     if path.isEmpty then .error "sqlite: names no path: give sqlite:PATH, or sqlite::memory:"
     else .ok (.sqlite path, rest)
   | false, some _, true => .error s!"both a sqlite: URL and {database} are given: give one"
-  | true, Option.none, true | true, some _, true | true, some _, false => .error both
+  | true, some _, false => .error "both --memory and a sqlite: URL are given: give one"
+  | true, some _, true => .error s!"--memory, a sqlite: URL and {database} are given: give one"
+  | true, Option.none, true => .error both
   | false, Option.none, false =>
     if storeless then .ok (.none, rest)
     else .error s!"no store is given: run with --memory for the store in memory, \

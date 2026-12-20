@@ -57,7 +57,7 @@ def newestFirst (rows : List Post) (want : List Nat) : List Nat :=
     (·.id.toInt.toNat)
 
 /-- A response's body as text. -/
-def body (r : Http.Response) : String := text (some r)
+def body (r : Http.Response) : String := text r
 
 /-- A browser of the site at `origin`, served on `port`, that follows redirects. -/
 def browser (port : UInt16) : IO Browser := do
@@ -96,44 +96,69 @@ def once {α β : Type} (b : Browser) (route : Route α β) (a : α) (q : β) : 
 def sessionOf (b : Browser) : IO (List (String × String)) := do
   return ((← b.cookie sessionCookie).map ((sessionCookie, ·))).toList
 
-/-- A server's process. -/
-abbrev Process := IO.Process.Child { stdin := .null, stdout := .piped, stderr := .piped }
+/-- The command and its own environment. Each child starts in a fresh directory. -/
+structure Launch where
+  args : Array String
+  env : Array (String × Option String)
+  cmd : IO String := return (← IO.FS.realPath ".lake/build/bin/rookery").toString
+  timeout_ms : Nat := 60000
 
-/-- The port a server's first line says it serves on. -/
-def portOf (line : String) : Option UInt16 :=
-  ((line.trimAscii.toString.splitOn ":").getLast?.bind String.toNat?).map (·.toUInt16)
+inductive Startup where
+  | ready (port : UInt16)
+  | refused
+  | timedOut
+  deriving DecidableEq
 
-/-- The built binary, and an empty directory of its own to run it in, which holds no `.env`: a
-test's server reads its environment from the test alone. -/
-def binary : IO (String × System.FilePath) :=
-  return ((← IO.FS.realPath ".lake/build/bin/rookery").toString, ← IO.FS.createTempDir)
+/-- Only a complete listening line for a nonzero port signals readiness. EOF
+and invalid output are distinct from the absence of a line by the deadline. -/
+def startup : Option String → Startup
+  | none => .timedOut
+  | some line => Id.run do
+    unless line.startsWith "rookery listening on http://" && line.endsWith "\n" do return .refused
+    let some n := (line.trimAscii.toString.splitOn ":").getLast?.bind String.toNat? | return .refused
+    if 0 < n && n ≤ 65535 then return .ready n.toUInt16
+    return .refused
 
-/-- A test's server: the process, and the directory it runs in, removed when it stops. -/
-structure Server where
-  child : Process
-  dir : System.FilePath
+/-- Own the process through the callback. Start draining diagnostics before
+waiting for readiness. Keep the first line for assertions and discard the rest. -/
+private def withChild {α : Type} (launch : Launch)
+    (body : System.FilePath → Startup → String → Async α) : Async α := do
+  let cmd ← launch.cmd
+  let cwd ← IO.FS.createTempDir
+  try
+    let child ← IO.Process.spawn
+      { cmd, args := launch.args, env := launch.env, cwd
+        stdin := .piped, stdout := .piped, stderr := .piped }
+    let first ← IO.Promise.new
+    let drain ← IO.asTask (prio := .dedicated) do
+      first.resolve (← child.stderr.getLine)
+      repeat
+        if (← child.stderr.read 4096).isEmpty then break
+    let line ← IO.asTask (prio := .dedicated) child.stdout.getLine
+    try
+      let said ← Lanes.Async.within launch.timeout_ms (await line)
+      let state := startup (said.map (·.toOption.getD ""))
+      let diagnostic ← match state with
+        | .timedOut => pure ""
+        | _ => do pure ((← Lanes.Async.within 5000 (await first.result?)).join.getD "")
+      body cwd state diagnostic
+    finally
+      if (← child.tryWait).isNone then
+        child.kill
+        discard child.wait
+      discard <| await line
+      discard <| await drain
+  finally IO.FS.removeDirAll cwd
 
-/-- `rookery` started with `args` and `env`: the server, its port, and the first line it says on
-stderr; `none` when it says no port within a minute. -/
-def startProc (args : Array String) (env : Array (String × Option String)) :
-    Async (Option (Server × UInt16 × String)) := do
-  let (cmd, cwd) ← binary
-  let child : Process ← IO.Process.spawn
-    { cmd, args, env, cwd
-      stdin := .null, stdout := .piped, stderr := .piped }
-  let line ← IO.asTask (prio := .dedicated) child.stdout.getLine
-  let first ← IO.Promise.new
-  discard <| IO.asTask (prio := .dedicated) do
-    first.resolve (← child.stderr.getLine)
-    -- Drain stderr so the subprocess never blocks on a full pipe.
-    repeat
-      if (← child.stderr.getLine).isEmpty then break
-  let said ← Lanes.Async.within 60000 (await line)
-  match (said.bind (·.toOption)).bind portOf with
-  | some port =>
-    let how ← Lanes.Async.within 5000 (await first.result!)
-    return some (⟨child, cwd⟩, port, how.getD "")
-  | none => child.kill; discard child.wait; IO.FS.removeDirAll cwd; return none
+def startProc (args : Array String) (env : Array (String × Option String)) : Launch :=
+  { args, env }
+
+/-- The listening port and the first diagnostic, only after readiness. -/
+def withServer {α : Type} (launch : Launch) (body : UInt16 → String → Async α) :
+    Async (Option α) :=
+  withChild launch fun _ state first => do
+    let .ready port := state | return none
+    return some (← body port first)
 
 /-- The secrets every start of a test's server has, so that a restart reads the sessions and the
 passwords of the start before. -/
@@ -143,8 +168,7 @@ def secrets : Array (String × Option String) :=
 
 /-- `rookery` on the server `pg` names, as the test reaches it: its address, user, database,
 password and TLS mode. -/
-def startPg (pg : Postgres.Client.Config) (mem_kib : Nat := 1000) :
-    Async (Option (Server × UInt16 × String)) :=
+def startPg (pg : Postgres.Client.Config) (mem_kib : Nat := 1000) : Launch :=
   startProc #["0"]
     (secrets ++ #[("DATABASE_URL", none), ("PGHOST", some pg.host), ("PGPORT", some (toString pg.port)),
       ("PGUSER", some pg.conn.user), ("PGDATABASE", some pg.conn.database),
@@ -154,8 +178,7 @@ def startPg (pg : Postgres.Client.Config) (mem_kib : Nat := 1000) :
       ("ROOKERY_ARGON2_MEM_KIB", some (toString mem_kib)), ("ROOKERY_POSTS_PER_WINDOW", some "2")])
 
 /-- `rookery` on the SQLite file `dbPath`, under `secrets`. -/
-def startSqlite (dbPath : System.FilePath) (secrets : Array (String × Option String) := secrets) :
-    Async (Option (Server × UInt16 × String)) :=
+def startSqlite (dbPath : System.FilePath) (secrets : Array (String × Option String) := secrets) : Launch :=
   startProc #["0"]
     (secrets ++ #[("DATABASE_URL", some s!"sqlite:{dbPath}"), ("LANES_ORIGIN", some origin),
       ("ROOKERY_ARGON2_MEM_KIB", some "64"), ("ROOKERY_POSTS_PER_WINDOW", some "5"),
@@ -163,24 +186,57 @@ def startSqlite (dbPath : System.FilePath) (secrets : Array (String × Option St
 
 /-- What `rookery` says, and the code it ends with, when it does not start. -/
 def refusal (args : Array String) (env : Array (String × Option String)) : IO (UInt32 × String) := do
-  let (cmd, cwd) ← binary
-  let out ← IO.Process.output { cmd, args, env, cwd, stdin := .null }
-  IO.FS.removeDirAll cwd
-  return (out.exitCode, out.stderr)
+  let cmd ← IO.FS.realPath ".lake/build/bin/rookery"
+  let cwd ← IO.FS.createTempDir
+  try
+    let out ← IO.Process.output { cmd := cmd.toString, args, env, cwd, stdin := .null }
+    return (out.exitCode, out.stderr)
+  finally IO.FS.removeDirAll cwd
 
-/-- Kills the server (`SIGKILL`), and removes its directory. -/
-def stop (s : Server) : IO Unit := do
-  s.child.kill
-  discard s.child.wait
-  IO.FS.removeDirAll s.dir
+/-- Re-exec just the test driver to force pipe pressure or a server that never
+announces a port. Blocking on stdin lets the parent choose when to end it. -/
+def probe (mode : String) : IO UInt32 := do
+  if mode == "refuse" then
+    IO.eprintln "refused early"
+    return 1
+  if mode == "flood" then
+    IO.eprintln "first diagnostic"
+    let chunk := String.ofList (List.replicate 1024 'x')
+    for _ in [:2048] do IO.eprintln chunk
+    IO.println "rookery listening on http://127.0.0.1:12345"
+    (← IO.getStdout).flush
+  discard (← IO.getStdin).getLine
+  return 0
 
-/-- `body` of the port of the server `start` makes and the first line it said, the server stopped
-however `body` ends; `none` when it does not start. -/
-def withServer {α : Type} (start : Async (Option (Server × UInt16 × String)))
-    (body : UInt16 → String → Async α) : Async (Option α) := do
-  let some (server, port, said) ← start | return none
-  try return some (← body port said)
-  finally stop server
+private def lifecycle : Async (List (String × Bool)) := do
+  let launch (mode : String) : Launch := {
+    cmd := do pure (← IO.appPath).toString
+    args := #["--startup-probe", mode], env := #[]
+    timeout_ms := if mode == "silent" then 100 else 15000 }
+  let silent ← withChild (launch "silent") fun cwd result _ => pure (cwd, result)
+  let early ← withChild (launch "refuse") fun cwd result first => pure (cwd, result, first)
+  let observed ← IO.mkRef (none : Option (System.FilePath × Startup × String))
+  let threw ← try
+    withChild (launch "flood") fun cwd result first => do
+      observed.set (some (cwd, result, first))
+      throw (IO.userError "probe client stopped")
+    pure false
+  catch e => pure (toString e |>.contains "probe client stopped")
+  let some (dir, ready, first) ← observed.get | return [("startup probe ran", false)]
+  let silentExists ← silent.1.pathExists
+  let earlyExists ← early.1.pathExists
+  let clientExists ← dir.pathExists
+  return [
+    ("startup: a timeout reaps the child and removes its directory",
+      silent.2 == .timedOut && !silentExists),
+    ("startup: early EOF preserves the diagnostic and cleans up",
+      early.2 == (.refused, "refused early\n") && !earlyExists),
+    ("startup: two MiB on stderr before readiness cannot block the child",
+      ready == .ready 12345 && first == "first diagnostic\n"),
+    ("startup: a throwing client still releases the server and directory", threw && !clientExists),
+    ("startup: reject malformed, truncated and out-of-range announcements",
+      ["error:123\n", "rookery listening on http://host:1", "rookery listening on http://host:0\n",
+       "rookery listening on http://host:65537\n"].all fun s => startup (some s) == .refused) ]
 
 /-- The numbers of the posts a page shows, in its order: the `id` attribute of each `article`. -/
 def ids (page : String) : List Nat :=
@@ -212,7 +268,7 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
   let some pepper := s.pepper | return [("live (memory): the test's pepper is read", false)]
   let settings := Serve.settings s ⟨key, pepper⟩ origin
   let srv ← App.start (writes s.config) (Web.router settings)
-    (mem.store RookeryDb RookeryError (Serve.app s ⟨key, pepper⟩).liveTables)
+    (mem.store RookeryDb RookeryError (Serve.app s).liveTables)
     { host := "127.0.0.1", port := 0, cores := 1, poll_ms := 20 }
     (Serve.routerOptions settings
       { announcements := some { listen := mem.listen }, metrics := counts.metrics })
@@ -258,7 +314,7 @@ def runEmbedded (dir : System.FilePath) : IO (List (String × Bool)) := Lanes.bl
   let given : Environment.Vars :=
     [("ROOKERY_KEY", "rookery-live-test-key, thirty-two bytes or more"),
      ("ROOKERY_PEPPER", "rookery-live-test-pepper, thirty-two bytes or more")]
-  return [
+  return (← lifecycle) ++ [
     ("live (memory): PRG + flash + timeline over Site.serve",
       memUp && shows memPosted "Posted #" && shows memTimeline "hello memory"),
     ("live (sqlite): signup and a PRG post", first.any fun (up, posted) => up && shows posted "Posted #"),

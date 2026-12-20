@@ -12,7 +12,7 @@ open Lanes
 
 /-- `counter` as `App.run` serves it under `s`, with no database driver: `Main` adds them. -/
 def app (s : Setup) : App.Config CounterDb CounterError Cmd :=
-  { name := "counter", migrations, writes := writes s.config, router := Web.router
+  { name := "counter", migrations, toDefinition := Web.application s.config
     env := some s.env }
 
 end Counter.Serve

@@ -15,6 +15,11 @@ namespace Shelf
 
 open Lanes Lanes.Db Lanes.Db.DbM
 
+/-- The session table and the expiry rules shared by requests and cleanup. -/
+def Config.sessionTable (config : Config) : Auth.Rows.Sessions.Bound ShelfDb where
+  limits := config.sessions
+  ref := ShelfDb.sessionsRef
+
 /-- Whether `email` is an address at `domain`, letters in any case. -/
 def atDomain (email domain : String) : Bool :=
   match email.toLower.splitOn "@" with
@@ -268,6 +273,6 @@ def writes (config : Config) : App.Writes ShelfDb ShelfError ShelfCmd where
   workers := [deleteWorker config]
   prunes := [Auth.Rows.OAuthStates.pruneTask ShelfDb.oauthStatesRef,
     { name := "prune.uploads", retention_ms := pendingRetention_ms config, run := prunePending },
-    Auth.Rows.Sessions.pruneTask config.sessions ShelfDb.sessionsRef]
+    config.sessionTable.pruneTask]
 
 end Shelf

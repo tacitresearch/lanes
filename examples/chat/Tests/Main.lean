@@ -114,7 +114,7 @@ def front : IO (List (String × Bool)) :=
           page home0 (·.elements "script" |>.any (·.attr? "src" == some Http.Live.scriptAsset.url))),
         ("chat: GET / sends the router's security headers",
           home0.header? "x-content-type-options" == some "nosniff"),
-        ("chat: GET /style.css serves the stylesheet", css.status == 200 && shows (text css) "#lines"),
+        ("chat: GET /style.css serves the stylesheet", css.status == 200 && shows css "#lines"),
         ("chat: GET / links the stylesheet",
           page home0 (·.elements "link" |>.any (·.attr? "href" == some Web.stylesheet.url))),
         ("chat: GET / loads the htmx the router serves",
@@ -134,20 +134,20 @@ def front : IO (List (String × Bool)) :=
         ("chat: the page after an htmx POST /say shows both lines",
           linesOf afterHtmx [(Web.lineId (lid 1), "hi"), (Web.lineId (lid 2), "hello")]),
         ("chat: an empty line by htmx is refused 422 with why",
-          emptyBad.status == 422 && shows (text emptyBad) "a line must not be empty"),
+          emptyBad.status == 422 && shows emptyBad "a line must not be empty"),
         ("chat: an empty line by htmx is answered the form alone", formAlone emptyBad),
         ("chat: a form posted with no line is refused 422 with why",
-          missingFormField.status == 422 && shows (text missingFormField) "a line must not be empty"),
+          missingFormField.status == 422 && shows missingFormField "a line must not be empty"),
         ("chat: a form posted with no line is answered the whole page", wholePage missingFormField),
         ("chat: a line past line_max is refused 422 with why",
-          longBad.status == 422 && shows (text longBad) s!"a line is at most {line_max} bytes"),
+          longBad.status == 422 && shows longBad s!"a line is at most {line_max} bytes"),
         ("chat: a line on two lines is refused 422 with why",
-          multiBad.status == 422 && shows (text multiBad) "a line must be on one line"),
+          multiBad.status == 422 && shows multiBad "a line must be on one line"),
         ("chat: a refused text with a line break is not given back in the field, which would drop it",
           page multiBad (·.byId Web.fieldId |>.any (·.attr? "value" == some ""))
-            && !shows (text multiBad) "a\nb"),
+            && !shows multiBad "a\nb"),
         ("chat: a line refused to htmx reads nothing: it is answered 422 with why while the store fails reads",
-          htmxReadsFail.status == 422 && shows (text htmxReadsFail) "a line must not be empty"),
+          htmxReadsFail.status == 422 && shows htmxReadsFail "a line must not be empty"),
         ("chat: POST /say from another origin is refused with 403", crossOrigin.status == 403),
         ("chat: POST /say with no Origin is refused with 403", noOrigin.status == 403),
         ("chat: GET /say is answered 405", wrongMethod.status == 405),
@@ -178,10 +178,10 @@ def noIdLeft : IO (List (String × Bool)) :=
     let stored ← peek fun lb => lb.db.lines.size
     return [
       ("chat: a room with no id left refuses a form's line 422 with why",
-        plain.status == 422 && shows (text plain) "the room has no id left for a line"),
+        plain.status == 422 && shows plain "the room has no id left for a line"),
       ("chat: a room with no id left answers a form's line on the whole page", wholePage plain),
       ("chat: a room with no id left refuses an htmx line 422 with why",
-        htmx.status == 422 && shows (text htmx) "the room has no id left for a line"),
+        htmx.status == 422 && shows htmx "the room has no id left for a line"),
       ("chat: a room with no id left answers an htmx line the form alone", formAlone htmx),
       ("chat: a room with no id left stores nothing", stored == 1) ]
 
@@ -325,27 +325,15 @@ def onPostgres : IO (List (String × Bool)) :=
 /-- `App.run` of `Serve.app`, the configuration `main` runs, in memory: it starts with no store
 but memory, says a line, and shows it. -/
 def served : IO (List (String × Bool)) := do
-  let answers ← IO.mkRef (none : Option (Http.Response × Http.Response))
-  -- An error escaping a fetch ends the run as failed checks, not the whole `lake test`.
-  let exit ← try
-      App.run
-        { app with
-          waitForStop := some fun srv => do
-            try
-              let said ← say srv.port "served"
-              answers.set (some (said, ← Http.Client.fetch srv.port getHome))
-            finally Lanes.block srv.stop }
-        ["--memory", "0"]
-    catch e => do
-      IO.eprintln s!"chat served: {e}"
-      pure 1
-  let answers ← answers.get
-  return [
-    ("chat: Serve.app, as main runs it, serves --memory and stops with 0",
-      exit == 0 && answers.isSome),
-    ("chat: Serve.app, as main runs it, answers a line said 303",
-      answers.any (·.1.status == 303)),
-    ("chat: Serve.app, as main runs it, shows the line said", answers.any (showsLine ·.2 "served")) ]
+  let result ← Testing.withApp app ["--memory", "0"] fun port => do
+    let said ← say port "served"
+    return (said, ← Http.Client.fetch port getHome)
+  match result with
+  | .error why => return [(why, false)]
+  | .ok (said, home) => return [
+    ("chat: Serve.app, as main runs it, serves --memory and stops with 0", home.status == 200),
+    ("chat: Serve.app, as main runs it, answers a line said 303", said.status == 303),
+    ("chat: Serve.app, as main runs it, shows the line said", showsLine home "served") ]
 
 /-- The proofs built, then the tests, then the model checks and the searches (D7), each when its
 turn comes. -/

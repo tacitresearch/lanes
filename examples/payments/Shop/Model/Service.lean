@@ -20,19 +20,16 @@ def stripe (maxDeliveries : Nat := 1) :
     Lanes.Model.Rpc.Server Held (Outside.Idempotent.Keyed Jobs.Run Charge) Stripe.Answer Event :=
   (Outside.Resource.keyedServer Stripe.lifecycle maxDeliveries).read Stripe.Answer.modelled
 
-/-- The shop as `Check.Service.model` runs it: `workers` charge workers (`Shop.chargeWorker`, the
-worker of `Shop.writes`) beside the shop's own tasks `front` and the payment service. -/
+/-- A workload specifies tasks, replies and fault budgets. The shop supplies
+the worker and the payment service. -/
+abbrev ChargeScenario (F : Type) := Lease.Scenario F Held Stripe.Answer Event
+
 def service {F R : Type} (config : Config)
-    (front : F → Workflow ShopDb ShopError (Lease.Call Charge) Stripe.Answer R) (workers : Nat)
-    (answers : Held → Nat → List Stripe.Answer) (todo : List F := [])
-    (events : Held → List (Event × List F) := fun _ => []) (faults : Service.Faults := {})
-    (maxDeliveries : Nat := 1) (idleRounds : Bool := false)
-    (tasks_max : Nat := todo.length + workers * (config.jobs.batch_max + 1)) :
+    (front : F → Workflow ShopDb ShopError (Lease.Call Charge) Stripe.Answer R)
+    (scenario : ChargeScenario F) (maxDeliveries : Nat := 1) :
     Service.Setup (F ⊕ Lease.Of Charge) ShopDb ShopError (Lease.Call Charge) Stripe.Answer
       (R ⊕ Lease.Result Charge) Held Event :=
-  Lease.beside (chargeWorker config).queue front workers (chargeWorker config).lease
-    (chargeWorker config).onEnd ShopDb.empty (stripe maxDeliveries) answers todo events faults
-    idleRounds tasks_max (chargeWorker config).onAnswer
+  Lease.besideWorker (chargeWorker config) front ShopDb.empty (stripe maxDeliveries) scenario
 
 /-- The shop's routes as tasks: what `Web.router` decides, its commands run by `cmdHandler`. -/
 def routes :
@@ -53,7 +50,7 @@ namespace State
 variable {F R : Type}
 
 /-- The orders stored. -/
-def orders (s : State F R) : List Order := s.db.orders.entries.map (·.2)
+def orders (s : State F R) : List Order := s.db.orders.rows
 
 /-- The jobs of the outbox of charges. -/
 def jobs (s : State F R) : List (Jobs.Job Charge) := Lease.jobs ShopDb.chargesQueue s.db

@@ -20,19 +20,20 @@ Commands (the top-level write transactions):
 - No reached definition changes or drops rows in a migration.
 
 ## 3. Routes
+Cache policies describe the mounted routes. Credentials or the response can restrict storage further.
 - `Site.Web.exportRouter` (`Site/Web.lean`)
-  - GET `/` (`home`): anonymous
-  - GET `/about` (`about`): anonymous
-  - GET `/posts/:any` (`post`): anonymous
-  - GET `/style.css` (`assets`): anonymous
+  - GET `/` (`home`): anonymous, cache headers left to handler
+  - GET `/about` (`about`): anonymous, cache headers left to handler
+  - GET `/posts/:any` (`post`): anonymous, cache headers left to handler
+  - GET `/style.css` (`assets`): anonymous, cache headers left to handler
   - Auth scheme in `Site.Web.exportRouter`: none (no request is logged in)
   - Process memory: none
 - `Site.Web.router` (`Site/Web.lean`)
-  - GET `/` (`home`): anonymous
-  - GET `/about` (`about`): anonymous
-  - GET `/posts/:any` (`post`): anonymous
-  - POST `/theme` (`theme`): anonymous, CSRF checked
-  - GET `/style.css` (`assets`): anonymous
+  - GET `/` (`home`): anonymous, cache policy `public, max-age=60, s-maxage=600`
+  - GET `/about` (`about`): anonymous, cache policy `public, max-age=60, s-maxage=600`
+  - GET `/posts/:any` (`post`): anonymous, cache policy `public, max-age=60, s-maxage=600`
+  - POST `/theme` (`theme`): anonymous, CSRF checked, cache policy `public, max-age=60, s-maxage=600`
+  - GET `/style.css` (`assets`): anonymous, cache headers left to handler
   - Auth scheme in `Site.Web.subRouter`: none (no request is logged in)
   - Process memory: none
 
@@ -120,5 +121,6 @@ Sections 4 and 5 print with the notation of Lean and Lanes only.
 - Wall clock and randomness
 - Writing log lines
 - Reading the environment
+- Shared application configuration and public GET snapshots
 - The HTTP wire format
 - The template macro

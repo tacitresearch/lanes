@@ -13,5 +13,4 @@ open Lanes Shelf
 
 def main (args : List String) : IO UInt32 := do
   let s ← Environment.load setup "shelf" args
-  let some signIn ← Serve.signIn s args | return 1
-  App.run { Serve.app s signIn with stores := [Postgres.App.store, Sqlite.App.store] } args
+  App.run { Serve.app s with stores := [Postgres.App.store, Sqlite.App.store] } args

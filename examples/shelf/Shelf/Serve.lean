@@ -4,7 +4,7 @@ import Lanes.Services.Oidc
 
 /-!
 The shelf served: what `main` builds from its `Setup` at a public origin (`Setup.settings`,
-`Setup.signIn`), what it runs (`Serve.app`, with the sign-in `Serve.signIn` starts), and the calls its routes
+`Setup.signIn`), what it runs (`Serve.app`, with the sign-in `Serve.prepare` starts), and the calls its routes
 make, performed (`performCall`): the store's `HEAD` and the sign-in's token exchange.
 -/
 
@@ -46,10 +46,6 @@ def performCall (s : Setup) (signIn : OAuth.SignIn)
     | .answer r => return .answer (.oauth r)
     | .unknown => return .unknown
 
-/-- The server the shelf listens as: `App.serverConfig`. `Serve.app` runs on it, and `Serve.signIn`
-works out the public origin of it, so the two cannot differ. -/
-def Serve.server : ServerConfig := App.serverConfig
-
 /-- Perform one S3 `DELETE` attempt for `call.work.file` within `deadline_ms`. -/
 def deletePerform (s : Setup) :
     Db.Lease.Call DeleteJob → Nat → Async (Rpc.Reply S3.Answer) :=
@@ -65,33 +61,27 @@ workers. -/
 def Serve.workers (s : Setup) : List (App.BoundWorker ShelfDb ShelfError) :=
   [{ worker := deleteWorker s.config, call := deletePerform s }]
 
-/-- The shelf as `App.run` serves it on `Serve.server`, its sign-in started (`signIn`), with no
-database driver (`Main` adds them): one `Config`, the setup's, for its writes, its delete worker
-and its router. -/
-def Serve.app (s : Setup) (signIn : OAuth.SignIn) :
-    App.Config ShelfDb ShelfError ShelfCmd ShelfCall ShelfReply :=
-  { name := "shelf"
-    migrations
-    writes := writes s.config
-    workers := Serve.workers s
-    router := fun origin => router s.config (s.settings origin) signIn.config
-    call := performCall s signIn
-    server := Serve.server
-    env := some s.env }
+/-- Bind OAuth redirects and request checks to one resolved origin. A worker
+never initializes the sign-in provider. -/
+def Serve.prepare (s : Setup) (ctx : App.OptionsContext) : App.Preparation ShelfDb ShelfError ShelfCmd :=
+  match ctx.origin with
+  | none => .ready {}
+  | some origin =>
+    let signIn := s.signIn origin
+    let warn := s.config.members.isEmpty
+    { Resource := OAuth.SignIn
+      acquire := do
+        if warn then
+          IO.eprintln "shelf: SHELF_MEMBERS is not set: no one can sign in until it lists addresses or @domains"
+        return .ok (← OAuth.SignIn.start signIn)
+      handlers := fun client =>
+        { C := ShelfCall, A := ShelfReply
+          router := router s.config (s.settings origin) signIn
+          call := performCall s client } }
 
-/-- The sign-in `Serve.app` takes, started at the public origin `App.run` serves at with `args`
-(`App.publicOrigin` of `Serve.server`), so that each provider redirects to the callback the router
-serves. Says on stderr when no one can sign in (`Config.members` is empty), and why the shelf does
-not start, which is then `none`. -/
-def Serve.signIn (s : Setup) (args : List String) : IO (Option OAuth.SignIn) := do
-  match App.publicOrigin Serve.server s.env args with
-  | .error why =>
-    IO.eprintln s!"shelf: not started: {why}"
-    return none
-  | .ok origin =>
-    if s.config.members.isEmpty then
-      IO.eprintln "shelf: SHELF_MEMBERS is not set: no one can sign in until it lists \
-        addresses or @domains"
-    return some (← OAuth.SignIn.start (s.signIn origin))
+/-- Identical writes and deletion worker in both modes. -/
+def Serve.app (s : Setup) : App.Config ShelfDb ShelfError ShelfCmd :=
+  { name := "shelf", migrations, writes := writes s.config, workers := Serve.workers s
+    prepare := some (Serve.prepare s), env := some s.env }
 
 end Shelf

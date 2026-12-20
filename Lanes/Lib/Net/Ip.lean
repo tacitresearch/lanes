@@ -720,6 +720,13 @@ theorem clientKey_other_net {n m : Fin (2 ^ 128)} (hnet : n.val / 2 ^ 64 ≠ m.v
       simp only [Addr.clientKey, h, h', ↓reduceIte, Addr.v6.injEq, Fin.mk.injEq]
       omega
 
+/-- A stable text key for client limits. IPv4 includes mapped addresses. IPv6 networks
+carry an explicit prefix length so they cannot be mistaken for an individual host. -/
+def Addr.clientKeyText (addr : Addr) : String :=
+  match addr.clientKey with
+  | .v4 a => print (.v4 a)
+  | .v6 net => print (.v6 net) ++ "/64"
+
 /-! ### Canonical conversions (`Std.Net.IPAddr` and big-endian `ByteArray`) -/
 
 def Addr.toBytes : Addr → ByteArray

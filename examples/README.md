@@ -24,6 +24,9 @@ when the committed file is not what the built binary prints.
 
 | Feature | Where to see it |
 | --- | --- |
+| S3 read-through cache, circuit breaker and a service model with a clock | [`mirror`](mirror/README.md) |
+| Typed cache policy inherited from the sub-router, with credential handling and ETags | [`site`](site/Site/Web.lean) |
+| Shared public snapshots across server loops | [Live server tests](../LanesTests/CoresLive.lean) |
 | Store-less site, AEAD cookie session state (`Auth.Box`), static assets, `--export` static HTML (`App.Writes.unit`, `Db.Choice.none`) | `site` |
 | `lanes_data schema`, startup catalog check | `counter`, `chat`, `shelf`, `payments`, `rookery` |
 | `live table` | `counter`, `chat`, `rookery` |

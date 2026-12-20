@@ -48,19 +48,6 @@ def bucketAnswers (d : BucketState) (id : Nat) : List MirrorReply :=
 /-- The mirror writes nothing. -/
 abbrev writes : App.Writes Unit Empty Db.NoCmd := App.Writes.unit
 
-/-- `bucket` as `Service.ofApp` calls it: a route's call is the bucket's; the mirror has no
-workers to call it. -/
-def appBucket (files : List (String × ByteArray)) :
-    Model.Rpc.Server BucketState (Service.AppCall writes MirrorCall)
-      (Service.AppReply writes MirrorReply) Empty where
-  init := (bucket files).init
-  receive d c := match c.request with
-    | .route q => (bucket files).receive d ⟨c.id, c.deadline_ms, q⟩
-    | .worker .. => d
-  answer d id
-    | .route a => (bucket files).answer d id a
-    | .worker .. => none
-
 /-- What the model check reads off an answer: its status, its bytes, and whether the cache served
 it (`x-mirror-cache`). -/
 structure Answered where
@@ -73,10 +60,7 @@ instance : Repr Answered where
   reprPrec a _ := s!"⟨{a.status}, {a.body.size} bytes, {a.cache}⟩"
 
 def Answered.of (r : Http.Response) : Answered :=
-  ⟨r.status, r.body, r.headers.lookup "x-mirror-cache"⟩
-
-/-- `GET /f/<name>`. -/
-def get (name : String) : Http.Request := { method := .get, path := ["f", name] }
+  ⟨r.status, r.body, r.header? "x-mirror-cache"⟩
 
 /-- The bytes of `text`. -/
 def bytes (text : String) : ByteArray := text.toUTF8
@@ -87,9 +71,12 @@ with the clock moving to each time of `ticks` (none by default: every request ar
 def service (files : List (String × ByteArray)) (requests : List Http.Request)
     (instances : Nat := 1) (faults : Service.Faults := {}) (cfg : MemConfig := memConfig)
     (ticks : List Nat := []) :=
-  Service.ofApp writes router () requests Answered.of
-    { faults, instances, clock := fun _ _ => ticks } (appBucket files)
-    (fun d id => (bucketAnswers d id).map .route) (memory cfg)
+  let app := application cfg
+  let mem : Mem MemOp MemState := app.memory.mem
+  let outside := Service.routeOnly writes (bucket files) bucketAnswers
+  Service.ofApp writes (app.router "") () requests Answered.of
+    { faults, instances, clock := fun _ _ => ticks }
+    outside.server outside.answers mem
 
 /-- The times a model check's clock moves to, for `cfg`: past every entry the cache holds from 0
 (`ttl_ms`), and from there past a breaker opened by a call from that time (`get_ms + open_ms`
@@ -106,9 +93,9 @@ def answered (s : State) : List Answered :=
   s.results.filterMap fun | (_, .response a) => some a | _ => none
 
 /-- The answers given so far, each with the name its request asked for. -/
-def answeredFor (s : State) : List (String × Answered) :=
+def answeredFor (s : State) : List (Option String × Answered) :=
   s.results.filterMap fun
-    | (.request req, .response a) => some (req.path.getLast?.getD "", a)
+    | (.request req, .response a) => some ((Routes.file.matchPath? req.path).map (·.text), a)
     | _ => none
 
 /-- Whether the request answered `a` called the bucket: all but a file the cache served and a
@@ -128,7 +115,7 @@ def safety (requests : Nat) : List (Check.Property State) :=
   [ .always "every file served holds bytes a put sent to the bucket under its name" fun s =>
       (answeredFor s).all fun (name, a) =>
         a.status != 200 || s.outside.sent.any fun (n, body) =>
-          n == name && body == a.body,
+          some n == name && body == a.body,
     .always "the calls are never more than the requests not served from the cache nor refused"
       fun s => s.nextCall + ((answered s).filter (!·.called)).length ≤ requests,
     .always "once every request is answered, the calls are as many as the requests answered from \

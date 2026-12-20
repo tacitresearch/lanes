@@ -107,10 +107,6 @@ private theorem cmd_preserves_dbHeld (config : Config) {held : List S3.Key} {β 
       refine ShelfDb.deletesQueue.wp_enqueueWithId _ _ _ m _ ?_ ?_
       · dsimp only; intro _ _; exact hstep
       · intro _ _; exact hstep
-  case claimOAuthState state expires_ms =>
-    unfold cmdHandler
-    db_wp
-    exact ⟨hkeyed, hheld⟩
   case openSession who at_s =>
     unfold cmdHandler openSession
     db_wp
@@ -119,6 +115,11 @@ private theorem cmd_preserves_dbHeld (config : Config) {held : List S3.Key} {β 
     · trivial
   case closeSession sid =>
     unfold cmdHandler closeSession
+    db_wp
+    exact ⟨hkeyed, hheld⟩
+
+  all_goals
+    unfold cmdHandler
     db_wp
     exact ⟨hkeyed, hheld⟩
 
@@ -146,22 +147,17 @@ private theorem pruneSessions_preserves_dbHeld (held : List S3.Key) (cutoff_ms :
 
 /-! ## Workflow and route discipline -/
 
-/-- A workflow only commits a transaction that preserves `DbHeld held'` for every superset `held'`
-of `held`, advancing `held` only when a `head key` call is answered `.head (.stored _)`. -/
-def StoredHeld {R : Type} (held : List S3.Key) :
-    Workflow ShelfDb ShelfError StoreCall StoreAnswer R → Prop
-  | .done _ => True
-  | .query _ k => ∀ o, StoredHeld held (k o)
-  | .watch _ k => ∀ o, StoredHeld held (k o)
-  | .txn c k =>
-      (∀ held', (∀ x ∈ held, x ∈ held') → c.Preserves (DbHeld held')) ∧
-      ∀ o, StoredHeld held (k o)
-  | .call req _ k =>
-      ∀ reply : Model.Rpc.Reply StoreAnswer,
-        match req, reply with
-        | some (.head key), .answer (.head (.stored _)) =>
-            StoredHeld (ObjectStore.insertNew key held) (k reply)
-        | _, _ => StoredHeld held (k reply)
+/-- The model can add a key to the evidence only on a successful HEAD for that key. -/
+def storeEvidence (held : List S3.Key) (req : StoreCall) (reply : Model.Rpc.Reply StoreAnswer) :=
+  match req, reply with
+  | some (.head key), .answer (.head (.stored _)) => ObjectStore.insertNew key held
+  | _, _ => held
+
+/-- Each transaction must preserve `DbHeld` for every superset of the evidence so far. -/
+abbrev StoredHeld {R : Type} (held : List S3.Key) :
+    Workflow ShelfDb ShelfError StoreCall StoreAnswer R → Prop :=
+  Service.TransactionsAfter
+    (fun hs c => ∀ hs', (∀ x ∈ hs, x ∈ hs') → c.Preserves (DbHeld hs')) storeEvidence held
 
 private theorem StoredHeld.mono {R : Type} {held held' : List S3.Key}
     (hsub : ∀ x ∈ held, x ∈ held') :
@@ -187,7 +183,7 @@ private theorem StoredHeld.mono {R : Type} {held held' : List S3.Key}
             | stored _ =>
               first
                 | exact StoredHeld.mono (fun x hx => by
-                    rw [ObjectStore.mem_insertNew] at hx ⊢
+                    simp only [storeEvidence, ObjectStore.mem_insertNew] at hx ⊢
                     exact hx.imp id (hsub x)) hr
                 | exact StoredHeld.mono hsub hr
             | missing => exact StoredHeld.mono hsub hr
@@ -198,134 +194,37 @@ private abbrev ShelfRouteM :=
   RouteM.Of ShelfDb ShelfError ShelfCmd Web.ShelfCall Web.ShelfReply Mem.None
     (RouteResult ShelfDb ShelfError ShelfCmd Web.ShelfCall Web.ShelfReply)
 
+/-- Only a stored HEAD for this file adds evidence a later command can use. -/
+private def afterReply (held : List S3.Key) (req : Web.ShelfCall)
+    (reply : Model.Rpc.Reply Web.ShelfReply) : List S3.Key :=
+  match req, reply with
+  | .head file, .answer (.head (.stored _)) => ObjectStore.insertNew (Web.objectKey file) held
+  | _, _ => held
+
 /-- Route-level counterpart of `StoredHeld`: every `ShelfCmd.seen _ file (.stored _)` is preceded
 by a `ShelfCall.head file` answered `.head (.stored _)`, and the route returns a plain response or
 chunked stream (not a pull stream or WebSocket). -/
-private def RouteStoredHeld (held : List S3.Key) : ShelfRouteM → Prop
-  | .done (.response _) => True
-  | .done (.stream ..) => True
-  | .done (.streamPull ..) => False
-  | .done (.ws ..) => False
-  | .query _ k => ∀ o, RouteStoredHeld held (k o)
-  | .watch _ k => ∀ o, RouteStoredHeld held (k o)
-  | .txn c k => c.AllowedWith held ∧ ∀ o, RouteStoredHeld held (k o)
-  | .call req _ k =>
-      ∀ reply : Model.Rpc.Reply Web.ShelfReply,
-        match req, reply with
-        | .head file, .answer (.head (.stored _)) =>
-            RouteStoredHeld (ObjectStore.insertNew (Web.objectKey file) held) (k reply)
-        | _, _ => RouteStoredHeld held (k reply)
-  | .offload (.liveToken ..) k => ∀ tok, RouteStoredHeld held (k tok)
-  | .offload (.randomBytes _) k => ∀ b, RouteStoredHeld held (k b)
-  | .offload (.compute f) k => RouteStoredHeld held (k (f ()))
+private abbrev RouteStoredHeld (held : List S3.Key) : ShelfRouteM → Prop :=
+  Service.CommandsAfter ShelfCmd.AllowedWith afterReply held
 
-private theorem RouteStoredHeld.mapResponse {held : List S3.Key} (f : Response → Response)
-    {p : ShelfRouteM} (h : RouteStoredHeld held p) : RouteStoredHeld held (p.mapResponse f) := by
-  induction p generalizing held with
-  | done res => cases res <;> exact h
-  | query _ _ ih => exact fun o => ih o (h o)
-  | watch _ _ ih => exact fun o => ih o (h o)
-  | txn _ _ ih => exact ⟨h.1, fun o => ih o (h.2 o)⟩
-  | call req _ _ ih =>
-    intro reply
-    have hr := h reply
+private theorem RouteStoredHeld.toWorkflow {R : Type} (config : Config) (observe : Response → R)
+    {held : List S3.Key} {p : ShelfRouteM} (h : RouteStoredHeld held p) :
+    StoredHeld held ((routes config).task observe p) := by
+  refine Service.CommandsAfter.toWorkflow (routes config) observe ?_ ?_ h
+  · intro β hs c hc hs' hsub
+    apply cmd_preserves_dbHeld config c
+    cases c with
+    | seen _ file hd => cases hd with
+      | stored _ => exact hsub _ hc
+      | missing => trivial
+    | _ => trivial
+  · intro hs req reply
     cases req <;> cases reply with
-    | unknown => exact ih .unknown hr
-    | answer a =>
-      cases a with
-      | head hd => cases hd <;> exact ih _ hr
-      | oauth _ => exact ih _ hr
-  | offload op _ ih =>
-    cases op with
-    | liveToken _ _ _ => exact fun tok => ih tok (h tok)
-    | randomBytes _ => exact fun b => ih b (h b)
-    | compute _ => exact ih _ h
-    | mem op => exact nomatch op
-
-private theorem RouteStoredHeld.toWorkflow {R : Type} (config : Config) (observe : Response → R) :
-    ∀ {held : List S3.Key} (p : ShelfRouteM) (ds : List ByteArray),
-      RouteStoredHeld held p →
-      StoredHeld held ((routes config).foldGo (fun res _ => (routes config).finishResult observe res) p ds)
-  | _, .done (.response _), _, _ => trivial
-  | _, .done (.stream ..), _, _ => trivial
-  | _, .done (.streamPull ..), _, h => False.elim h
-  | _, .done (.ws ..), _, h => False.elim h
-  | _, .query _ k, ds, h => fun o => RouteStoredHeld.toWorkflow config observe (k o) ds (h o)
-  | _, .watch _ k, ds, h => fun o => RouteStoredHeld.toWorkflow config observe (k o) ds (h o)
-  | held, .txn c k, ds, ⟨hc, hk⟩ =>
-      ⟨fun held' hsub => cmd_preserves_dbHeld config c (by
-          cases c with
-          | seen _ file hd => cases hd with
-            | stored _ => exact hsub _ hc
-            | missing => trivial
-          | _ => trivial),
-       fun o => RouteStoredHeld.toWorkflow config observe (k o) ds (hk o)⟩
-  | held, .call req _ k, ds, h => fun reply => by
-      cases req with
-      | head file =>
-        cases reply with
-        | unknown => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-        | answer a =>
-          cases a with
-          | head hd =>
-            cases hd with
-            | stored bytes =>
-              exact RouteStoredHeld.toWorkflow config observe (k (.answer (.head (.stored bytes)))) ds
-                (h (.answer (.head (.stored bytes))))
-            | missing =>
-              exact RouteStoredHeld.toWorkflow config observe (k (.answer (.head .missing))) ds
-                (h (.answer (.head .missing)))
-          | stored => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-          | deleted => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-          | refused => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-      | oauth c =>
-        cases reply with
-        | unknown => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-        | answer a =>
-          cases a with
-          | head hd => exact RouteStoredHeld.toWorkflow config observe (k (.answer (.head hd))) ds (h (.answer (.head hd)))
-          | stored => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-          | deleted => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-          | refused => exact RouteStoredHeld.toWorkflow config observe (k .unknown) ds (h .unknown)
-  | _, .offload (.liveToken _ _ _) k, ds, h => RouteStoredHeld.toWorkflow config observe (k _) ds (h _)
-  | _, .offload (.randomBytes n) k, ds, h =>
-      RouteStoredHeld.toWorkflow config observe (k (Service.Routes.drawNext n ds).1)
-        (Service.Routes.drawNext n ds).2 (h (Service.Routes.drawNext n ds).1)
-  | _, .offload (.compute f) k, ds, h => RouteStoredHeld.toWorkflow config observe (k (f ())) ds h
-
-private theorem RouteStoredHeld.of_read {held : List S3.Key}
-    (fmt : Request → Nat → String → Response) (req : Request)
-    (m : ReadHandlerM.Of ShelfDb ShelfError Web.ShelfCall Web.ShelfReply Mem.None Response) :
-    RouteStoredHeld held
-      ((HandlerM.answer (Cmd := ShelfCmd) fmt req m).mapCmd (fun c => nomatch c)) := by
-  rw [HandlerM.answer_eq]
-  suffices ∀ (e : Effects) (held : List S3.Key)
-      (p : RouteM.Of ShelfDb ShelfError NoCmd Web.ShelfCall Web.ShelfReply Mem.None
-        (Except StoreFault Response)),
-      RouteStoredHeld held
-        ((HandlerM.bindFrom e p fun e' r => .done (HandlerM.answered fmt req e' r)).mapCmd
-          (fun c => nomatch c)) from
-    this .clean held (HandlerM.run m)
-  intro e held p
-  induction p generalizing e held with
-  | done a => cases a <;> trivial
-  | query _ _ ih => exact fun o => ih o e held
-  | watch _ _ ih => exact fun o => ih o e held
-  | txn c _ => exact nomatch c
-  | call req' _ _ ih =>
-    intro reply
-    cases req' <;> cases reply with
-    | unknown => exact ih .unknown _ held
-    | answer a =>
-      cases a with
-      | head hd => cases hd <;> exact ih _ _ _
-      | oauth _ => exact ih _ _ held
-  | offload op _ ih =>
-    cases op with
-    | liveToken _ _ _ => exact fun tok => ih tok e held
-    | randomBytes _ => exact fun b => ih b e held
-    | compute _ => exact ih _ e held
-    | mem op => exact nomatch op
+    | unknown => rfl
+    | answer answer =>
+      cases answer with
+      | head hd => cases hd <;> rfl
+      | stored | deleted | refused => rfl
 
 /-- Every endpoint of `shelfSub` satisfies `RouteStoredHeld []`. -/
 private theorem shelfSub_storedHeld (config : Config) (s : Web.Settings) :
@@ -335,19 +234,19 @@ private theorem shelfSub_storedHeld (config : Config) (s : Web.Settings) :
   simp only [Web.shelfSub, List.forall_mem_cons, List.not_mem_nil, false_implies,
     implies_true, and_true]
   and_intros <;> intro r fn ctx auth hm
-  · -- home (read)
-    exact Endpoint.read_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
-      fun _ _ _ _ => RouteStoredHeld.of_read _ _ _
-  · -- upload (read)
-    exact Endpoint.read_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
-      fun _ _ _ _ => RouteStoredHeld.of_read _ _ _
-  · -- begin (write)
-    exact Endpoint.write_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
-      fun _ _ _ _ => by
-        dsimp only
-        simp only [HandlerM.answer_eq_answerAfter, HandlerM.bind_eq_andThen,
-          HandlerM.answerAfter_andThen_cmd, HandlerM.answerAfter_pure]
-        exact ⟨trivial, fun o => by cases o <;> trivial⟩
+  -- Reads and static responses add no command. Ordinary writes must establish
+  -- AllowedWith directly. Only the uploaded handler uses evidence from a HEAD.
+  all_goals first
+    | exact Endpoint.read_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
+        fun _ _ _ _ => Service.CommandsAfter.of_read _ _ _
+    | exact Endpoint.static_holds _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
+    | exact Endpoint.write_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
+        fun _ _ _ _ => by
+          try unfold Web.signOut
+          simp only [HandlerM.answer_eq_answerAfter, HandlerM.bind_eq_andThen,
+            HandlerM.answerAfter_andThen_cmd, HandlerM.answerAfter_pure]
+          exact ⟨trivial, fun o => by cases o <;> trivial⟩
+    | skip
   · -- uploaded (write): the one route that issues `ShelfCmd.seen`
     exact Endpoint.write_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
       fun file _ cap _ => by
@@ -388,22 +287,6 @@ private theorem shelfSub_storedHeld (config : Config) (s : Web.Settings) :
         | aborted _ => trivial
         | failed _ => trivial
         | unknown _ => trivial
-  · -- delete (write)
-    exact Endpoint.write_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
-      fun _ _ _ _ => by
-        dsimp only
-        simp only [HandlerM.answer_eq_answerAfter, HandlerM.bind_eq_andThen,
-          HandlerM.answerAfter_andThen_cmd, HandlerM.answerAfter_pure]
-        exact ⟨trivial, fun o => by cases o <;> trivial⟩
-  · -- signOut (write)
-    exact Endpoint.write_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
-      fun _ _ _ _ => by
-        dsimp only [Web.signOut]
-        simp only [HandlerM.answer_eq_answerAfter, HandlerM.bind_eq_andThen,
-          HandlerM.answerAfter_andThen_cmd, HandlerM.answerAfter_pure]
-        exact ⟨trivial, fun o => by cases o <;> trivial⟩
-  · -- assets (static)
-    exact Endpoint.static_holds _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
 
 /-- Any `OAuth.subRouter` endpoint mapped into `ShelfCall`/`ShelfReply` only issues
 `claimOAuthState` and `openSession` and returns `.response`, so it satisfies `RouteStoredHeld []`. -/
@@ -413,8 +296,17 @@ private theorem signInSub_storedHeld (config : Config) (s : Web.Settings)
       e.match? r = some fn →
       RouteStoredHeld [] (fn (Web.signInSub config s signIn).formatError ctx auth) := by
   intro e he r fn ctx auth hm
-  simp only [Web.signInSub, SubRouter.mapCall_endpoints, List.mem_map] at he
-  obtain ⟨e₀, he₀, rfl⟩ := he
+  simp only [Web.signInSub, SubRouter.mapCall_endpoints] at he
+  -- Additional read endpoints can be mounted alongside the provider.
+  try
+    rcases List.mem_append.mp he with he | he
+    case inr =>
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+      repeat' rcases he with rfl | he
+      all_goals
+        exact Endpoint.read_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial)
+          hm _ ctx auth fun _ _ _ _ => Service.CommandsAfter.of_read _ _ _
+  obtain ⟨e₀, he₀, rfl⟩ := List.mem_map.mp he
   simp only [Endpoint.mapCall_match?, Option.map_eq_some_iff] at hm
   obtain ⟨fn₀, hm₀, rfl⟩ := hm
   let fromRep : Model.Rpc.Reply Web.ShelfReply → Model.Rpc.Reply OAuth.CallReply :=
@@ -431,12 +323,7 @@ private theorem signInSub_storedHeld (config : Config) (s : Web.Settings)
       cases reply with
       | unknown => exact hk .unknown
       | answer a => cases a <;> exact hk _)
-    (fun op _ hk => by
-      cases op with
-      | liveToken _ _ _ => exact fun tok => hk tok
-      | randomBytes _ => exact fun b => hk b
-      | compute _ => exact hk _
-      | mem op => exact nomatch op)
+    (fun op _ hk => Service.CommandsAfter.offload op hk)
     e₀ he₀ r fn₀ ctx auth hm₀
   · trivial
   · unfold Web.signedIn
@@ -463,9 +350,9 @@ theorem route_storedHeld {R : Type} (config : Config) (s : Web.Settings)
     (signIn : OAuth.SignIn.Config) (observe : Response → R) (request : Request) :
     StoredHeld [] (route config s signIn observe request) := by
   rw [route, Service.Routes.decide_eq, Service.Routes.task_eq]
-  refine RouteStoredHeld.toWorkflow config observe _ _ ?_
+  refine RouteStoredHeld.toWorkflow config observe ?_
   refine Router.forall_routes (Web.router config s signIn) _ (RouteStoredHeld [])
-    (fun _ => trivial) (fun f _ h => RouteStoredHeld.mapResponse f h) fun ep hmem eff hrun => ?_
+    (fun _ => trivial) (fun f _ h => Service.CommandsAfter.mapResponse f h) fun ep hmem eff hrun => ?_
   have hrun' : ∃ r, ep.run (Web.router config s signIn).proxy r = some eff := by
     rcases hrun with h | ⟨_, h⟩
     · exact ⟨_, h⟩
@@ -477,10 +364,10 @@ theorem route_storedHeld {R : Type} (config : Config) (s : Web.Settings)
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hsub
   rcases hsub with rfl | rfl <;> obtain ⟨e, he, rfl⟩ := (SubRouter.mem_mount _ ep).mp hep
   · exact SubRouter.mountEndpoint_holds _ e (RouteStoredHeld [])
-      (fun _ => trivial) (fun f _ h => RouteStoredHeld.mapResponse f h) (fun _ _ h => h) hr
+      (fun _ => trivial) (fun f _ h => Service.CommandsAfter.mapResponse f h) (fun _ _ h => h) hr
       fun _ fn ctx auth hm => shelfSub_storedHeld config s e he _ fn ctx auth hm
   · exact SubRouter.mountEndpoint_holds _ e (RouteStoredHeld [])
-      (fun _ => trivial) (fun f _ h => RouteStoredHeld.mapResponse f h) (fun _ _ h => h) hr
+      (fun _ => trivial) (fun f _ h => Service.CommandsAfter.mapResponse f h) (fun _ _ h => h) hr
       fun _ fn ctx auth hm => signInSub_storedHeld config s signIn e he _ fn ctx auth hm
 
 /-! ## `objectStore` (`Outside.ObjectStore.server`) step lemmas -/
@@ -723,15 +610,7 @@ theorem listed_held_sent {X R : Type} [BEq X] [LawfulBEq X] (config : Config) (s
     · exact ⟨fun held' _ => prunePending_preserves_dbHeld held' cutoff_ms, fun _ => trivial⟩
     · exact ⟨fun held' _ => pruneSessions_preserves_dbHeld held' cutoff_ms, fun _ => trivial⟩
     · exact ⟨fun held' _ => cmd_preserves_dbHeld config (.openSession who at_s) trivial, fun _ => trivial⟩
-    · intro reply
-      cases req with
-      | none => trivial
-      | some q =>
-        cases q <;> cases reply with
-        | unknown => trivial
-        | answer a => cases a with
-          | head hd => cases hd <;> trivial
-          | _ => trivial
+    · exact fun _ => trivial
   have hinv := (serviceTasks app hdb houtside htaskAt hinitTask).invariant_all (fun _ => rfl)
   intro st hst
   obtain ⟨-, hheldSent, hdbHeld, -⟩ := (hinv st hst).world

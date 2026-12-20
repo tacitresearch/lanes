@@ -22,10 +22,11 @@ Commands (the top-level write transactions):
 - No reached definition changes or drops rows in a migration.
 
 ## 3. Routes
+Cache policies describe the mounted routes. Credentials or the response can restrict storage further.
 - `Shop.Web.router` (`Shop/Web.lean`)
-  - POST `/orders` (`placeOrder`): anonymous, CSRF check off
-  - GET `/orders/:int64` (`orderStatus`): anonymous
-  - POST `/stripe/webhook` (`stripeWebhook`): anonymous, CSRF check off
+  - POST `/orders` (`placeOrder`): anonymous, CSRF check off, cache headers left to handler
+  - GET `/orders/:int64` (`orderStatus`): anonymous, cache headers left to handler
+  - POST `/stripe/webhook` (`stripeWebhook`): anonymous, CSRF check off, cache headers left to handler
   - Auth scheme in `Shop.Web.subRouter`: none (no request is logged in)
   - Process memory: none
 
@@ -39,12 +40,9 @@ Commands (the top-level write transactions):
         Lanes.Db.Workflow Shop.ShopDb Shop.ShopError (Lanes.Db.Lease.Call Shop.Charge)
           Shop.Stripe.Answer R),
     (∀ (f : F), Lanes.Check.Service.NoCalls (fun {x} t ↦ Shop.IsRequest t) (front f)) →
-      ∀ {workers : Nat} {answers : Shop.Held → Nat → List Shop.Stripe.Answer} {todo : List F}
-        {events : Shop.Held → List (Shop.Event × List F)} {faults : Lanes.Check.Service.Faults}
-        {maxDeliveries : Nat} {idleRounds : Bool} {tasks_max : Nat},
+      ∀ {scenario : Shop.ChargeScenario F} {maxDeliveries : Nat},
         (Lanes.Check.Service.model
-                (Shop.service config front workers answers todo events faults maxDeliveries idleRounds
-                  tasks_max)).toSpec.Invariant
+                (Shop.service config front scenario maxDeliveries)).toSpec.Invariant
           fun s ↦
           ∀ (order : Shop.OrderId),
             (List.filter (fun x ↦ x.request.order == order) s.outside.slots).length ≤ 1
@@ -191,12 +189,9 @@ Commands (the top-level write transactions):
         Lanes.Db.Workflow Shop.ShopDb Shop.ShopError (Lanes.Db.Lease.Call Shop.Charge)
           Shop.Stripe.Answer R),
     (∀ (f : F), Lanes.Check.Service.NoCalls (fun {x} t ↦ Shop.IsRequest t) (front f)) →
-      ∀ (workers : Nat) (answers : Shop.Held → Nat → List Shop.Stripe.Answer) (todo : List F)
-        (events : Shop.Held → List (Shop.Event × List F)) (faults : Lanes.Check.Service.Faults)
-        (maxDeliveries : Nat) (idleRounds : Bool) (tasks_max : Nat),
+      ∀ (scenario : Shop.ChargeScenario F) (maxDeliveries : Nat),
         ((Lanes.Check.Service.model
-                  (Shop.service config front workers answers todo events faults maxDeliveries
-                    idleRounds tasks_max)).constrainedSpec
+                  (Shop.service config front scenario maxDeliveries)).constrainedSpec
               fun s ↦ Lanes.Db.Lease.fits Shop.ShopDb.chargesQueue s.db).Invariant
           fun s ↦
           Lanes.Db.Lease.OneLease (Lanes.Db.Lease.World.view Shop.ShopDb.chargesQueue s) = true ∧
@@ -211,12 +206,9 @@ Commands (the top-level write transactions):
         Lanes.Db.Workflow Shop.ShopDb Shop.ShopError (Lanes.Db.Lease.Call Shop.Charge)
           Shop.Stripe.Answer R),
     (∀ (f : F), Lanes.Check.Service.NoCalls (fun {x} t ↦ Shop.IsRequest t) (front f)) →
-      ∀ (workers : Nat) (answers : Shop.Held → Nat → List Shop.Stripe.Answer) (todo : List F)
-        (events : Shop.Held → List (Shop.Event × List F)) (faults : Lanes.Check.Service.Faults)
-        (maxDeliveries : Nat) (idleRounds : Bool) (tasks_max : Nat),
+      ∀ (scenario : Shop.ChargeScenario F) (maxDeliveries : Nat),
         (Lanes.Check.Service.model
-                (Shop.service config front workers answers todo events faults maxDeliveries idleRounds
-                  tasks_max)).toSpec.Invariant
+                (Shop.service config front scenario maxDeliveries)).toSpec.Invariant
           fun s ↦
           Lanes.Db.Lease.DoneAnswered (Lanes.Db.Lease.World.view Shop.ShopDb.chargesQueue s) = true
   ```
@@ -432,6 +424,15 @@ Commands (the top-level write transactions):
   ```lean
   ∀ (config : Shop.Config), Lanes.Http.Router.routesDisjoint (Shop.Web.router config) = true
   ```
+- `Shop.Web.api_anonymous`: **The shop's API has no ambient credentials.** No request yields credentials from the group and every mounted endpoint is anonymous with the API policy. A cookie-authenticated route needs its own group with CSRF protection.
+  ```lean
+  ∀ (config : Shop.Config) (req : Lanes.Http.Request),
+    (Shop.Web.subRouter config).mount ∈ (Shop.Web.router config).subs ∧
+      ((Shop.Web.subRouter config).auth Unit).extract req = none ∧
+        ((Shop.Web.subRouter config).mount.endpoints.all fun e ↦
+            e.auth == Lanes.Http.AuthMode.anon && e.policy == Lanes.Http.RoutePolicy.api) =
+          true
+  ```
 - `Shop.Web.router_webhook_signed`: **A webhook is acted on only when Stripe signed it.** Whatever the request, every webhook command the router issues for it is of a request whose `Stripe-Signature` verifies with the endpoint's secret, signed within `tolerance_s` of when it arrived: a request not so signed is answered without changing an order.
   ```lean
   ∀ (config : Shop.Config) (req : Lanes.Http.Request),
@@ -451,18 +452,19 @@ Commands (the top-level write transactions):
 - `Shop.Web.orderStatus_shows`: **An order's status is what is stored**: the router serves `GET /orders/<order>` by the endpoint whose handler is `orderStatus` of the route's capture, and that handler, run in `Loopback` on any database, ends in a response, not a store fault, and answers the status of the order stored under its id (`StatusBody`), or `404` when there is none.
   ```lean
   ∀ (config : Shop.Config) (db : Shop.ShopDb) (order : Shop.OrderId),
-    (Shop.Web.subRouter config).mountEndpoint
-          (Lanes.Http.Endpoint.read "orderStatus" Shop.Web.Routes.orderStatus Lanes.Http.Access.anon
-            (fun r ↦ Shop.Web.orderStatus r.captures) (some Lanes.Http.RoutePolicy.api) ⋯) ∈
+    (Shop.Web.subRouter config).mountEndpoint Shop.Web.orderStatusEndpoint ∈
         Lanes.Http.Router.endpoints (Shop.Web.router config) ∧
-      have lb :=
-        Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db
-          (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.Kept.none;
-      (lb.runProgram (Lanes.Http.HandlerM.run (Shop.Web.orderStatus order))).snd =
-        Except.ok
-          (match db.orders.get order with
-          | some o => (Shop.Web.Said.read o.status).response
-          | none => (Shop.Web.Said.refused 404 "no such order").response)
+      Shop.Web.orderStatusEndpoint =
+          Lanes.Http.Endpoint.read "orderStatus" Shop.Web.Routes.orderStatus Lanes.Http.Access.anon
+            (fun r ↦ Shop.Web.orderStatus r.captures) none ⋯ ∧
+        have lb :=
+          Lanes.Http.Loopback.ofSchema (Lanes.Http.Router.of []) (fun {β} c ↦ nomatch c) db
+            (Lanes.Mem.held Lanes.Rpc.Fake.unanswered) Lanes.Mem.Kept.none;
+        (lb.runProgram (Lanes.Http.HandlerM.run (Shop.Web.orderStatus order))).snd =
+          Except.ok
+            (match db.orders.get order with
+            | some o => (Shop.Web.Said.read o.status).response
+            | none => (Shop.Web.Said.refused 404 "no such order").response)
   ```
 
 ## 5. The propositions those statements name
@@ -587,6 +589,7 @@ Sections 4 and 5 print with the notation of Lean and Lanes only.
 - The PostgreSQL client's IO
 - The typed store's driver
 - SQLite as a store
+- Shared application configuration and public GET snapshots
 - The HTTP wire format
 - The template macro
 - SQL compilation

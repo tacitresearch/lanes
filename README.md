@@ -173,7 +173,7 @@ documented (`TRUST.md`).
 | **WebSockets** | A socket is a pure state machine (`WsProgram`): a state, a step per message, and what it watches. | It has no actors or mailboxes, and its cursor is lost with the connection. |
 | **Purity** | Handlers, reads, transactions, views and workers return effects as data. Functions are total and fail closed. | The time and randomness are inputs: a request carries its arrival time (`Request.arrived_ms`), a transaction reads its `Moment`, and a handler asks for bytes as a step (`HandlerM.randomBytes`). |
 | **Types** | A path is parsed once at the edge; a read route cannot write to the database, since its commands are `Db.NoCmd` (`Http.Endpoint.read`); tables are typed (`lanes_data`). | Requests become types before any logic, and schema changes are migrations. |
-| **Bounds** | Every queue, cache and batch has a limit. A full admission gate refuses with `503` (`Http.Gate.admit_bounded`); a full cache evicts its oldest entries instead (`Lanes.Mem.cache`). A model check's search is bounded: faults are counted (`Check.Service.Faults`) and the states it stores capped (`states_max`), and a search that reaches its cap reports itself incomplete. | A spike is shed rather than queued without limit, and a model check covers what its bounds reach, all of it only when its search completes. |
+| **Bounds** | Every queue, cache and batch has a limit. A full admission gate refuses with `503` (`Http.Gate.admit_bounded`); a full cache evicts its oldest entries instead (`Lanes.Mem.cache`). A model check's search is bounded: faults are counted (`Check.Service.Faults`) and the states it stores capped (`states_max`), and a search that leaves states out at its cap reports itself incomplete. | A spike is shed rather than queued without limit, and a model check covers what its bounds reach, all of it only when its search completes. |
 | **Durability** | Processes are crash-only and every boot is cold. What matters past a restart is in the database, or in a sealed client token (`Auth.Box`). | No warm caches survive a deploy, and there are no read replicas: one database is the truth. |
 
 The model is not kinder than reality. `Check.Service.model` lets each of these faults happen,
@@ -188,6 +188,11 @@ A check that gives these a budget, as the examples' model checks do, explores ev
 with them happening up to it, within its constraints, when its search completes
 (`Check.Report.complete`). A property of states that holds only when nothing fails is refuted
 there, once the search reaches a state in which it does not hold.
+
+Use `Check.Report.ok` to require a complete pass. `Check.Report.passed` also accepts a
+bounded search with no observed violation or deadlock. If a bound leaves a requested
+witness unreached, the verdict stays bounded (exit code 2). Once the search completes,
+a missing witness fails the check (exit code 1).
 
 ### Every place state lives has a reset
 

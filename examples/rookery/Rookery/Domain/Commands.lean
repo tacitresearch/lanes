@@ -49,6 +49,6 @@ ended (`Auth.Rows.Sessions.pruneTask`). -/
 def writes : App.Writes RookeryDb RookeryError Cmd where
   commands := cmdHandler config
   prunes := [{ name := "prune.failures", retention_ms := config.lockout_s * 1000, run := pruneFailures },
-    Auth.Rows.Sessions.pruneTask config.sessions RookeryDb.sessionsRef]
+    config.sessionTable.pruneTask]
 
 end Rookery

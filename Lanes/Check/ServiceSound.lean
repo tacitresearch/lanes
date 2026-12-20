@@ -1043,6 +1043,113 @@ theorem Routes.decide_eq (router : Router S E Cmd C A) (observe : Response → R
 
 end FoldGo
 
+section Evidence
+
+variable {Cmd : Type → Type v} {C OQ OA H : Type}
+
+/-- Every command has the evidence it requires. Only a call and its actual reply
+can change the evidence. A terminal pull or WebSocket could run more commands,
+so this rule accepts only responses and already produced chunks. -/
+def CommandsAfter (allowed : ∀ {β : Type}, H → Cmd β → Prop)
+    (advance : H → C → Model.Rpc.Reply A → H) (h : H) :
+    RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L) → Prop
+  | .done (.response _) | .done (.stream ..) => True
+  | .done (.streamPull ..) | .done (.ws ..) => False
+  | .query _ k => ∀ o, CommandsAfter allowed advance h (k o)
+  | .watch _ k => ∀ o, CommandsAfter allowed advance h (k o)
+  | .txn c k => allowed h c ∧ ∀ o, CommandsAfter allowed advance h (k o)
+  | .call q _ k => ∀ r, CommandsAfter allowed advance (advance h q r) (k r)
+  | .offload (.liveToken ..) k => ∀ tok, CommandsAfter allowed advance h (k tok)
+  | .offload (.randomBytes _) k => ∀ b, CommandsAfter allowed advance h (k b)
+  | .offload (.compute f) k => CommandsAfter allowed advance h (k (f ()))
+  | .offload (.mem _) k => ∀ b, CommandsAfter allowed advance h (k b)
+
+/-- The corresponding condition on the transactions the service model runs. -/
+def TransactionsAfter (keeps : ∀ {β : Type}, H → TxnM S E β → Prop)
+    (step : H → OQ → Model.Rpc.Reply OA → H) (h : H) : Workflow S E OQ OA R → Prop
+  | .done _ => True
+  | .query _ k => ∀ o, TransactionsAfter keeps step h (k o)
+  | .watch _ k => ∀ o, TransactionsAfter keeps step h (k o)
+  | .txn c k => keeps h c ∧ ∀ o, TransactionsAfter keeps step h (k o)
+  | .call q _ k => ∀ r, TransactionsAfter keeps step (step h q r) (k r)
+  | .offload op _ => nomatch op
+
+variable {allowed : ∀ {β : Type}, H → Cmd β → Prop} {advance : H → C → Model.Rpc.Reply A → H}
+    {h : H}
+
+theorem CommandsAfter.offload {β : Type} (op : OffloadOp L β)
+    {k : β → RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
+    (hk : ∀ x, CommandsAfter allowed advance h (k x)) :
+    CommandsAfter allowed advance h (.offload op k) := by
+  cases op with
+  | compute f => exact hk (f ())
+  | _ => exact hk
+
+theorem CommandsAfter.mapResponse (f : Http.Cache.Part → Response → Response)
+    {p : RouteM.Of S E Cmd C A L (RouteResult S E Cmd C A L)}
+    (hp : CommandsAfter allowed advance h p) :
+    CommandsAfter allowed advance h (p.mapResponse f) := by
+  induction p generalizing h with
+  | done res => cases res <;> exact hp
+  | query _ _ ih | watch _ _ ih => exact fun o => ih o (hp o)
+  | txn _ _ ih => exact ⟨hp.1, fun o => ih o (hp.2 o)⟩
+  | call _ _ _ ih => exact fun reply => ih reply (hp reply)
+  | offload op _ ih =>
+    cases op with
+    | compute _ => exact ih _ hp
+    | _ => exact fun x => ih x (hp x)
+
+theorem CommandsAfter.of_read (fmt : Request → Nat → String → Response) (req : Request)
+    (m : ReadHandlerM.Of S E C A L Response) :
+    CommandsAfter allowed advance h
+      ((HandlerM.answer (Cmd := Cmd) fmt req m).mapCmd (fun c => nomatch c)) := by
+  rw [HandlerM.answer_eq]
+  suffices ∀ (e : Effects) (h : H)
+      (p : RouteM.Of S E NoCmd C A L (Except StoreFault Response)),
+      CommandsAfter (Cmd := Cmd) allowed advance h
+        ((HandlerM.bindFrom e p fun e' r => .done (HandlerM.answered fmt req e' r)).mapCmd
+          (fun c => nomatch c)) from
+    this .clean h (HandlerM.run m)
+  intro e h p
+  induction p generalizing e h with
+  | done a => cases a <;> trivial
+  | query _ _ ih | watch _ _ ih => exact fun o => ih o e h
+  | txn c _ => exact nomatch c
+  | call _ _ _ ih => exact fun reply => ih reply _ _
+  | offload op _ ih => exact CommandsAfter.offload op fun x => ih x e h
+
+/-- Transfer through the actual interpreter. The command and reply diagrams must
+commute for every command and every outside reply, including unknown replies. -/
+theorem CommandsAfter.toWorkflow (rt : Routes S E Cmd OQ OA C A) (observe : Response → R)
+    {keeps : ∀ {β : Type}, H → TxnM S E β → Prop} {step : H → OQ → Model.Rpc.Reply OA → H}
+    (command : ∀ {β : Type} (h : H) (c : Cmd β), allowed h c → keeps h (rt.cmd c))
+    (reply : ∀ h q r, advance h q (rt.projectReply r) = step h (rt.liftCall q) r)
+    {p : RouteM.Of S E Cmd C A Mem.None (RouteResult S E Cmd C A)}
+    (hp : CommandsAfter allowed advance h p) :
+    TransactionsAfter keeps step h (rt.task observe p) := by
+  rw [Routes.task_eq]
+  generalize rt.draws = ds
+  induction p generalizing h ds with
+  | done res => cases res with
+    | response | stream => trivial
+    | streamPull | ws => exact False.elim hp
+  | query _ _ ih | watch _ _ ih => exact fun o => ih o (hp o) ds
+  | txn c _ ih => exact ⟨command h c hp.1, fun o => ih o (hp.2 o) ds⟩
+  | call q _ _ ih =>
+    intro r
+    have hr := ih (rt.projectReply r) (hp (rt.projectReply r)) ds
+    rw [reply] at hr
+    exact hr
+  | offload op _ ih =>
+    cases op with
+    | liveToken r v s => exact ih _ (hp (rt.mint r v s)) ds
+    | randomBytes n => exact ih _ (hp (Routes.drawNext n ds).1) (Routes.drawNext n ds).2
+    | compute f => exact ih (f ()) hp ds
+    | mem op => exact nomatch op
+
+end Evidence
+
+
 @[simp] theorem NoCalls.done_iff {Txn : ∀ {β : Type}, TxnM S E β → Prop} (r : R) :
     NoCalls (Q := Q) (A := A) Txn (.done r) ↔ True := .rfl
 

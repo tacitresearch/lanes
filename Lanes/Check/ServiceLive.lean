@@ -59,13 +59,9 @@ def Client.take {R : Type} (k : Client R) (got : Option Got) (r : R) : Client R 
 def Client.dropped {R : Type} (k : Client R) : Client R :=
   { k with conn := none, unsent := k.token.isSome, due := true }
 
-/-- An in-flight fetch wiped by a whole-process restart or database crash is made due again. -/
+/-- An in-flight fetch wiped by a restart of its host or database crash is made due again. -/
 def Client.cutFetch {R : Type} (k : Client R) : Client R :=
   if k.fetching then { k with fetching := false, due := true } else k
-
-def wipesTasks {X A OE : Type} : Service.Label X A OE → Bool
-  | .restart _ | .dbCrash => true
-  | .start .. | .step .. | .crash .. | .late .. | .event .. | .tick _ => false
 
 /-- An event of its stream: told, it fetches again; refused, it stops watching; over its client's
 share of watches, it sends its watch again later; with no room for its stream, it opens one again. -/
@@ -173,6 +169,21 @@ def Label.kind {X A OE : Type} : Label X A OE → String
   | .pull _ => "pull"
   | .cut _ => "cut"
 
+/-- Live steps and base service steps have distinct failure scopes. -/
+def Label.describe {X A OE : Type} (name : X → String) (l : Label X A OE) : String :=
+  match l with
+  | .base step => step.describe name
+  | .restart i => s!"restart listener {i}"
+  | .hear i | .flush i | .lose i | .drop i | .recheck i => s!"{l.kind} on instance {i}"
+  | .watch c | .pull c | .cut c => s!"{l.kind} subscriber {c}"
+
+/-- The scheduler role of each live transition, including the service's own faults. -/
+def Label.role {X A OE : Type} : Label X A OE → Dst.Role
+  | .base l => l.role
+  | .restart _ | .lose _ | .drop _ | .cut _ => .fault
+  | .recheck _ => .clock
+  | .watch _ | .pull _ | .hear _ | .flush _ => .progress
+
 section Model
 
 variable {X S E Q A R D OE : Type} [DbState S] [BEq X]
@@ -257,9 +268,13 @@ def commits (s : State X S A R D) (l : Service.Label X A OE) (b : Service.State 
 one cut short is made again. -/
 def delivers (before : Service.State X S A R D) (l : Service.Label X A OE) (s : State X S A R D) :
     State X S A R D :=
-  if wipesTasks l then
-    { s with clients := s.clients.map Client.cutFetch }
-  else
+  match l with
+  | .restart i =>
+    -- A fetch may run on a different host from the subscriber's stream.
+    let cut := before.tasks.filterMap fun r => if r.inst == i then lv.sub? r.start else none
+    { s with clients := s.clients.mapIdx fun c k => if cut.contains c then k.cutFetch else k }
+  | .dbCrash => { s with clients := s.clients.map Client.cutFetch }
+  | _ =>
     match lv.fetched before l with
     | some (c, some r) => s.setClient c (·.take (lv.got r) r)
     | some (c, none) => s.setClient c ({ · with fetching := false, due := true })
