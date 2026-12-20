@@ -107,10 +107,6 @@ private theorem cmd_preserves_dbHeld (config : Config) {held : List S3.Key} {β 
       refine ShelfDb.deletesQueue.wp_enqueueWithId _ _ _ m _ ?_ ?_
       · dsimp only; intro _ _; exact hstep
       · intro _ _; exact hstep
-  case claimOAuthState state expires_ms =>
-    unfold cmdHandler
-    db_wp
-    exact ⟨hkeyed, hheld⟩
   case openSession who at_s =>
     unfold cmdHandler openSession
     db_wp
@@ -119,6 +115,11 @@ private theorem cmd_preserves_dbHeld (config : Config) {held : List S3.Key} {β 
     · trivial
   case closeSession sid =>
     unfold cmdHandler closeSession
+    db_wp
+    exact ⟨hkeyed, hheld⟩
+
+  all_goals
+    unfold cmdHandler
     db_wp
     exact ⟨hkeyed, hheld⟩
 
@@ -316,19 +317,19 @@ private theorem shelfSub_storedHeld (config : Config) (s : Web.Settings) :
   simp only [Web.shelfSub, List.forall_mem_cons, List.not_mem_nil, false_implies,
     implies_true, and_true]
   and_intros <;> intro r fn ctx auth hm
-  · -- home (read)
-    exact Endpoint.read_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
-      fun _ _ _ _ => RouteStoredHeld.of_read _ _ _
-  · -- upload (read)
-    exact Endpoint.read_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
-      fun _ _ _ _ => RouteStoredHeld.of_read _ _ _
-  · -- begin (write)
-    exact Endpoint.write_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
-      fun _ _ _ _ => by
-        dsimp only
-        simp only [HandlerM.answer_eq_answerAfter, HandlerM.bind_eq_andThen,
-          HandlerM.answerAfter_andThen_cmd, HandlerM.answerAfter_pure]
-        exact ⟨trivial, fun o => by cases o <;> trivial⟩
+  -- Reads and static responses add no command. Ordinary writes must establish
+  -- AllowedWith directly. Only the uploaded handler uses evidence from a HEAD.
+  all_goals first
+    | exact Endpoint.read_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
+        fun _ _ _ _ => RouteStoredHeld.of_read _ _ _
+    | exact Endpoint.static_holds _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
+    | exact Endpoint.write_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
+        fun _ _ _ _ => by
+          try unfold Web.signOut
+          simp only [HandlerM.answer_eq_answerAfter, HandlerM.bind_eq_andThen,
+            HandlerM.answerAfter_andThen_cmd, HandlerM.answerAfter_pure]
+          exact ⟨trivial, fun o => by cases o <;> trivial⟩
+    | skip
   · -- uploaded (write): the one route that issues `ShelfCmd.seen`
     exact Endpoint.write_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
       fun file _ cap _ => by
@@ -369,22 +370,6 @@ private theorem shelfSub_storedHeld (config : Config) (s : Web.Settings) :
         | aborted _ => trivial
         | failed _ => trivial
         | unknown _ => trivial
-  · -- delete (write)
-    exact Endpoint.write_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
-      fun _ _ _ _ => by
-        dsimp only
-        simp only [HandlerM.answer_eq_answerAfter, HandlerM.bind_eq_andThen,
-          HandlerM.answerAfter_andThen_cmd, HandlerM.answerAfter_pure]
-        exact ⟨trivial, fun o => by cases o <;> trivial⟩
-  · -- signOut (write)
-    exact Endpoint.write_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
-      fun _ _ _ _ => by
-        dsimp only [Web.signOut]
-        simp only [HandlerM.answer_eq_answerAfter, HandlerM.bind_eq_andThen,
-          HandlerM.answerAfter_andThen_cmd, HandlerM.answerAfter_pure]
-        exact ⟨trivial, fun o => by cases o <;> trivial⟩
-  · -- assets (static)
-    exact Endpoint.static_holds _ _ (RouteStoredHeld []) (fun _ => trivial) hm _ ctx auth
 
 /-- Any `OAuth.subRouter` endpoint mapped into `ShelfCall`/`ShelfReply` only issues
 `claimOAuthState` and `openSession` and returns `.response`, so it satisfies `RouteStoredHeld []`. -/
@@ -394,8 +379,17 @@ private theorem signInSub_storedHeld (config : Config) (s : Web.Settings)
       e.match? r = some fn →
       RouteStoredHeld [] (fn (Web.signInSub config s signIn).formatError ctx auth) := by
   intro e he r fn ctx auth hm
-  simp only [Web.signInSub, SubRouter.mapCall_endpoints, List.mem_map] at he
-  obtain ⟨e₀, he₀, rfl⟩ := he
+  simp only [Web.signInSub, SubRouter.mapCall_endpoints] at he
+  -- Additional read endpoints can be mounted alongside the provider.
+  try
+    rcases List.mem_append.mp he with he | he
+    case inr =>
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+      repeat' rcases he with rfl | he
+      all_goals
+        exact Endpoint.read_holds _ _ _ _ _ _ (RouteStoredHeld []) (fun _ => trivial)
+          hm _ ctx auth fun _ _ _ _ => RouteStoredHeld.of_read _ _ _
+  obtain ⟨e₀, he₀, rfl⟩ := List.mem_map.mp he
   simp only [Endpoint.mapCall_match?, Option.map_eq_some_iff] at hm
   obtain ⟨fn₀, hm₀, rfl⟩ := hm
   let fromRep : Model.Rpc.Reply Web.ShelfReply → Model.Rpc.Reply OAuth.CallReply :=

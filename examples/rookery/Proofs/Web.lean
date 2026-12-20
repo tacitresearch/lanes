@@ -463,7 +463,13 @@ theorem browser_commands_as_session_member (s : Web.Settings) (req : Http.Reques
                | exact logOut_commandsHold { toCtx := ctx, captures := _, params := _, me := cap }
                    fun _ => ⟨raw, hex, by simp [hu], by simp [Op.session?, hu]⟩
                | exact newToken_commandsHold { toCtx := ctx, captures := _, params := _, me := cap }
-                   fun _ => ⟨raw, hex, by simp [hu], by simp [Op.session?, hu]⟩)
+                   fun _ => ⟨raw, hex, by simp [hu], by simp [Op.session?, hu]⟩
+               -- A new write may issue a command directly as the authenticated session.
+               | repeat (first
+                   | exact HandlerM.commandsHold_pure _
+                   | exact HandlerM.commandsHold_cmd ⟨raw, hex, by simp [hu], by simp [Op.session?, hu]⟩
+                   | apply HandlerM.commandsHold_bind
+                   | intro _))
     rcases hrun with hd | ⟨_, hg⟩
     · exact hstep req (.inl rfl) hd
     · exact hstep { req with method := .get } (.inr rfl) hg

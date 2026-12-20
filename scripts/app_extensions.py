@@ -12,7 +12,7 @@ endpoint by its place in the list, fails, and it is to be written over every end
 closes) instead.
 
 A proof's classification of the commands (payments' `SignedHooks`, shelf's `MadeAs`, rookery's
-`Op.token?` and `Op.visitor?`) names each command, with no default, so that a command added later
+`Op.token?`, `Op.session?` and `Op.visitor?`) names each command, with no default, so that a command added later
 is classified when it is written and none passes as harmless by default. The harmless command
 declares its own there: those entries are the one edit of `Proofs/` an extension makes, each named
 `… classification`.
@@ -158,24 +158,28 @@ EXTENSIONS = [
     ("rookery command", "examples/rookery/Rookery/Domain/Commands.lean",
      "  | api (at_s : Int64) (token : Generation) (seq : Seq) (action : Action) : Op ApiReply\n",
      "  | api (at_s : Int64) (token : Generation) (seq : Seq) (action : Action) : Op ApiReply\n"
-     "  | lanesExtension : Op Unit\n"),
+     "  | lanesExtension (session : Option SessionId) : Op Unit\n"),
     ("rookery command's classification (visitor)", "examples/rookery/Proofs/Invariants.lean",
      "  | .signUp .. | .logOut .. | .newToken .. | .web .. | .api .. => none\n",
      "  | .signUp .. | .logOut .. | .newToken .. | .web .. | .api .. => none\n"
-     "  | .lanesExtension => none\n"),
+     "  | .lanesExtension _ => none\n"),
     ("rookery command's classification (token)", "examples/rookery/Proofs/Web.lean",
      "  | .signUp .. | .logIn .. | .logOut .. | .newToken .. | .web .. => none\n",
      "  | .signUp .. | .logIn .. | .logOut .. | .newToken .. | .web .. => none\n"
-     "  | .lanesExtension => none\n"),
+     "  | .lanesExtension _ => none\n"),
+    ("rookery command's classification (session)", "examples/rookery/Proofs/Web.lean",
+     "  | .signUp .. | .logIn .. | .api .. => none\n",
+     "  | .signUp .. | .logIn .. | .api .. => none\n"
+     "  | .lanesExtension session => session\n"),
     ("rookery command's transaction", "examples/rookery/Rookery/Domain/Commands.lean",
      "    | .api at_s token seq action => apiTxn config at_s n token seq action\n",
      "    | .api at_s token seq action => apiTxn config at_s n token seq action\n"
-     "    | .lanesExtension => Pure.pure ()\n"),
+     "    | .lanesExtension _ => Pure.pure ()\n"),
     ("rookery sub-router browser", "examples/rookery/Rookery/Web/Router.lean",
      '      .read "profile" Routes.profile .optional profile\n    ] }',
      '      .read "profile" Routes.profile .optional profile,\n      ' + READ + ',\n'
      '      .write "lanes-extension-write" (.post (.seg "lanes-extension-write")) .required fun r => do\n'
-     "        let _ ← HandlerM.cmd ⟨r.me.user.name, .lanesExtension⟩\n"
+     "        let _ ← HandlerM.cmd ⟨r.me.user.name, .lanesExtension (some r.me.user.session)⟩\n"
      '        return Http.Response.text "" 200\n    ] }'),
     ("rookery sub-router api", "examples/rookery/Rookery/Web/Router.lean",
      '    .read "api-profile" Routes.profile .anon apiProfile\n  ]',
@@ -183,7 +187,7 @@ EXTENSIONS = [
      '    .read "api-lanes-extension-read" (.get (.seg "lanes-extension-read")) .anon fun _ =>\n'
      '      return Http.Response.text "" 200,\n'
      '    .write "api-lanes-extension-write" (.post (.seg "lanes-extension-write")) .required fun r => do\n'
-     "      let _ ← HandlerM.cmd ⟨r.me.user.name, .lanesExtension⟩\n"
+     "      let _ ← HandlerM.cmd ⟨r.me.user.name, .lanesExtension none⟩\n"
      '      return Http.Response.text "" 200\n  ]'),
 ]
 
