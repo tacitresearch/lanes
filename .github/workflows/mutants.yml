@@ -45,6 +45,10 @@ on:
         description: Minutes each shard spends on the mutants against theorems (0 runs none)
         required: false
         default: "150"
+      resume:
+        description: Prior Mutants run ID from main history to resume generated shards (same sources and shard count)
+        required: false
+        type: string
       hosted:
         description: Run on GitHub's runners, whatever the variables say
         type: boolean
@@ -64,6 +68,9 @@ concurrency:
 
 jobs:
   plan:
+    permissions:
+      contents: read
+      actions: read
     if: >-
       github.event_name != 'pull_request' ||
       (contains(github.event.pull_request.labels.*.name, 'mutants') &&
@@ -78,9 +85,40 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ inputs.resume && '0' || '1' }}
           sparse-checkout: |
             .github
             scripts
+      - name: Verify the source of the prior reports
+        if: inputs.resume != ''
+        env:
+          PRIOR: ${{ inputs.resume }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$PRIOR" =~ ^[1-9][0-9]*$ ]]
+          base=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR" --jq '
+            select(.path == ".github/workflows/mutants.yml"
+              and .head_repository.full_name == .repository.full_name and .status == "completed"
+              and (.event == "schedule" or .event == "workflow_dispatch")) | .head_sha')
+          unset GH_TOKEN
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$base" origin/main
+          git merge-base --is-ancestor "$base" HEAD
+          echo "Resuming $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$PRIOR at $base"
+          # Only the resume tooling, its documentation and added proof coverage may differ.
+          git diff --exit-code --stat "$base" HEAD -- . ':!scripts/mutants.py' ':!scripts/test_mutants.py' \
+            ':!.github/workflows/mutants.yml' ':!.github/runners/README.md' ':!LanesTests/*.lean'
+          git diff --exit-code --stat --diff-filter=a "$base" HEAD -- \
+            'LanesTests/*.lean' ':!LanesTests/Axioms/Tests.lean'
+          git diff --numstat "$base" HEAD -- LanesTests/Axioms/Tests.lean | awk '$2 != 0 { exit 1 }'
+          # The driver can gain flags, but its actual replacements and spans must agree.
+          git sparse-checkout disable
+          git show "${base}:scripts/mutants.py" > "$RUNNER_TEMP/prior_mutants.py"
+          PYTHONPATH="scripts:$RUNNER_TEMP" python3 - <<'PY'
+          import mutants, prior_mutants
+          if prior_mutants.generated() != mutants.generated():
+              raise SystemExit("the generated mutations changed, start a fresh run")
+          PY
       - id: runner
         uses: ./.github/actions/runner
         with:
@@ -283,6 +321,9 @@ jobs:
           exit "$status"
 
   theorems:
+    permissions:
+      contents: read
+      actions: read
     needs: [plan, mutants-build]
     if: >-
       !cancelled() && needs.mutants-build.result == 'success' &&
@@ -307,15 +348,27 @@ jobs:
             fi
             sudo apt-get update -q && sudo apt-get install -yq redis-server
           fi
+      - name: Retrieve the matching shard
+        if: inputs.resume != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.resume }}
+          name: theorems-${{ matrix.shard }}
+          path: ${{ runner.temp }}/prior
       - name: Mutants against theorems of shard ${{ matrix.shard }}
         env:
           LANES_REQUIRE: openssl,redis
           MINUTES: ${{ inputs.generated-minutes || '150' }}
-        run: >-
-          python3 scripts/mutants.py --generated
-          --shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }}
-          --minutes "$MINUTES"
-          --json "$RUNNER_TEMP/theorems-${{ matrix.shard }}.json"
+          PRIOR: ${{ inputs.resume }}
+        run: |
+          args=()
+          if [[ -n "$PRIOR" ]]; then
+            args=(--resume "$RUNNER_TEMP/prior/theorems-${{ matrix.shard }}.json")
+          fi
+          python3 scripts/mutants.py --generated "${args[@]}" \
+            --shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }} \
+            --minutes "$MINUTES" --json "$RUNNER_TEMP/theorems-${{ matrix.shard }}.json"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
