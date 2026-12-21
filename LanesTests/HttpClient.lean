@@ -1041,27 +1041,33 @@ def deadlineTest : Async (List (String × Bool)) := do
 def sized (size : Nat) : ByteArray :=
   bytes s!"HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n" ++ ⟨Array.replicate size 120⟩
 
-/-- The fastest of three fetches from `port`, in milliseconds, or `none` if one did not bring
-back `size` bytes. -/
+/-- Time a single complete response. -/
 def fetchTime (port : UInt16) (size : Nat) : IO (Option Nat) := do
-  let mut best : Option Nat := none
-  for _ in [0:3] do
-    let start ← IO.monoMsNow
-    let r ← Client.fetch port (get []) { timeout_ms := 20000, maxResponseBytes := size + 1024 }
-    let elapsed_ms := (← IO.monoMsNow) - start
-    unless r.status == 200 && r.body.size == size do return none
-    best := some (min elapsed_ms (best.getD elapsed_ms))
-  return best
+  let start ← IO.monoMsNow
+  let r ← Client.fetch port (get []) { timeout_ms := 20000, maxResponseBytes := size + 1024 }
+  let elapsed_ms := (← IO.monoMsNow) - start
+  unless r.status == 200 && r.body.size == size do return none
+  return some elapsed_ms
 
 /-- A socket's `recv?` gives at most 65536 bytes, so 32 MiB arrive in at least 512 pieces. -/
 def piecesTest : Async (List (String × Bool)) := do
   let small := 8 * 1048576
   let (smallServer, smallPort) ← holding (sized small)
   let (largeServer, largePort) ← holding (sized (4 * small))
-  let smallTime ← fetchTime smallPort small
-  let largeTime ← fetchTime largePort (4 * small)
-  smallServer.close
-  largeServer.close
+  -- Interleave sizes so they sample the same load on the shared runner. As before, take
+  -- the fastest of three for each size and require all six responses to be complete.
+  let mut smallTimes := []
+  let mut largeTimes := []
+  try
+    for _ in [0:3] do
+      smallTimes := (← fetchTime smallPort small) :: smallTimes
+      largeTimes := (← fetchTime largePort (4 * small)) :: largeTimes
+  finally
+    smallServer.close
+    largeServer.close
+  let fastest (times : List (Option Nat)) : Option Nat := (times.mapM id).bind List.min?
+  let smallTime := fastest smallTimes
+  let largeTime := fastest largeTimes
   return [(s!"http client: a response of 32 MiB over a socket takes under 6 times one of 8 MiB, or 150 ms "
       ++ s!"({largeTime} ms against {smallTime} ms)",
     match smallTime, largeTime with

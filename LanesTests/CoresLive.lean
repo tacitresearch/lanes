@@ -826,12 +826,13 @@ def ownListenersBound : IO (List (String × Bool)) := do
     let refilled ← total 2
     for socket in [second, third] do (try socket.close catch _ => pure ())
     let closed ← total 0
-    let page ← (LanesTests.Web.fetch port "/metrics").block
+    -- A leaked slot can make the listener refuse the metrics request itself.
+    let metrics := answer (← (get port "metrics").toBaseIO)
     server.stop.block
     return [
       ("cores: a connection past connections_max on the cores' own listeners is closed, and counted",
-        full && refused
-          && LanesTests.Ops.valueOf page "lanes_http_connections_refused_total" == some 1),
+        full && refused && metrics.any fun (status, page) =>
+          status == 200 && LanesTests.Ops.valueOf page "lanes_http_connections_refused_total" == some 1),
       ("cores: a connection that closes leaves room on the cores' own listeners, which the next fills",
         left && refilled && closed) ]
 
