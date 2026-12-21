@@ -54,6 +54,8 @@ shard count. Use a completed run whose commit is on `main` with the same code, t
 and mutation rules.
 New proof files and their gates are allowed. Each shard checks its baseline again and runs
 untried cases, survivors, hangs, crashes and errors. The report still requires every shard to finish.
+When only standalone Lean modules are added to `LanesTests`, each survivor is rebuilt against
+the new modules. Success retains its earlier runtime result. Otherwise the full check runs.
 Omit `-f listed=no` if the listed and application checks also need to run.
 
 To take it all away: delete the stack (**CloudFormation → lanes-ci → Delete**), the three
