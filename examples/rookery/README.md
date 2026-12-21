@@ -139,8 +139,9 @@ gated in `Proofs/Axioms.lean` with only the three standard Lean axioms:
 
 ## What is checked
 
-- `Tests/Main.lean`: the runner. It builds the proofs, then runs the tests, then the model checks
-  and the search.
+- `lake test` builds the `rookery` executable as a dependency of `check`, so the live tests
+  launch the current application even on a clean checkout. `Tests/Main.lean` builds the proofs,
+  then runs the tests, the model checks and the search.
 - `Tests/Web.lean`: pure `Http.Loopback` sessions, from the typed routes: SSR, `303` + `Flash`
   notices, refused forms (`422`) with why beside the field, live timeline pages and session
   expiry/idle, API bearer tokens (a replaced one refused), idempotency `seq`, keyset pagination,
