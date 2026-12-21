@@ -82,6 +82,7 @@ jobs:
       run-label: ${{ steps.runner.outputs.run-label }}
       count: ${{ steps.shards.outputs.count }}
       shards: ${{ steps.shards.outputs.shards }}
+      added: ${{ steps.prior.outputs.added }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,6 +91,7 @@ jobs:
             .github
             scripts
       - name: Verify the source of the prior reports
+        id: prior
         if: inputs.resume != ''
         env:
           PRIOR: ${{ inputs.resume }}
@@ -114,10 +116,15 @@ jobs:
           # The driver can gain flags, but its actual replacements and spans must agree.
           git sparse-checkout disable
           git show "${base}:scripts/mutants.py" > "$RUNNER_TEMP/prior_mutants.py"
-          PYTHONPATH="scripts:$RUNNER_TEMP" python3 - <<'PY'
-          import mutants, prior_mutants
+          PYTHONPATH="scripts:$RUNNER_TEMP" python3 - "$base" <<'PY' >> "$GITHUB_OUTPUT"
+          import subprocess, sys, mutants, prior_mutants
           if prior_mutants.generated() != mutants.generated():
               raise SystemExit("the generated mutations changed, start a fresh run")
+          if (prior_mutants.PROOFS == mutants.PROOFS and
+                  prior_mutants.PROOFS_AND_CHECKS == mutants.PROOFS_AND_CHECKS):
+              changes = subprocess.check_output(["git", "diff", "--name-status", sys.argv[1],
+                                                 "HEAD", "--", "LanesTests/"], text=True)
+              print("added=" + " ".join(mutants.added_proofs(changes)))
           PY
       - id: runner
         uses: ./.github/actions/runner
@@ -359,6 +366,7 @@ jobs:
       - name: Mutants against theorems of shard ${{ matrix.shard }}
         env:
           LANES_REQUIRE: openssl,redis
+          LANES_ADDED_PROOFS: ${{ needs.plan.outputs.added }}
           MINUTES: ${{ inputs.generated-minutes || '150' }}
           PRIOR: ${{ inputs.resume }}
         run: |

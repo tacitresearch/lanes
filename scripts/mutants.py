@@ -795,6 +795,18 @@ def reusable(report, label, mutants):
             if v["how"] in ("proved", "nobuild", "failed", "invalid")}
 
 
+def added_proofs(changes):
+    """Lean targets for a purely additive change to LanesTests. Any edit to an existing
+    file (including an import or a gate) requires the ordinary full survivor check."""
+    targets = []
+    for change in changes.splitlines():
+        match = re.fullmatch(r"A\t(LanesTests(?:/[A-Za-z][A-Za-z0-9_]*)+)\.lean", change)
+        if not match:
+            return []
+        targets.append(match[1].replace("/", "."))
+    return targets
+
+
 def run_generated(args, value):
     """The mutants against theorems of a shard, until `--minutes` are spent."""
     mutants = generated()
@@ -815,9 +827,15 @@ def run_generated(args, value):
             pathlib.Path(value["--json"]).write_text(json.dumps(report, indent=1) + "\n")
 
     previous = {}
+    survivors = set()
+    targets = []
     if "--resume" in value:
         old = json.loads(pathlib.Path(value["--resume"]).read_text())
         previous = reusable(old, report["shard"], mutants)
+        survivors = {v["name"] for v in old["verdicts"] if v["how"] == "passed"}
+        targets = os.environ.get("LANES_ADDED_PROOFS", "").split()
+        if any(not re.fullmatch(r"LanesTests(?:\.[A-Za-z][A-Za-z0-9_]*)+", t) for t in targets):
+            sys.exit("invalid added proof target")
         print(f"reusing {len(previous)} verdicts, checking {len(mutants) - len(previous)}", flush=True)
     base = PROOFS_AND_CHECKS if any(check_of(m[1]) is PROOFS_AND_CHECKS for m in mutants) else PROOFS
     how, word = verdict(base)
@@ -838,7 +856,12 @@ def run_generated(args, value):
         file = pathlib.Path(path)
         lines = file.read_text().split("\n")
         with mutated(file, "\n".join(lines[:i] + [changed] + lines[i + 1:])):
-            how, word = verdict_generated(path, span, check_of(path))
+            # Only new standalone modules differ. Run them against the actual mutant.
+            # A failed build needs the normal classifier. It is never itself a kill.
+            if targets and name in survivors and sh("lake build " + " ".join(targets))[0] == 0:
+                how, word = "passed", "tests passed in prior run, added proofs still build"
+            else:
+                how, word = verdict_generated(path, span, check_of(path))
         report["verdicts"].append(dict(name=name, how=how, word=word, claims=claims))
         save()
         print(f"{GENERATED_WORDS[how]} {name}: {word}", flush=True)

@@ -128,6 +128,28 @@ class Resume(unittest.TestCase):
             self.assertEqual(report["verdicts"][2]["how"], "proved")
             self.assertEqual(pathlib.Path("A.lean").read_text(), "original")
 
+    def test_only_new_standalone_targets(self):
+        added = "A\tLanesTests/New.lean\nA\tLanesTests/More/Proof.lean\n"
+        self.assertEqual(mutants.added_proofs(added), ["LanesTests.New", "LanesTests.More.Proof"])
+        for other in ["M\tLanesTests/Axioms/Tests.lean", "D\tLanesTests/Main.lean",
+                      "A\tLanesTests/not a module.lean", "A\tLanesTests/other"]:
+            self.assertEqual(mutants.added_proofs(added + other), [])
+
+    def test_standalone_proofs_only_reuse_passes_when_the_new_build_passes(self):
+        for code in [0, 1, None]:
+            with self.subTest(code=code), directory({"A.lean": "original", "old": json.dumps(self.prior)}), \
+                    mock.patch.dict(os.environ, LANES_ADDED_PROOFS="LanesTests.New"), \
+                    mock.patch.object(mutants, "generated", return_value=self.shard), \
+                    mock.patch.object(mutants, "verdict", return_value=("passed", "ok")), \
+                    mock.patch.object(mutants, "sh", return_value=(code, "")) as build, \
+                    mock.patch.object(mutants, "verdict_generated", return_value=("proved", "new")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                mutants.run_generated([], {"--shard": "1/1", "--resume": "old", "--json": "new"})
+                build.assert_any_call("lake build LanesTests.New")
+                results = [v["how"] for v in json.loads(pathlib.Path("new").read_text())["verdicts"]]
+                self.assertEqual(results, ["proved", "proved", "passed" if code == 0 else "proved",
+                                           "proved", "proved", "proved"])
+
     def test_rejects_stale_or_inconsistent_reports(self):
         for changes in [dict(shard="1/2"), dict(of=5), dict(baseline=["failed"]), dict(done=True),
                         dict(verdicts=self.prior["verdicts"][1:]),
