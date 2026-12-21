@@ -12,6 +12,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest import mock
 
 import mutants
 
@@ -100,6 +101,39 @@ class Verdicts(unittest.TestCase):
 def shard_report(label, how="nobuild", done=True, of=1):
     return dict(shard=label, baseline=[], of=of, done=done,
                 verdicts=[dict(name=f"A.lean:{label}", how=how, word="w", claims=["c"])])
+
+
+class Resume(unittest.TestCase):
+    def setUp(self):
+        self.shard = [(f"A.lean:{i}", "A.lean", 0, f"change {i}", (1, 1), ["c"]) for i in range(6)]
+        results = ["proved", "hung", "passed", "crashed", "error"]
+        self.prior = dict(shard="1/1", baseline=[], of=6, done=False, verdicts=[
+            dict(name=name, how=how, word="old", claims=claims)
+            for (name, *_, claims), how in zip(self.shard, results)])
+
+    def test_retries_problems_and_finishes_the_shard_in_order(self):
+        with directory({"A.lean": "original", "old": json.dumps(self.prior)}), \
+                mock.patch.object(mutants, "generated", return_value=self.shard), \
+                mock.patch.object(mutants, "verdict", return_value=("passed", "ok")) as baseline, \
+                mock.patch.object(mutants, "sh"), contextlib.redirect_stdout(io.StringIO()):
+            def check(*_):
+                return "proved", pathlib.Path("A.lean").read_text()
+            with mock.patch.object(mutants, "verdict_generated", side_effect=check):
+                mutants.run_generated([], {"--shard": "1/1", "--resume": "old", "--json": "new"})
+            baseline.assert_called_once()
+            report = json.loads(pathlib.Path("new").read_text())
+            self.assertTrue(report["done"])
+            self.assertEqual([v["word"] for v in report["verdicts"]],
+                             ["old", "change 1", "old", "change 3", "change 4", "change 5"])
+            self.assertEqual(report["verdicts"][2]["how"], "passed")
+            self.assertEqual(pathlib.Path("A.lean").read_text(), "original")
+
+    def test_rejects_stale_or_inconsistent_reports(self):
+        for changes in [dict(shard="1/2"), dict(of=5), dict(baseline=["failed"]), dict(done=True),
+                        dict(verdicts=self.prior["verdicts"][1:]),
+                        dict(verdicts=[dict(self.prior["verdicts"][0], claims=["other"])])]:
+            with self.subTest(changes=changes), self.assertRaises(SystemExit):
+                mutants.reusable(dict(self.prior, **changes), "1/1", self.shard)
 
 
 class Collect(unittest.TestCase):

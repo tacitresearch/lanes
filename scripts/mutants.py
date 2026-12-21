@@ -66,6 +66,10 @@ also `lanesCheck`. Each mutant ends as one of these:
   printed with the claims that rest on its file. A hang is a mutant a proof should fail: where
   the count or the search it leaves unbounded is a measure, a theorem that the measure falls.
 
+`--resume g1.json` on `--generated` reruns the baseline, hangs, crashes, errors and the
+untried tail. Use only on unchanged sources or after adding proofs. The workflow verifies
+the source revision, and the script checks the shard, order and claims.
+
 `--minutes` stops a shard when its time is spent, and the report says how many of the mutants
 were run. `--collect-generated` fails when the report of one of the `--shards` is missing or
 did not finish, on a baseline that did not pass, on an error, and on a mutant that only
@@ -776,6 +780,21 @@ def verdict_generated(path, span, check=PROOFS):
     return verdict(dict(check, build="true"))
 
 
+def reusable(report, label, mutants):
+    """A matching prefix from the same sources. Retry hangs, crashes and errors, even on
+    shards that reached the end. The workflow checks the source revision before downloading."""
+    old = report["verdicts"]
+    if (report["shard"] != label or report["of"] != len(mutants) or report["baseline"]
+            or len(old) > len(mutants) or (report["done"] and len(old) != len(mutants))):
+        sys.exit(f"cannot resume shard {label}: wrong shard, length or failed baseline")
+    for verdict, (name, _, _, _, _, claims) in zip(old, mutants):
+        if (verdict["name"] != name or verdict["claims"] != claims
+                or verdict["how"] not in GENERATED_WORDS):
+            sys.exit(f"cannot resume shard {label}: unexpected verdict at {name}")
+    return {v["name"]: v for v in old
+            if v["how"] in ("proved", "nobuild", "failed", "passed", "invalid")}
+
+
 def run_generated(args, value):
     """The mutants against theorems of a shard, until `--minutes` are spent."""
     mutants = generated()
@@ -795,6 +814,11 @@ def run_generated(args, value):
         if "--json" in value:
             pathlib.Path(value["--json"]).write_text(json.dumps(report, indent=1) + "\n")
 
+    previous = {}
+    if "--resume" in value:
+        old = json.loads(pathlib.Path(value["--resume"]).read_text())
+        previous = reusable(old, report["shard"], mutants)
+        print(f"reusing {len(previous)} verdicts, checking {len(mutants) - len(previous)}", flush=True)
     base = PROOFS_AND_CHECKS if any(check_of(m[1]) is PROOFS_AND_CHECKS for m in mutants) else PROOFS
     how, word = verdict(base)
     print(f"baseline proofs: {word}", flush=True)
@@ -805,6 +829,9 @@ def run_generated(args, value):
     end = time.monotonic() + 60 * float(value.get("--minutes", 1e9))
     finished = True
     for name, path, i, changed, span, claims in mutants:
+        if name in previous:
+            report["verdicts"].append(previous[name])
+            continue
         if time.monotonic() > end:
             finished = False
             break
@@ -1041,18 +1068,20 @@ def main():
         collect_generated(args[args.index("--collect-generated") + 1:])
     stop_on_signals()
     value = {}
-    for flag in ("--shard", "--json", "--minutes"):
+    for flag in ("--shard", "--json", "--minutes", "--resume"):
         if flag in args:
             k = args.index(flag)
             if k + 1 == len(args):
                 sys.exit(f"{flag} needs a value")
             value[flag] = args.pop(k + 1)
-    known = ("--all", "--list", "--shard", "--json", "--generated", "--minutes")
+    known = ("--all", "--list", "--shard", "--json", "--generated", "--minutes", "--resume")
     unknown = [a for a in args if a.startswith("-") and a not in known]
     if unknown:
         sys.exit(f"unknown option {unknown[0]}: see --help")
     if "--generated" in args:
         return run_generated(args, value)
+    if "--resume" in value:
+        sys.exit("--resume needs --generated")
     wanted = [a for a in args if not a.startswith("--")]
     if wanted:
         chosen = [m for m in entries if any(w in m[0] for w in wanted)]
