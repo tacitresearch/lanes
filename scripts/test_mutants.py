@@ -124,8 +124,8 @@ class Resume(unittest.TestCase):
             report = json.loads(pathlib.Path("new").read_text())
             self.assertTrue(report["done"])
             self.assertEqual([v["word"] for v in report["verdicts"]],
-                             ["old", "change 1", "old", "change 3", "change 4", "change 5"])
-            self.assertEqual(report["verdicts"][2]["how"], "passed")
+                             ["old", "change 1", "change 2", "change 3", "change 4", "change 5"])
+            self.assertEqual(report["verdicts"][2]["how"], "proved")
             self.assertEqual(pathlib.Path("A.lean").read_text(), "original")
 
     def test_rejects_stale_or_inconsistent_reports(self):

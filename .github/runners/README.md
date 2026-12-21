@@ -50,9 +50,10 @@ build cache. Workflows read the region from `LANES_AWS_REGION`; nothing assumes 
 
 To finish a generated campaign that ran out of time, use
 `gh workflow run mutants.yml -f shards=16 -f resume=RUN_ID -f listed=no` with the original
-shard count. Use a completed run on `main` with the same code, tests and mutation rules.
+shard count. Use a completed run whose commit is on `main` with the same code, tests
+and mutation rules.
 New proof files and their gates are allowed. Each shard checks its baseline again and runs
-untried cases, hangs, crashes and errors. The report still requires every shard to finish.
+untried cases, survivors, hangs, crashes and errors. The report still requires every shard to finish.
 Omit `-f listed=no` if the listed and application checks also need to run.
 
 To take it all away: delete the stack (**CloudFormation → lanes-ci → Delete**), the three

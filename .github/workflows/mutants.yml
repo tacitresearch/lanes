@@ -46,7 +46,7 @@ on:
         required: false
         default: "150"
       resume:
-        description: Prior main Mutants run ID to resume generated shards (same sources and shard count)
+        description: Prior Mutants run ID from main history to resume generated shards (same sources and shard count)
         required: false
         type: string
       hosted:
@@ -97,10 +97,12 @@ jobs:
         run: |
           [[ "$PRIOR" =~ ^[1-9][0-9]*$ ]]
           base=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR" --jq '
-            select(.path == ".github/workflows/mutants.yml" and .head_branch == "main"
+            select(.path == ".github/workflows/mutants.yml"
               and .head_repository.full_name == .repository.full_name and .status == "completed"
               and (.event == "schedule" or .event == "workflow_dispatch")) | .head_sha')
+          unset GH_TOKEN
           [[ "$base" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$base" origin/main
           git merge-base --is-ancestor "$base" HEAD
           echo "Resuming $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$PRIOR at $base"
           # Only the resume tooling, its documentation and added proof coverage may differ.
@@ -109,6 +111,14 @@ jobs:
           git diff --exit-code --stat --diff-filter=a "$base" HEAD -- \
             'LanesTests/*.lean' ':!LanesTests/Axioms/Tests.lean'
           git diff --numstat "$base" HEAD -- LanesTests/Axioms/Tests.lean | awk '$2 != 0 { exit 1 }'
+          # The driver can gain flags, but its actual replacements and spans must agree.
+          git sparse-checkout disable
+          git show "${base}:scripts/mutants.py" > "$RUNNER_TEMP/prior_mutants.py"
+          PYTHONPATH="scripts:$RUNNER_TEMP" python3 - <<'PY'
+          import mutants, prior_mutants
+          if prior_mutants.generated() != mutants.generated():
+              raise SystemExit("the generated mutations changed, start a fresh run")
+          PY
       - id: runner
         uses: ./.github/actions/runner
         with:

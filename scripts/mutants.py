@@ -66,8 +66,8 @@ also `lanesCheck`. Each mutant ends as one of these:
   printed with the claims that rest on its file. A hang is a mutant a proof should fail: where
   the count or the search it leaves unbounded is a measure, a theorem that the measure falls.
 
-`--resume g1.json` on `--generated` reruns the baseline, hangs, crashes, errors and the
-untried tail. Use only on unchanged sources or after adding proofs. The workflow verifies
+`--resume g1.json` on `--generated` reruns the baseline, survivors, hangs, crashes,
+errors and the untried tail. Use only on unchanged sources or after adding proofs. The workflow verifies
 the source revision, and the script checks the shard, order and claims.
 
 `--minutes` stops a shard when its time is spent, and the report says how many of the mutants
@@ -781,8 +781,8 @@ def verdict_generated(path, span, check=PROOFS):
 
 
 def reusable(report, label, mutants):
-    """A matching prefix from the same sources. Retry hangs, crashes and errors, even on
-    shards that reached the end. The workflow checks the source revision before downloading."""
+    """A matching prefix from the same sources. Retry survivors as added proofs might kill them.
+    Always retry hangs, crashes and errors. The workflow checks the source revision before downloading."""
     old = report["verdicts"]
     if (report["shard"] != label or report["of"] != len(mutants) or report["baseline"]
             or len(old) > len(mutants) or (report["done"] and len(old) != len(mutants))):
@@ -792,7 +792,7 @@ def reusable(report, label, mutants):
                 or verdict["how"] not in GENERATED_WORDS):
             sys.exit(f"cannot resume shard {label}: unexpected verdict at {name}")
     return {v["name"]: v for v in old
-            if v["how"] in ("proved", "nobuild", "failed", "passed", "invalid")}
+            if v["how"] in ("proved", "nobuild", "failed", "invalid")}
 
 
 def run_generated(args, value):
