@@ -125,6 +125,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: false
+      - name: Check the package, CLI and documented release versions
+        run: python3 scripts/release_version.py
       - id: lean
         uses: ./.github/actions/lean
       - name: Build

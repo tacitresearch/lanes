@@ -6,14 +6,20 @@ name: Release
 # in `lakefile.lean`).
 
 on:
+  push:
+    tags: ['v*']
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and upload artifacts for, e.g. v0.0.5"
+        description: "Release tag, e.g. v0.3.0"
         type: string
         required: true
+      verify_only:
+        description: "Check existing downloads without building or uploading"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,8 +28,59 @@ concurrency:
   group: release-${{ github.event.release.tag_name || inputs.tag || github.ref }}
   cancel-in-progress: false
 
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+
 jobs:
+  version:
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.check.outputs.commit }}
+    steps:
+      # Use the workflow's checker even when manually rebuilding an older release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          path: source
+          persist-credentials: false
+          sparse-checkout: |
+            LanesCli
+            docs
+      - id: check
+        working-directory: source
+        run: |
+          python3 ../scripts/release_version.py -- "$TAG"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # Allow time to publish after pushing the tag. The release event builds the archives.
+  published:
+    needs: version
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - name: Check for a published GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..11}; do
+            if [[ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == false ]]; then
+              exit 0
+            fi
+            if (( attempt < 11 )); then sleep 30; fi
+          done
+          echo "::error::No published release for $TAG. Follow docs/RELEASING.md and rerun this check."
+          exit 1
+
   release:
+    needs: version
+    if: github.event_name != 'push' && !inputs.verify_only
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     permissions:
@@ -37,21 +94,9 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     name: release (${{ matrix.os }})
     steps:
-      - id: tag
-        name: Resolve release tag
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          INPUT_TAG: ${{ inputs.tag }}
-        run: |
-          tag="${RELEASE_TAG:-$INPUT_TAG}"
-          if [ -z "$tag" ]; then
-            echo "error: no release tag resolved" >&2
-            exit 1
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.tag.outputs.tag }}
+          ref: ${{ needs.version.outputs.commit }}
       - uses: ./.github/actions/lean
       # Start from a clean `.lake/build` so no CI test targets or stale files from earlier
       # commits end up in the release archive; include `:static` so downstream executables
@@ -75,5 +120,31 @@ jobs:
       - name: Pack and upload release archive
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.tag.outputs.tag }}
         run: lake upload "$TAG"
+
+  install:
+    needs: [version, release]
+    if: >-
+      !cancelled() && needs.version.result == 'success' &&
+      (needs.release.result == 'success' || inputs.verify_only)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Install the release and check the standalone CLI's default pin
+        env:
+          LANES_REPO: ${{ github.repository }}
+          LANES_VERSION: ${{ env.TAG }}
+          LANES_INSTALL_DIR: ${{ runner.temp }}/bin
+        run: |
+          bash scripts/install.sh
+          cd "$(mktemp -d)"
+          "$LANES_INSTALL_DIR/lanes" new release-check
+          grep -Fx "rev = \"$TAG\"" release-check/lakefile.toml

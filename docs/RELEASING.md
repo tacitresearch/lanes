@@ -49,18 +49,26 @@ the line stays experimental. `lanes lint` does not check this yet.
    out again between releases is not in them. Keep them short: one line per change a user
    notices, breaking changes first, and the toolchain line.
 3. Set `version` in `lakefile.lean` to `X.Y.Z` and `Lanes.Cli.New.defaultRev` in
-   `LanesCli/New.lean` to `vX.Y.Z`, in the same pull request (`lake test` checks they match).
+   `LanesCli/New.lean` to `vX.Y.Z` in the same pull request. Update the status and pins in
+   `README.md` and `docs/TUTORIAL.md`. CI checks these together on every pull request.
+   Run `python3 scripts/release_version.py vX.Y.Z` to check the proposed tag too.
 4. Run the benchmark on the runner machine (`.github/workflows/bench.yml`, `bench/README.md`) and
    compare it with the last release; say a regression in the notes.
 5. Merge the pull request through the merge queue. Tag the merge commit on `main`, signed
    (`git tag -s vX.Y.Z -m "Lanes X.Y.Z"`) or annotated (`git tag -a`), and push the tag.
 6. Make a GitHub Release from the tag with those notes:
-   `gh release create vX.Y.Z --verify-tag --title "Lanes X.Y.Z" --notes-file <notes>`.
+   `gh release create vX.Y.Z --verify-tag --latest=false --title "Lanes X.Y.Z" --notes-file <notes>`.
+   The tag push checks the versions and waits up to five minutes for publication. If it times out,
+   publish the release and rerun the failed check.
 7. Check that `.github/workflows/release.yml` succeeds on both platforms (Linux and macOS):
    publishing the GitHub Release triggers it to build the public libraries and `lanes`
    CLI and upload platform-specific Lake build archives (`lanes-<target>.tar.gz`) via
    `lake upload`. With `preferReleaseBuild := true` in `lakefile.lean`, downstream apps requiring
    the release tag download the matching archive automatically (re-run the workflow via
-   `workflow_dispatch` with the tag if an upload fails).
+   `workflow_dispatch` with the tag if an upload fails). The workflow checks the tag again
+   before building, installs both downloads on their respective platforms and checks the default
+   dependency of a new app. To check existing archives without uploading, run
+   `gh workflow run release.yml -f tag=vX.Y.Z -f verify_only=true`.
+   Once both pass, run `gh release edit vX.Y.Z --latest` to switch the default installer.
 8. Within a day, check that Reservoir lists `X.Y.Z` and that its build of it passed; if not,
    find out why before announcing the release.
